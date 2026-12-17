@@ -9,7 +9,7 @@ from nomad_client.fixture_port import (
 )
 from nomad_client.formatting import cap_untrusted_text, format_micro_knc, shorten_digest
 from nomad_client.port import NomadNodePort
-from nomad_client.sdk_port import SdkNomadPort, SdkNotWiredError
+from nomad_client.sdk_port import NodeConnectionError, SdkNomadPort
 
 __all__ = [
     "HOSTILE_COMPOSITE_TEXT",
@@ -17,9 +17,9 @@ __all__ = [
     "HOSTILE_SCRIPT_PAYLOAD",
     "HTMX_SRI_HASH",
     "InMemoryNomadPort",
+    "NodeConnectionError",
     "NomadNodePort",
     "SdkNomadPort",
-    "SdkNotWiredError",
     "cap_untrusted_text",
     "create_app",
     "format_micro_knc",

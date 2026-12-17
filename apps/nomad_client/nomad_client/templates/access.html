@@ -22,10 +22,12 @@
       <p><strong>Revealed keypad code</strong> — <span class="nm-badge nm-badge-warn">{{ revealed.access_label }}</span></p>
       <div class="nm-code-box" aria-label="Keypad code">{{ revealed.plaintext }}</div>
       <dl class="nm-kv">
+        {% if revealed.valid_window %}
         <div class="nm-kv-row">
           <dt>Valid window</dt>
           <dd>{{ revealed.valid_window }}</dd>
         </div>
+        {% endif %}
         <div class="nm-kv-row">
           <dt>Pinned term_cid</dt>
           <dd class="nm-mono">{{ revealed.term_cid | short_digest }}</dd>
@@ -47,13 +49,13 @@
           {% elif item.status == 'UNREADABLE_OLD_KEY' %}
             <span class="nm-badge nm-badge-warn">UNREADABLE UNDER NOMAD KEY</span>
           {% else %}
-            <span class="nm-badge">REVOKED</span>
+            <span class="nm-badge">{{ item.status }}</span>
           {% endif %}
           <span class="nm-badge nm-badge-warn">{{ item.access_label }}</span>
         </div>
         <p class="nm-lead">{{ item.note }}</p>
 
-        {% if item.status == 'READABLE' %}
+        {% if item.status in ('READABLE', 'RECEIVED') %}
           <form class="nm-form" method="post" action="/stay/access/reveal">
             <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
             <input type="hidden" name="operation_key" value="{{ operation_key }}">

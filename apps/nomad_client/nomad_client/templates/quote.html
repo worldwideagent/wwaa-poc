@@ -6,7 +6,7 @@
     <div class="nm-untrusted">
       <span class="nm-untrusted-label">from host, unverified</span>
       <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_title_untrusted | untrusted_cap }}</bdi></span>
-      <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_description_untrusted | untrusted_cap }}</bdi></span>
+      <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_description_untrusted | default("", true) | untrusted_cap }}</bdi></span>
     </div>
 
     <dl class="nm-kv">
@@ -18,41 +18,51 @@
         <dt>Host authority</dt>
         <dd class="nm-mono">{{ offer.host_authority_id }}</dd>
       </div>
+      {% if offer.host_fingerprint %}
       <div class="nm-kv-row">
         <dt>Host fingerprint</dt>
         <dd class="nm-mono">{{ offer.host_fingerprint }}</dd>
       </div>
+      {% endif %}
+      {% if offer.check_in and offer.check_out %}
       <div class="nm-kv-row">
         <dt>Dates</dt>
         <dd>{{ offer.check_in }} to {{ offer.check_out }} ({{ offer.nights_label }})</dd>
       </div>
+      {% endif %}
       <div class="nm-kv-row">
         <dt>Stay principal</dt>
         <dd class="nm-amount">{{ offer.stay_price_micro | knc }}</dd>
       </div>
+      {% if offer.damage_hold_micro is not none %}
       <div class="nm-kv-row">
         <dt>Refundable damage hold</dt>
         <dd class="nm-amount">{{ offer.damage_hold_micro | knc_short }}</dd>
       </div>
+      {% endif %}
+      {% if offer.carry_buffer_micro is not none %}
       <div class="nm-kv-row">
         <dt>Carry buffer (node-computed)</dt>
         <dd class="nm-amount">{{ offer.carry_buffer_micro | knc_short }}</dd>
       </div>
+      {% endif %}
       <div class="nm-kv-row">
         <dt>All-in lock total</dt>
         <dd class="nm-amount">{{ offer.all_in_total_micro | knc_short }}</dd>
       </div>
+      {% if offer.lien_micro is not none %}
       <div class="nm-kv-row">
         <dt>Seller carry lien (host bond)</dt>
         <dd class="nm-amount">{{ offer.lien_micro | knc_short }}</dd>
       </div>
+      {% endif %}
       <div class="nm-kv-row">
         <dt>Quote expires</dt>
         <dd class="nm-mono">{{ offer.expires_at }}</dd>
       </div>
     </dl>
 
-    <p class="nm-lead">{{ offer.release_rule_summary }}</p>
+    {% if offer.release_rule_summary %}<p class="nm-lead">{{ offer.release_rule_summary }}</p>{% endif %}
 
     <form class="nm-form" method="post" action="/book/{{ offer.offer_id }}">
       <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
