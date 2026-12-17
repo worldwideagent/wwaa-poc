@@ -40,6 +40,34 @@ def test_new_declared_root_tightens_generated_configuration(tmp_path: Path) -> N
     assert "wwaa_core" in forbidden.split()
 
 
+def test_apps_without_scenarios_omit_every_absent_project_root(tmp_path: Path) -> None:
+    app = tmp_path / "apps/openstay_host/openstay_host"
+    app.mkdir(parents=True)
+    (app / "__init__.py").write_text("", encoding="utf-8")
+    config = generate_importlinter(tmp_path)
+    parser = parse(tmp_path)
+    assert parser.get("importlinter", "root_packages").split() == ["openstay_host"]
+    assert "scenarios" not in config
+    assert "wwaa_core" not in config
+
+    narrative = tmp_path / "scenarios/narrative"
+    narrative.mkdir(parents=True)
+    (tmp_path / "scenarios/__init__.py").write_text("", encoding="utf-8")
+    (narrative / "__init__.py").write_text("", encoding="utf-8")
+    tightened = generate_importlinter(tmp_path)
+    assert "scenarios" in tightened
+    assert "rule2-harness-narrative" not in tightened
+    app_forbidden = parse(tmp_path).get(
+        "importlinter:contract:rule2-app-openstay_host", "forbidden_modules"
+    )
+    assert "scenarios" in app_forbidden.split()
+
+    core = tmp_path / "protocol/wwaa_core"
+    core.mkdir(parents=True)
+    (core / "__init__.py").write_text("", encoding="utf-8")
+    assert "rule2-harness-narrative" in generate_importlinter(tmp_path)
+
+
 def test_clean_full_tree_generates_every_contract_family() -> None:
     config = generate_importlinter(IMPORTS / "clean")
     for contract in (
