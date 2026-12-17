@@ -51,6 +51,7 @@ def test_ast_canary_fails_with_every_expected_rule() -> None:
         ("def f(priceTotal: str):\n    return -priceTotal\n", "R4-AMOUNT"),
         ("def f(response):\n    x = response['fee']\n    return x // 2\n", "R4-AMOUNT"),
         ("def f(amount: str):\n    copied = amount\n    return float(copied)\n", "R4-AMOUNT"),
+        ("def f():\n    value = get_amount()\n    return value + 1\n", "R4-AMOUNT"),
         ("def f(amount: str):\n    return amount + 1\n", "R4-AMOUNT"),
     ],
 )
@@ -75,6 +76,7 @@ def test_every_template_arithmetic_operator_is_rejected(operator: str) -> None:
 
 def test_template_whitespace_controls_are_not_unary_operators() -> None:
     assert lint_jinja_source("{%- if shown -%}ok{%- endif -%}") == []
+    assert "R4-TEMPLATE-ARITH" in rules(lint_jinja_source("{{ -amount }}"))
 
 
 def test_verify2_allows_standard_library_and_relative_imports() -> None:
@@ -88,6 +90,8 @@ def test_verify2_allows_standard_library_and_relative_imports() -> None:
         ("import unknown_dependency\n", "R2-VERIFY2-EXTERNAL"),
         ("import wwaa_core\n", "R2-VERIFY2-EXTERNAL"),
         ("import importlib\nimportlib.import_module('x')\n", "R2-VERIFY2-DYNAMIC"),
+        ("import importlib as loader\nloader.import_module('x')\n", "R2-VERIFY2-DYNAMIC"),
+        ("from importlib import import_module\nimport_module('x')\n", "R2-VERIFY2-DYNAMIC"),
     ],
 )
 def test_verify2_canaries_fail(source: str, rule: str) -> None:

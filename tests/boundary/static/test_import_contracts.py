@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.boundary_static import generate_importlinter
+from tools.boundary_static import IMPORT_CANARIES, generate_importlinter
 from tools.plane_map import existing_import_roots
 
 CANARIES = Path(__file__).parents[1] / "canaries"
@@ -68,11 +68,16 @@ def test_oqs_exemptions_are_limited_to_crypto_pq() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("fixture", "contract"),
-    [line.split() for line in (IMPORTS / "canaries.txt").read_text(encoding="utf-8").splitlines()
-     if line and not line.startswith("#")],
-)
+def test_canary_manifest_matches_required_coverage() -> None:
+    entries = {
+        tuple(line.split())
+        for line in (IMPORTS / "canaries.txt").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    }
+    assert entries == set(IMPORT_CANARIES.items())
+
+
+@pytest.mark.parametrize(("fixture", "contract"), list(IMPORT_CANARIES.items()))
 def test_each_import_canary_has_its_selected_contract(fixture: str, contract: str) -> None:
     parser = parse(IMPORTS / fixture)
     section = f"importlinter:contract:{contract}"

@@ -135,6 +135,8 @@ def _amount_expression(node: Optional[ast.AST], tainted: Set[str]) -> bool:
     if isinstance(node, ast.Subscript):
         return _mapping_amount_key(node) or _amount_expression(node.value, tainted)
     if isinstance(node, ast.Call):
+        if _amount_name(_dotted_name(node.func)):
+            return True
         if (
             isinstance(node.func, ast.Attribute)
             and node.func.attr == "get"
@@ -317,7 +319,7 @@ def _template_expressions(text: str) -> Iterator[Tuple[int, str]]:
     for match in pattern.finditer(text):
         expression = match.group(1) if match.group(1) is not None else match.group(2)
         line = text.count("\n", 0, match.start()) + 1
-        yield line, expression.strip()
+        yield line, expression
 
 
 def _without_strings(expression: str) -> str:
@@ -346,10 +348,12 @@ def lint_jinja_source(source: str, path: str = "<memory>") -> List[Finding]:
     """Reject arithmetic and numeric filters in Jinja interpolation and statement expressions."""
     findings: List[Finding] = []
     for line, expression in _template_expressions(source):
+        leading_whitespace_control = expression.startswith("-")
+        trailing_whitespace_control = expression.endswith("-")
         cleaned = _without_strings(expression).strip()
-        if cleaned.startswith("-"):
+        if leading_whitespace_control and cleaned.startswith("-"):
             cleaned = cleaned[1:]
-        if cleaned.endswith("-"):
+        if trailing_whitespace_control and cleaned.endswith("-"):
             cleaned = cleaned[:-1]
         operator = re.search(r"\*\*|//|[-+*/%]", cleaned)
         if operator:
@@ -412,6 +416,14 @@ def lint_verify2_source(source: str, path: str = "<memory>") -> List[Finding]:
     except SyntaxError as error:
         return [Finding(path, error.lineno or 1, "R2-VERIFY2-SYNTAX", error.msg)]
     stdlib = _stdlib_roots()
+    aliases: Dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliases[alias.asname or alias.name.split(".")[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
     findings: List[Finding] = []
     for node in ast.walk(tree):
         imported: List[Tuple[str, int]] = []
@@ -427,7 +439,11 @@ def lint_verify2_source(source: str, path: str = "<memory>") -> List[Finding]:
                 )
         if isinstance(node, ast.Call):
             name = _dotted_name(node.func)
-            if name in {"__import__", "eval", "exec", "importlib.import_module"}:
+            resolved = aliases.get(name, name)
+            if "." in name and name.split(".")[0] in aliases:
+                first, remainder = name.split(".", 1)
+                resolved = f"{aliases[first]}.{remainder}"
+            if resolved in {"__import__", "eval", "exec", "importlib.import_module"}:
                 findings.append(
                     Finding(path, node.lineno, "R2-VERIFY2-DYNAMIC", f"dynamic operation {name}")
                 )

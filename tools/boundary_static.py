@@ -27,6 +27,20 @@ else:
     from vocab_lint import lint_vocabulary
 
 IMAGE = "wwaa-poc/protocol-test:local"
+IMPORT_CANARIES = {
+    "app_to_protocol": "rule2-app-openstay_host",
+    "app_to_app": "rule2-app-openstay_host",
+    "sdk_to_protocol": "rule2-sdk-isolation",
+    "protocol_to_app": "rule2-protocol-isolation",
+    "verify2_to_project": "rule2-verify2-project-isolation",
+    "verify2_third_party": "rule2-verify2-standard-library",
+    "oqs_outside_crypto": "rule2-oqs-crypto-pq-only",
+    "secret_agent_node": "rule2-no-secret-agent_node",
+    "secret_inspector": "rule2-no-secret-inspector",
+    "core_web": "rule2-core-no-web-stack",
+    "narrative_protocol": "rule2-harness-narrative",
+    "control_protocol": "rule2-harness-control",
+}
 VERIFY2_EXTERNALS = (
     "anyio",
     "cryptography",
@@ -264,6 +278,7 @@ def check_import_contracts(root: Path, canaries: bool = True) -> List[str]:
     if not canaries:
         return findings
 
+    canary_findings_before = len(findings)
     fixture_base = root / "tests/boundary/canaries/imports"
     clean = fixture_base / "clean"
     if clean.is_dir():
@@ -273,21 +288,33 @@ def check_import_contracts(root: Path, canaries: bool = True) -> List[str]:
                 "tests/boundary/canaries/imports/clean:1: R2-CANARY clean fixture failed\n"
                 + clean_result.stdout
             )
+    else:
+        findings.append(f"{clean}:1: R2-CANARY clean fixture is missing")
     manifest = fixture_base / "canaries.txt"
-    if manifest.is_file():
-        for raw in manifest.read_text(encoding="utf-8").splitlines():
-            if not raw.strip() or raw.lstrip().startswith("#"):
-                continue
-            fixture_name, contract = raw.split()
-            fixture = fixture_base / fixture_name
-            canary_result = run_import_linter(fixture, generate_importlinter(fixture), contract)
-            output = canary_result.stdout.lower()
-            if canary_result.returncode == 0 or contract.lower() not in output or "broken" not in output:
-                findings.append(
-                    f"{fixture.relative_to(root)}:1: R2-CANARY {contract} did not reject its violation\n"
-                    + canary_result.stdout
-                )
-    print("import canaries ok: clean fixture kept and planted violations broken")
+    if not manifest.is_file():
+        findings.append(f"{manifest}:1: R2-CANARY manifest is missing")
+    else:
+        manifest_entries = {
+            tuple(raw.split())
+            for raw in manifest.read_text(encoding="utf-8").splitlines()
+            if raw.strip() and not raw.lstrip().startswith("#")
+        }
+        if manifest_entries != set(IMPORT_CANARIES.items()):
+            findings.append(f"{manifest}:1: R2-CANARY manifest does not match the required canaries")
+    for fixture_name, contract in IMPORT_CANARIES.items():
+        fixture = fixture_base / fixture_name
+        if not fixture.is_dir():
+            findings.append(f"{fixture}:1: R2-CANARY fixture for {contract} is missing")
+            continue
+        canary_result = run_import_linter(fixture, generate_importlinter(fixture), contract)
+        output = canary_result.stdout.lower()
+        if canary_result.returncode == 0 or contract.lower() not in output or "broken" not in output:
+            findings.append(
+                f"{fixture.relative_to(root)}:1: R2-CANARY {contract} did not reject its violation\n"
+                + canary_result.stdout
+            )
+    if len(findings) == canary_findings_before:
+        print(f"import canaries ok: clean fixture kept and {len(IMPORT_CANARIES)} violations broken")
     return findings
 
 
