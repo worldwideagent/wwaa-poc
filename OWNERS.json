@@ -44,7 +44,6 @@
     "0S": {
       "title": "Local Agent API contract, OpenAPI snapshot, generated SDK models, SDK client, event poller, stub node",
       "plane": "bridge",
-      "base": "wp/0B",
       "owns": [
         "protocol/wwaa_services/agent_node/api_contract.py",
         "protocol/schemas/openapi/",
@@ -237,11 +236,8 @@
     "ACC": {
       "title": "Executable Act 1 acceptance test (expected to fail until M1) and a read-only walk of the four acts against the contracts",
       "plane": "test",
-      "base": "wp/0S",
       "owns": [
         "tests/e2e/",
-        "scenarios/fixtures/",
-        "scenarios/__init__.py",
         "docs/design/ACT-WALK.md",
         "mk/ACC.mk"
       ],
@@ -399,6 +395,59 @@
           ],
           "pytest": [
             "tests/docs"
+          ]
+        }
+      ]
+    },
+    "FIX": {
+      "title": "Story fixtures: the cast, the design brief's exact strings, amounts and timelines as data, and a check that every copy of those strings is exact",
+      "plane": "harness",
+      "owns": [
+        "scenarios/__init__.py",
+        "scenarios/fixtures/",
+        "tests/scenarios/fixtures/",
+        "tools/strings_check.py",
+        "mk/FIX.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "scenarios",
+            "tests/scenarios",
+            "tests/fixtures/contract",
+            "tools"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/scenarios/fixtures"
+          ]
+        }
+      ]
+    },
+    "CTRL": {
+      "title": "Demo control page (harness): clock, fault injection, exit drill and attack buttons, on a control port",
+      "plane": "harness",
+      "owns": [
+        "scenarios/control/",
+        "tests/scenarios/control/",
+        "mk/CTRL.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "scenarios/control",
+            "tests/scenarios/control",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/scenarios/control"
           ]
         }
       ]
