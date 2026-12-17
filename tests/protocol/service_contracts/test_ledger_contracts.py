@@ -551,3 +551,116 @@ def test_unmarked_128f_validator_vote_is_refused_by_contract_models() -> None:
         )
         assert resp.status_code == 400
         assert resp.json()["code"] == "SCHEMA_INVALID"
+
+
+@pytest.mark.unit
+@pytest.mark.xfail(
+    strict=True,
+    reason="Round 5 TDD: LedgerOpRequest.evidence typed validation not yet implemented",
+)
+def test_ledger_op_request_evidence_validation_and_unsigned_observation_settlement() -> None:
+    """Ruling 15 + Amendment 4: LedgerOpRequest.evidence validates co-signed observations and equivocation bodies."""
+    from wwaa_core.dst import digest_text
+    from wwaa_core.types import record_digest
+    from wwaa_services.ledger_node.contract import LedgerEvidenceItem
+
+    # Unsigned HOLD_SETTLE instruction envelope (no new delegate signature; settles via evidence).
+    settle_payload = copy.deepcopy(example_for("vouch.instruction"))
+    settle_payload["op"] = "HOLD_SETTLE"
+    unsigned_settle_env = {
+        "schema": "wwaa-poc/wwap.envelope/1",
+        "v": 1,
+        "type": "vouch.instruction",
+        "payload": settle_payload,
+        "att": [],
+    }
+
+    # 1. Co-signed obs.cosigned envelope + standalone obs.cosigned + obs.statement envelope with 2 sigs.
+    obs_cosigned = example_for("obs.cosigned")
+    obs_cosigned_env = {
+        "schema": "wwaa-poc/wwap.envelope/1",
+        "v": 1,
+        "type": "obs.cosigned",
+        "payload": obs_cosigned,
+        "att": [],
+    }
+    obs_stmt_cosigned_env = {
+        "schema": "wwaa-poc/wwap.envelope/1",
+        "v": 1,
+        "type": "obs.statement",
+        "payload": copy.deepcopy(obs_cosigned["statement"]),
+        "att": copy.deepcopy(obs_cosigned["att"]),
+    }
+
+    # 2. Amendment 4 equivocation.evidence carrying two checkpoint bodies matching body digests.
+    cp1 = copy.deepcopy(example_for("ledger.checkpoint"))
+    cp2 = copy.deepcopy(example_for("ledger.checkpoint"))
+    cp2["history_size"] = "2"
+    d_cp1 = digest_text(record_digest("ledger.checkpoint", cp1))
+    d_cp2 = digest_text(record_digest("ledger.checkpoint", cp2))
+    eq_cp = copy.deepcopy(example_for("equivocation.evidence"))
+    eq_cp["first_body_digest"] = d_cp1
+    eq_cp["second_body_digest"] = d_cp2
+    eq_cp["first_signature"]["ctx"]["payload_digest"] = d_cp1
+    eq_cp["second_signature"]["ctx"]["payload_digest"] = d_cp2
+    eq_cp["first_checkpoint"] = cp1
+    eq_cp["second_checkpoint"] = cp2
+
+    eq_env = {
+        "schema": "wwaa-poc/wwap.envelope/1",
+        "v": 1,
+        "type": "equivocation.evidence",
+        "payload": eq_cp,
+        "att": [],
+    }
+
+    req = LedgerOpRequest(
+        operation_id="op-settle-evidence-1",
+        envelope=unsigned_settle_env,
+        evidence=[
+            LedgerEvidenceItem(record_type="wwap.envelope", body=obs_cosigned_env),
+            LedgerEvidenceItem(record_type="wwap.envelope", body=obs_stmt_cosigned_env),
+            LedgerEvidenceItem(record_type="obs.cosigned", body=obs_cosigned),
+            LedgerEvidenceItem(record_type="equivocation.evidence", body=eq_cp),
+            LedgerEvidenceItem(record_type="wwap.envelope", body=eq_env),
+        ],
+    )
+    assert len(req.evidence) == 5
+
+    # Round-trip through in-process sequencer app & client.
+    seq_app = create_sequencer_app(_MockSequencerBackend())
+    with SequencerClient("http://ledger-sequencer:7200", transport=SyncASGITransport(seq_app)) as client:
+        res = client.submit_ledger_op(req, idempotency_key="k-ev-ok")
+        assert res.status == "FINAL"
+
+    # Negative validation cases must all fail with HTTP 400 SCHEMA_INVALID.
+    bad_single_sig_obs_env = {
+        "schema": "wwaa-poc/wwap.envelope/1",
+        "v": 1,
+        "type": "obs.statement",
+        "payload": copy.deepcopy(obs_cosigned["statement"]),
+        "att": [copy.deepcopy(obs_cosigned["att"][0])],
+    }
+    bad_eq_missing_second = copy.deepcopy(eq_cp)
+    bad_eq_missing_second.pop("second_checkpoint")
+
+    bad_items = [
+        {"record_type": "wwap.envelope", "body": example_for("wwap.envelope")},
+        {"record_type": "wwap.envelope", "body": bad_single_sig_obs_env},
+        {"record_type": "equivocation.evidence", "body": bad_eq_missing_second},
+        {"record_type": "commerce.quote", "body": example_for("commerce.quote")},
+    ]
+    with httpx.Client(base_url="http://ledger-sequencer:7200", transport=SyncASGITransport(seq_app)) as raw:
+        for idx, bad_item in enumerate(bad_items):
+            payload = {
+                "operation_id": f"op-bad-ev-{idx}",
+                "envelope": unsigned_settle_env,
+                "evidence": [bad_item],
+            }
+            resp = raw.post(
+                "/ledger/v1/ops",
+                headers={"Idempotency-Key": f"k-ev-bad-{idx}"},
+                json=payload,
+            )
+            assert resp.status_code == 400, f"expected 400 for bad evidence #{idx}"
+            assert resp.json()["code"] == "SCHEMA_INVALID"

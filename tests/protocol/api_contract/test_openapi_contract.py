@@ -231,3 +231,108 @@ def test_core_registries_and_strict_schema_rules_mirrored() -> None:
         assert len(idem) == 1 and idem[0].get("required") is True, (
             f"POST {path} must require Idempotency-Key header"
         )
+
+    # Amendment 5 reason codes must be present in the exported ReasonCode enum.
+    assert "OPERATION_ID_MISMATCH" in schemas["ReasonCode"]["enum"]
+    assert "APPROVAL_CONSUMED" in schemas["ReasonCode"]["enum"]
+
+
+_AMOUNT_FIELD_NAMES = frozenset(
+    {
+        "amount",
+        "price",
+        "fee",
+        "principal_amount",
+        "carry_amount",
+        "locked_amount",
+        "live_amount",
+        "max_amount",
+        "limit_amount",
+        "spent_amount",
+        "held_amount",
+        "unknown_amount",
+        "remaining_amount",
+        "booked",
+        "live",
+        "disputed_amount",
+        "gross_amount",
+    }
+)
+
+
+def _collect_reachable_schema_names(
+    schema: Any,
+    all_schemas: dict[str, Any],
+    seen: set[str],
+) -> None:
+    if isinstance(schema, dict):
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+            name = ref.split("/")[-1]
+            if name not in seen:
+                seen.add(name)
+                if name in all_schemas:
+                    _collect_reachable_schema_names(all_schemas[name], all_schemas, seen)
+        for val in schema.values():
+            _collect_reachable_schema_names(val, all_schemas, seen)
+    elif isinstance(schema, list):
+        for item in schema:
+            _collect_reachable_schema_names(item, all_schemas, seen)
+
+
+@pytest.mark.unit
+@pytest.mark.boundary
+@pytest.mark.xfail(
+    strict=True,
+    reason="Round 5 TDD: response display amount fields (<f>_display) not yet added to api_contract",
+)
+def test_every_response_amount_field_has_required_display_twin() -> None:
+    """Ruling 17: every amount field on any 2xx response model has a required <f>_display twin."""
+    snapshot = export_openapi_schema()
+    schemas = snapshot["components"]["schemas"]
+
+    response_schema_names: set[str] = set()
+    for path_item in snapshot["paths"].values():
+        for method, op in path_item.items():
+            if method.lower() not in HTTP_METHODS:
+                continue
+            for code_str, resp in op.get("responses", {}).items():
+                if code_str.isdigit() and 200 <= int(code_str) < 300:
+                    _collect_reachable_schema_names(resp, schemas, response_schema_names)
+
+    checked_pairs: list[tuple[str, str]] = []
+    for name in sorted(response_schema_names):
+        defn = schemas.get(name, {})
+        props = defn.get("properties", {})
+        required = set(defn.get("required", ()))
+        for prop_name in sorted(props):
+            if prop_name not in _AMOUNT_FIELD_NAMES:
+                continue
+            display_name = f"{prop_name}_display"
+            assert display_name in props, f"{name}.{prop_name} missing sibling {display_name}"
+            if prop_name in required:
+                assert display_name in required, f"{name}.{display_name} must be required"
+            display_schema = props[display_name]
+            assert display_schema.get("type") == "string", f"{name}.{display_name} must be string"
+            assert "pattern" in display_schema, f"{name}.{display_name} missing display format pattern"
+            desc = display_schema.get("description", "")
+            assert "KNC" in desc and "six" in desc.lower(), (
+                f"{name}.{display_name} description must document six decimal places and KNC label"
+            )
+            checked_pairs.append((name, display_name))
+
+    assert len(checked_pairs) >= 20
+
+    # Request input models must NOT require callers (apps) to supply _display strings.
+    for req_model in (
+        "ProtocolTermsInput",
+        "TermsFeeLine",
+        "TermsHoldLine",
+        "TermsRightsDependency",
+        "AssetLimitView",
+        "ActionLimitView",
+    ):
+        req_props = schemas[req_model].get("properties", {})
+        assert not any(k.endswith("_display") for k in req_props), (
+            f"request input model {req_model} must not carry _display fields"
+        )

@@ -202,3 +202,82 @@ def test_hooks_apps_have_zero_routes_unless_flag_is_set(monkeypatch: pytest.Monk
     monkeypatch.setenv("WWAA_DEMO_HOOKS", "1")
     assert len(live_route_table(create_node_hooks_app())) == 2
     assert len(live_route_table(create_sequencer_hooks_app())) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.boundary
+@pytest.mark.parametrize(("filename", "_app_factory", "_exporter"), SERVICE_SPECS)
+def test_service_snapshots_include_amendment5_reason_codes(
+    filename: str,
+    _app_factory: Callable[[], FastAPI],
+    _exporter: Callable[[], dict[str, Any]],
+) -> None:
+    from wwaa_core.errors import ReasonCode
+
+    doc = json.loads((OPENAPI_DIR / filename).read_text(encoding="utf-8"))
+    rc_schema = doc.get("components", {}).get("schemas", {}).get("ReasonCode")
+    if rc_schema is not None:
+        enum_vals = set(rc_schema["enum"])
+        assert enum_vals == {r.value for r in ReasonCode}
+        assert "OPERATION_ID_MISMATCH" in enum_vals
+        assert "APPROVAL_CONSUMED" in enum_vals
+
+
+@pytest.mark.unit
+@pytest.mark.boundary
+@pytest.mark.xfail(
+    strict=True,
+    reason="Round 5 TDD: inspector_pages.v1.routes.json snapshot not yet generated",
+)
+def test_inspector_published_routes_snapshot_matches_live_app() -> None:
+    """Committed inspector route snapshot equals the live inspector FastAPI route table."""
+    from fastapi.routing import APIRoute
+    from starlette.routing import Mount
+    from wwaa_services.inspector.anchors import VerificationAnchors
+    from wwaa_services.inspector.app import create_app as create_inspector_app
+    from wwaa_services.ledger_node.contract import SequencerClient
+
+    snap_path = OPENAPI_DIR / "inspector_pages.v1.routes.json"
+    assert snap_path.is_file(), "missing inspector_pages.v1.routes.json snapshot"
+    doc = json.loads(snap_path.read_text(encoding="ascii"))
+    assert doc["schema"] == "wwaa-poc/inspector.routes/1"
+    assert doc["service"] == "inspector"
+    assert doc["docs_disabled"] is True
+
+    ledger = SequencerClient("http://ledger-sequencer:7200")
+    try:
+        anchors = VerificationAnchors(
+            validator_set={},
+            key_records={},
+            execution_domain_digest="",
+            genesis_digest="",
+            validator_set_digest="",
+            node_urls={},
+            ledger_url="http://ledger-sequencer:7200",
+            demo_hooks_enabled=False,
+        )
+        app = create_inspector_app(ledger=ledger, nodes={}, anchors=anchors)
+    finally:
+        ledger.close()
+
+    live_routes: set[tuple[str, str]] = set()
+    live_mounts: set[str] = set()
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            for method in route.methods:
+                if method in {"HEAD", "OPTIONS"}:
+                    continue
+                assert method == "GET", f"inspector route must be GET-only: {method} {route.path}"
+                live_routes.add((method, route.path))
+        elif isinstance(route, Mount):
+            live_mounts.add(route.path)
+
+    snap_routes = {(entry["method"], entry["path"]) for entry in doc["routes"]}
+    snap_mounts = {entry["path"] for entry in doc["mounts"]}
+    assert snap_routes == live_routes
+    assert snap_mounts == live_mounts
+    # Every HTML page route declares text/html content type.
+    by_path = {entry["path"]: entry["content_type"] for entry in doc["routes"]}
+    assert by_path["/"] == "text/html; charset=utf-8"
+    assert by_path["/blocks/{seq}/verify"] == "text/html; charset=utf-8"
+    assert by_path["/healthz"] == "application/json"

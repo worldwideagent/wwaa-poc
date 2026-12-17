@@ -169,3 +169,12 @@ def test_sdk_money_amount_has_no_arithmetic_and_rejects_floats() -> None:
         _ = a + b  # type: ignore[operator]
     with pytest.raises(ValidationError):
         MoneyAmount(asset_id="knc:fixture:wwaa-poc", exponent=6, amount=400.5)  # type: ignore[arg-type]
+
+
+@pytest.mark.unit
+@pytest.mark.boundary
+def test_sdk_reason_code_includes_amendment5_codes() -> None:
+    from wwaa_app_sdk import ReasonCode
+
+    assert ReasonCode.OPERATION_ID_MISMATCH.value == "OPERATION_ID_MISMATCH"
+    assert ReasonCode.APPROVAL_CONSUMED.value == "APPROVAL_CONSUMED"
