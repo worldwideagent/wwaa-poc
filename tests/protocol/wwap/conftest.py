@@ -295,7 +295,7 @@ def world() -> World:
         key_id=other_key_id,
         account_id=AUDIENCE,
         authority_id="authority-b",
-        audience=SENDER,
+        audience=AUDIENCE,
         operation_id="op-obs-b",
         nonce=secrets.token_bytes(16),
         keyset_commitment=other_commitment,
