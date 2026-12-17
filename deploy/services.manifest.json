@@ -1,0 +1,2704 @@
+{
+  "schema": "wwaa-poc/topology/v1",
+  "project": "wwaa-poc",
+  "prefix": {
+    "env": "WWAA_SUBNET_PREFIX",
+    "default": "10.213.77"
+  },
+  "honesty": {
+    "spec": "The public draft separates the signing process from the networked process (pp. 330, 366). This file does not copy that text. Socket paths, ports, images and subnets come from the PoC brief.",
+    "brief": "PLAN.md Architecture containers table; boundary rules 7, 8, 9 and 14.",
+    "simplifications": [
+      "Services whose images are not built yet run wwaa-poc/stub:local. wwaa.intended-image names the later image.",
+      "Key files are stand-in markers, not SLH-DSA or FrodoKEM, and genesis.json is a catalogue of those markers.",
+      "vol-init chowns key volumes as well as data volumes. A shared stub image cannot copy up a different uid per service; that was measured.",
+      "Milestone is a label, not a compose profile. All 24 unprofiled services start together so bootstrap can read every public file.",
+      "ui-publisher was added so the publisher page has the same shape as the other pages.",
+      "The lan profile listens on 9081-9083 and does not publish them. Only edge-proxy publishes, and only on 127.0.0.1.",
+      "App-token volumes are omitted and WWAA_APP_TOKEN is unset.",
+      "control.localhost is an alias of the proxy only, so a container that is on both harness and ui-control has one address for that name.",
+      "watchtower listens on 7310. bootstrap is uid 10009 and its intended image is the signer image. edge-lan is uid 30005.",
+      "OLLAMA_BASE_URL is left unset. The inspector has no data volume.",
+      "Health timeout is 10s, not the 3s in the notes. An idle probe on this Docker Desktop VM took about 2.5s, so 3s killed a healthy container once the rest of the stack was starting."
+    ]
+  },
+  "defaults": {
+    "pull_policy": "never",
+    "restart": "no",
+    "stop_grace_period": "2s",
+    "tmpfs": [
+      "/tmp:mode=1777"
+    ],
+    "environment": {
+      "HOME": "/tmp",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "SQLITE_TMPDIR": "/tmp"
+    },
+    "logging": {
+      "driver": "json-file",
+      "options": {
+        "max-file": "2",
+        "max-size": "5m"
+      }
+    },
+    "health": {
+      "interval": "15s",
+      "timeout": "10s",
+      "retries": 4,
+      "start_period": "30s",
+      "start_interval": "1s"
+    }
+  },
+  "networks": {
+    "mesh": {
+      "subnet": "0/28",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "alex-node",
+        "inspector",
+        "ledger-sequencer",
+        "maya-node",
+        "nomad-node",
+        "owner-console",
+        "redteam-actor",
+        "sam-node",
+        "watchtower"
+      ]
+    },
+    "hooks": {
+      "subnet": "16/28",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "alex-node",
+        "ledger-sequencer",
+        "maya-node",
+        "nomad-node",
+        "sam-node",
+        "scenario-runner"
+      ]
+    },
+    "ledger": {
+      "subnet": "32/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "ledger-sequencer",
+        "validator-1",
+        "validator-2",
+        "validator-3"
+      ]
+    },
+    "app-sam": {
+      "subnet": "40/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "sam-node",
+        "wwaaa-client-app"
+      ]
+    },
+    "app-nomad": {
+      "subnet": "48/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "nomad-client-app",
+        "nomad-node"
+      ]
+    },
+    "app-alex": {
+      "subnet": "56/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "alex-node",
+        "openstay-host-app"
+      ]
+    },
+    "app-maya": {
+      "subnet": "64/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "maya-node",
+        "turnover-oracle-app"
+      ]
+    },
+    "ui-inspector": {
+      "subnet": "72/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "inspector"
+      ]
+    },
+    "ui-wwaaa": {
+      "subnet": "80/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "wwaaa-client-app"
+      ]
+    },
+    "ui-openstay": {
+      "subnet": "88/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "openstay-host-app"
+      ]
+    },
+    "ui-nomad": {
+      "subnet": "96/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "nomad-client-app"
+      ]
+    },
+    "ui-control": {
+      "subnet": "104/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "scenario-runner"
+      ]
+    },
+    "ui-owner": {
+      "subnet": "112/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "owner-console"
+      ]
+    },
+    "harness": {
+      "subnet": "120/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "redteam-actor",
+        "scenario-runner"
+      ]
+    },
+    "llm": {
+      "subnet": "128/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "ollama-gateway",
+        "wwaaa-client-app"
+      ]
+    },
+    "edge": {
+      "subnet": "136/29",
+      "internal": false,
+      "isolated_gateway": false,
+      "members": [
+        "edge-lan",
+        "edge-proxy"
+      ]
+    },
+    "llm-out": {
+      "subnet": "144/29",
+      "internal": false,
+      "isolated_gateway": false,
+      "members": [
+        "ollama-gateway"
+      ]
+    },
+    "ui-publisher": {
+      "subnet": "152/29",
+      "internal": true,
+      "isolated_gateway": true,
+      "members": [
+        "edge-proxy",
+        "turnover-oracle-app"
+      ]
+    }
+  },
+  "volumes": {
+    "genesis": {
+      "kind": "genesis",
+      "uid": 10009,
+      "gid": 10009,
+      "mode": "0755",
+      "holder": "bootstrap",
+      "readers": [
+        "alex-node",
+        "alex-signer",
+        "inspector",
+        "ledger-sequencer",
+        "maya-node",
+        "maya-signer",
+        "nomad-node",
+        "nomad-signer",
+        "nomad-verify2",
+        "owner-console",
+        "redteam-actor",
+        "sam-node",
+        "sam-signer",
+        "validator-1",
+        "validator-2",
+        "validator-3",
+        "watchtower"
+      ]
+    },
+    "sam-signer-keys": {
+      "kind": "key",
+      "uid": 10001,
+      "gid": 10001,
+      "mode": "0700",
+      "holder": "sam-signer",
+      "readers": []
+    },
+    "sam-signer-sock": {
+      "kind": "socket",
+      "tmpfs": {
+        "uid": 10001,
+        "gid": 10020,
+        "mode": "2750"
+      },
+      "holder": "sam-signer",
+      "readers": [
+        "sam-node"
+      ]
+    },
+    "sam-signer-pub": {
+      "kind": "pub",
+      "uid": 10001,
+      "gid": 10020,
+      "mode": "0755",
+      "holder": "sam-signer",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "nomad-signer-keys": {
+      "kind": "key",
+      "uid": 10001,
+      "gid": 10001,
+      "mode": "0700",
+      "holder": "nomad-signer",
+      "readers": []
+    },
+    "nomad-signer-sock": {
+      "kind": "socket",
+      "tmpfs": {
+        "uid": 10001,
+        "gid": 10020,
+        "mode": "2750"
+      },
+      "holder": "nomad-signer",
+      "readers": [
+        "nomad-node"
+      ]
+    },
+    "nomad-signer-pub": {
+      "kind": "pub",
+      "uid": 10001,
+      "gid": 10020,
+      "mode": "0755",
+      "holder": "nomad-signer",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "alex-signer-keys": {
+      "kind": "key",
+      "uid": 10001,
+      "gid": 10001,
+      "mode": "0700",
+      "holder": "alex-signer",
+      "readers": []
+    },
+    "alex-signer-sock": {
+      "kind": "socket",
+      "tmpfs": {
+        "uid": 10001,
+        "gid": 10020,
+        "mode": "2750"
+      },
+      "holder": "alex-signer",
+      "readers": [
+        "alex-node"
+      ]
+    },
+    "alex-signer-pub": {
+      "kind": "pub",
+      "uid": 10001,
+      "gid": 10020,
+      "mode": "0755",
+      "holder": "alex-signer",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "maya-signer-keys": {
+      "kind": "key",
+      "uid": 10001,
+      "gid": 10001,
+      "mode": "0700",
+      "holder": "maya-signer",
+      "readers": []
+    },
+    "maya-signer-sock": {
+      "kind": "socket",
+      "tmpfs": {
+        "uid": 10001,
+        "gid": 10020,
+        "mode": "2750"
+      },
+      "holder": "maya-signer",
+      "readers": [
+        "maya-node"
+      ]
+    },
+    "maya-signer-pub": {
+      "kind": "pub",
+      "uid": 10001,
+      "gid": 10020,
+      "mode": "0755",
+      "holder": "maya-signer",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "cold-device-keys": {
+      "kind": "key",
+      "uid": 10006,
+      "gid": 10006,
+      "mode": "0700",
+      "holder": "cold-device",
+      "readers": []
+    },
+    "cold-device-sock": {
+      "kind": "socket",
+      "tmpfs": {
+        "uid": 10006,
+        "gid": 10021,
+        "mode": "2750"
+      },
+      "holder": "cold-device",
+      "readers": [
+        "owner-console"
+      ]
+    },
+    "cold-device-pub": {
+      "kind": "pub",
+      "uid": 10006,
+      "gid": 10021,
+      "mode": "0755",
+      "holder": "cold-device",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "validator-1-keys": {
+      "kind": "key",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "validator-1",
+      "readers": []
+    },
+    "validator-1-data": {
+      "kind": "data",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "validator-1",
+      "readers": []
+    },
+    "validator-1-pub": {
+      "kind": "pub",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0755",
+      "holder": "validator-1",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "validator-2-keys": {
+      "kind": "key",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "validator-2",
+      "readers": []
+    },
+    "validator-2-data": {
+      "kind": "data",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "validator-2",
+      "readers": []
+    },
+    "validator-2-pub": {
+      "kind": "pub",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0755",
+      "holder": "validator-2",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "validator-3-keys": {
+      "kind": "key",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "validator-3",
+      "readers": []
+    },
+    "validator-3-data": {
+      "kind": "data",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "validator-3",
+      "readers": []
+    },
+    "validator-3-pub": {
+      "kind": "pub",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0755",
+      "holder": "validator-3",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "nomad-verify2-sock": {
+      "kind": "socket",
+      "tmpfs": {
+        "uid": 10007,
+        "gid": 10022,
+        "mode": "2750"
+      },
+      "holder": "nomad-verify2",
+      "readers": [
+        "nomad-node"
+      ]
+    },
+    "redteam-actor-keys": {
+      "kind": "key",
+      "uid": 30003,
+      "gid": 30003,
+      "mode": "0700",
+      "holder": "redteam-actor",
+      "readers": []
+    },
+    "redteam-actor-pub": {
+      "kind": "pub",
+      "uid": 30003,
+      "gid": 30003,
+      "mode": "0755",
+      "holder": "redteam-actor",
+      "readers": [
+        "bootstrap"
+      ]
+    },
+    "ledger-sequencer-data": {
+      "kind": "data",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "ledger-sequencer",
+      "readers": []
+    },
+    "sam-node-data": {
+      "kind": "data",
+      "uid": 10002,
+      "gid": 10002,
+      "mode": "0700",
+      "holder": "sam-node",
+      "readers": []
+    },
+    "nomad-node-data": {
+      "kind": "data",
+      "uid": 10002,
+      "gid": 10002,
+      "mode": "0700",
+      "holder": "nomad-node",
+      "readers": []
+    },
+    "alex-node-data": {
+      "kind": "data",
+      "uid": 10002,
+      "gid": 10002,
+      "mode": "0700",
+      "holder": "alex-node",
+      "readers": []
+    },
+    "maya-node-data": {
+      "kind": "data",
+      "uid": 10002,
+      "gid": 10002,
+      "mode": "0700",
+      "holder": "maya-node",
+      "readers": []
+    },
+    "watchtower-data": {
+      "kind": "data",
+      "uid": 10003,
+      "gid": 10003,
+      "mode": "0700",
+      "holder": "watchtower",
+      "readers": []
+    },
+    "owner-console-data": {
+      "kind": "data",
+      "uid": 10004,
+      "gid": 10004,
+      "mode": "0700",
+      "holder": "owner-console",
+      "readers": []
+    },
+    "wwaaa-client-app-data": {
+      "kind": "app",
+      "uid": 20001,
+      "gid": 20001,
+      "mode": "0700",
+      "holder": "wwaaa-client-app",
+      "readers": []
+    },
+    "openstay-host-app-data": {
+      "kind": "app",
+      "uid": 20002,
+      "gid": 20002,
+      "mode": "0700",
+      "holder": "openstay-host-app",
+      "readers": []
+    },
+    "nomad-client-app-data": {
+      "kind": "app",
+      "uid": 20003,
+      "gid": 20003,
+      "mode": "0700",
+      "holder": "nomad-client-app",
+      "readers": []
+    }
+  },
+  "published_ports": [
+    {
+      "env": "WWAA_PORT_INSPECTOR",
+      "default": 8080,
+      "service": "edge-proxy",
+      "backend": "inspector",
+      "alias": "inspector.localhost",
+      "host_ip": "127.0.0.1"
+    },
+    {
+      "env": "WWAA_PORT_GUEST",
+      "default": 8081,
+      "service": "edge-proxy",
+      "backend": "wwaaa-client-app",
+      "alias": "guest.localhost",
+      "host_ip": "127.0.0.1"
+    },
+    {
+      "env": "WWAA_PORT_HOST",
+      "default": 8082,
+      "service": "edge-proxy",
+      "backend": "openstay-host-app",
+      "alias": "host.localhost",
+      "host_ip": "127.0.0.1"
+    },
+    {
+      "env": "WWAA_PORT_NOMAD",
+      "default": 8083,
+      "service": "edge-proxy",
+      "backend": "nomad-client-app",
+      "alias": "nomad.localhost",
+      "host_ip": "127.0.0.1"
+    },
+    {
+      "env": "WWAA_PORT_CONTROL",
+      "default": 8084,
+      "service": "edge-proxy",
+      "backend": "scenario-runner",
+      "alias": "control.localhost",
+      "host_ip": "127.0.0.1"
+    },
+    {
+      "env": "WWAA_PORT_PUBLISHER",
+      "default": 8085,
+      "service": "edge-proxy",
+      "backend": "turnover-oracle-app",
+      "alias": "publisher.localhost",
+      "host_ip": "127.0.0.1"
+    },
+    {
+      "env": "WWAA_PORT_OWNER",
+      "default": 8088,
+      "service": "edge-proxy",
+      "backend": "owner-console",
+      "alias": "owner.localhost",
+      "host_ip": "127.0.0.1"
+    }
+  ],
+  "services": {
+    "vol-init": {
+      "plane": "deployment",
+      "milestone": "M0",
+      "oneshot": true,
+      "image": "wwaa-poc/vol-init:local",
+      "intended_image": "wwaa-poc/edge:local",
+      "uid": 0,
+      "gid": 0,
+      "mem_limit": "64m",
+      "pids_limit": 32,
+      "cpus": "0.5",
+      "cap_add": [
+        "CHOWN",
+        "FOWNER"
+      ],
+      "network_mode": "none",
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-vol-init/volinit.py"
+      ],
+      "volume_mounts": [
+        {
+          "volume": "alex-node-data",
+          "path": "/mnt/alex-node-data",
+          "access": "rw"
+        },
+        {
+          "volume": "alex-signer-keys",
+          "path": "/mnt/alex-signer-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "alex-signer-pub",
+          "path": "/mnt/alex-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "cold-device-keys",
+          "path": "/mnt/cold-device-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "cold-device-pub",
+          "path": "/mnt/cold-device-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/mnt/genesis",
+          "access": "rw"
+        },
+        {
+          "volume": "ledger-sequencer-data",
+          "path": "/mnt/ledger-sequencer-data",
+          "access": "rw"
+        },
+        {
+          "volume": "maya-node-data",
+          "path": "/mnt/maya-node-data",
+          "access": "rw"
+        },
+        {
+          "volume": "maya-signer-keys",
+          "path": "/mnt/maya-signer-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "maya-signer-pub",
+          "path": "/mnt/maya-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-client-app-data",
+          "path": "/mnt/nomad-client-app-data",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-node-data",
+          "path": "/mnt/nomad-node-data",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-signer-keys",
+          "path": "/mnt/nomad-signer-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-signer-pub",
+          "path": "/mnt/nomad-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "openstay-host-app-data",
+          "path": "/mnt/openstay-host-app-data",
+          "access": "rw"
+        },
+        {
+          "volume": "owner-console-data",
+          "path": "/mnt/owner-console-data",
+          "access": "rw"
+        },
+        {
+          "volume": "redteam-actor-keys",
+          "path": "/mnt/redteam-actor-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "redteam-actor-pub",
+          "path": "/mnt/redteam-actor-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-node-data",
+          "path": "/mnt/sam-node-data",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-signer-keys",
+          "path": "/mnt/sam-signer-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-signer-pub",
+          "path": "/mnt/sam-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-1-data",
+          "path": "/mnt/validator-1-data",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-1-keys",
+          "path": "/mnt/validator-1-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-1-pub",
+          "path": "/mnt/validator-1-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-2-data",
+          "path": "/mnt/validator-2-data",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-2-keys",
+          "path": "/mnt/validator-2-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-2-pub",
+          "path": "/mnt/validator-2-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-3-data",
+          "path": "/mnt/validator-3-data",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-3-keys",
+          "path": "/mnt/validator-3-keys",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-3-pub",
+          "path": "/mnt/validator-3-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "watchtower-data",
+          "path": "/mnt/watchtower-data",
+          "access": "rw"
+        },
+        {
+          "volume": "wwaaa-client-app-data",
+          "path": "/mnt/wwaaa-client-app-data",
+          "access": "rw"
+        }
+      ]
+    },
+    "sam-signer": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/signer:local",
+      "uid": 10001,
+      "gid": 10020,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "sam-signer-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-signer-sock",
+          "path": "/run/wwaa",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-signer-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "sockets": [
+        {
+          "path": "/run/wwaa/delegate.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/adjudicator.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/kem.sock",
+          "peer_uid": 10002
+        }
+      ],
+      "environment": {
+        "WWAA_RUNTIME": "sam"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "nomad-signer": {
+      "plane": "protocol",
+      "milestone": "M3",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/signer:local",
+      "uid": 10001,
+      "gid": 10020,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "nomad-signer-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-signer-sock",
+          "path": "/run/wwaa",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-signer-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "sockets": [
+        {
+          "path": "/run/wwaa/delegate.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/adjudicator.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/kem.sock",
+          "peer_uid": 10002
+        }
+      ],
+      "environment": {
+        "WWAA_RUNTIME": "nomad"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "alex-signer": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/signer:local",
+      "uid": 10001,
+      "gid": 10020,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "alex-signer-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "alex-signer-sock",
+          "path": "/run/wwaa",
+          "access": "rw"
+        },
+        {
+          "volume": "alex-signer-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "sockets": [
+        {
+          "path": "/run/wwaa/delegate.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/adjudicator.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/kem.sock",
+          "peer_uid": 10002
+        }
+      ],
+      "environment": {
+        "WWAA_RUNTIME": "alex"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "maya-signer": {
+      "plane": "protocol",
+      "milestone": "M2",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/signer:local",
+      "uid": 10001,
+      "gid": 10020,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "maya-signer-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "maya-signer-sock",
+          "path": "/run/wwaa",
+          "access": "rw"
+        },
+        {
+          "volume": "maya-signer-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "sockets": [
+        {
+          "path": "/run/wwaa/delegate.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/adjudicator.sock",
+          "peer_uid": 10002
+        },
+        {
+          "path": "/run/wwaa/kem.sock",
+          "peer_uid": 10002
+        }
+      ],
+      "environment": {
+        "WWAA_RUNTIME": "maya"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "cold-device": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/signer:local",
+      "uid": 10006,
+      "gid": 10021,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "cold-device-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "cold-device-sock",
+          "path": "/run/wwaa",
+          "access": "rw"
+        },
+        {
+          "volume": "cold-device-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "sockets": [
+        {
+          "path": "/run/wwaa/cold.sock",
+          "peer_uid": 10004
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "validator-1": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10003,
+      "gid": 10003,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "ledger",
+          "octet": 35,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ledger",
+              "port": 7300
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "validator-1-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-1-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-1-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_VALIDATOR_ID": "validator-1"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "validator-2": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10003,
+      "gid": 10003,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "ledger",
+          "octet": 36,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ledger",
+              "port": 7300
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "validator-2-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-2-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-2-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_VALIDATOR_ID": "validator-2"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "validator-3": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10003,
+      "gid": 10003,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "ledger",
+          "octet": 37,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ledger",
+              "port": 7300
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "validator-3-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-3-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "validator-3-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_VALIDATOR_ID": "validator-3"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "nomad-verify2": {
+      "plane": "protocol",
+      "milestone": "M3",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/verify2:local",
+      "uid": 10007,
+      "gid": 10022,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "nomad-verify2-sock",
+          "path": "/run/wwaa-verify2",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "sockets": [
+        {
+          "path": "/run/wwaa-verify2/verify2.sock",
+          "peer_uid": 10002
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "redteam-actor": {
+      "plane": "harness",
+      "milestone": "M4",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/redteam:local",
+      "uid": 30003,
+      "gid": 30003,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 10
+        },
+        {
+          "network": "harness",
+          "octet": 124,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "actor",
+              "port": 7700
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "redteam-actor-keys",
+          "path": "/var/lib/wwaa/keys",
+          "access": "rw"
+        },
+        {
+          "volume": "redteam-actor-pub",
+          "path": "/var/lib/wwaa/pub",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "vol-init",
+          "condition": "service_completed_successfully"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "bootstrap": {
+      "plane": "protocol",
+      "milestone": "M0",
+      "oneshot": true,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/signer:local",
+      "uid": 10009,
+      "gid": 10009,
+      "mem_limit": "64m",
+      "pids_limit": 32,
+      "cpus": "0.5",
+      "network_mode": "none",
+      "volume_mounts": [
+        {
+          "volume": "alex-signer-pub",
+          "path": "/pub/alex-signer",
+          "access": "ro"
+        },
+        {
+          "volume": "cold-device-pub",
+          "path": "/pub/cold-device",
+          "access": "ro"
+        },
+        {
+          "volume": "maya-signer-pub",
+          "path": "/pub/maya-signer",
+          "access": "ro"
+        },
+        {
+          "volume": "nomad-signer-pub",
+          "path": "/pub/nomad-signer",
+          "access": "ro"
+        },
+        {
+          "volume": "redteam-actor-pub",
+          "path": "/pub/redteam-actor",
+          "access": "ro"
+        },
+        {
+          "volume": "sam-signer-pub",
+          "path": "/pub/sam-signer",
+          "access": "ro"
+        },
+        {
+          "volume": "validator-1-pub",
+          "path": "/pub/validator-1",
+          "access": "ro"
+        },
+        {
+          "volume": "validator-2-pub",
+          "path": "/pub/validator-2",
+          "access": "ro"
+        },
+        {
+          "volume": "validator-3-pub",
+          "path": "/pub/validator-3",
+          "access": "ro"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "rw"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "alex-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "cold-device",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "maya-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "nomad-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "redteam-actor",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "sam-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "validator-1",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "validator-2",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "validator-3",
+          "condition": "service_healthy"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "bootstrap"
+      ]
+    },
+    "ledger-sequencer": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10003,
+      "gid": 10003,
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 6,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "sequencer",
+              "port": 7200
+            }
+          ]
+        },
+        {
+          "network": "ledger",
+          "octet": 34
+        },
+        {
+          "network": "hooks",
+          "octet": 19,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "hooks",
+              "port": 7900
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "ledger-sequencer-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "bootstrap",
+          "condition": "service_completed_successfully"
+        },
+        {
+          "service": "validator-1",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "validator-2",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "validator-3",
+          "condition": "service_healthy"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "sam-node": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10002,
+      "gid": 10002,
+      "group_add": [
+        "10020"
+      ],
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 2,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "wwap",
+              "port": 7000
+            }
+          ]
+        },
+        {
+          "network": "app-sam",
+          "octet": 42,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "api",
+              "port": 7100
+            }
+          ]
+        },
+        {
+          "network": "hooks",
+          "octet": 20,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "hooks",
+              "port": 7900
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "sam-node-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-signer-sock",
+          "path": "/run/wwaa",
+          "access": "ro"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "sam-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_RUNTIME": "sam"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "nomad-node": {
+      "plane": "protocol",
+      "milestone": "M3",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10002,
+      "gid": 10002,
+      "group_add": [
+        "10020",
+        "10022"
+      ],
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 3,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "wwap",
+              "port": 7000
+            }
+          ]
+        },
+        {
+          "network": "app-nomad",
+          "octet": 50,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "api",
+              "port": 7100
+            }
+          ]
+        },
+        {
+          "network": "hooks",
+          "octet": 21,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "hooks",
+              "port": 7900
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "nomad-node-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-signer-sock",
+          "path": "/run/wwaa",
+          "access": "ro"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        },
+        {
+          "volume": "nomad-verify2-sock",
+          "path": "/run/wwaa-verify2",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "nomad-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "nomad-verify2",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_RUNTIME": "nomad"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "alex-node": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10002,
+      "gid": 10002,
+      "group_add": [
+        "10020"
+      ],
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 4,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "wwap",
+              "port": 7000
+            }
+          ]
+        },
+        {
+          "network": "app-alex",
+          "octet": 58,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "api",
+              "port": 7100
+            }
+          ]
+        },
+        {
+          "network": "hooks",
+          "octet": 22,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "hooks",
+              "port": 7900
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "alex-node-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "alex-signer-sock",
+          "path": "/run/wwaa",
+          "access": "ro"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "alex-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_RUNTIME": "alex"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "maya-node": {
+      "plane": "protocol",
+      "milestone": "M2",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10002,
+      "gid": 10002,
+      "group_add": [
+        "10020"
+      ],
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 5,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "wwap",
+              "port": 7000
+            }
+          ]
+        },
+        {
+          "network": "app-maya",
+          "octet": 66,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "api",
+              "port": 7100
+            }
+          ]
+        },
+        {
+          "network": "hooks",
+          "octet": 23,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "hooks",
+              "port": 7900
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "maya-node-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "maya-signer-sock",
+          "path": "/run/wwaa",
+          "access": "ro"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "maya-signer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_RUNTIME": "maya"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "watchtower": {
+      "plane": "protocol",
+      "milestone": "M4",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10003,
+      "gid": 10003,
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 7,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "watch",
+              "port": 7310
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "watchtower-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "owner-console": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10004,
+      "gid": 10004,
+      "group_add": [
+        "10021"
+      ],
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 8
+        },
+        {
+          "network": "ui-owner",
+          "octet": 115,
+          "aliases": [
+            "owner.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_OWNER",
+              "default": 8088
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "owner-console-data",
+          "path": "/var/lib/wwaa/data",
+          "access": "rw"
+        },
+        {
+          "volume": "cold-device-sock",
+          "path": "/run/wwaa",
+          "access": "ro"
+        },
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "cold-device",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_PUBLIC_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "inspector": {
+      "plane": "protocol",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/protocol:local",
+      "uid": 10005,
+      "gid": 10005,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "mesh",
+          "octet": 9
+        },
+        {
+          "network": "ui-inspector",
+          "octet": 75,
+          "aliases": [
+            "inspector.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_INSPECTOR",
+              "default": 8080
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "genesis",
+          "path": "/etc/wwaa/genesis",
+          "access": "ro"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_PUBLIC_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "scenario-runner": {
+      "plane": "harness",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/harness:local",
+      "uid": 30002,
+      "gid": 30002,
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "endpoints": [
+        {
+          "network": "ui-control",
+          "octet": 107,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_CONTROL",
+              "default": 8084
+            }
+          ]
+        },
+        {
+          "network": "harness",
+          "octet": 123
+        },
+        {
+          "network": "hooks",
+          "octet": 18
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "ledger-sequencer",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "redteam-actor",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "wwaaa-client-app": {
+      "plane": "application",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/app-wwaaa-client:local",
+      "uid": 20001,
+      "gid": 20001,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "app-sam",
+          "octet": 43
+        },
+        {
+          "network": "ui-wwaaa",
+          "octet": 83,
+          "aliases": [
+            "guest.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_GUEST",
+              "default": 8081
+            }
+          ]
+        },
+        {
+          "network": "llm",
+          "octet": 130
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "wwaaa-client-app-data",
+          "path": "/var/lib/app",
+          "access": "rw"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "sam-node",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_NODE_URL": "http://sam-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://guest.localhost:${WWAA_PORT_GUEST:-8081}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "openstay-host-app": {
+      "plane": "application",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/app-openstay-host:local",
+      "uid": 20002,
+      "gid": 20002,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "app-alex",
+          "octet": 59
+        },
+        {
+          "network": "ui-openstay",
+          "octet": 91,
+          "aliases": [
+            "host.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_HOST",
+              "default": 8082
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "openstay-host-app-data",
+          "path": "/var/lib/app",
+          "access": "rw"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "alex-node",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_NODE_URL": "http://alex-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://host.localhost:${WWAA_PORT_HOST:-8082}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "nomad-client-app": {
+      "plane": "application",
+      "milestone": "M3",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/app-nomad-client:local",
+      "uid": 20003,
+      "gid": 20003,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "app-nomad",
+          "octet": 51
+        },
+        {
+          "network": "ui-nomad",
+          "octet": 99,
+          "aliases": [
+            "nomad.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_NOMAD",
+              "default": 8083
+            }
+          ]
+        }
+      ],
+      "volume_mounts": [
+        {
+          "volume": "nomad-client-app-data",
+          "path": "/var/lib/app",
+          "access": "rw"
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "nomad-node",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_NODE_URL": "http://nomad-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://nomad.localhost:${WWAA_PORT_NOMAD:-8083}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "turnover-oracle-app": {
+      "plane": "application",
+      "milestone": "M2",
+      "oneshot": false,
+      "image": "wwaa-poc/stub:local",
+      "intended_image": "wwaa-poc/app-turnover-oracle:local",
+      "uid": 20004,
+      "gid": 20004,
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "endpoints": [
+        {
+          "network": "app-maya",
+          "octet": 67
+        },
+        {
+          "network": "ui-publisher",
+          "octet": 155,
+          "aliases": [
+            "publisher.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ui",
+              "port_env": "WWAA_PORT_PUBLISHER",
+              "default": 8085
+            }
+          ]
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "maya-node",
+          "condition": "service_healthy"
+        }
+      ],
+      "environment": {
+        "WWAA_NODE_URL": "http://maya-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://publisher.localhost:${WWAA_PORT_PUBLISHER:-8085}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ]
+    },
+    "edge-proxy": {
+      "plane": "deployment",
+      "milestone": "M1",
+      "oneshot": false,
+      "image": "wwaa-poc/edge:local",
+      "intended_image": "wwaa-poc/edge:local",
+      "uid": 30001,
+      "gid": 30001,
+      "mem_limit": "64m",
+      "pids_limit": 64,
+      "cpus": "0.25",
+      "endpoints": [
+        {
+          "network": "edge",
+          "octet": 138,
+          "aliases": [
+            "inspector.localhost",
+            "guest.localhost",
+            "host.localhost",
+            "nomad.localhost",
+            "control.localhost",
+            "publisher.localhost",
+            "owner.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_INSPECTOR",
+              "default": 8080
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_GUEST",
+              "default": 8081
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_HOST",
+              "default": 8082
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_NOMAD",
+              "default": 8083
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_CONTROL",
+              "default": 8084
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_PUBLISHER",
+              "default": 8085
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_OWNER",
+              "default": 8088
+            }
+          ]
+        },
+        {
+          "network": "harness",
+          "octet": 122,
+          "aliases": [
+            "inspector.localhost",
+            "guest.localhost",
+            "host.localhost",
+            "nomad.localhost",
+            "control.localhost",
+            "publisher.localhost",
+            "owner.localhost"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_INSPECTOR",
+              "default": 8080
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_GUEST",
+              "default": 8081
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_HOST",
+              "default": 8082
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_NOMAD",
+              "default": 8083
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_CONTROL",
+              "default": 8084
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_PUBLISHER",
+              "default": 8085
+            },
+            {
+              "proto": "tcp",
+              "port_env": "WWAA_PORT_OWNER",
+              "default": 8088
+            }
+          ]
+        },
+        {
+          "network": "ui-inspector",
+          "octet": 74
+        },
+        {
+          "network": "ui-wwaaa",
+          "octet": 82
+        },
+        {
+          "network": "ui-openstay",
+          "octet": 90
+        },
+        {
+          "network": "ui-nomad",
+          "octet": 98
+        },
+        {
+          "network": "ui-control",
+          "octet": 106
+        },
+        {
+          "network": "ui-owner",
+          "octet": 114
+        },
+        {
+          "network": "ui-publisher",
+          "octet": 154
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "inspector",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "wwaaa-client-app",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "openstay-host-app",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "nomad-client-app",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "scenario-runner",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "turnover-oracle-app",
+          "condition": "service_healthy"
+        },
+        {
+          "service": "owner-console",
+          "condition": "service_healthy"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-edge/relay.py"
+      ]
+    },
+    "edge-lan": {
+      "plane": "deployment",
+      "milestone": "M5",
+      "oneshot": false,
+      "profile": "lan",
+      "image": "wwaa-poc/edge:local",
+      "intended_image": "wwaa-poc/edge:local",
+      "uid": 30005,
+      "gid": 30005,
+      "mem_limit": "64m",
+      "pids_limit": 64,
+      "cpus": "0.25",
+      "endpoints": [
+        {
+          "network": "edge",
+          "octet": 139,
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "lan-guest",
+              "port": 9081,
+              "relay_to": "wwaaa-client-app"
+            },
+            {
+              "proto": "tcp",
+              "name": "lan-host",
+              "port": 9082,
+              "relay_to": "openstay-host-app"
+            },
+            {
+              "proto": "tcp",
+              "name": "lan-nomad",
+              "port": 9083,
+              "relay_to": "nomad-client-app"
+            }
+          ]
+        }
+      ],
+      "depends_on": [
+        {
+          "service": "edge-proxy",
+          "condition": "service_healthy"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-edge/relay.py"
+      ]
+    },
+    "ollama-gateway": {
+      "plane": "deployment",
+      "milestone": "M5",
+      "oneshot": false,
+      "profile": "ollama",
+      "image": "wwaa-poc/edge:local",
+      "intended_image": "wwaa-poc/edge:local",
+      "uid": 30004,
+      "gid": 30004,
+      "mem_limit": "64m",
+      "pids_limit": 64,
+      "cpus": "0.25",
+      "endpoints": [
+        {
+          "network": "llm",
+          "octet": 131,
+          "aliases": [
+            "ollama.internal"
+          ],
+          "listeners": [
+            {
+              "proto": "tcp",
+              "name": "ollama",
+              "port": 11434,
+              "relay_to": "host.docker.internal:11434"
+            }
+          ]
+        },
+        {
+          "network": "llm-out",
+          "octet": 146
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-edge/relay.py"
+      ]
+    }
+  }
+}

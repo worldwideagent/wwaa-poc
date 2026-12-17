@@ -1,0 +1,32 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Search</h1>
+<p class="lede">shared: region only</p>
+{% if error %}
+  <p class="notice" role="alert">{{ error }}</p>
+{% endif %}
+<form class="card stack" method="post" action="/search">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  <label>Coarse region
+    <input type="text" name="region" value="{{ region }}" autocomplete="off">
+  </label>
+  <button class="btn primary" type="submit">Search this region</button>
+</form>
+{% if region %}
+  {% if not cards %}
+    <p>The node has no offer for that region.</p>
+  {% endif %}
+{% endif %}
+{% for card in cards %}
+  <article class="card from-host-card">
+    <p class="from-host"><span class="mark" aria-hidden="true">“</span> from host, unverified</p>
+    <h2 class="card-title"><bdi hx-disable>{{ card.title }}</bdi></h2>
+    <p class="meta">Counterparty from the node {{ card.counterparty_id }}</p>
+    {% if card.total %}
+      <p>Total to be locked {{ show_money(card.total) }}</p>
+    {% endif %}
+    <a class="btn secondary touch" href="/listings/{{ card.offer_id }}">Open listing</a>
+  </article>
+{% endfor %}
+{% endblock %}

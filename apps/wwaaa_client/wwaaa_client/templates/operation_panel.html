@@ -1,0 +1,58 @@
+<div id="{{ panel_id }}" class="panel agent-panel" data-booking="{{ booking_flag }}" hx-get="{{ live_path }}cursor={{ cursor }}" hx-trigger="every 2s" hx-swap="outerHTML"{% if operation %} data-operation-id="{{ operation.operation_id }}"{% endif %}>
+  {% if not operation %}
+    <p>The node has no operation yet.</p>
+  {% else %}
+    <div class="agent-split">
+      <section class="pane draft-pane">
+        <h2>Unsigned draft</h2>
+        <p class="state-chip" data-state="DRAFT"><span class="mark" aria-hidden="true">{{ state_mark("DRAFT") }}</span> UNSIGNED</p>
+        <pre>{{ draft_text }}</pre>
+      </section>
+      <section class="pane decision-pane">
+        <h2>Gate decision</h2>
+        <p class="state-chip" data-state="{{ operation.decision }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.decision) }}</span> Decision {{ operation.decision }}</p>
+        <p class="state-chip" data-state="{{ operation.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.stage) }}</span> Stage {{ operation.stage }}</p>
+        {% if operation.sub_state %}
+          <p class="state-chip" data-state="{{ operation.sub_state }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.sub_state) }}</span> Sub-state {{ operation.sub_state }}</p>
+        {% endif %}
+        <p>Action {{ operation.action }}</p>
+        <h3>Reason codes</h3>
+        {% if operation.reason_codes %}
+          <ul class="reasons">
+            {% for code in operation.reason_codes %}
+              <li>{{ code }}</li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p>No reason codes</p>
+        {% endif %}
+        <p>Signer calls {{ operation.signer_call_count }}</p>
+        <p>Node intent reference {{ operation.intent_ref }}</p>
+        {% if operation.amount %}
+          <p>Amount {{ show_money(operation.amount) }}</p>
+        {% endif %}
+      </section>
+      <section class="next-step">
+        <h2>What happens next</h2>
+        {% if operation.stage == "UNKNOWN" %}
+          <p>Status unknown: checking, not retrying</p>
+          <form method="post" action="/trips/{{ operation.operation_id }}/reconcile">
+            <input type="hidden" name="csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+            <button class="btn primary" type="submit">Check the operation again</button>
+          </form>
+        {% endif %}
+        {% if operation.action == "PAY_HOLD" and (operation.stage == "CONFIRMED" or operation.stage == "SETTLED") %}
+          <p>Booked once</p>
+        {% endif %}
+        {% if operation.approval_url %}
+          <p>The node asked the owner to decide. This app does not show or collect that approval.</p>
+          <a class="btn secondary touch" href="{{ operation.approval_url }}">Hand off to the owner's approval console</a>
+        {% endif %}
+        {% if show_trip_link %}
+          <a class="btn secondary touch" href="/trips/{{ operation.operation_id }}">Trip timeline</a>
+        {% endif %}
+      </section>
+    </div>
+  {% endif %}
+</div>
