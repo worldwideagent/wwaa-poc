@@ -1,0 +1,33 @@
+# Distribution for the guest UI. The root pyproject.toml is tool config only.
+[project]
+name = "wwaaa-client"
+version = "0.0.0"
+description = "Unofficial guest UI proof of concept. Mobile pages for Act 1, talking only to the owner's node."
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "fastapi==0.168.1",
+    "uvicorn==0.58.0",
+    "jinja2==3.1.6",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+    "python-multipart==0.0.36",
+]
+
+[project.scripts]
+wwaaa-client = "wwaaa_client.__main__:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["wwaaa_client*"]
+
+[tool.setuptools.package-data]
+wwaaa_client = ["templates/*.html", "static/*", "static/vendor/*"]
+
+# Keep the repository lint rules when ruff resolves config from this file.
+[tool.ruff]
+extend = "../../pyproject.toml"

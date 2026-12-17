@@ -179,8 +179,9 @@ def build_root_mandate(
     """Build and validate a canonical root mandate body (``auth.mandate``).
 
     Rights flags ``allow_ai_training`` and ``allow_redistribution`` default to
-    ``False`` (denied). The returned dict is validated against the frozen
-    ``auth.mandate`` schema.
+    ``False`` (denied). ``expires_at`` and ``window_epochs`` are ledger logical
+    clock epochs (hours), distinct from an account's ``policy_epoch`` counter.
+    The returned dict is validated against the frozen ``auth.mandate`` schema.
     """
     body: dict[str, Any] = {
         "schema": ROOT_MANDATE_SCHEMA,
@@ -380,6 +381,11 @@ def build_mandate_signed_context(
 
     A root mandate uses ``slh-dsa-shake-128s`` and purpose ``ROOT_MANDATE``.
     A child mandate uses ``slh-dsa-shake-128f`` and purpose ``CHILD_MANDATE``.
+
+    Epoch distinction:
+    - ``policy_epoch`` is the account's monotonic policy-state counter (bumped
+      by the cold root on key rotation / rebind).
+    - ``not_before`` and ``expires_at`` are ledger logical clock epochs (hours).
     """
     type_id = mandate_type_id(mandate)
     validated = validate(type_id, dict(mandate))

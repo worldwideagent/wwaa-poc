@@ -1,0 +1,22 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Trips</h1>
+<h2>Timeline</h2>
+<ol class="timeline">
+  {% for row in rows %}
+    <li>
+      <span class="kind">{{ row.kind }}</span>
+      {% if row.stage %}
+        <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
+      {% endif %}
+      {% if row.operation_id %}
+        <a href="/trips/{{ row.operation_id }}">{{ row.operation_id }}</a>
+      {% endif %}
+      {% if row.sealed_id %}
+        <a href="/access/{{ row.sealed_id }}">{{ row.sealed_id }}</a>
+      {% endif %}
+      <span>{{ row.summary }}</span>
+    </li>
+  {% endfor %}
+</ol>
+{% endblock %}

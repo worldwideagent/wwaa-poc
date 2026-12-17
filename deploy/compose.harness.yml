@@ -1,0 +1,189 @@
+{
+  "services": {
+    "redteam-actor": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "30003",
+        "wwaa.intended-image": "wwaa-poc/redteam:local",
+        "wwaa.milestone": "M4",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "harness",
+        "wwaa.uid": "30003"
+      },
+      "user": "30003:30003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.10"
+        },
+        "harness": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.124"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.124:7700/healthz",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.124:7700",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_SERVICE": "redteam-actor",
+        "WWAA_UID": "30003"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "redteam-actor-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "redteam-actor-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "10s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "scenario-runner": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "30002",
+        "wwaa.intended-image": "wwaa-poc/harness:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "harness",
+        "wwaa.uid": "30002"
+      },
+      "user": "30002:30002",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "ui-control": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.107"
+        },
+        "harness": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.123"
+        },
+        "hooks": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.18"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}/healthz",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}",
+        "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
+        "WWAA_SERVICE": "scenario-runner",
+        "WWAA_UID": "30002",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "10s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        },
+        "redteam-actor": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    }
+  }
+}
