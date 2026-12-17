@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import pytest
 from nomad_client import InMemoryNomadPort, NomadNodePort, SdkNomadPort, SdkNotWiredError
 from nomad_client.fixture_port import TERM_CID_ACT1, TERM_CID_ACT3, FixtureScenario
@@ -250,7 +252,7 @@ def test_standalone_search_quote_book_path() -> None:
         },
     )
     assert search_resp.status_code == 200
-    assert "Historic Timber &amp; Brick Two-Flat - 2 nights, 400 KNC" in search_resp.text
+    assert "Historic Timber &amp; Brick Two-Flat \u2014 2 nights, 400 KNC" in search_resp.text
     assert "from host, unverified" in search_resp.text
     search_call = port.recorded_calls[-1]
     assert search_call.method == "search_offers"
@@ -358,6 +360,37 @@ def test_import_file_upload_calls_port() -> None:
     assert "BYTE-IDENTICAL: YES" in resp.text
     assert port.recorded_calls[-1].method == "submit_bundle_import"
     assert port.recorded_calls[-1].idempotency_key == op_key
+
+
+def test_brief_listing_title_exact_em_dash_on_all_listing_pages() -> None:
+    """Brief scenario listing title must appear byte-for-byte with U+2014 EM DASH."""
+    expected_title = "Historic Timber & Brick Two-Flat \u2014 2 nights, 400 KNC"
+    expected_html = "Historic Timber &amp; Brick Two-Flat \u2014 2 nights, 400 KNC"
+
+    for scenario in ("imported", "plain_booked"):
+        client, _ = make_client(scenario)
+        for route in ("/", "/stay", "/quote/offer-alex-flat-1"):
+            resp = client.get(route)
+            assert resp.status_code == 200
+            assert expected_html in resp.text, f"Missing exact em-dash title on {route} ({scenario})"
+            assert expected_title in html.unescape(resp.text)
+
+    search_client, _ = make_client("pre_import")
+    search_get = search_client.get("/search")
+    csrf, op_key = extract_csrf_and_op_key(search_get.text)
+    search_post = search_client.post(
+        "/search",
+        data={
+            "csrf_token": csrf,
+            "operation_key": op_key,
+            "region_coarse": "chicago-north",
+            "check_in": "2026-12-18",
+            "check_out": "2026-12-20",
+        },
+    )
+    assert search_post.status_code == 200
+    assert expected_html in search_post.text
+    assert expected_title in html.unescape(search_post.text)
 
 
 def test_port_protocol_conformance_and_sdk_stub() -> None:

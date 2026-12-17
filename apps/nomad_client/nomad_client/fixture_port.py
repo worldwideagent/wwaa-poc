@@ -213,7 +213,7 @@ class InMemoryNomadPort:
         title = (
             HOSTILE_COMPOSITE_TEXT
             if self._hostile
-            else "Historic Timber & Brick Two-Flat - 2 nights, 400 KNC"
+            else "Historic Timber & Brick Two-Flat \u2014 2 nights, 400 KNC"
         )
         desc = (
             f"Two-bedroom flat in quiet residential block. {HOSTILE_COMPOSITE_TEXT}"
@@ -501,7 +501,7 @@ class InMemoryNomadPort:
         listing_title = (
             HOSTILE_COMPOSITE_TEXT
             if self._hostile
-            else "Historic Timber & Brick Two-Flat - 2 nights, 400 KNC"
+            else "Historic Timber & Brick Two-Flat \u2014 2 nights, 400 KNC"
         )
         listing_notes = (
             f"Check-in after 15:00. {HOSTILE_COMPOSITE_TEXT}"
