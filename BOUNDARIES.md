@@ -132,36 +132,54 @@ cover indirect imports, `oqs` (with only `wwaa_core.crypto_pq` direct-import exe
 `wwaa_core.crypto_pq.secret` from agent node/inspector, and the five web libraries in core/ledger.
 `wwaa_verify2` additionally gets an AST standard-library check so an arbitrary unknown third-party
 root cannot evade a finite forbidden list. Relative verifier imports and `tomllib` are allowed.
+On Python 3.9 hosts, standard-library discovery combines builtins, pure-Python modules,
+`lib-dynload` extensions and a short explicit extension-module list, so modules such as
+`unicodedata`, `math`, and `binascii` remain recognised.
 
 ## Rule 4 heuristic and limits
 
-Python below `apps/` and `sdk/` rejects imports of `hashlib`, `hmac`, `secrets`, `oqs`,
-`cryptography`, `nacl`, `rfc8785` and `importlib`; `zlib.crc32`; `uuid.uuid3/uuid5`; `AF_UNIX`;
-`__import__`, `eval`, `exec`; direct common hash/sign/verify/key-generation calls; and sorted-key
-JSON canonicalisation. Aliased imports are resolved for the named operations.
+Python below `apps/` and `sdk/` rejects imports of `hashlib`, `hmac`, `oqs`, `cryptography`,
+`nacl`, `rfc8785` and `importlib`; `zlib.crc32`; `uuid.uuid3/uuid5`; `AF_UNIX`; `__import__`,
+`eval`, `exec`; direct common hash/sign/verify/key-generation calls; and sorted-key JSON
+canonicalisation. Aliased imports are resolved for the named operations.
+
+The standard-library `secrets` module is allowed only for `token_urlsafe`, `token_hex`,
+`token_bytes`, and `compare_digest`. Applications need unpredictable anti-forgery tokens and
+idempotency keys, and constant-time comparison of those tokens; these operations do not hash,
+sign, or compute protocol digests. Every other `secrets` name fails, including wildcard imports,
+import aliases, and dynamic `getattr` access to a non-allowlisted name.
 
 Amounts are opaque strings. The amount heuristic taints variables, parameters, attributes and
 mapping keys whose snake/camel-split names contain: `amount`, `amounts`, `balance`, `balances`,
 `bond`, `budget`, `cost`, `fee`, `fees`, `lien`, `micros`, `microunits`, `payment`, `payout`,
 `price`, `quote`, `rebate`, `royalty`, `subtotal`, or `total`. Taint propagates through assignment,
 iteration, tuples and call results. Arithmetic, unary signs, numeric conversion and numeric
-aggregation of tainted values fail. This is intentionally name-based: it does not infer API
-schemas, follow inter-function flows, or catch a generically named value. Obfuscated Python can
-evade any lexical lint; image isolation and rule 15 provide the behavioral backstop.
+aggregation of tainted values fail. Variable, argument and return annotations are not executable
+expressions: union pipes in plain, quoted or nested annotations are skipped. Arithmetic and bitwise
+operations on amount-like values in executable code still fail. This is intentionally name-based:
+it does not infer API schemas, follow inter-function flows, or catch a generically named value.
+Obfuscated Python can evade any lexical lint; image isolation and rule 15 provide the behavioral
+backstop.
 
 Every Jinja expression below `apps/` rejects `+`, `-`, `*`, `/`, `//`, `%` and `**`, irrespective
 of names. Operators inside quoted template strings are display text. The numeric filters are
-`abs`, `ceil`, `count`, `float`, `floor`, `int`, `length`, `max`, `min`, `round`, and `sum`.
-This deliberately rejects even harmless-looking template arithmetic so amounts never acquire a
-template-side calculation exception.
+`abs`, `ceil`, `float`, `floor`, `int`, `max`, `min`, `round`, and `sum`. `length` and `count` are
+allowed for collections because counting list items is not amount arithmetic; they still fail on
+an amount-like input such as `amount` or `preview.total`. Terminal collection nouns `contributors`,
+`entries`, `items`, `legs`, `records`, `results`, and `rows` identify lists even when another name
+component is amount-like, as in `payout_legs`. Arithmetic and computing filters receive no such
+exception.
 
 ## Rule 5 vocabulary and allowlist
 
 The lint scans every UTF-8 file below `protocol/`, including Python strings/comments/identifiers,
-JSON, SQL and templates. It splits snake case and camel case, recognises common inflections and
-joined forms such as `check_out`, and rejects the brief's application terms plus application and
-persona names. Generic ledger terms such as `booked` remain valid. Non-UTF-8 input fails rather
-than silently skipping possible protocol text.
+JSON, SQL and templates. Python uses `tokenize`: each identifier, string literal and comment is a
+separate unit, so `for check in self.checks` cannot join into a forbidden token. Identifiers split
+on underscores and case changes. Other text files match whole words and the phrases `check in`,
+`check-in`, `check out`, and `check-out`. The lint recognises common inflections and joined forms
+such as `check_out`, and rejects the brief's application terms plus application and persona names.
+Generic ledger terms such as `booked` remain valid. Non-UTF-8 input fails rather than silently
+skipping possible protocol text.
 
 The default allowlist is `tests/boundary/static/protocol_vocab_allowlist.txt`. Each active line is:
 

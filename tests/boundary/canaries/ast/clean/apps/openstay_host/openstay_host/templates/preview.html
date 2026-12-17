@@ -2,3 +2,5 @@
 <p>{{ amount }} {{ asset }}</p>
 <p>{{ note | default("unavailable") }}</p>
 {% if amount %}<span>provided</span>{% endif %}
+<p>{{ snapshot.bom.contributors | length }} {{ items | count }}</p>
+<p>{{ use.payout_legs | length }}</p>
