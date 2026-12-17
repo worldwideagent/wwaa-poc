@@ -122,3 +122,10 @@ These were decided by the integrator when a merged package or a cross-check rais
    about 60 ms in the image on the development machine; three validators signing at once reach two
    signatures in about 2 s. Validators and cold roots stay on 128s; no fallback from the plan's
    table is needed.
+6. **Referrer policy and the Origin check (found by using the apps in a browser).** Every page sets
+   `Referrer-Policy: same-origin`, never `no-referrer`. With `no-referrer`, browsers send
+   `Origin: null` on an ordinary same-origin form POST, so an app that (correctly) refuses a null
+   origin refuses every form submission from a real browser, while tests that omit the header
+   pass. A state-changing request is accepted when its `Origin` equals the page's public origin
+   and its anti-forgery token matches; `Origin: null` and any other origin are refused. Each
+   app tests all three cases and asserts the header value.
