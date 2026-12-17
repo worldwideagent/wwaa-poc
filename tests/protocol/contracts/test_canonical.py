@@ -1,4 +1,4 @@
-"""Strict canonical JSON: rejects the values RFC 8785 would quietly rewrite."""
+"""Strict canonical JSON: integer numbers, untouched strings, canonical bytes on demand."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def test_dumps_sorts_and_rejects_floats() -> None:
 
 def test_loads_rejects_non_integers_and_duplicates() -> None:
     assert loads_strict(b'{"a":1,"b":2}') == {"a": 1, "b": 2}
-    for raw in (b"1.0", b"1e2", b"01", b"-0", b"NaN", b"Infinity", b'{"a":NaN}'):
+    for raw in (b"1.0", b"1e2", b"01", b"-01", b"NaN", b"Infinity", b'{"a":NaN}'):
         with pytest.raises(CanonicalError):
             loads_strict(raw)
     with pytest.raises(CanonicalError):
@@ -48,8 +48,56 @@ def test_loads_rejects_bad_text() -> None:
     with pytest.raises(CanonicalError):
         loads_strict(b'"\\uD800"')
     assert loads_strict(b'"\\uD83D\\uDE00"') == "\U0001f600"
+    # A combining mark is not rewritten to a precomposed character.
+    assert loads_strict(b'"e\\u0301"') == "e\u0301"
+    assert dumps("e\u0301") == b'"' + "e\u0301".encode() + b'"'
+    assert loads_strict(b'"\\ufb33"') == "\ufb33"
+    assert dumps("\ufb33") == b'"' + "\ufb33".encode() + b'"'
     with pytest.raises(CanonicalError):
-        loads_strict(b'"e\\u0301"')
+        loads_strict(b"\xef\xbb\xbf{}")
+    with pytest.raises(CanonicalError):
+        loads_strict(b'"\x01"')
+
+
+def test_lenient_negative_zero_becomes_zero() -> None:
+    assert loads_strict(b"-0") == 0
+    assert dumps(loads_strict(b"-0")) == b"0"
+    assert loads_strict(b'{"neg_zero":-0}') == {"neg_zero": 0}
+    assert dumps(loads_strict(b'{"neg_zero":-0}')) == b'{"neg_zero":0}'
+
+
+def test_strict_rejects_negative_zero() -> None:
+    with pytest.raises(CanonicalError):
+        loads_strict(b"-0", reject_noncanonical=True)
+    with pytest.raises(CanonicalError):
+        loads_strict(b'{"a":-0}', reject_noncanonical=True)
+    assert loads_strict(b"0", reject_noncanonical=True) == 0
+    assert loads_strict(b'{"a":0}', reject_noncanonical=True) == {"a": 0}
+
+
+def test_rfc8785_section_3_2_3_sorting_example() -> None:
+    # RFC 8785 section 3.2.3. U+1F600 sorts before U+FB33 by UTF-16 code unit.
+    raw = (
+        b"{\n"
+        b'  "\\u20ac": "Euro Sign",\n'
+        b'  "\\r": "Carriage Return",\n'
+        b'  "1": "One",\n'
+        b'  "\\u0080": "Control",\n'
+        b'  "\\ufb33": "Hebrew Letter Dalet With Dagesh",\n'
+        b'  "\\ud83d\\ude00": "Emoji: Grinning Face"\n'
+        b"}"
+    )
+    parsed = loads_strict(raw)
+    assert parsed["\ufb33"] == "Hebrew Letter Dalet With Dagesh"
+    assert parsed["\U0001f600"] == "Emoji: Grinning Face"
+    expected = bytes.fromhex(
+        "7b225c72223a2243617272696167652052657475726e222c2231223a224f6e65222c"
+        "22c280223a22436f6e74726f6c222c22e282ac223a224575726f205369676e222c"
+        "22f09f9880223a22456d6f6a693a204772696e6e696e672046616365222c"
+        "22efacb3223a22486562726577204c65747465722044616c6574205769746820446167657368227d"
+    )
+    assert dumps(parsed) == expected
+    assert loads_strict(expected, reject_noncanonical=True) == parsed
 
 
 def test_reject_noncanonical_compares_bytes() -> None:
