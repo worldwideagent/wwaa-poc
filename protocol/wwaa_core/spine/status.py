@@ -33,7 +33,7 @@ def derive_status(
                 status = RevisionStatus.CAPTURED
             elif kind == "PROMOTION_REQUESTED":
                 status = RevisionStatus.PROMOTION_REQUESTED
-            elif kind == "REJECTED":
+            elif kind in ("REJECTED", "PROMOTION_CONFLICT"):
                 status = RevisionStatus.REJECTED
             elif kind == "PROMOTED":
                 status = RevisionStatus.PROMOTED

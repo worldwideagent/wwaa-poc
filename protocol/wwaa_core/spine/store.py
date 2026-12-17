@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
@@ -12,9 +12,11 @@ from typing import Any
 
 from wwaa_core.canonical import dumps, loads_strict
 from wwaa_core.dst import digest, digest_text, object_digest, parse_digest_text
+from wwaa_core.errors import ApiErrorCode
 from wwaa_core.spine._crypto import SignatureRejected, verify_decision, verify_owner_approval
 from wwaa_core.spine._pending_contract import EVENT_EXPORT_SCHEMA, PAYLOAD_TAG, PROMOTION_REQUESTED
 from wwaa_core.spine.model import (
+    ChainHead,
     ChainReport,
     CommitResult,
     Head,
@@ -22,6 +24,7 @@ from wwaa_core.spine.model import (
     MemoryClass,
     MemoryEvent,
     PromotionRequest,
+    RequestOutcome,
     Revision,
     RevisionStatus,
 )
@@ -48,9 +51,12 @@ class PromotionError(ValueError):
 class HeadConflict(PromotionError):
     """The current head differs from the signed expected head."""
 
-    def __init__(self, expected: str | None, actual: str | None) -> None:
+    reason_code = ApiErrorCode.REVISION_CONFLICT
+
+    def __init__(self, expected: str | None, actual: str | None, *, recorded_position: int | None = None) -> None:
         self.expected = expected
         self.actual = actual
+        self.recorded_position = recorded_position
         super().__init__(f"head conflict: expected {expected}, actual {actual}")
 
 
@@ -87,6 +93,11 @@ CREATE TABLE IF NOT EXISTS decisions (
     owner_signature_jcs BLOB,
     commit_position INTEGER NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS consumed_approvals (
+    approval_digest TEXT PRIMARY KEY,
+    decision_id TEXT NOT NULL,
+    commit_position INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     position INTEGER PRIMARY KEY,
     event_digest TEXT NOT NULL UNIQUE,
@@ -112,6 +123,10 @@ CREATE TRIGGER IF NOT EXISTS decisions_no_update BEFORE UPDATE ON decisions
 BEGIN SELECT RAISE(ABORT, 'decisions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS decisions_no_delete BEFORE DELETE ON decisions
 BEGIN SELECT RAISE(ABORT, 'decisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS approvals_no_update BEFORE UPDATE ON consumed_approvals
+BEGIN SELECT RAISE(ABORT, 'consumed approvals are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS approvals_no_delete BEFORE DELETE ON consumed_approvals
+BEGIN SELECT RAISE(ABORT, 'consumed approvals are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
@@ -193,6 +208,10 @@ class Store:
     def position(self) -> int:
         """The current stream watermark."""
         return self._last_position()
+
+    def memory_chain_head(self) -> ChainHead:
+        """Return the digest and position for the node state digest and inspector."""
+        return ChainHead(self.chain_head(), self.position)
 
     def _append_event(self, event_type: str, subject_rev: str, decision_id: str | None) -> MemoryEvent:
         position = self._last_position() + 1
@@ -336,8 +355,8 @@ class Store:
         source = self.revision(source_revision_id)
         if source.spine_class is not MemoryClass.EPISODES:
             raise PromotionError("only an Episode can be a promotion source")
-        if source.status is not RevisionStatus.CAPTURED:
-            raise PromotionError("only captured, otherwise undecided evidence can be requested")
+        if source.status not in (RevisionStatus.CAPTURED, RevisionStatus.REJECTED):
+            raise PromotionError("only captured or previously rejected evidence can be requested")
         header = deepcopy(source.header)
         header.update(
             spine_class=target_class.value,
@@ -374,6 +393,10 @@ class Store:
                 ),
             )
             self._append_event(PROMOTION_REQUESTED, source_revision_id, request_id)
+            current = self.head(target_class, source.object_id)
+            actual = None if current is None else current.revision_id
+            if actual != expected_head:
+                self._append_event("PROMOTION_CONFLICT", source_revision_id, request_id)
         return request
 
     def request(self, request_id: str) -> PromotionRequest:
@@ -390,28 +413,42 @@ class Store:
             expected_head=row["expected_head"],
         )
 
+    def request_outcome(self, request_id: str) -> RequestOutcome | None:
+        """Return the latest terminal outcome and frozen reason, if one is recorded."""
+        for event in reversed(self.events()):
+            body = event.body
+            if body["decision_id"] != request_id:
+                continue
+            if body["event_type"] in ("PROMOTED", "REJECTED", "PROMOTION_CONFLICT"):
+                reason = ApiErrorCode.REVISION_CONFLICT if body["event_type"] == "PROMOTION_CONFLICT" else None
+                return RequestOutcome(request_id, body["event_type"], event.position, reason)
+        return None
+
     def commit_promotion(
         self,
         decision: Mapping[str, Any],
         signature: Mapping[str, Any],
         snapshot: KeySnapshot,
         *,
+        ledger_epoch: int | str,
         owner_approval: Mapping[str, Any] | None = None,
         owner_signature: Mapping[str, Any] | None = None,
     ) -> CommitResult:
-        """Verify and commit the second step of a promotion or rejection.
+        """Verify and commit a decision at ``ledger_epoch``.
 
-        A Procedures commit additionally requires a cold-root signature over an
-        owner approval naming the exact target revision (design brief; spec
-        pp.85 and 87 separates proposal authority from commit authority).
+        A Procedures commit additionally requires a one-time cold-root approval
+        naming the exact target revision. A stale PROMOTE records
+        ``PROMOTION_CONFLICT`` before raising ``HeadConflict``; REJECT needs no
+        head comparison.
         """
         decision_id = str(decision.get("decision_id", ""))
+        conflict: HeadConflict | None = None
         with self._write():
             request = self.request(decision_id)
             if snapshot.keyset["account_id"] != self.tenant:
                 raise SignatureRejected("snapshot belongs to another tenant")
             at_position = self._last_position() + 1
-            body = verify_decision(decision, signature, snapshot, at_position=at_position)
+            body = verify_decision(decision, signature, snapshot, ledger_epoch=ledger_epoch)
             self._check_decision_request(body, request)
             requires_owner = request.target_class is MemoryClass.PROCEDURES and body["outcome"] == "PROMOTE"
             if requires_owner or body["owner_approval_digest"] is not None:
@@ -422,33 +459,51 @@ class Store:
                     owner_signature,
                     body,
                     snapshot,
-                    at_position=at_position,
+                    ledger_epoch=ledger_epoch,
                 )
+                self._assert_approval_unused(str(body["owner_approval_digest"]))
+
             current = self.head(request.target_class, request.object_id)
             actual = None if current is None else current.revision_id
-            if actual != request.expected_head:
-                raise HeadConflict(request.expected_head, actual)
-            self._insert_decision(body, signature, owner_approval, owner_signature, at_position)
-            if body["outcome"] == "REJECT":
-                event = self._append_event("REJECTED", request.source_revision_id, request.request_id)
-                return CommitResult(request.target_revision_id, event.position, 0 if current is None else current.head_seq)
+            if body["outcome"] == "PROMOTE" and actual != request.expected_head:
+                self._insert_decision(body, signature, owner_approval, owner_signature, at_position)
+                self._consume_approval(body, at_position)
+                event = self._append_event("PROMOTION_CONFLICT", request.source_revision_id, request.request_id)
+                conflict = HeadConflict(
+                    request.expected_head,
+                    actual,
+                    recorded_position=event.position,
+                )
+            else:
+                self._insert_decision(body, signature, owner_approval, owner_signature, at_position)
+                self._consume_approval(body, at_position)
+                if body["outcome"] == "REJECT":
+                    event = self._append_event("REJECTED", request.source_revision_id, request.request_id)
+                    return CommitResult(
+                        request.target_revision_id,
+                        event.position,
+                        0 if current is None else current.head_seq,
+                    )
 
-            row = self._conn.execute(
-                "SELECT target_header_jcs, payload_jcs FROM requests WHERE request_id = ?",
-                (request.request_id,),
-            ).fetchone()
-            target_header = _load(row["target_header_jcs"])
-            payload = _load(row["payload_jcs"])
-            self._insert_revision(target_header, payload, at_position)
-            self._append_event("REVISION_APPENDED", request.target_revision_id, request.request_id)
-            sequence = self._cas_head(
-                request.target_class,
-                request.object_id,
-                request.expected_head,
-                request.target_revision_id,
-            )
-            event = self._append_event("PROMOTED", request.target_revision_id, request.request_id)
-            return CommitResult(request.target_revision_id, event.position, sequence)
+                row = self._conn.execute(
+                    "SELECT target_header_jcs, payload_jcs FROM requests WHERE request_id = ?",
+                    (request.request_id,),
+                ).fetchone()
+                target_header = _load(row["target_header_jcs"])
+                payload = _load(row["payload_jcs"])
+                self._insert_revision(target_header, payload, at_position)
+                self._append_event("REVISION_APPENDED", request.target_revision_id, request.request_id)
+                sequence = self._cas_head(
+                    request.target_class,
+                    request.object_id,
+                    request.expected_head,
+                    request.target_revision_id,
+                )
+                event = self._append_event("PROMOTED", request.target_revision_id, request.request_id)
+                return CommitResult(request.target_revision_id, event.position, sequence)
+        if conflict is not None:
+            raise conflict
+        raise AssertionError("unreachable promotion outcome")
 
     @staticmethod
     def _check_decision_request(body: Mapping[str, Any], request: PromotionRequest) -> None:
@@ -482,6 +537,23 @@ class Store:
                 None if owner_signature is None else dumps(dict(owner_signature)),
                 position,
             ),
+        )
+
+    def _assert_approval_unused(self, approval_digest: str) -> None:
+        row = self._conn.execute(
+            "SELECT decision_id FROM consumed_approvals WHERE approval_digest = ?",
+            (approval_digest,),
+        ).fetchone()
+        if row is not None:
+            raise SignatureRejected(f"owner approval already consumed by {row['decision_id']}")
+
+    def _consume_approval(self, body: Mapping[str, Any], position: int) -> None:
+        approval_digest = body["owner_approval_digest"]
+        if approval_digest is None:
+            return
+        self._conn.execute(
+            "INSERT INTO consumed_approvals VALUES (?, ?, ?)",
+            (approval_digest, body["decision_id"], position),
         )
 
     def _event_bodies(self, *, until: int | None = None) -> list[dict[str, Any]]:
@@ -562,37 +634,107 @@ class Store:
         return [MemoryEvent(_load(row["body_jcs"]), str(row["event_digest"])) for row in rows]
 
     def verify_chain(self) -> ChainReport:
-        """Check event order, links, digests, and every content-addressed revision."""
+        """Check events, revisions, decisions, and heads for internal consistency.
+
+        Truncation of the tail is not detectable from inside the store when the
+        attacker leaves a self-consistent shorter chain. Callers must compare
+        ``memory_chain_head()`` with an externally anchored value for that case.
+        Cryptographic decision verification is performed by commit and import.
+        """
         checked = 0
         previous: str | None = None
         try:
             rows = self._conn.execute("SELECT * FROM events ORDER BY position").fetchall()
+            event_by_position: dict[int, dict[str, Any]] = {}
             for expected, row in enumerate(rows, 1):
                 if int(row["position"]) != expected:
                     raise ChainError(f"event position gap or reorder at {expected}")
                 body = _load(row["body_jcs"])
-                if body["event_type"] != PROMOTION_REQUESTED:
-                    validate("spine.memory_event", body)
-                else:
-                    validate("spine.memory_event", {**body, "event_type": "EVALUATED"})
+                validate("spine.memory_event", body)
                 if body["prev_digest"] != previous:
                     raise ChainError(f"broken predecessor link at position {expected}")
                 if self._event_digest(body) != row["event_digest"]:
                     raise ChainError(f"event digest mismatch at position {expected}")
+                event_by_position[expected] = body
                 previous = str(row["event_digest"])
                 checked = expected
-            for row in self._conn.execute("SELECT * FROM revisions ORDER BY record_position"):
+
+            revision_rows = list(self._conn.execute("SELECT * FROM revisions ORDER BY record_position"))
+            for row in revision_rows:
                 header = _load(row["header_jcs"])
                 payload = _load(row["payload_jcs"])
                 if self._revision_id(header) != row["revision_id"]:
                     raise ChainError(f"revision id mismatch at position {row['record_position']}")
                 if self._payload_digest(payload) != header["payload_digest"]:
                     raise ChainError(f"payload digest mismatch at position {row['record_position']}")
-                event = self._conn.execute(
-                    "SELECT body_jcs FROM events WHERE position = ?", (row["record_position"],)
-                ).fetchone()
-                if event is None or _load(event[0])["subject_rev"] != row["revision_id"]:
+                event = event_by_position.get(int(row["record_position"]))
+                if (
+                    event is None
+                    or event["event_type"] != "REVISION_APPENDED"
+                    or event["subject_rev"] != row["revision_id"]
+                ):
                     raise ChainError(f"revision append missing at position {row['record_position']}")
+
+            decisions: dict[str, tuple[dict[str, Any], int]] = {}
+            for row in self._conn.execute("SELECT * FROM decisions"):
+                body = validate("spine.promotion_decision", _load(row["body_jcs"]))
+                if digest_text(object_digest("spine.promotion_decision", body)) != row["decision_digest"]:
+                    raise ChainError(f"decision digest mismatch for {row['decision_id']}")
+                decisions[str(row["decision_id"])] = (body, int(row["commit_position"]))
+                request = self.request(str(row["decision_id"]))
+                self._check_decision_request(body, request)
+
+            for decision_id, (body, position) in decisions.items():
+                event = event_by_position.get(position)
+                if event is None or event["decision_id"] != decision_id:
+                    raise ChainError(f"decision {decision_id} has no outcome event")
+                if body["outcome"] == "REJECT":
+                    if event["event_type"] != "REJECTED":
+                        raise ChainError(f"rejection {decision_id} lacks its REJECTED event")
+                elif event["event_type"] == "REVISION_APPENDED":
+                    promoted = event_by_position.get(position + 1)
+                    if (
+                        promoted is None
+                        or promoted["event_type"] != "PROMOTED"
+                        or promoted["decision_id"] != decision_id
+                        or promoted["subject_rev"] != body["target_revision_digest"]
+                    ):
+                        raise ChainError(f"promotion {decision_id} lacks its PROMOTED event")
+                elif event["event_type"] != "PROMOTION_CONFLICT":
+                    raise ChainError(f"decision {decision_id} has an invalid outcome event")
+
+            for position, event in event_by_position.items():
+                if event["event_type"] not in ("PROMOTED", "REJECTED"):
+                    continue
+                decision_id = event["decision_id"]
+                if decision_id not in decisions:
+                    raise ChainError(f"event at {position} has no verifying decision")
+                body, decision_position = decisions[decision_id]
+                if event["event_type"] == "PROMOTED":
+                    if body["outcome"] != "PROMOTE" or body["target_revision_digest"] != event["subject_rev"]:
+                        raise ChainError(f"promotion decision mismatch at {position}")
+                    if decision_position != position - 1:
+                        raise ChainError(f"promotion decision position mismatch at {position}")
+                elif body["outcome"] != "REJECT" or decision_position != position:
+                    raise ChainError(f"rejection decision mismatch at {position}")
+
+            for row in revision_rows:
+                if row["spine_class"] == MemoryClass.EPISODES.value:
+                    continue
+                promoted = [
+                    event
+                    for event in event_by_position.values()
+                    if event["event_type"] == "PROMOTED" and event["subject_rev"] == row["revision_id"]
+                ]
+                if len(promoted) != 1 or promoted[0]["decision_id"] not in decisions:
+                    raise ChainError(f"non-Episode revision {row['revision_id']} lacks a promotion decision")
+
+            stored_heads = [
+                Head(MemoryClass(row["spine_class"]), row["object_id"], row["revision_id"], int(row["head_seq"]))
+                for row in self._conn.execute("SELECT * FROM heads ORDER BY spine_class, object_id")
+            ]
+            if stored_heads != self._heads_at(checked):
+                raise ChainError("stored heads do not match event-derived heads")
             return ChainReport(True, checked, previous)
         except Exception as exc:
             return ChainReport(False, checked, previous, str(exc))
@@ -701,15 +843,17 @@ class Store:
     def from_export(
         cls,
         exported: Mapping[str, Any],
-        snapshot: KeySnapshot,
+        snapshot_for_epoch: Callable[[str], KeySnapshot],
         *,
+        ledger_epoch: int | str,
         path: str | Path = ":memory:",
     ) -> Store:
-        """Replay a full range into a fresh store and re-verify every decision.
+        """Replay and verify every decision under its attested policy epoch.
 
-        Only a range starting at event 1 is a complete replay. The resulting
-        heads and chain digest must equal the exported claims. This method is a
-        deterministic local replay, not a cross-node trust or writer-fence protocol.
+        ``snapshot_for_epoch`` receives the signed context's policy epoch and
+        must return the key state attested for that epoch. Only a full export
+        starting at event 1 can be replayed. Promoted revisions and heads need
+        a verifying decision; Procedures also need their one-time approval.
         """
         if exported.get("schema") != EVENT_EXPORT_SCHEMA or exported.get("start") != "1":
             raise ChainError("replay requires the PoC export schema and event 1")
@@ -736,16 +880,36 @@ class Store:
                         ),
                     )
                 for item in exported["decisions"]:
+                    try:
+                        policy_epoch = str(item["signature"]["ctx"]["policy_epoch"])
+                    except (KeyError, TypeError) as exc:
+                        raise SignatureRejected("decision signature has no policy epoch") from exc
+                    snapshot = snapshot_for_epoch(policy_epoch)
+                    if not isinstance(snapshot, KeySnapshot):
+                        raise SignatureRejected("snapshot resolver did not return a KeySnapshot")
+                    if snapshot.keyset["account_id"] != store.tenant:
+                        raise SignatureRejected("snapshot belongs to another tenant")
+                    if snapshot.keyset["policy_epoch"] != policy_epoch:
+                        raise SignatureRejected("snapshot resolver returned the wrong policy epoch")
                     at_position = int(item["commit_position"])
-                    body = verify_decision(item["body"], item["signature"], snapshot, at_position=at_position)
-                    if body["spine_class"] == MemoryClass.PROCEDURES.value and body["outcome"] == "PROMOTE":
+                    body = verify_decision(
+                        item["body"], item["signature"], snapshot, ledger_epoch=ledger_epoch
+                    )
+                    store._check_decision_request(body, store.request(body["decision_id"]))
+                    requires_owner = (
+                        body["spine_class"] == MemoryClass.PROCEDURES.value and body["outcome"] == "PROMOTE"
+                    )
+                    if requires_owner or body["owner_approval_digest"] is not None:
+                        if item["owner_approval"] is None or item["owner_signature"] is None:
+                            raise SignatureRejected("promotion decision lacks its owner approval")
                         verify_owner_approval(
                             item["owner_approval"],
                             item["owner_signature"],
                             body,
                             snapshot,
-                            at_position=at_position,
+                            ledger_epoch=ledger_epoch,
                         )
+                        store._assert_approval_unused(str(body["owner_approval_digest"]))
                     store._insert_decision(
                         body,
                         item["signature"],
@@ -753,15 +917,13 @@ class Store:
                         item["owner_signature"],
                         at_position,
                     )
+                    store._consume_approval(body, at_position)
                 for item in exported["events"]:
                     body = item["body"]
                     store._conn.execute(
                         "INSERT INTO events VALUES (?, ?, ?)",
                         (int(body["position"]), item["event_digest"], dumps(body)),
                     )
-                report = store.verify_chain()
-                if not report.ok or report.chain_head != exported["chain_head"]:
-                    raise ChainError(report.error or "exported chain head mismatch")
                 actual_heads = store._heads_at(int(exported["end"]))
                 claimed_heads = [
                     Head(MemoryClass(item["spine_class"]), item["object_id"], item["revision_id"], int(item["head_seq"]))
@@ -776,6 +938,9 @@ class Store:
                         for head in actual_heads
                     ],
                 )
+                report = store.verify_chain()
+                if not report.ok or report.chain_head != exported["chain_head"]:
+                    raise ChainError(report.error or "exported chain head mismatch")
             return store
         except Exception:
             store.close()

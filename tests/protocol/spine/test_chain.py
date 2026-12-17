@@ -18,7 +18,7 @@ def _populated(path: Path, adjudicator: KeyPair, snapshot: KeySnapshot) -> tuple
         episode.revision_id, MemoryClass.STATE, "request-1", capabilities={"ingest"}
     )
     decision, signature = sign_decision(request, adjudicator, snapshot)
-    store.commit_promotion(decision, signature, snapshot)
+    store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
     heads = [
         store.head(MemoryClass.EPISODES, "object-1"),
         store.head(MemoryClass.STATE, "object-1"),
@@ -101,7 +101,7 @@ def test_replay_reproduces_heads_and_chain(tmp_path, adjudicator: KeyPair, snaps
     chain_head, heads = _populated(path, adjudicator, snapshot)
     original = Store(path)
     exported = original.export_events()
-    replayed = Store.from_export(exported, snapshot)
+    replayed = Store.from_export(exported, lambda _epoch: snapshot, ledger_epoch=10)
 
     assert replayed.chain_head() == chain_head
     assert replayed.head(MemoryClass.EPISODES, "object-1") == heads[0]
@@ -118,4 +118,4 @@ def test_export_honours_event_range(tmp_path, adjudicator: KeyPair, snapshot: Ke
     assert exported["end"] == "3"
     assert [item["body"]["position"] for item in exported["events"]] == ["2", "3"]
     with pytest.raises(ValueError):
-        Store.from_export(exported, snapshot)
+        Store.from_export(exported, lambda _epoch: snapshot, ledger_epoch=10)

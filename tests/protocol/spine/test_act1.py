@@ -34,14 +34,14 @@ def test_act1_memory_and_decision_bom(adjudicator: KeyPair, snapshot: KeySnapsho
             capabilities={"ingest"},
         )
         decision, signature = sign_decision(request, adjudicator, snapshot)
-        result = store.commit_promotion(decision, signature, snapshot)
+        result = store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
         promoted[name] = result.revision_id
 
     term_cid = terms.header["payload_digest"]
     manifest = build(
         store,
         bom_id="decision-1",
-        artifact={"kind": "ANSWER", "revision_id": promoted["hold"]},
+        artifact={"kind": "ANSWER", "revision_id": hold.revision_id},
         observer_policy_digest=D(810),
         evidence_graph_root=D(811),
         limits={"max_depth": 4, "max_nodes": 8, "max_edges": 8},

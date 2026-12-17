@@ -19,7 +19,7 @@ from typing import Any
 
 from wwaa_core.canonical import dumps, format_index, loads_strict, parse_index
 from wwaa_core.dst import digest_text, object_digest, parse_digest_text
-from wwaa_core.spine import RevisionStatus, Store
+from wwaa_core.spine import MemoryClass, RevisionStatus, Store
 from wwaa_core.spine_bom._pending_contract import COMPLETE, EXTRA_FIELDS, UNKNOWN
 from wwaa_core.types import validate
 from wwaa_core.types.model import ID_PATTERN
@@ -85,16 +85,19 @@ def build(
 ) -> Manifest:
     """Build an immutable manifest, filling digests and statuses from ``store``.
 
-    ``artifact`` needs a ``revision_id`` and may select kind ``ANSWER`` or
-    ``PROCEDURE``. Dependencies need ``revision_id``; issuer, edge, materiality,
-    rights, and royalty default to the frozen record's ordinary values.
+    ``artifact`` needs a ``revision_id`` and may select kind ``ANSWER`` for an
+    Episode or ``PROCEDURE`` for a promoted Procedures revision. Dependencies
+    need ``revision_id``; issuer, edge, materiality, rights, and royalty default
+    to the frozen record's ordinary values.
     """
     watermark = store.position if evidence_as_of_position is None else _index(evidence_as_of_position)
     if watermark > store.position:
         raise BomError("evidence position is ahead of the store")
     artifact_revision = _revision_at(store, str(artifact["revision_id"]), watermark, "artifact")
+    artifact_kind = str(artifact.get("kind", "ANSWER"))
+    _check_artifact_rule(artifact_revision, artifact_kind, verification=False)
     artifact_body = {
-        "kind": artifact.get("kind", "ANSWER"),
+        "kind": artifact_kind,
         "object_id": artifact_revision.object_id,
         "revision_id": artifact_revision.revision_id,
         "digest": artifact_revision.revision_id,
@@ -176,6 +179,7 @@ def verify(manifest: Manifest | Mapping[str, Any], store: Store) -> Verification
     checked = 0
     artifact = body["artifact"]
     revision = _revision_at(store, artifact["revision_id"], watermark, "artifact", verification=True)
+    _check_artifact_rule(revision, artifact["kind"], verification=True)
     _check_reference(revision, artifact["object_id"], artifact["digest"], "artifact")
     checked += 1
     for ordinal, dependency in enumerate(body["dependencies"]):
@@ -339,6 +343,15 @@ def _revision_text(value: Any, label: str) -> None:
         parse_digest_text(value)
     except Exception as exc:
         raise BomError(f"{label} must be an s512 revision digest") from exc
+
+
+def _check_artifact_rule(revision: Any, kind: str, *, verification: bool) -> None:
+    error = BomVerificationError if verification else BomError
+    expected = MemoryClass.PROCEDURES if kind == "PROCEDURE" else MemoryClass.EPISODES
+    if revision.spine_class is not expected:
+        raise error(f"artifact kind {kind} requires class {expected.value}")
+    if kind == "PROCEDURE" and revision.status is not RevisionStatus.PROMOTED:
+        raise error("PROCEDURE artifact must be PROMOTED at the declared position")
 
 
 def _check_reference(revision: Any, object_id: str, claimed_digest: str, label: str) -> None:
