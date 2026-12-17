@@ -1,7 +1,9 @@
 """In-process SDK adapter and stub-node integration tests (zero real network).
 
 Exercises `SdkPublisherDataPort`, `EventPoller` background polling, and the
-publisher web UI against the OpenAPI-validated `StubNode` from `tests/stubnode`.
+publisher web UI against the OpenAPI-validated `StubNode(persona=PUBLISHER_PERSONA)`
+from `tests/stubnode`. Also wraps every transport to guarantee ZERO JSON floats
+appear at any depth in any outbound request sent to the node.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from turnover_oracle.handler import ConsultationHandlerLoop, publish_module_to_n
 from turnover_oracle.port import PublisherDataPort
 from turnover_oracle.sdk_port import SdkPublisherDataPort
 
-from tests.stubnode import StubNode, StubToken, act1, build_act1_stub_node
+from tests.stubnode import PUBLISHER_PERSONA, StubNode, act1
 
 EXTERNAL_URL_RE = re.compile(r"(?:https?://|(?<![:\w])//[A-Za-z0-9.-]+\.[A-Za-z]{2,})", re.IGNORECASE)
 
@@ -64,8 +66,27 @@ class RecordedHttpRequest:
     json_body: Any
 
 
+def _forbid_json_float(token: str) -> Any:
+    raise AssertionError(f"Forbidden JSON float literal sent to node: {token!r}")
+
+
+def _assert_all_json_numbers_are_integers(value: Any, location: str = "$") -> None:
+    if isinstance(value, float):
+        raise AssertionError(f"JSON float found at {location}: {value!r}")
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _assert_all_json_numbers_are_integers(v, f"{location}.{k}")
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            _assert_all_json_numbers_are_integers(item, f"{location}[{idx}]")
+
+
+# Suite-wide audit log of every request body transmitted via RecordingTransport.
+_SUITE_RECORDED_REQUESTS: list[RecordedHttpRequest] = []
+
+
 class RecordingTransport(httpx.BaseTransport):
-    """Wraps `StubNode.transport()` to record every outbound request body and header."""
+    """Wraps `StubNode.transport()` to record and strictly integer-check every outbound body."""
 
     def __init__(self, inner: httpx.BaseTransport) -> None:
         self._inner = inner
@@ -74,16 +95,18 @@ class RecordingTransport(httpx.BaseTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         body: Any = None
         if request.content:
-            body = json.loads(request.content.decode("utf-8"))
-        self.requests.append(
-            RecordedHttpRequest(
-                method=request.method.upper(),
-                path=request.url.path,
-                query=request.url.query.decode("utf-8"),
-                headers=dict(request.headers.items()),
-                json_body=body,
-            )
+            raw_text = request.content.decode("utf-8")
+            body = json.loads(raw_text, parse_float=_forbid_json_float)
+            _assert_all_json_numbers_are_integers(body, f"{request.method} {request.url.path}")
+        rec = RecordedHttpRequest(
+            method=request.method.upper(),
+            path=request.url.path,
+            query=request.url.query.decode("utf-8"),
+            headers=dict(request.headers.items()),
+            json_body=body,
         )
+        self.requests.append(rec)
+        _SUITE_RECORDED_REQUESTS.append(rec)
         return self._inner.handle_request(request)
 
 
@@ -94,218 +117,200 @@ class UnreachableTransport(httpx.BaseTransport):
         raise httpx.ConnectError("Connection refused (simulated offline node)", request=request)
 
 
-class MayaTestStubNode(StubNode):
-    """Test-only helper configuring `StubNode` for Maya's publisher role.
+def _passing_telemetry_x100() -> dict[str, Any]:
+    return {
+        "acoustic": {
+            "peak_db_x100": 5900,
+            "avg_db_x100": 4050,
+            "measurement_window_minutes": 60,
+        },
+        "hvac": {
+            "indoor_temp_c_x100": 2050,
+            "pipe_temp_c_x100": 1350,
+            "ventilation_ach_x100": 55,
+            "humidity_pct_x100": 4500,
+        },
+        "stay_ref": "booking-2-stub",
+    }
 
-    All requests and responses still pass through `StubNode.handle_httpx_request`
-    and its strict `OpenApiValidator` against the committed OpenAPI snapshot.
-    """
 
-    def __init__(self, *, seeded_settled: bool = False, with_unknown_op: bool = False) -> None:
-        tokens = [
-            StubToken(
-                token="maya-token-full",
-                app_id="turnover-oracle-app",
-                capabilities=("read", "draft", "ingest"),
-                account_id="acct-maya",
-                node_id="maya-node",
-            ),
-            StubToken(
-                token="maya-token-readonly",
-                app_id="turnover-oracle-ro",
-                capabilities=("read",),
-                account_id="acct-maya",
-                node_id="maya-node",
-            ),
-        ]
-        super().__init__(tokens=tokens, simulate_lost_ack=True)
-        self._account_id = "acct-maya"
-        self._node_id = "maya-node"
-        self._policy_epoch = "1"
-        self._watermark = "72"
-        self._mandates = [
+def _build_publisher_stub(*, seeded_settled: bool = False, with_unknown_op: bool = False) -> StubNode:
+    """Create a real `StubNode(persona=PUBLISHER_PERSONA)` configured for Maya's tests."""
+    stub = StubNode(persona=PUBLISHER_PERSONA, simulate_lost_ack=True)
+    stub._watermark = "72"
+
+    if seeded_settled:
+        policy = act1.act2_royalty_policy()
+        allocation = act1.act2_allocation()
+        stub.register_royalty_policy(policy)
+        stub.register_allocation(allocation)
+
+        bom_digest = policy["bom_revision_digest"]
+        royalty_digest = policy["royalty_policy_digest"]
+        alloc_digest = allocation["allocation_digest"]
+        receipt_digest = allocation["use_receipt_digest"]
+        term_cid = act1.fixture_digest(0x82)
+
+        stub._balances = [
             {
-                **act1.act1_mandate_summary(),
-                "mandate_id": "mandate-act2-maya",
-                "principal_id": "acct-maya",
-                "delegate_id": "delegate-maya",
-                "allowed_actions": ["PUBLISH", "ATTEST", "CONSULT_EXECUTE", "OBSERVE"],
-                "recipient_rules": ["acct-maya", "acct-alex"],
-                "purpose_rules": ["rights:publish", "rights:attest"],
-                "data_scope": ["rights:catalogue", "rights:result"],
-                "expires_at": "168",
-            }
-        ]
-        self._balances = [
-            {
-                "account_ref": "spendable:acct-maya",
+                "account_ref": f"spendable:{act1.ACT1_MAYA_ACCOUNT}",
                 "kind": "spendable",
                 "asset_id": act1.FIXTURE_ASSET_ID,
                 "exponent": act1.FIXTURE_ASSET_EXPONENT,
-                "booked": "7000000" if seeded_settled else "0",
+                "booked": "7000000",
                 "ref_epoch": "72",
-                "live": "7000000" if seeded_settled else "0",
+                "live": "7000000",
             },
             {
                 "account_ref": "commons:reserve",
                 "kind": "commons",
                 "asset_id": act1.FIXTURE_ASSET_ID,
                 "exponent": act1.FIXTURE_ASSET_EXPONENT,
-                "booked": "62350" if seeded_settled else "0",
+                "booked": "62350",
                 "ref_epoch": "72",
-                "live": "62350" if seeded_settled else "0",
+                "live": "62350",
             },
         ]
-        self._revisions = {}
-        self._operations = {}
-        self._events = []
-        self._seq = 0
-
-        if seeded_settled:
-            bom_digest = act1.fixture_digest(0x81)
-            term_cid = act1.fixture_digest(0x82)
-            receipt_digest = act1.fixture_digest(0x83)
-            alloc_digest = act1.fixture_digest(0x84)
-            royalty_digest = act1.fixture_digest(0x85)
-            self._boms[bom_digest] = {
-                "bom_revision_digest": bom_digest,
-                "tenant": "acct-maya",
-                "bom_id": "bom-pub-v1",
-                "bom_revision": "1",
-                "supersedes_manifest_digest": None,
-                "artifact": {
-                    "kind": "PROCEDURE",
-                    "object_id": "proc-pub-v1",
-                    "revision_id": "rev-1",
-                    "digest": term_cid,
-                },
-                "observer_policy_digest": act1.ACT1_OBSERVER_POLICY_DIGEST,
-                "evidence_graph_root": act1.ACT1_EVIDENCE_GRAPH_ROOT,
-                "evidence_as_of_position": "1",
-                "evidence_at": "72",
-                "limits": {
-                    "max_depth": "1",
-                    "max_nodes": "2",
-                    "max_edges": "2",
-                    "cycle_rule": "REJECT",
-                },
-                "dependencies": [
-                    {
-                        "ordinal": "0",
-                        "ref": {
-                            "issuer": "acct-upstream-1",
-                            "revision_id": "rev-up-1",
-                            "digest": act1.fixture_digest(0x91),
-                        },
-                        "edge_type": "DERIVED_FROM",
-                        "materiality": "ESSENTIAL",
-                        "rights": {"grant_digest": None, "license_digest": None, "actions": ["CONSULT_EXECUTE"]},
-                        "royalty": {"royalty_policy_digest": royalty_digest, "obligation_id": "obl-up-1"},
+        stub._boms[bom_digest] = {
+            "bom_revision_digest": bom_digest,
+            "tenant": act1.ACT1_MAYA_ACCOUNT,
+            "bom_id": "bom-pub-v1",
+            "bom_revision": "1",
+            "supersedes_manifest_digest": None,
+            "artifact": {
+                "kind": "PROCEDURE",
+                "object_id": "proc-pub-v1",
+                "revision_id": "rev-1",
+                "digest": term_cid,
+            },
+            "observer_policy_digest": act1.ACT1_OBSERVER_POLICY_DIGEST,
+            "evidence_graph_root": act1.ACT1_EVIDENCE_GRAPH_ROOT,
+            "evidence_as_of_position": "1",
+            "evidence_at": "72",
+            "limits": {
+                "max_depth": "1",
+                "max_nodes": "2",
+                "max_edges": "2",
+                "cycle_rule": "REJECT",
+            },
+            "dependencies": [
+                {
+                    "ordinal": "0",
+                    "ref": {
+                        "issuer": "acct-upstream-1",
+                        "revision_id": "rev-up-1",
+                        "digest": act1.fixture_digest(0x91),
                     },
-                    {
-                        "ordinal": "1",
-                        "ref": {
-                            "issuer": "acct-upstream-2",
-                            "revision_id": "rev-up-2",
-                            "digest": act1.fixture_digest(0x92),
-                        },
-                        "edge_type": "DERIVED_FROM",
-                        "materiality": "ESSENTIAL",
-                        "rights": {"grant_digest": None, "license_digest": None, "actions": ["CONSULT_EXECUTE"]},
-                        "royalty": {"royalty_policy_digest": royalty_digest, "obligation_id": "obl-up-2"},
+                    "edge_type": "DERIVED_FROM",
+                    "materiality": "ESSENTIAL",
+                    "rights": {"grant_digest": None, "license_digest": None, "actions": ["CONSULT_EXECUTE"]},
+                    "royalty": {"royalty_policy_digest": royalty_digest, "obligation_id": "obl-up-1"},
+                },
+                {
+                    "ordinal": "1",
+                    "ref": {
+                        "issuer": "acct-upstream-2",
+                        "revision_id": "rev-up-2",
+                        "digest": act1.fixture_digest(0x92),
                     },
-                ],
-                "unknown_dependencies": [],
-                "revoked_dependencies": [],
-                "completeness_label": "COMPLETE_FOR_DECLARED_CLOSURE",
-                "royalty_policy_digest": royalty_digest,
-                "use_receipt_digests": [receipt_digest],
-            }
-            self._terms[term_cid] = {
-                "term_cid": term_cid,
-                "hash_suite": "shake256-512",
-                "protocol_terms": {
-                    "asset_id": act1.FIXTURE_ASSET_ID,
-                    "exponent": act1.FIXTURE_ASSET_EXPONENT,
-                    "price": "10000000",
-                    "fees": [],
-                    "holds": [],
-                    "completion_predicate_digest": bom_digest,
-                    "dispute_policy_digest": act1.ACT1_DISPUTE_POLICY,
-                    "rights_dependencies": [],
-                    "observation_slots": ["slot:eval_v1"],
-                    "bond_ref": None,
+                    "edge_type": "DERIVED_FROM",
+                    "materiality": "ESSENTIAL",
+                    "rights": {"grant_digest": None, "license_digest": None, "actions": ["CONSULT_EXECUTE"]},
+                    "royalty": {"royalty_policy_digest": royalty_digest, "obligation_id": "obl-up-2"},
                 },
-                "app_terms": {
-                    "app_schema_cid": act1.ACT1_APP_SCHEMA_CID,
-                    "body": {
-                        "module_title": "SmartTurnover & Acoustic/HVAC Invariant Verifier v1",
-                        "module_address": "wwap://maya/turnover-verifier-v1",
-                        "predicate_version": "1.0.0",
-                    },
+            ],
+            "unknown_dependencies": [],
+            "revoked_dependencies": [],
+            "completeness_label": "COMPLETE_FOR_DECLARED_CLOSURE",
+            "royalty_policy_digest": royalty_digest,
+            "use_receipt_digests": [receipt_digest],
+        }
+        stub._terms[term_cid] = {
+            "term_cid": term_cid,
+            "hash_suite": "shake256-512",
+            "protocol_terms": {
+                "asset_id": act1.FIXTURE_ASSET_ID,
+                "exponent": act1.FIXTURE_ASSET_EXPONENT,
+                "price": "10000000",
+                "fees": [],
+                "holds": [],
+                "completion_predicate_digest": bom_digest,
+                "dispute_policy_digest": act1.ACT1_DISPUTE_POLICY,
+                "rights_dependencies": [],
+                "observation_slots": ["slot:eval_v1"],
+                "bond_ref": None,
+            },
+            "app_terms": {
+                "app_schema_cid": act1.ACT1_APP_SCHEMA_CID,
+                "body": {
+                    "module_title": "SmartTurnover & Acoustic/HVAC Invariant Verifier v1",
+                    "module_address": "wwap://maya/turnover-verifier-v1",
+                    "predicate_version": "1.0.0",
                 },
-                "all_in_total": {
-                    "asset_id": act1.FIXTURE_ASSET_ID,
-                    "exponent": act1.FIXTURE_ASSET_EXPONENT,
-                    "amount": "10000000",
-                },
-                "hold_previews": [],
-                "signed": True,
-            }
-            self._operations["op-pub-maya-1"] = {
-                "operation_id": "op-pub-maya-1",
-                "original_operation_id": "op-pub-maya-1",
-                "proposal_id": "prop-pub-1",
-                "action_kind": "PUBLISH",
-                "decision": "ALLOW",
-                "sub_state": None,
-                "reason_codes": [],
-                "stage": "CONFIRMED",
-                "action_intent_digest": act1.fixture_digest(0x86),
-                "term_cid": term_cid,
-                "exposure": [],
-                "receipts": [],
-                "approval": None,
-                "signer_invoked": True,
-                "reconciled": False,
-                "bom_revision_digest": bom_digest,
-                "next_poll_ms": None,
-            }
-            self._operations["op-attest-maya-1"] = {
-                "operation_id": "op-attest-maya-1",
-                "original_operation_id": "op-attest-maya-1",
-                "proposal_id": "prop-attest-1",
-                "action_kind": "ATTEST",
-                "decision": "ALLOW",
-                "sub_state": None,
-                "reason_codes": [],
-                "stage": "SETTLED",
-                "action_intent_digest": act1.fixture_digest(0x87),
-                "term_cid": term_cid,
-                "exposure": [],
-                "receipts": [
-                    {
-                        "receipt_digest": receipt_digest,
-                        "accepted_contract_digest": term_cid,
-                        "allocation_digest": alloc_digest,
-                        "status": "ACCEPTED",
-                        "finality_basis": act1.ACT1_FINALITY_BASIS,
-                        "checkpoint_seq": "4",
-                    }
-                ],
-                "approval": None,
-                "signer_invoked": True,
-                "reconciled": False,
-                "bom_revision_digest": bom_digest,
-                "next_poll_ms": None,
-            }
-            self._revisions[act1.fixture_digest(0x88)] = {
-                "revision_digest": act1.fixture_digest(0x88),
+            },
+            "all_in_total": {
+                "asset_id": act1.FIXTURE_ASSET_ID,
+                "exponent": act1.FIXTURE_ASSET_EXPONENT,
+                "amount": "10000000",
+            },
+            "hold_previews": [],
+            "signed": True,
+        }
+        stub._operations["op-pub-maya-1"] = {
+            "operation_id": "op-pub-maya-1",
+            "original_operation_id": "op-pub-maya-1",
+            "proposal_id": "prop-pub-1",
+            "action_kind": "PUBLISH",
+            "decision": "ALLOW",
+            "sub_state": None,
+            "reason_codes": [],
+            "stage": "CONFIRMED",
+            "action_intent_digest": act1.fixture_digest(0x88),
+            "term_cid": term_cid,
+            "exposure": [],
+            "receipts": [],
+            "approval": None,
+            "signer_invoked": True,
+            "reconciled": False,
+            "bom_revision_digest": bom_digest,
+            "next_poll_ms": None,
+        }
+        stub._operations["op-attest-maya-1"] = {
+            "operation_id": "op-attest-maya-1",
+            "original_operation_id": "op-attest-maya-1",
+            "proposal_id": "prop-attest-1",
+            "action_kind": "ATTEST",
+            "decision": "ALLOW",
+            "sub_state": None,
+            "reason_codes": [],
+            "stage": "SETTLED",
+            "action_intent_digest": act1.fixture_digest(0x89),
+            "term_cid": term_cid,
+            "exposure": [],
+            "receipts": [
+                {
+                    "receipt_digest": receipt_digest,
+                    "accepted_contract_digest": term_cid,
+                    "allocation_digest": alloc_digest,
+                    "status": "ACCEPTED",
+                    "finality_basis": act1.ACT1_FINALITY_BASIS,
+                    "checkpoint_seq": "4",
+                }
+            ],
+            "approval": None,
+            "signer_invoked": True,
+            "reconciled": False,
+            "bom_revision_digest": bom_digest,
+            "next_poll_ms": None,
+        }
+        stub._revisions = {
+            act1.fixture_digest(0x8A): {
+                "revision_digest": act1.fixture_digest(0x8A),
                 "object_id": "proc-pub-v1",
                 "spine_class": "PROCEDURES",
                 "compartment": "PUBLIC_ADVISORY",
                 "purpose": "rights:publish",
-                "author_principal": "acct-maya",
+                "author_principal": act1.ACT1_MAYA_ACCOUNT,
                 "status": "PROMOTED",
                 "source_label": "node:adjudicator_promoted",
                 "license_digest": None,
@@ -314,67 +319,37 @@ class MayaTestStubNode(StubNode):
                 "valid_to": None,
                 "observed_at": "72",
                 "recorded_at": "72",
-                "payload_digest": act1.fixture_digest(0x89),
+                "payload_digest": act1.fixture_digest(0x8B),
                 "payload": {
                     "module_address": "wwap://maya/turnover-verifier-v1",
                     "term_cid": term_cid,
                     "bom_revision_digest": bom_digest,
                 },
             }
+        }
 
-        if with_unknown_op:
-            self._operations["op-attest-unknown-1"] = {
-                "operation_id": "op-attest-unknown-1",
-                "original_operation_id": "op-attest-unknown-1",
-                "proposal_id": "prop-unknown-1",
-                "action_kind": "ATTEST",
-                "decision": "INDETERMINATE",
-                "sub_state": "PENDING",
-                "reason_codes": ["EFFECT_UNKNOWN"],
-                "stage": "UNKNOWN",
-                "action_intent_digest": act1.fixture_digest(0x8A),
-                "term_cid": act1.ACT1_TERM_CID,
-                "exposure": [],
-                "receipts": [],
-                "approval": None,
-                "signer_invoked": True,
-                "reconciled": False,
-                "bom_revision_digest": None,
-                "next_poll_ms": 250,
-            }
+    if with_unknown_op:
+        stub._operations["op-attest-unknown-1"] = {
+            "operation_id": "op-attest-unknown-1",
+            "original_operation_id": "op-attest-unknown-1",
+            "proposal_id": "prop-unknown-1",
+            "action_kind": "ATTEST",
+            "decision": "INDETERMINATE",
+            "sub_state": "PENDING",
+            "reason_codes": ["EFFECT_UNKNOWN"],
+            "stage": "UNKNOWN",
+            "action_intent_digest": act1.fixture_digest(0x8C),
+            "term_cid": act1.ACT1_TERM_CID,
+            "exposure": [],
+            "receipts": [],
+            "approval": None,
+            "signer_invoked": True,
+            "reconciled": False,
+            "bom_revision_digest": None,
+            "next_poll_ms": 250,
+        }
 
-    def push_evaluation_request(
-        self,
-        *,
-        episode_digest: str,
-        term_cid: str,
-        deadline: str | None = "168",
-        telemetry: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        ev = self._append_event(
-            "request.evaluation",
-            operation_id="op-eval-req-1",
-            episode_id=episode_digest,
-            term_cid=term_cid,
-            sender_authority_id="acct-alex",
-            payload={
-                "utilization_event_id": "util-node-001",
-                "counterparty_label": "Alex (OpenStay Host)",
-                "telemetry": telemetry
-                or {
-                    "acoustic": {"peak_db": 59.0, "avg_db": 40.5, "measurement_window_minutes": 60},
-                    "hvac": {
-                        "indoor_temp_c": 20.5,
-                        "pipe_temp_c": 13.5,
-                        "ventilation_ach": 0.55,
-                        "humidity_pct": 45.0,
-                    },
-                    "stay_ref": "booking-2-stub",
-                },
-            },
-        )
-        ev["deadline"] = deadline
-        return ev
+    return stub
 
 
 def _extract_csrf(page_html: str) -> str:
@@ -420,11 +395,23 @@ def _collect_strings(obj: Any) -> list[str]:
 
 @pytest.mark.apps
 def test_evaluation_request_on_event_feed_answered_with_unsigned_attest_and_in_reply_to() -> None:
-    stub = MayaTestStubNode()
+    stub = _build_publisher_stub()
     rec_transport = RecordingTransport(stub.transport())
     eval_episode = act1.fixture_digest(0xAA)
     eval_term = act1.fixture_digest(0xBB)
-    stub.push_evaluation_request(episode_digest=eval_episode, term_cid=eval_term)
+    stub.push_event(
+        "request.evaluation",
+        operation_id="op-eval-req-1",
+        episode_id=eval_episode,
+        term_cid=eval_term,
+        sender_authority_id=act1.ACT1_ALEX_ACCOUNT,
+        deadline="168",
+        payload={
+            "utilization_event_id": "util-node-001",
+            "counterparty_label": "Alex (OpenStay Host)",
+            "telemetry": _passing_telemetry_x100(),
+        },
+    )
 
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
@@ -464,10 +451,22 @@ def test_evaluation_request_on_event_feed_answered_with_unsigned_attest_and_in_r
 
 @pytest.mark.apps
 def test_background_event_poller_starts_answers_and_stops_with_app_lifespan() -> None:
-    stub = MayaTestStubNode()
+    stub = _build_publisher_stub()
     rec_transport = RecordingTransport(stub.transport())
     eval_episode = act1.fixture_digest(0xAB)
-    stub.push_evaluation_request(episode_digest=eval_episode, term_cid=act1.fixture_digest(0xAC))
+    stub.push_event(
+        "request.evaluation",
+        operation_id="op-eval-bg-1",
+        episode_id=eval_episode,
+        term_cid=act1.fixture_digest(0xAC),
+        sender_authority_id=act1.ACT1_ALEX_ACCOUNT,
+        deadline="168",
+        payload={
+            "utilization_event_id": "util-bg-001",
+            "counterparty_label": "Alex (OpenStay Host)",
+            "telemetry": _passing_telemetry_x100(),
+        },
+    )
 
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
@@ -501,13 +500,21 @@ def test_background_event_poller_starts_answers_and_stops_with_app_lifespan() ->
 
 @pytest.mark.apps
 def test_missed_deadline_on_stub_event_never_auto_accepts() -> None:
-    stub = MayaTestStubNode()
+    stub = _build_publisher_stub()
     rec_transport = RecordingTransport(stub.transport())
     # Node watermark is 72; deadline 10 is already missed.
-    stub.push_evaluation_request(
-        episode_digest=act1.fixture_digest(0xAD),
+    stub.push_event(
+        "request.evaluation",
+        operation_id="op-eval-expired-1",
+        episode_id=act1.fixture_digest(0xAD),
         term_cid=act1.fixture_digest(0xAE),
+        sender_authority_id=act1.ACT1_ALEX_ACCOUNT,
         deadline="10",
+        payload={
+            "utilization_event_id": "util-expired-001",
+            "counterparty_label": "Alex (OpenStay Host)",
+            "telemetry": _passing_telemetry_x100(),
+        },
     )
 
     port = SdkPublisherDataPort(
@@ -530,7 +537,7 @@ def test_missed_deadline_on_stub_event_never_auto_accepts() -> None:
 
 @pytest.mark.apps
 def test_node_mode_page_shows_node_amounts_uses_and_no_standalone_banner() -> None:
-    stub = MayaTestStubNode(seeded_settled=True)
+    stub = _build_publisher_stub(seeded_settled=True)
     rec_transport = RecordingTransport(stub.transport())
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
@@ -570,20 +577,27 @@ def test_node_mode_page_shows_node_amounts_uses_and_no_standalone_banner() -> No
         assert f"{format_micro_knc(commons.live.amount)} KNC" in body
         assert f"{format_micro_knc(snapshot.consultation_fee.amount)} KNC" in body
 
-        # Uses, receipts, BOM and SPINE memory status from the node appear verbatim.
+        # Uses, receipts, BOM, royalty policy weights, allocation legs, and SPINE status appear verbatim.
         assert "op-attest-maya-1" in body
         assert "SETTLED" in body
         assert "Checkpoint #4" in body
         assert "PROMOTED" in body
         assert "acct-upstream-1" in body
         assert "acct-upstream-2" in body
+        assert "70%" in body
+        assert "28%" in body
+        assert "2%" in body
+        assert "60%" in body
+        assert "40%" in body
+        assert "1.680000 KNC" in body
+        assert "1.120000 KNC" in body
     finally:
         port.close()
 
 
 @pytest.mark.apps
 def test_lost_ack_unknown_shows_stage_and_reconciles_without_second_draft() -> None:
-    stub = MayaTestStubNode(with_unknown_op=True)
+    stub = _build_publisher_stub(with_unknown_op=True)
     rec_transport = RecordingTransport(stub.transport())
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
@@ -638,7 +652,7 @@ def test_node_unreachable_and_401_and_403_never_fall_back_to_sample_data() -> No
     # 1. Node unreachable -> HTTP 503 with plain message, Retry link, zero sample data, no standalone banner.
     down_port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
-        app_token="maya-token-full",
+        app_token="stub-token-full",
         transport=UnreachableTransport(),
         poll_wait_ms=0,
     )
@@ -657,7 +671,7 @@ def test_node_unreachable_and_401_and_403_never_fall_back_to_sample_data() -> No
         down_port.close()
 
     # 2. Node HTTP 401 TOKEN_INVALID -> HTTP 502 with plain 401/TOKEN_INVALID message and Retry.
-    stub = MayaTestStubNode()
+    stub = _build_publisher_stub()
     bad_token_port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
         app_token="wrong-bearer-token",
@@ -679,7 +693,7 @@ def test_node_unreachable_and_401_and_403_never_fall_back_to_sample_data() -> No
     # 3. Node HTTP 403 CAPABILITY_MISSING on publish with read-only token -> HTTP 502 with 403/CAPABILITY_MISSING.
     ro_port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
-        app_token="maya-token-readonly",
+        app_token="stub-token-readonly",
         transport=stub.transport(),
         poll_wait_ms=0,
     )
@@ -706,11 +720,20 @@ def test_node_unreachable_and_401_and_403_never_fall_back_to_sample_data() -> No
 @pytest.mark.boundary
 @pytest.mark.apps
 def test_no_domain_word_sent_to_node_outside_app_terms() -> None:
-    stub = MayaTestStubNode()
+    stub = _build_publisher_stub()
     rec_transport = RecordingTransport(stub.transport())
-    stub.push_evaluation_request(
-        episode_digest=act1.fixture_digest(0xB1),
+    stub.push_event(
+        "request.evaluation",
+        operation_id="op-eval-domain-1",
+        episode_id=act1.fixture_digest(0xB1),
         term_cid=act1.fixture_digest(0xB2),
+        sender_authority_id=act1.ACT1_ALEX_ACCOUNT,
+        deadline="168",
+        payload={
+            "utilization_event_id": "util-domain-001",
+            "counterparty_label": "Alex (OpenStay Host)",
+            "telemetry": _passing_telemetry_x100(),
+        },
     )
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
@@ -742,7 +765,7 @@ def test_no_domain_word_sent_to_node_outside_app_terms() -> None:
 
 @pytest.mark.apps
 def test_ruling6_origin_and_csrf_enforced_in_node_mode() -> None:
-    stub = MayaTestStubNode()
+    stub = _build_publisher_stub()
     rec_transport = RecordingTransport(stub.transport())
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
@@ -827,50 +850,121 @@ def test_env_mode_selection_switches_between_standalone_and_sdk_adapter(tmp_path
 
 
 @pytest.mark.apps
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "CR-A4-01: Local Agent API v1 lacks GET /agent/v1/royalty-policies/{digest} "
-        "and GET /agent/v1/allocations/{digest} to read per-leg payout splits (70/28/2, 60/40) "
-        "without client-side calculation or hardcoding."
-    ),
-)
 def test_node_mode_reads_royalty_weights_and_allocation_legs_from_api() -> None:
-    stub = MayaTestStubNode(seeded_settled=True)
+    """Switched on after CR-A4-01 landed: reads get_royalty_policy and get_allocation."""
+    stub = _build_publisher_stub(seeded_settled=True)
+    rec_transport = RecordingTransport(stub.transport())
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
         app_token=stub.token,
-        transport=stub.transport(),
+        transport=rec_transport,
         poll_wait_ms=0,
     )
     try:
         snapshot = port.get_module_snapshot()
         assert snapshot.bom is not None
         assert snapshot.bom.publisher_share_bp == "7000"
+        assert snapshot.bom.upstream_pool_share_bp == "2800"
+        assert snapshot.bom.commons_share_bp == "200"
+        assert snapshot.bom.cascade == "NONE"
+        assert {c.contributor_id: c.pool_share_bp for c in snapshot.bom.contributors} == {
+            "acct-upstream-1": "6000",
+            "acct-upstream-2": "4000",
+        }
+        assert snapshot.earnings.publisher_total_earned is not None
+        assert snapshot.earnings.publisher_total_earned.amount == "7000000"
         assert snapshot.earnings.upstream_acoustic_paid is not None
         assert snapshot.earnings.upstream_acoustic_paid.amount == "1680000"
+        assert snapshot.earnings.upstream_hvac_paid is not None
+        assert snapshot.earnings.upstream_hvac_paid.amount == "1120000"
+        assert snapshot.earnings.commons_reserve_paid is not None
+        assert snapshot.earnings.commons_reserve_paid.amount == "62350"
+
+        # Verify the real SDK royalty-policy and allocation endpoints were called.
+        paths = {r.path for r in rec_transport.requests}
+        assert f"/agent/v1/royalty-policies/{act1.ACT2_ROYALTY_POLICY_DIGEST}" in paths
+        assert f"/agent/v1/allocations/{act1.ACT2_ALLOCATION_DIGEST}" in paths
     finally:
         port.close()
 
 
 @pytest.mark.apps
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "CR-A4-02: tests/stubnode has no Act 2 Maya publisher builder and "
-        "build_act1_stub_node() hardcodes acct-sam and denies PUBLISH/ATTEST."
-    ),
-)
-def test_unmodified_stub_node_allows_maya_publish_and_attest() -> None:
-    stub = build_act1_stub_node()
+def test_unmodified_stub_node_publisher_persona_allows_maya_publish_and_attest() -> None:
+    """Switched on after CR-A4-02 landed: uses unmodified StubNode(persona=PUBLISHER_PERSONA)."""
+    stub = StubNode(persona=PUBLISHER_PERSONA, simulate_lost_ack=False)
+    rec_transport = RecordingTransport(stub.transport())
     port = SdkPublisherDataPort(
         node_url="http://maya-node:7100",
         app_token=stub.token,
-        transport=stub.transport(),
+        transport=rec_transport,
         poll_wait_ms=0,
     )
     try:
-        outcome = publish_module_to_node(port, operation_key="pub-unmodified-stub")
+        outcome = publish_module_to_node(port, operation_key="pub-unmodified-publisher-stub")
         assert outcome.draft_result.decision == "ALLOW"
+        assert outcome.draft_result.stage == "CONFIRMED"
+
+        stub.push_event(
+            "request.evaluation",
+            operation_id="op-eval-unmodified",
+            episode_id=act1.fixture_digest(0xC1),
+            term_cid=outcome.terms_receipt.term_cid,
+            sender_authority_id=act1.ACT1_ALEX_ACCOUNT,
+            deadline="168",
+            payload={
+                "utilization_event_id": "util-unmodified-1",
+                "counterparty_label": "Alex",
+                "telemetry": _passing_telemetry_x100(),
+            },
+        )
+        loop = ConsultationHandlerLoop(port)
+        handled = loop.process_once()
+        assert len(handled) == 1
+        assert handled[0].submission is not None
+        assert handled[0].submission.decision == "ALLOW"
     finally:
         port.close()
+
+
+@pytest.mark.boundary
+@pytest.mark.apps
+def test_every_outbound_request_body_in_suite_has_zero_json_floats() -> None:
+    """Walk every recorded request body across the suite (and a fresh full flow) and reject any float."""
+    stub = _build_publisher_stub(with_unknown_op=True)
+    rec_transport = RecordingTransport(stub.transport())
+    port = SdkPublisherDataPort(
+        node_url="http://maya-node:7100",
+        app_token=stub.token,
+        transport=rec_transport,
+        poll_wait_ms=0,
+    )
+    try:
+        outcome = publish_module_to_node(port, operation_key="pub-float-audit")
+        stub.push_event(
+            "request.evaluation",
+            operation_id="op-eval-float-audit",
+            episode_id=act1.fixture_digest(0xD1),
+            term_cid=outcome.terms_receipt.term_cid,
+            sender_authority_id=act1.ACT1_ALEX_ACCOUNT,
+            deadline="168",
+            payload={
+                "utilization_event_id": "util-float-audit-1",
+                "counterparty_label": "Alex",
+                "telemetry": _passing_telemetry_x100(),
+            },
+        )
+        loop = ConsultationHandlerLoop(port)
+        handled = loop.process_once()
+        assert len(handled) == 1
+        assert handled[0].submission is not None
+        port.reconcile_operation("op-attest-unknown-1", idempotency_key="rec-float-audit")
+    finally:
+        port.close()
+
+    assert len(_SUITE_RECORDED_REQUESTS) >= 10
+    post_requests = [r for r in _SUITE_RECORDED_REQUESTS if r.method == "POST"]
+    assert len(post_requests) >= 6
+
+    for req in _SUITE_RECORDED_REQUESTS:
+        if req.json_body is not None:
+            _assert_all_json_numbers_are_integers(req.json_body, f"{req.method} {req.path}")

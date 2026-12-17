@@ -77,10 +77,17 @@ def test_every_screen_renders_at_each_fixture_state(state: FixtureStateName) -> 
     assert "Standalone mode:" in body
     assert 'class="standalone-banner"' in body
 
-    # Exact module identity, fee and licence terms on every state.
+    # Exact module identity, fee, stated invariants (formatted as decimals), and licence terms on every state.
     assert "SmartTurnover &amp; Acoustic/HVAC Invariant Verifier v1" in body
     assert "wwap://maya/turnover-verifier-v1" in body
     assert "10.000000 KNC" in body
+    assert "75.00 dB" in body
+    assert "55.00 dB" in body
+    assert "16.00" in body
+    assert "26.00" in body
+    assert "5.00" in body
+    assert "0.35 ACH" in body
+    assert "65.00 %" in body
     assert "CONSULT_EXECUTE" in body
     assert "AI_TRAINING" in body
     assert "REDISTRIBUTE" in body

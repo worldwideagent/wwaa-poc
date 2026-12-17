@@ -66,6 +66,32 @@
     {% endif %}
   </dl>
 
+  <h3 class="sub-heading">Stated Predicate Invariants (fixed x100 integer units)</h3>
+  <dl class="kv-list">
+    <div class="kv-row">
+      <dt>Acoustic Limits</dt>
+      <dd>
+        Peak &le; {{ snapshot.invariants.max_peak_db_x100 | reading_x100 }} dB ·
+        Average &le; {{ snapshot.invariants.max_avg_db_x100 | reading_x100 }} dB
+      </dd>
+    </div>
+    <div class="kv-row">
+      <dt>HVAC Temperature &amp; Freeze Band</dt>
+      <dd>
+        Indoor {{ snapshot.invariants.min_indoor_temp_c_x100 | reading_x100 }} to
+        {{ snapshot.invariants.max_indoor_temp_c_x100 | reading_x100 }} &deg;C ·
+        Pipe floor &ge; {{ snapshot.invariants.min_pipe_temp_c_x100 | reading_x100 }} &deg;C
+      </dd>
+    </div>
+    <div class="kv-row">
+      <dt>Ventilation &amp; Humidity</dt>
+      <dd>
+        Ventilation &ge; {{ snapshot.invariants.min_ventilation_ach_x100 | reading_x100 }} ACH ·
+        Humidity &le; {{ snapshot.invariants.max_humidity_pct_x100 | reading_x100 }} %
+      </dd>
+    </div>
+  </dl>
+
   <h3 class="sub-heading">Licence Terms (WWAP-RIGHTS)</h3>
   <ul class="rights-list">
     <li class="rights-row">
