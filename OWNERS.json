@@ -42,7 +42,7 @@
       ]
     },
     "0S": {
-      "title": "Local Agent API contract, OpenAPI snapshot, generated SDK models, SDK client, event poller, stub node",
+      "title": "Local Agent API contract, OpenAPI snapshot, generated SDK models, SDK client, event poller, stub node; service contracts for the border, mesh, hooks and ledger routes",
       "plane": "bridge",
       "owns": [
         "protocol/wwaa_services/agent_node/api_contract.py",
@@ -52,7 +52,15 @@
         "tests/sdk/",
         "tests/stubnode/",
         "tests/protocol/api_contract/",
-        "mk/0S.mk"
+        "mk/0S.mk",
+        "protocol/wwaa_services/agent_node/border_contract.py",
+        "protocol/wwaa_services/agent_node/mesh_contract.py",
+        "protocol/wwaa_services/agent_node/hooks_contract.py",
+        "protocol/wwaa_services/ledger_node/__init__.py",
+        "protocol/wwaa_services/ledger_node/contract.py",
+        "tools/gen_service_openapi.py",
+        "tests/protocol/service_contracts/",
+        "docs/design/SERVICE-CONTRACTS.md"
       ],
       "checks": [
         {
@@ -65,7 +73,8 @@
             "."
           ],
           "pytest": [
-            "tests/protocol/api_contract"
+            "tests/protocol/api_contract",
+            "tests/protocol/service_contracts"
           ]
         },
         {
