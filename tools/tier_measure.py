@@ -16,6 +16,11 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+try:
+    from tools.test_all import parse_summary_counts
+except ModuleNotFoundError:
+    from test_all import parse_summary_counts
+
 DURATION_LINE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(setup|call|teardown)\s+(.+?)\s*$")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -89,6 +94,7 @@ def measure_package(name, container_count, runner=subprocess.run):
         "wall_seconds": round(elapsed, 6),
         "container_count": container_count,
         "collected_count": len(tests),
+        "summary_counts": parse_summary_counts(output),
         "tests": tests,
         "output_tail": output[-4000:],
     }

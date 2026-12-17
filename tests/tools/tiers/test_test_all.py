@@ -53,19 +53,16 @@ def test_deselect_arguments_round_trip_through_wp_check_shlex() -> None:
     assert split == ["--deselect", ids[0], "--deselect", ids[1]]
 
 
-@pytest.mark.xfail(strict=True, reason="quiet pytest summary parser regression")
 def test_real_tier_quiet_summary() -> None:
     output = "14 passed in 2.90s\n"  # make wp WP=TIER
     assert parse_summary_counts(output) == counts(14)
 
 
-@pytest.mark.xfail(strict=True, reason="quiet pytest summary parser regression")
 def test_real_y1_coloured_quiet_summary() -> None:
     output = "\x1b[32m\x1b[1m23 passed\x1b[0m\x1b[32m in 2.61s\x1b[0m\x1b[0m\n"
     assert parse_summary_counts(output) == counts(23)
 
 
-@pytest.mark.xfail(strict=True, reason="quiet pytest summary parser regression")
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
@@ -82,7 +79,6 @@ def test_plain_quiet_summary_forms(line: str, expected: dict) -> None:
     assert parse_summary_counts(line) == expected
 
 
-@pytest.mark.xfail(strict=True, reason="quiet pytest summary parser regression")
 def test_summary_counts_cover_multiple_checks() -> None:
     output = """
 3 passed, 12 errors in 40.00s
@@ -91,7 +87,6 @@ def test_summary_counts_cover_multiple_checks() -> None:
     assert parse_summary_counts(output) == counts(16, errors=12, deselected=30, summaries=2)
 
 
-@pytest.mark.xfail(strict=True, reason="quiet pytest summary parser regression")
 def test_summary_counts_cover_decorated_checks() -> None:
     output = """
 === 10 passed, 2 skipped, 3 deselected in 1.00s ===
@@ -100,7 +95,6 @@ def test_summary_counts_cover_decorated_checks() -> None:
     assert parse_summary_counts(output) == counts(18, failed=1, deselected=3, summaries=2)
 
 
-@pytest.mark.xfail(strict=True, reason="successful packages require parsed counts")
 def test_full_package_with_all_tests_deselected_has_known_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         test_all,
@@ -113,7 +107,6 @@ def test_full_package_with_all_tests_deselected_has_known_zero(monkeypatch: pyte
     assert result["count_unknown"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="successful packages require parsed counts")
 def test_successful_full_package_without_summary_is_count_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         test_all,
@@ -123,7 +116,6 @@ def test_successful_full_package_without_summary_is_count_unknown(monkeypatch: p
     assert test_all.run_full_package("X", 3)["count_unknown"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="fast and full tiers share summary counts")
 def test_fast_package_counts_come_from_the_same_parser(monkeypatch: pytest.MonkeyPatch) -> None:
     responses = iter([
         {
@@ -155,7 +147,6 @@ def fake_main_result(unknown: bool = False) -> dict:
     }
 
 
-@pytest.mark.xfail(strict=True, reason="full tier has no remaining-test command")
 def test_full_tier_omits_remaining_test_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     monkeypatch.setattr(test_all, "package_names", lambda owners: ["X"])
     monkeypatch.setattr(test_all, "run_full_package", lambda package, slots: fake_main_result())
@@ -163,7 +154,6 @@ def test_full_tier_omits_remaining_test_command(monkeypatch: pytest.MonkeyPatch,
     assert "remaining" not in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="unknown successful counts fail the run")
 def test_unknown_count_fails_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     monkeypatch.setattr(test_all, "package_names", lambda owners: ["X"])
     monkeypatch.setattr(test_all, "run_full_package", lambda package, slots: fake_main_result(unknown=True))

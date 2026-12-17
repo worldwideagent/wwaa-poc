@@ -1,7 +1,5 @@
 from types import SimpleNamespace
 
-import pytest
-
 from tools.test_all import parse_summary_counts
 from tools.tier_measure import measure_package, parse_durations
 
@@ -46,7 +44,6 @@ def test_failed_package_is_recorded_with_its_durations() -> None:
     assert captured["env"]["WP_PYTEST_ARGS"] == "--durations=0 --durations-min=0 -q"
 
 
-@pytest.mark.xfail(strict=True, reason="measurement and tier runners share summary counts")
 def test_measurement_records_shared_summary_counts() -> None:
     output = "0.25s call     tests/x.py::test_failed\n7 failed, 8 passed in 114.02s (0:01:54)\n"
 

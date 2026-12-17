@@ -21,7 +21,8 @@ except ModuleNotFoundError:
     from tier_plan import stale_problems
 
 COLLECTED_ID = re.compile(r"^(tests/.+::.+)$")
-SUMMARY_COUNT = re.compile(r"\b(\d+) (passed|failed|skipped|xfailed|xpassed|deselected)\b")
+SUMMARY_TAIL = re.compile(r"^(.+) in \d+(?:\.\d+)?s(?: \([^)]*\))?$")
+SUMMARY_COUNT = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|deselected|errors?|warnings?)")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -54,17 +55,30 @@ def parse_collected_ids(output):
 
 
 def parse_summary_counts(output):
-    ran = 0
-    deselected = 0
+    counts = {"tests_run": 0, "failed": 0, "errors": 0, "deselected": 0, "summaries": 0}
     for raw_line in ANSI.sub("", output).splitlines():
-        if " in " not in raw_line or not raw_line.rstrip().endswith("="):
+        line = raw_line.strip().strip("=").strip()
+        match = SUMMARY_TAIL.fullmatch(line)
+        if not match:
             continue
-        for count, label in SUMMARY_COUNT.findall(raw_line):
-            if label == "deselected":
-                deselected += int(count)
-            else:
-                ran += int(count)
-    return ran, deselected
+        parsed = []
+        for part in match.group(1).split(","):
+            count = SUMMARY_COUNT.fullmatch(part.strip())
+            if not count:
+                break
+            parsed.append((int(count.group(1)), count.group(2)))
+        else:
+            counts["summaries"] += 1
+            for count, label in parsed:
+                if label == "deselected":
+                    counts["deselected"] += count
+                elif not label.startswith("warning"):
+                    counts["tests_run"] += count
+                if label == "failed":
+                    counts["failed"] += count
+                elif label in ("error", "errors"):
+                    counts["errors"] += count
+    return counts
 
 
 def deselect_args(node_ids):
@@ -100,24 +114,24 @@ def run_fast_package(package, record, slots):
     started = time.monotonic()
     collected = run_wp(package, slots, "--collect-only -q -o addopts=--strict-markers")
     if collected["returncode"]:
-        collected.update(tests_run=0, deselected=0, stale=["collection failed"])
+        collected.update(parse_summary_counts(""), stale=["collection failed"], count_unknown=True)
         return collected
     ids = parse_collected_ids(collected["output"])
     stale = stale_problems(record, ids)
     if stale:
-        collected.update(tests_run=0, deselected=0, stale=stale)
+        collected.update(parse_summary_counts(""), stale=stale, count_unknown=True)
         return collected
-    selected = len(ids) - len(record["slow"])
     result = run_wp(package, slots, deselect_args(record["slow"]))
-    result.update(tests_run=selected, deselected=len(record["slow"]), stale=[])
+    counts = parse_summary_counts(result["output"])
+    result.update(counts, stale=[], count_unknown=counts["summaries"] == 0)
     result["seconds"] = time.monotonic() - started
     return result
 
 
 def run_full_package(package, slots):
     result = run_wp(package, slots)
-    ran, deselected = parse_summary_counts(result["output"])
-    result.update(tests_run=ran, deselected=deselected, stale=[])
+    counts = parse_summary_counts(result["output"])
+    result.update(counts, stale=[], count_unknown=counts["summaries"] == 0)
     return result
 
 
@@ -152,9 +166,12 @@ def main(argv=None):
         packages.sort(key=lambda name: (-plan["packages"][name]["fast_total_seconds"], name))
 
     started = time.monotonic()
-    failed = []
+    package_failures = []
     stale_packages = []
+    unknown_packages = []
     tests_run = 0
+    failed_tests = 0
+    errors = 0
     deselected = 0
     with ThreadPoolExecutor(max_workers=slots) as pool:
         if args.tier == "fast":
@@ -165,25 +182,37 @@ def main(argv=None):
             result = future.result()
             package = result["package"]
             tests_run += result["tests_run"]
+            failed_tests += result["failed"]
+            errors += result["errors"]
             deselected += result["deselected"]
-            status = "ok" if result["returncode"] == 0 and not result["stale"] else "FAILED"
-            print("%-8s %-6s %4d run, %4d deselected, %6.1f s" % (
-                package, status, result["tests_run"], result["deselected"], result["seconds"]), flush=True)
+            if result["count_unknown"]:
+                unknown_packages.append(package)
+            status = "ok" if result["returncode"] == 0 and not result["stale"] and not result["count_unknown"] else "FAILED"
+            if result["count_unknown"]:
+                print("%-8s %-6s ? run, ? failed, ? errors, ? deselected, count unknown, %6.1f s" % (
+                    package, status, result["seconds"]), flush=True)
+            else:
+                print("%-8s %-6s %4d run, %4d failed, %4d errors, %4d deselected, %6.1f s" % (
+                    package, status, result["tests_run"], result["failed"], result["errors"],
+                    result["deselected"], result["seconds"]), flush=True)
             if result["stale"]:
                 stale_packages.append(package)
                 for problem in result["stale"]:
                     print("  stale: " + problem)
             if result["returncode"]:
-                failed.append(package)
+                package_failures.append(package)
             if status == "FAILED":
                 print(result["output"][-3000:])
     elapsed = time.monotonic() - started
     print(
-        "%s tier: %d packages, %d tests run, %d deselected, %d failed, %d stale, %.1f s wall clock"
-        % (args.tier, len(packages), tests_run, deselected, len(failed), len(stale_packages), elapsed)
+        "%s tier: %d packages, %d tests run, %d failed, %d errors, %d deselected, "
+        "%d package failures, %d stale, %d count unknown, %.1f s wall clock"
+        % (args.tier, len(packages), tests_run, failed_tests, errors, deselected,
+           len(package_failures), len(stale_packages), len(unknown_packages), elapsed)
     )
-    print("run make test-all for the remaining %d tests" % deselected)
-    return 1 if failed or stale_packages else 0
+    if args.tier == "fast":
+        print("run make test-all for the remaining %d tests" % deselected)
+    return 1 if package_failures or stale_packages or unknown_packages else 0
 
 
 if __name__ == "__main__":
