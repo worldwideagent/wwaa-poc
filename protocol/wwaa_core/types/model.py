@@ -1,8 +1,10 @@
 """Declarative records: field specs, strict validate, JSON Schema export.
 
-Unknown fields are rejected. Every key in the field list is required; a value
-that may be absent is an explicit null, so the canonical bytes of a record do
-not depend on whether a key was omitted.
+Unknown fields are rejected. A field is required unless ``optional`` is set.
+An optional field that is absent is left out of the validated object and out
+of the JSON Schema ``required`` list, so an additive field does not change the
+canonical bytes of an existing document. A value that may be JSON null is
+``null=True``; that key is still present when the caller sends it.
 
 The Python validator is the authority. Exported JSON Schema mirrors it and is
 weaker for opaque objects (it cannot express the float ban; the parser already
@@ -50,7 +52,8 @@ class Field:
     """One field of a record.
 
     ``digest`` is false for signature material, which is randomised and must
-    not enter an id (review U-06). ``null`` allows JSON null.
+    not enter an id (review U-06). ``null`` allows JSON null. ``optional``
+    allows the key to be omitted; an omitted key is not written back as null.
     """
 
     def __init__(
@@ -60,12 +63,14 @@ class Field:
         *,
         digest: bool = True,
         null: bool = False,
+        optional: bool = False,
         **args: Any,
     ) -> None:
         self.name = name
         self.kind = kind
         self.digest = digest
         self.null = null
+        self.optional = optional
         self.args = args
 
 
@@ -214,11 +219,13 @@ def _validate_record(record: type[Record], obj: Any, path: str, depth: int) -> d
     unknown = sorted(set(obj) - known)
     if unknown:
         raise SchemaError(path, "unknown fields: " + ", ".join(unknown))
-    missing = [field.name for field in record.fields if field.name not in obj]
+    missing = [field.name for field in record.fields if field.name not in obj and not field.optional]
     if missing:
         raise SchemaError(path, "missing fields: " + ", ".join(missing))
     out: dict[str, Any] = {}
     for field in record.fields:
+        if field.name not in obj:
+            continue
         out[field.name] = _validate_field(field, obj[field.name], f"{path}.{field.name}", depth + 1)
     record.check(out)
     return out
@@ -399,7 +406,7 @@ def _validate_array(args: dict[str, Any], value: Any, path: str, depth: int) -> 
 def _strip(record: type[Record], obj: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for field in record.fields:
-        if not field.digest:
+        if not field.digest or field.name not in obj:
             continue
         out[field.name] = _strip_value(field, obj[field.name])
     return out
@@ -423,7 +430,7 @@ def _schema_object(fields: tuple[Field, ...], *, _depth: int) -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": [field.name for field in fields],
+        "required": [field.name for field in fields if not field.optional],
         "properties": {field.name: _schema_field(field, _depth) for field in fields},
     }
 

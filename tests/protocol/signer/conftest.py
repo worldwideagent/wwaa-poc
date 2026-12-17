@@ -5,9 +5,9 @@ FrodoKEM-640-SHAKE, ChaCha20-Poly1305) running inside real daemon subprocesses
 listening on Unix sockets under ``/tmp``. No crypto is mocked and no wall-clock
 assertions are made.
 
-Expensive SLH-DSA-128s keys and signatures are created once per test session
-and daemon startups that do not depend on each other are overlapped on the
-container's CPUs to keep the full test suite compact.
+The session isolated signer runs with the REAL default stateless re-check hook
+(``wwaa_core.broker:recheck_stateless``) wired end-to-end against real root
+mandates signed by the session cold device.
 """
 
 from __future__ import annotations
@@ -25,16 +25,29 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import dumps, loads_strict
-from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
-from wwaa_core.dst import digest_text
-from wwaa_core.types import example_for, record_digest
+from wwaa_core.crypto_pq import SUITE_FRODOKEM_640_SHAKE, SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
+from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
+from wwaa_core.mandates import (
+    AccountStateSnapshot,
+    SignedMandate,
+    build_mandate_signed_context,
+    build_root_mandate,
+    keyset_commitment,
+    make_key_record,
+)
+from wwaa_core.types import example_for, record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 from wwaa_services.cold_device.client import ColdCallResult, ColdDeviceClient
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 
 OWNER_A = "acct-alpha"
 OWNER_B = "acct-beta"
+DELEGATE_A_ID = "delegate-alpha"
+EXECUTION_DOMAIN_DIGEST = "s512:" + ("11" * 64)
+ACTIVE_POLICY_ROOT = "s512:" + ("22" * 64)
+CHECKPOINT_DIGEST = "s512:" + ("33" * 64)
 
 
 def wait_for_file(path: Path, proc: subprocess.Popen[bytes], *, timeout: float = 60.0) -> None:
@@ -91,19 +104,30 @@ def make_signed_context(
     payload_digest: str,
     suite_id: str = SUITE_SLH_DSA_128F,
     policy_epoch: str = "1",
+    authority_id: str | None = None,
     audience: str = "acct-peer",
     operation_id: str = "op-1",
+    not_before: str = "1",
+    expires_at: str = "200",
+    keyset_commitment_digest: str | None = None,
 ) -> dict[str, Any]:
     """Build a valid canonical ``signed.context`` record."""
     ctx = example_for("signed.context")
     ctx["suite_id"] = suite_id
     ctx["account_id"] = account_id
     ctx["policy_epoch"] = policy_epoch
-    ctx["authority_id"] = account_id
+    ctx["authority_id"] = authority_id if authority_id is not None else account_id
     ctx["purpose"] = purpose.value
     ctx["audience"] = audience
     ctx["operation_id"] = operation_id
     ctx["nonce"] = secrets.token_hex(16)
+    ctx["validity_and_fence"] = {
+        "not_before": not_before,
+        "expires_at": expires_at,
+        "writer_fence": None,
+    }
+    if keyset_commitment_digest is not None:
+        ctx["keyset_commitment"] = keyset_commitment_digest
     ctx["payload_digest"] = payload_digest
     return ctx
 
@@ -145,7 +169,7 @@ class ColdDeviceHandle:
     cold_root_a_key_id: str
     cold_root_b_record: dict[str, Any]
     cold_root_b_key_id: str
-    # Pre-signed session artifacts (3 total 128s signatures covering all 3 ops + 2 owners).
+    # Pre-signed session artifacts (4 total 128s signatures covering all 3 ops + 2 owners + real gate root).
     policy_update_payload: dict[str, Any]
     policy_update_ctx: dict[str, Any]
     policy_update_res: ColdCallResult
@@ -157,11 +181,16 @@ class ColdDeviceHandle:
     owner_b_mandate_payload: dict[str, Any]
     owner_b_mandate_ctx: dict[str, Any]
     owner_b_mandate_res: ColdCallResult
+    owner_a_root_mandate: SignedMandate
+    owner_a_root_mandate_ctx: dict[str, Any]
+    owner_a_root_mandate_res: ColdCallResult
+    owner_a_account_state: AccountStateSnapshot
+    owner_a_keyset_commitment: str
 
 
 @dataclass
 class IsolatedSignerHandle:
-    """Running isolated-signer subprocess and its paths/client."""
+    """Running isolated-signer subprocess (using real ``wwaa_core.broker:recheck_stateless``)."""
 
     proc: subprocess.Popen[bytes]
     socket_dir: Path
@@ -230,13 +259,17 @@ def launch_isolated_signer(
     base_dir: Path,
     *,
     allowed_uids: list[int] | None = None,
-    recheck_hook: str | None = "tests.protocol.signer._hooks:context_driven_hook",
+    recheck_hook: str | None = None,
     cold_root_key_file: Path | None = None,
     account_id: str | None = OWNER_A,
     extra_env: dict[str, str] | None = None,
     wait_ready: bool = True,
 ) -> tuple[subprocess.Popen[bytes], Path, Path, Path, Path, Path, Path]:
-    """Start a real ``python -m wwaa_services.isolated_signer`` subprocess under ``base_dir``."""
+    """Start a real ``python -m wwaa_services.isolated_signer`` subprocess under ``base_dir``.
+
+    When ``recheck_hook`` is ``None``, the daemon uses its built-in default
+    ``wwaa_core.broker:recheck_stateless``.
+    """
     socket_dir = base_dir / "sock"
     keys_dir = base_dir / "keys"
     pub_dir = base_dir / "pub"
@@ -281,7 +314,7 @@ def launch_isolated_signer(
 
 @pytest.fixture(scope="session")
 def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SessionDaemons]:
-    """Start cold-device and isolated-signer with overlapped startup/signing."""
+    """Start cold-device and isolated-signer (real ``recheck_stateless``) with overlapped startup."""
     cold_base = tmp_path_factory.mktemp("cold_device_session")
     signer_base = tmp_path_factory.mktemp("isolated_signer_session")
 
@@ -297,20 +330,13 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
         pub_b = cold_client.get_public(account_id=OWNER_B)
         assert pub_b.ok and pub_b.public_key is not None and pub_b.key_id is not None
 
-        cold_root_a_record = {
-            "schema": "wwaa-poc/key/1",
-            "suite_id": SUITE_SLH_DSA_128S,
-            "public_key": pub_a.public_key.hex(),
-        }
-        cold_root_b_record = {
-            "schema": "wwaa-poc/key/1",
-            "suite_id": SUITE_SLH_DSA_128S,
-            "public_key": pub_b.public_key.hex(),
-        }
+        cold_root_a_record = make_key_record(SUITE_SLH_DSA_128S, pub_a.public_key)
+        cold_root_b_record = make_key_record(SUITE_SLH_DSA_128S, pub_b.public_key)
         cold_root_a_file = cold_base / "cold_root_a.json"
         cold_root_a_file.write_bytes(dumps(cold_root_a_record))
 
-        # Launch isolated_signer in parallel while cold_device produces its 3 128s signatures.
+        # Launch isolated_signer with its real default hook (wwaa_core.broker:recheck_stateless)
+        # in parallel while cold_device signs the first three 128s fixtures.
         (
             signer_proc,
             signer_sock,
@@ -321,6 +347,7 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             signer_ready,
         ) = launch_isolated_signer(
             signer_base,
+            recheck_hook=None,  # real wwaa_core.broker:recheck_stateless
             cold_root_key_file=cold_root_a_file,
             account_id=OWNER_A,
             wait_ready=False,
@@ -381,7 +408,7 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             "ctx": approval_ctx,
         }
 
-        # 3. Root mandate for OWNER_B (128s; covers SIGN_ROOT_MANDATE + second owner count)
+        # 3. Root mandate for OWNER_B (128s; covers second owner count)
         mandate_b = example_for("auth.mandate")
         mandate_b["principal_id"] = OWNER_B
         mandate_b_digest = digest_text(record_digest("auth.mandate", mandate_b))
@@ -400,7 +427,111 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
         )
         assert owner_b_mandate_res.ok and owner_b_mandate_res.signature is not None
 
+        # Wait for isolated_signer to finish startup so we can bind its real delegate key into OWNER_A's keyset.
         wait_for_file(signer_ready, signer_proc)
+        signer_client = IsolatedSignerClient(signer_sock)
+        del_pub = signer_client.get_public("delegate", account_id=OWNER_A)
+        adj_pub = signer_client.get_public("adjudicator", account_id=OWNER_A)
+        kem_pub = signer_client.get_public("kem", account_id=OWNER_A)
+        assert del_pub.ok and del_pub.public_key is not None and del_pub.key_id is not None
+        assert adj_pub.ok and adj_pub.public_key is not None and adj_pub.key_id is not None
+        assert kem_pub.ok and kem_pub.public_key is not None and kem_pub.key_id is not None
+
+        del_key_rec = make_key_record(SUITE_SLH_DSA_128F, del_pub.public_key)
+        adj_key_rec = make_key_record(SUITE_SLH_DSA_128F, adj_pub.public_key)
+        kem_key_rec = make_key_record(SUITE_FRODOKEM_640_SHAKE, kem_pub.public_key)
+
+        keyset = validate(
+            "keyset",
+            {
+                "schema": "wwaa-poc/keyset/1",
+                "account_id": OWNER_A,
+                "policy_epoch": "1",
+                "delegate_key_ids": [del_pub.key_id],
+                "adjudicator_key_ids": [adj_pub.key_id],
+                "kem_key_id": kem_pub.key_id,
+                "cold_root_key_id": pub_a.key_id,
+            },
+        )
+        ks_commit = keyset_commitment(keyset)
+        policy_state = validate(
+            "account.policy_state",
+            {
+                "schema": "wwaa-poc/account.policy_state/1",
+                "account_id": OWNER_A,
+                "policy_epoch": "1",
+                "keyset_commitment": ks_commit,
+                "active_policy_root": ACTIVE_POLICY_ROOT,
+                "predecessor_update_digest": None,
+                "checkpoint_digest": CHECKPOINT_DIGEST,
+            },
+        )
+        account_state = AccountStateSnapshot(
+            policy_state=policy_state,
+            keyset=keyset,
+            keys={
+                pub_a.key_id: cold_root_a_record,
+                del_pub.key_id: del_key_rec,
+                adj_pub.key_id: adj_key_rec,
+                kem_pub.key_id: kem_key_rec,
+            },
+            delegate_bindings={DELEGATE_A_ID: del_pub.key_id},
+        )
+
+        # 4. Root mandate for OWNER_A built with wwaa_core.mandates.build_root_mandate and signed by cold_device (128s)
+        root_a_body = build_root_mandate(
+            mandate_id="mandate-root-alpha-1",
+            principal_id=OWNER_A,
+            delegate_id=DELEGATE_A_ID,
+            audience="aud-alpha",
+            policy_digest=ACTIVE_POLICY_ROOT,
+            allowed_actions=(
+                ActionKind.DISCOVER,
+                ActionKind.QUOTE_ACCEPT,
+                ActionKind.PAY_HOLD,
+                ActionKind.OBSERVE,
+                ActionKind.DELEGATE,
+            ),
+            recipient_rules=("acct-counterparty",),
+            purpose_rules=("poc:spend", "poc:observe"),
+            data_scope=("poc:summary", "poc:schedule"),
+            per_asset_limits={FIXTURE_ASSET_ID: 600_000_000},
+            fee_limits={FIXTURE_ASSET_ID: 10_000_000},
+            budget_authority_id="budget-alpha-1",
+            expires_at=200,
+            issuer_key_id=pub_a.key_id,
+            depth_remaining=2,
+            window_epochs=168,
+        )
+        root_a_ctx = build_mandate_signed_context(
+            root_a_body,
+            execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+            policy_epoch=1,
+            authority_id=OWNER_A,
+            operation_id="op-mandate-alpha-1",
+            nonce=secrets.token_hex(16),
+            not_before=1,
+            expires_at=200,
+            keyset_commitment_digest=ks_commit,
+        )
+        root_a_res = cold_client.sign_root_mandate(
+            account_id=OWNER_A,
+            m=root_a_ctx,
+            payload=root_a_body,
+            approval_code="CODE-MANDATE-A001",
+        )
+        assert root_a_res.ok and root_a_res.signature is not None
+        root_a_sig_block = validate(
+            "signature.block",
+            {
+                "schema": "wwaa-poc/signature.block/1",
+                "alg": SUITE_SLH_DSA_128S,
+                "key_id": pub_a.key_id,
+                "sig": root_a_res.signature.hex(),
+                "ctx": root_a_ctx,
+            },
+        )
+        signed_root_a = SignedMandate(body=root_a_body, signature=root_a_sig_block)
 
         cold_handle = ColdDeviceHandle(
             proc=cold_proc,
@@ -426,6 +557,11 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             owner_b_mandate_payload=mandate_b,
             owner_b_mandate_ctx=mandate_b_ctx,
             owner_b_mandate_res=owner_b_mandate_res,
+            owner_a_root_mandate=signed_root_a,
+            owner_a_root_mandate_ctx=root_a_ctx,
+            owner_a_root_mandate_res=root_a_res,
+            owner_a_account_state=account_state,
+            owner_a_keyset_commitment=ks_commit,
         )
         signer_handle = IsolatedSignerHandle(
             proc=signer_proc,
@@ -435,7 +571,7 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             audit_log=signer_audit,
             hook_log=signer_hook,
             ready_file=signer_ready,
-            client=IsolatedSignerClient(signer_sock),
+            client=signer_client,
         )
         yield SessionDaemons(cold=cold_handle, signer=signer_handle)
     finally:
@@ -452,5 +588,5 @@ def cold_device(session_daemons: SessionDaemons) -> ColdDeviceHandle:
 
 @pytest.fixture(scope="session")
 def isolated_signer(session_daemons: SessionDaemons) -> IsolatedSignerHandle:
-    """Return the session-scoped isolated signer."""
+    """Return the session-scoped isolated signer (wired to real ``recheck_stateless``)."""
     return session_daemons.signer

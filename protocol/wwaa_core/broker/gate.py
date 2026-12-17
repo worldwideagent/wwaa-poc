@@ -1,7 +1,7 @@
 """Deterministic broker gate: ``evaluate(draft, snapshot) -> GateEvaluation``.
 
 Pure and deterministic:
-- Zero I/O, zero wall-clock reads (time is ``snapshot.current_epoch``), zero
+- Zero I/O, zero wall-clock reads (time is ``snapshot.ledger_epoch``), zero
   secret key material, zero randomness.
 - Fixed, documented check order (``CHECK_ORDER``); every failed check
   contributes its reason code so callers receive a complete diagnostic trace.
@@ -88,16 +88,24 @@ _DENY_CLASS: frozenset[ReasonCode] = DENY_REASONS | BORDER_REASONS | POC_REASONS
 _NONCE_DOMAIN_TAG = "wwaa-poc/v1/action_intent"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class GateSnapshot:
     """All block-attested and node-local state supplied to the pure gate.
 
     Every value is caller-supplied data; the gate performs no I/O and reads no
-    wall clock. ``current_epoch`` is the ledger logical epoch.
+    wall clock.
+
+    Epoch separation:
+    - ``ledger_epoch`` (backwards-compatible alias ``current_epoch``) is the
+      ledger's logical clock (counted in hours), used ONLY for watermark age
+      checks, mandate/draft/terms expiry, and signed-context ``not_before``.
+    - ``policy_epoch`` is the account's monotonic policy counter read from
+      ``account_state.policy_state["policy_epoch"]``, used ONLY for policy-epoch
+      matching and signed-context ``policy_epoch``.
     """
 
     account_state: AccountStateSnapshot | None
-    current_epoch: int
+    ledger_epoch: int
     watermark: PolicyWatermark | None
     mandate_chain: tuple[SignedMandate, ...]
     budget_ledger: BudgetLedger
@@ -121,6 +129,76 @@ class GateSnapshot:
     per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] = field(default_factory=dict)
     signer_purpose: SignPurpose = SignPurpose.DISPATCH
     signing_suite_id: str = CHILD_SIGN_SUITE
+
+    def __init__(
+        self,
+        account_state: AccountStateSnapshot | None,
+        ledger_epoch: int | None = None,
+        watermark: PolicyWatermark | None = None,
+        mandate_chain: tuple[SignedMandate, ...] = (),
+        budget_ledger: BudgetLedger | None = None,
+        execution_domain_digest: str = "",
+        pinned_terms: Mapping[str, PinnedTermsEntry] | None = None,
+        operation_id: str | None = None,
+        audience: str | None = None,
+        endpoint_binding: str = "border-default",
+        node_writer_fence: str | None = None,
+        proposed_amount: int | None = None,
+        proposed_fee_amount: int | None = None,
+        proposed_asset_id: str = FIXTURE_ASSET_ID,
+        owner_only_act: bool = False,
+        rights_grants: tuple[RightsGrant, ...] = (),
+        cited_module_digests: tuple[str, ...] = (),
+        has_unknown_critical_extension: bool = False,
+        procedure_current: bool = True,
+        reservation_pending: bool = False,
+        effect_unknown: bool = False,
+        request_nonce: str | None = None,
+        per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
+        signer_purpose: SignPurpose = SignPurpose.DISPATCH,
+        signing_suite_id: str = CHILD_SIGN_SUITE,
+        *,
+        current_epoch: int | None = None,
+    ) -> None:
+        if ledger_epoch is not None and current_epoch is not None and ledger_epoch != current_epoch:
+            raise ValueError("ledger_epoch and current_epoch alias disagree")
+        resolved_epoch = ledger_epoch if ledger_epoch is not None else current_epoch
+        if resolved_epoch is None:
+            raise TypeError("GateSnapshot requires ledger_epoch (or current_epoch alias)")
+        object.__setattr__(self, "account_state", account_state)
+        object.__setattr__(self, "ledger_epoch", resolved_epoch)
+        object.__setattr__(self, "watermark", watermark)
+        object.__setattr__(self, "mandate_chain", mandate_chain)
+        object.__setattr__(
+            self, "budget_ledger", BudgetLedger.empty() if budget_ledger is None else budget_ledger
+        )
+        object.__setattr__(self, "execution_domain_digest", execution_domain_digest)
+        object.__setattr__(self, "pinned_terms", {} if pinned_terms is None else pinned_terms)
+        object.__setattr__(self, "operation_id", operation_id)
+        object.__setattr__(self, "audience", audience)
+        object.__setattr__(self, "endpoint_binding", endpoint_binding)
+        object.__setattr__(self, "node_writer_fence", node_writer_fence)
+        object.__setattr__(self, "proposed_amount", proposed_amount)
+        object.__setattr__(self, "proposed_fee_amount", proposed_fee_amount)
+        object.__setattr__(self, "proposed_asset_id", proposed_asset_id)
+        object.__setattr__(self, "owner_only_act", owner_only_act)
+        object.__setattr__(self, "rights_grants", rights_grants)
+        object.__setattr__(self, "cited_module_digests", cited_module_digests)
+        object.__setattr__(self, "has_unknown_critical_extension", has_unknown_critical_extension)
+        object.__setattr__(self, "procedure_current", procedure_current)
+        object.__setattr__(self, "reservation_pending", reservation_pending)
+        object.__setattr__(self, "effect_unknown", effect_unknown)
+        object.__setattr__(self, "request_nonce", request_nonce)
+        object.__setattr__(
+            self, "per_action_limits", {} if per_action_limits is None else per_action_limits
+        )
+        object.__setattr__(self, "signer_purpose", signer_purpose)
+        object.__setattr__(self, "signing_suite_id", signing_suite_id)
+
+    @property
+    def current_epoch(self) -> int:
+        """Backwards-compatible read alias for ``ledger_epoch``."""
+        return self.ledger_epoch
 
 
 @dataclass(frozen=True)
@@ -277,9 +355,9 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
         )
 
     if (
-        isinstance(snapshot.current_epoch, bool)
-        or not isinstance(snapshot.current_epoch, int)
-        or snapshot.current_epoch < 0
+        isinstance(snapshot.ledger_epoch, bool)
+        or not isinstance(snapshot.ledger_epoch, int)
+        or snapshot.ledger_epoch < 0
     ):
         return _finalize_stop(
             operation_id=snapshot.operation_id or "op-invalid-epoch",
@@ -332,8 +410,8 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
             or isinstance(wm.max_status_age, bool)
             or wm.observed_epoch < 0
             or wm.max_status_age < 0
-            or snapshot.current_epoch < wm.observed_epoch
-            or (snapshot.current_epoch - wm.observed_epoch) > wm.max_status_age
+            or snapshot.ledger_epoch < wm.observed_epoch
+            or (snapshot.ledger_epoch - wm.observed_epoch) > wm.max_status_age
             or (policy_state is not None and wm.checkpoint_digest != policy_state["checkpoint_digest"])
         ):
             watermark_stale = True
@@ -371,7 +449,7 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
         chain_result = verify_mandate_chain(
             snapshot.mandate_chain,
             snapshot.account_state,
-            current_epoch=snapshot.current_epoch,
+            ledger_epoch=snapshot.ledger_epoch,
             check_policy_freshness=not watermark_stale,
             per_action_limits=snapshot.per_action_limits,
         )
@@ -477,16 +555,16 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
                 if fee_limit is None or resolved_fee > fee_limit:
                     _append_unique(reasons, ReasonCode.FEE_LIMIT_EXCEEDED)
 
-    # Step 10: expiry
+    # Step 10: expiry (against ledger logical clock, never policy_epoch)
     draft_expires_at = parse_index(validated_draft["expires_at"])
-    if snapshot.current_epoch >= draft_expires_at:
+    if snapshot.ledger_epoch >= draft_expires_at:
         _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
-    if effective_mandate is not None and snapshot.current_epoch >= parse_index(
+    if effective_mandate is not None and snapshot.ledger_epoch >= parse_index(
         effective_mandate["expires_at"]
     ):
         _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
     if pinned_entry is not None and pinned_entry.expires_at is not None:
-        if snapshot.current_epoch >= pinned_entry.expires_at:
+        if snapshot.ledger_epoch >= pinned_entry.expires_at:
             _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
 
     # Step 11: rights (AI training, redistribution, consult-only module citation)
@@ -713,7 +791,7 @@ def _finalize_allow(
             "operation_id": operation_id,
             "nonce": nonce,
             "validity_and_fence": {
-                "not_before": format_index(snapshot.current_epoch),
+                "not_before": format_index(snapshot.ledger_epoch),
                 "expires_at": effective_expiry,
                 "writer_fence": (
                     snapshot.account_state.active_writer_fence

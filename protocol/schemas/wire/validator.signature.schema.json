@@ -160,6 +160,13 @@
         "ctx"
       ],
       "type": "object"
+    },
+    "signing_profile": {
+      "enum": [
+        "production-128s",
+        "test-128f"
+      ],
+      "type": "string"
     }
   },
   "required": [

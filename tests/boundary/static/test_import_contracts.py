@@ -22,7 +22,6 @@ def parse(root: Path) -> configparser.ConfigParser:
 def test_effective_current_config_contains_only_existing_roots() -> None:
     parser = parse(REPOSITORY)
     assert parser.get("importlinter", "root_packages").split() == sorted(existing_import_roots(REPOSITORY))
-    assert "wwaa_app_sdk" not in parser.get("importlinter", "root_packages").split()
     assert parser.getboolean("importlinter", "include_external_packages")
 
 

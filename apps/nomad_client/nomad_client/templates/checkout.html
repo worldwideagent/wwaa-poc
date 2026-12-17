@@ -9,10 +9,12 @@
 
   {% if stay %}
     <dl class="nm-kv">
+      {% if stay.hold_id %}
       <div class="nm-kv-row">
         <dt>Hold ID</dt>
         <dd class="nm-mono">{{ stay.hold_id }}</dd>
       </div>
+      {% endif %}
       <div class="nm-kv-row">
         <dt>Pinned term_cid</dt>
         <dd class="nm-mono">{{ stay.term_cid | short_digest }}</dd>
@@ -21,14 +23,18 @@
         <dt>Total locked</dt>
         <dd class="nm-amount">{{ stay.total_locked_micro | knc }}</dd>
       </div>
+      {% if stay.undisputed_micro is not none %}
       <div class="nm-kv-row">
         <dt>Undisputed part (payable at checkout)</dt>
         <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}</dd>
       </div>
+      {% endif %}
+      {% if stay.frozen_slice_micro is not none %}
       <div class="nm-kv-row">
         <dt>Frozen dispute slice (remains frozen)</dt>
         <dd class="nm-amount">{{ stay.frozen_slice_micro | knc_short }}</dd>
       </div>
+      {% endif %}
       {% if stay.remaining_hold_after_checkout_micro %}
       <div class="nm-kv-row">
         <dt>Hold retained after checkout</dt>

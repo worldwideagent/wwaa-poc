@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Effects{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Attested active state</p><h1>Effects snapshots</h1><p>Validated active-state summaries, writer fences, and active mandate digests from each configured node.</p></div>
+{% for node, response in responses.items() %}<section class="card"><div class="section-heading"><h2>{{ node }}</h2><span class="badge">policy epoch {{ response.policy_epoch }}</span></div><p class="meta">account {{ response.account_id }} · watermark {{ response.watermark }} · writer fence <span class="mono">{{ response.writer_fence or "none" }}</span></p><pre class="data">{{ json_text(response.summary) }}</pre><h3>Active mandate digests</h3><ul class="compact">{% for digest in response.active_mandate_digests %}<li class="mono">{{ digest }}</li>{% else %}<li>None reported.</li>{% endfor %}</ul></section>{% else %}<p class="empty">No node readers are configured; effects are INDETERMINATE.</p>{% endfor %}
+{% endblock %}

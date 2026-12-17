@@ -4,7 +4,7 @@
   <h1 class="nm-page-title">Receipt &amp; Bill of Materials</h1>
   {% if receipt %}
     <div class="nm-chip-row">
-      <span class="nm-badge nm-badge-ok">Block #{{ receipt.block_seq }}</span>
+      {% if receipt.block_seq is not none %}<span class="nm-badge nm-badge-ok">Block #{{ receipt.block_seq }}</span>{% endif %}
       <span class="nm-badge">{{ receipt.status_label }}</span>
     </div>
 
@@ -21,18 +21,24 @@
         <dt>Total locked</dt>
         <dd class="nm-amount">{{ receipt.total_locked_micro | knc }}</dd>
       </div>
+      {% if receipt.payout_to_host_micro is not none %}
       <div class="nm-kv-row">
         <dt>Paid to host</dt>
         <dd class="nm-amount">{{ receipt.payout_to_host_micro | knc_short }}</dd>
       </div>
+      {% endif %}
+      {% if receipt.refund_to_guest_micro is not none %}
       <div class="nm-kv-row">
         <dt>Returned / refunded to guest</dt>
         <dd class="nm-amount">{{ receipt.refund_to_guest_micro | knc_short }}</dd>
       </div>
+      {% endif %}
+      {% if receipt.demurrage_to_commons_micro is not none %}
       <div class="nm-kv-row">
         <dt>Demurrage to commons</dt>
         <dd class="nm-amount">{{ receipt.demurrage_to_commons_micro | knc_short }}</dd>
       </div>
+      {% endif %}
       <div class="nm-kv-row">
         <dt>Net guest cost</dt>
         <dd class="nm-amount">{{ receipt.net_guest_cost_micro | knc_short }}</dd>

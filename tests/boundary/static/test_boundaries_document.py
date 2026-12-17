@@ -20,10 +20,11 @@ def test_all_fifteen_rules_have_a_row_and_exact_command() -> None:
     assert [int(row.split("|")[1]) for row in rows] == list(range(1, 16))
     for row in rows:
         assert "`" in row
-        assert "Now" in row or "Later" in row or "now" in row or "later" in row
+        assert "Current" in row or "(planned;" in row
 
 
 def test_static_entry_point_and_canary_suite_are_documented() -> None:
     assert "make boundaries-static" in DOCUMENT
     assert "make wp WP=0C" in DOCUMENT
     assert "--write-importlinter" in DOCUMENT
+    assert "12 contracts pass and 12 planted violations fail" in DOCUMENT

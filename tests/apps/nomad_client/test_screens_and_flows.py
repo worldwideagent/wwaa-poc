@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 
 import pytest
-from nomad_client import InMemoryNomadPort, NomadNodePort, SdkNomadPort, SdkNotWiredError
+from nomad_client import InMemoryNomadPort, NomadNodePort, SdkNomadPort
 from nomad_client.app import DEFAULT_PUBLIC_ORIGIN
 from nomad_client.fixture_port import TERM_CID_ACT1, TERM_CID_ACT3, FixtureScenario
 
@@ -476,5 +476,3 @@ def test_port_protocol_conformance_and_sdk_stub() -> None:
     sdk_port = SdkNomadPort(node_url="http://nomad-node:7100/agent/v1", app_token="tok-demo")
     assert isinstance(mem_port, NomadNodePort)
     assert isinstance(sdk_port, NomadNodePort)
-    with pytest.raises(SdkNotWiredError):
-        sdk_port.get_principal()

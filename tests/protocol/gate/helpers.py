@@ -207,6 +207,7 @@ class GateKeyRing:
     root_mandate_standard: SignedMandate
     root_mandate_cleaner: SignedMandate
     root_mandate_rights: SignedMandate
+    root_mandate_epoch2_high_clock: SignedMandate
 
 
 def build_keyring() -> GateKeyRing:
@@ -324,6 +325,7 @@ def build_keyring() -> GateKeyRing:
         op_id: str,
         epoch: str = "1",
         ks_commit: str = ks_e1_commit,
+        not_before: str = "0",
     ) -> SignedMandate:
         ctx = build_mandate_signed_context(
             body,
@@ -332,7 +334,7 @@ def build_keyring() -> GateKeyRing:
             authority_id=body["principal_id"],
             operation_id=op_id,
             nonce=NONCE_1,
-            not_before="0",
+            not_before=not_before,
             expires_at=body["expires_at"],
             keyset_commitment_digest=ks_commit,
         )
@@ -426,6 +428,41 @@ def build_keyring() -> GateKeyRing:
     )
     root_rights = _sign_root(rights_body, kp=cold_kp, kid=cold_id, op_id="op-root-rights")
 
+    # 4. Epoch-2 root mandate with widely divergent ledger clock (not_before=900, expires_at=1500, policy_epoch=2)
+    e2_high_clock_body = build_root_mandate(
+        mandate_id="mandate-e2-clock-1000",
+        principal_id="acct-owner",
+        delegate_id="delegate-main",
+        audience="aud:market",
+        policy_digest=POLICY_ROOT_E2,
+        allowed_actions=[
+            ActionKind.DISCOVER,
+            ActionKind.QUOTE_ACCEPT,
+            ActionKind.PAY_HOLD,
+            ActionKind.OBSERVE,
+        ],
+        recipient_rules=["acct-provider"],
+        purpose_rules=["poc:commerce", "poc:observe"],
+        data_scope=["poc:summary"],
+        per_asset_limits={FIXTURE_ASSET_ID: 600_000_000},
+        fee_limits={FIXTURE_ASSET_ID: 10_000_000},
+        budget_authority_id="budget-e2-clock",
+        expires_at=1500,
+        issuer_key_id=cold_id,
+        depth_remaining=2,
+        window_epochs=168,
+        refund_rule_digest=REFUND_RULE,
+    )
+    root_e2_high_clock = _sign_root(
+        e2_high_clock_body,
+        kp=cold_kp,
+        kid=cold_id,
+        op_id="op-root-e2-clock",
+        epoch="2",
+        ks_commit=ks_e2_commit,
+        not_before="900",
+    )
+
     return GateKeyRing(
         cold_kp=cold_kp,
         cold_record=cold_rec,
@@ -456,6 +493,7 @@ def build_keyring() -> GateKeyRing:
         root_mandate_standard=root_std,
         root_mandate_cleaner=root_cleaner,
         root_mandate_rights=root_rights,
+        root_mandate_epoch2_high_clock=root_e2_high_clock,
     )
 
 

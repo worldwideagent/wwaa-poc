@@ -5,9 +5,10 @@ Verifies:
 - Vendored htmx.min.js matches third_party/htmx/htmx.min.js byte-for-byte.
 - Strictly allowed imports only (stdlib minus banned crypto/hash/AF_UNIX/dynamic
   import, fastapi, starlette, jinja2, httpx, pydantic, uvicorn, wwaa_app_sdk).
+- Ruling 3: `secrets` usage restricted to token_urlsafe, token_hex, token_bytes, compare_digest.
 - Zero arithmetic operators in Jinja2 templates; autoescape enabled; no |safe.
 - Environment configuration parsing for WWAA_UI_BIND, WWAA_NODE_URL,
-  WWAA_APP_TOKEN, and WWAA_PUBLIC_ORIGIN.
+  WWAA_APP_TOKEN, WWAA_APP_TOKEN_FILE, and WWAA_PUBLIC_ORIGIN.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -72,6 +74,8 @@ FORBIDDEN_ATTRS_OR_NAMES = frozenset(
     }
 )
 
+ALLOWED_SECRETS_ATTRS = frozenset({"token_urlsafe", "token_hex", "token_bytes", "compare_digest"})
+
 ALL_FIXTURE_STATES: tuple[FixtureStateName, ...] = (
     "unpublished",
     "published_idle",
@@ -79,6 +83,7 @@ ALL_FIXTURE_STATES: tuple[FixtureStateName, ...] = (
     "settled_act2",
     "hostile_input",
     "failed_invariant",
+    "lost_ack_unknown",
 )
 
 
@@ -132,10 +137,19 @@ def test_app_imports_and_ast_obey_boundary_rules() -> None:
                     top = node.module.split(".", 1)[0]
                     assert top not in FORBIDDEN_MODULES, f"Forbidden import {node.module} in {py_file}"
                     assert top in allowed_top_level, f"Disallowed import {node.module} in {py_file}"
+                    if top == "secrets":
+                        for alias in node.names:
+                            assert alias.name in ALLOWED_SECRETS_ATTRS, (
+                                f"Disallowed secrets import {alias.name!r} in {py_file}"
+                            )
             elif isinstance(node, ast.Attribute):
                 assert node.attr not in FORBIDDEN_ATTRS_OR_NAMES, (
                     f"Forbidden attribute {node.attr!r} in {py_file}"
                 )
+                if isinstance(node.value, ast.Name) and node.value.id == "secrets":
+                    assert node.attr in ALLOWED_SECRETS_ATTRS, (
+                        f"Disallowed secrets.{node.attr} call in {py_file} (Ruling 3)"
+                    )
             elif isinstance(node, ast.Name):
                 assert node.id not in FORBIDDEN_ATTRS_OR_NAMES, (
                     f"Forbidden name {node.id!r} in {py_file}"
@@ -181,20 +195,39 @@ def test_formatting_module_never_converts_amounts_to_int_or_float() -> None:
 
 @pytest.mark.unit
 @pytest.mark.apps
-def test_settings_from_env() -> None:
+def test_settings_from_env_and_token_file(tmp_path: Path) -> None:
+    token_file = tmp_path / "maya.token"
+    token_file.write_text("tok-from-file-999\n", encoding="utf-8")
+
     settings = AppSettings.from_env(
         {
             "WWAA_UI_BIND": "127.0.0.1:8085",
             "WWAA_NODE_URL": "http://maya-node:7100/agent/v1",
-            "WWAA_APP_TOKEN": "tok-maya-123",
+            "WWAA_APP_TOKEN_FILE": str(token_file),
             "WWAA_PUBLIC_ORIGIN": "http://publisher.localhost:8085",
         }
     )
     assert settings.bind_host == "127.0.0.1"
     assert settings.bind_port == 8085
-    assert settings.node_url == "http://maya-node:7100/agent/v1"
-    assert settings.app_token == "tok-maya-123"
+    assert settings.is_node_mode is True
+    assert settings.normalized_node_base_url == "http://maya-node:7100"
+    assert settings.node_display_label == "maya-node:7100"
+    assert settings.resolve_app_token() == "tok-from-file-999"
     assert settings.public_origin == "http://publisher.localhost:8085"
+
+    # Node URL without token fails closed (never falls back silently).
+    with pytest.raises(ValueError, match="WWAA_APP_TOKEN"):
+        AppSettings.from_env({"WWAA_NODE_URL": "http://maya-node:7100"})
+
+    # Missing token file fails closed on resolve.
+    bad_file_settings = AppSettings.from_env(
+        {
+            "WWAA_NODE_URL": "http://maya-node:7100",
+            "WWAA_APP_TOKEN_FILE": str(tmp_path / "does-not-exist.token"),
+        }
+    )
+    with pytest.raises(ValueError, match="Cannot read WWAA_APP_TOKEN_FILE"):
+        bad_file_settings.resolve_app_token()
 
     with pytest.raises(ValueError):
         AppSettings.from_env({"WWAA_UI_BIND": "invalid-bind"})

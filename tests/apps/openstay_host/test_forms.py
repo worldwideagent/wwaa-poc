@@ -44,6 +44,7 @@ def test_quote_uses_listing_term_reference_and_request_episode(client_factory: C
             "csrf_token": csrf_token(client),
             "operation_key": "quote-key",
             "episode_id": "episode-quote-request-1",
+            "recipient_authority_id": "fixture:authority:sam",
         },
     )
     assert response.status_code == 200
@@ -52,6 +53,7 @@ def test_quote_uses_listing_term_reference_and_request_episode(client_factory: C
     assert draft.action_kind == "QUOTE_ISSUE"
     assert draft.term_cid == port.get_listing().term_cid
     assert draft.in_reply_to == "episode-quote-request-1"
+    assert draft.recipient_authority_id == "fixture:authority:sam"
 
 
 def test_reconcile_uses_original_operation_and_makes_one_reservation(client_factory: ClientFactory) -> None:
@@ -111,6 +113,7 @@ def test_observation_is_an_unsigned_observe_draft(client_factory: ClientFactory)
             "app_schema_cid": "fixture:app-schema:openstay-act1:v1",
             "observation_slot": "fixture:observation:end-of-stay",
             "observation_summary": "Stay ended; no damage observed.",
+            "recipient_authority_id": "fixture:authority:sam",
         },
     )
     assert response.status_code == 200
@@ -121,6 +124,7 @@ def test_observation_is_an_unsigned_observe_draft(client_factory: ClientFactory)
     assert draft.app_terms.body["observation_slot"] == "fixture:observation:end-of-stay"
     assert draft.app_terms.body["summary"] == "Stay ended; no damage observed."
     assert draft.app_terms.body["outcome"] == "co_signature_requested"
+    assert draft.recipient_authority_id == "fixture:authority:sam"
 
 
 def test_hold_release_is_a_hold_instruction_not_a_ledger_write(client_factory: ClientFactory) -> None:
@@ -133,6 +137,7 @@ def test_hold_release_is_a_hold_instruction_not_a_ledger_write(client_factory: C
             "operation_key": "release-key",
             "episode_id": "episode-observation-1",
             "hold_id": "hold-act1-refundable",
+            "recipient_authority_id": "fixture:authority:sam",
         },
     )
     assert response.status_code == 200
@@ -144,6 +149,7 @@ def test_hold_release_is_a_hold_instruction_not_a_ledger_write(client_factory: C
         "kind": "refundable_hold_release",
         "hold_id": "hold-act1-refundable",
     }
+    assert draft.recipient_authority_id == "fixture:authority:sam"
 
 
 def test_missing_csrf_and_cross_origin_posts_are_refused(client_factory: ClientFactory) -> None:
