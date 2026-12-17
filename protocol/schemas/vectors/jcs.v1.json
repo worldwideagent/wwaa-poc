@@ -1,0 +1,188 @@
+{
+  "format": "wwaa-poc.jcs-vectors/1",
+  "valid_cases": [
+    {
+      "id": "rfc8785-3.2.3-sorting",
+      "origin": "rfc8785",
+      "note": "RFC 8785 Section 3.2.3 UTF-16 code-unit key sorting example (emoji U+1F600 sorts before U+FB33).",
+      "input_json": "{\n  \"\\u20ac\": \"Euro Sign\",\n  \"\\r\": \"Carriage Return\",\n  \"1\": \"One\",\n  \"\\u0080\": \"Control\",\n  \"\\ufb33\": \"Hebrew Letter Dalet With Dagesh\",\n  \"\\ud83d\\ude00\": \"Emoji: Grinning Face\"\n}",
+      "expected_canonical_utf8": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u0080\":\"Control\",\"\u20ac\":\"Euro Sign\",\"\ud83d\ude00\":\"Emoji: Grinning Face\",\"\ufb33\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "expected_canonical_hex": "7b225c72223a2243617272696167652052657475726e222c2231223a224f6e65222c22c280223a22436f6e74726f6c222c22e282ac223a224575726f205369676e222c22f09f9880223a22456d6f6a693a204772696e6e696e672046616365222c22efacb3223a22486562726577204c65747465722044616c6574205769746820446167657368227d"
+    },
+    {
+      "id": "rfc8785-3.2.2.2-string-escaping",
+      "origin": "rfc8785",
+      "note": "RFC 8785 Section 3.2.2.2 string escaping: literal UTF-8, lowercase \\u000f, unescaped single quote and slash.",
+      "input_json": "{\"string\": \"\\u20ac$\\u000F\\nA'\\\"\\\\\\/\"}",
+      "expected_canonical_utf8": "{\"string\":\"\u20ac$\\u000f\\nA'\\\"\\\\/\"}",
+      "expected_canonical_hex": "7b22737472696e67223a22e282ac245c75303030665c6e41275c225c5c2f227d"
+    },
+    {
+      "id": "rfc8785-3.2.1-integer-subset",
+      "origin": "rfc8785",
+      "note": "Integer-only subset adapted from RFC 8785 Section 3.2.1 structure example.",
+      "input_json": "{\n  \"numbers\": [333333333, 1000000000, 0, -1],\n  \"string\": \"\\u20ac$\\u000F\\nA'\\\"\\\\\",\n  \"literals\": [null, true, false]\n}",
+      "expected_canonical_utf8": "{\"literals\":[null,true,false],\"numbers\":[333333333,1000000000,0,-1],\"string\":\"\u20ac$\\u000f\\nA'\\\"\\\\\"}",
+      "expected_canonical_hex": "7b226c69746572616c73223a5b6e756c6c2c747275652c66616c73655d2c226e756d62657273223a5b3333333333333333332c313030303030303030302c302c2d315d2c22737472696e67223a22e282ac245c75303030665c6e41275c225c5c227d"
+    },
+    {
+      "id": "verify2-control-chars-and-del",
+      "origin": "verify2",
+      "note": "All shorthand control escapes (\\b,\\f,\\n,\\r,\\t), hex control escapes (\\u0000,\\u001f), and literal U+007F DEL.",
+      "input_json": "{\"ctrl\": \"\\u0000\\b\\t\\n\\f\\r\\u001F\\u007f/\"}",
+      "expected_canonical_utf8": "{\"ctrl\":\"\\u0000\\b\\t\\n\\f\\r\\u001f\u007f/\"}",
+      "expected_canonical_hex": "7b226374726c223a225c75303030305c625c745c6e5c665c725c75303031667f2f227d"
+    },
+    {
+      "id": "verify2-safe-int-boundaries",
+      "origin": "verify2",
+      "note": "IEEE-754 exact safe integer boundaries +/- (2^53 - 1) and -0 canonicalizing to 0.",
+      "input_json": "{\"max\": 9007199254740991, \"min\": -9007199254740991, \"neg_zero\": -0}",
+      "expected_canonical_utf8": "{\"max\":9007199254740991,\"min\":-9007199254740991,\"neg_zero\":0}",
+      "expected_canonical_hex": "7b226d6178223a393030373139393235343734303939312c226d696e223a2d393030373139393235343734303939312c226e65675f7a65726f223a307d"
+    },
+    {
+      "id": "verify2-nested-structures",
+      "origin": "verify2",
+      "note": "Nested objects, arrays, empty containers, booleans, null, and base-10 micro-unit amount strings.",
+      "input_json": "{\"z\": [], \"a\": {\"b\": {}, \"a\": [1, \"400000000\", true, false, null]}}",
+      "expected_canonical_utf8": "{\"a\":{\"a\":[1,\"400000000\",true,false,null],\"b\":{}},\"z\":[]}",
+      "expected_canonical_hex": "7b2261223a7b2261223a5b312c22343030303030303030222c747275652c66616c73652c6e756c6c5d2c2262223a7b7d7d2c227a223a5b5d7d"
+    }
+  ],
+  "invalid_cases": [
+    {
+      "id": "inv-duplicate-key",
+      "origin": "verify2",
+      "input_hex": "7b2261223a312c2261223a327d",
+      "require_canonical": false,
+      "reason": "duplicate_key"
+    },
+    {
+      "id": "inv-float-decimal",
+      "origin": "verify2",
+      "input_hex": "7b226e223a312e307d",
+      "require_canonical": false,
+      "reason": "float_number"
+    },
+    {
+      "id": "inv-exponent-lower",
+      "origin": "verify2",
+      "input_hex": "7b226e223a3165327d",
+      "require_canonical": false,
+      "reason": "exponent_number"
+    },
+    {
+      "id": "inv-exponent-upper",
+      "origin": "verify2",
+      "input_hex": "7b226e223a3145307d",
+      "require_canonical": false,
+      "reason": "exponent_number"
+    },
+    {
+      "id": "inv-int-above-max-safe",
+      "origin": "verify2",
+      "input_hex": "7b226e223a393030373139393235343734303939327d",
+      "require_canonical": false,
+      "reason": "integer_out_of_safe_range"
+    },
+    {
+      "id": "inv-int-below-min-safe",
+      "origin": "verify2",
+      "input_hex": "7b226e223a2d393030373139393235343734303939327d",
+      "require_canonical": false,
+      "reason": "integer_out_of_safe_range"
+    },
+    {
+      "id": "inv-leading-zero",
+      "origin": "verify2",
+      "input_hex": "7b226e223a30317d",
+      "require_canonical": false,
+      "reason": "leading_zero"
+    },
+    {
+      "id": "inv-invalid-utf8",
+      "origin": "verify2",
+      "input_hex": "7b2273223a22fffe227d",
+      "require_canonical": false,
+      "reason": "invalid_utf8"
+    },
+    {
+      "id": "inv-utf8-bom",
+      "origin": "verify2",
+      "input_hex": "efbbbf7b2261223a317d",
+      "require_canonical": false,
+      "reason": "utf8_bom"
+    },
+    {
+      "id": "inv-lone-high-surrogate",
+      "origin": "verify2",
+      "input_hex": "7b2273223a225c7564383030227d",
+      "require_canonical": false,
+      "reason": "lone_high_surrogate"
+    },
+    {
+      "id": "inv-lone-low-surrogate",
+      "origin": "verify2",
+      "input_hex": "7b2273223a225c7564633030227d",
+      "require_canonical": false,
+      "reason": "lone_low_surrogate"
+    },
+    {
+      "id": "inv-reversed-surrogates",
+      "origin": "verify2",
+      "input_hex": "7b2273223a225c75646330305c7564383030227d",
+      "require_canonical": false,
+      "reason": "reversed_surrogate_pair"
+    },
+    {
+      "id": "inv-unescaped-control",
+      "origin": "verify2",
+      "input_hex": "7b2273223a22610162227d",
+      "require_canonical": false,
+      "reason": "unescaped_control_char"
+    },
+    {
+      "id": "inv-noncanon-whitespace",
+      "origin": "verify2",
+      "input_hex": "7b2261223a20317d",
+      "require_canonical": true,
+      "reason": "non_canonical_whitespace"
+    },
+    {
+      "id": "inv-noncanon-key-order",
+      "origin": "verify2",
+      "input_hex": "7b2262223a312c2261223a327d",
+      "require_canonical": true,
+      "reason": "non_canonical_key_order"
+    },
+    {
+      "id": "inv-noncanon-utf16-order",
+      "origin": "verify2",
+      "input_hex": "7b22efacb3223a312c22f09f9880223a327d",
+      "require_canonical": true,
+      "reason": "non_canonical_utf16_order"
+    },
+    {
+      "id": "inv-noncanon-neg-zero",
+      "origin": "verify2",
+      "input_hex": "7b2261223a2d307d",
+      "require_canonical": true,
+      "reason": "non_canonical_negative_zero"
+    },
+    {
+      "id": "inv-noncanon-upper-escape",
+      "origin": "verify2",
+      "input_hex": "7b2261223a225c7530303046227d",
+      "require_canonical": true,
+      "reason": "non_canonical_uppercase_escape"
+    },
+    {
+      "id": "inv-noncanon-escaped-slash",
+      "origin": "verify2",
+      "input_hex": "7b2261223a225c2f227d",
+      "require_canonical": true,
+      "reason": "non_canonical_escaped_slash"
+    }
+  ]
+}

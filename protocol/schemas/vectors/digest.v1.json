@@ -1,0 +1,123 @@
+{
+  "format": "wwaa-poc.digest-vectors/1",
+  "shake256_cases": [
+    {
+      "id": "fips202-shake256-empty-64",
+      "origin": "fips202",
+      "note": "Published NIST FIPS 202 / CAVP SHAKE256 empty message (0 bits), 512-bit output.",
+      "input_hex": "",
+      "output_len": 64,
+      "expected_hex": "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762fd75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be"
+    },
+    {
+      "id": "fips202-shake256-abc-64",
+      "origin": "fips202",
+      "note": "Published NIST SHAKE256 'abc' (0x616263), 512-bit output.",
+      "input_hex": "616263",
+      "output_len": 64,
+      "expected_hex": "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4"
+    },
+    {
+      "id": "fips202-shake256-empty-32",
+      "origin": "fips202",
+      "note": "Published NIST FIPS 202 SHAKE256 empty message, 256-bit output (prefix of 512-bit output).",
+      "input_hex": "",
+      "output_len": 32,
+      "expected_hex": "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f"
+    }
+  ],
+  "tagged_cases": [
+    {
+      "id": "tag-terms-empty",
+      "origin": "verify2",
+      "note": "Empty payload with terms tag.",
+      "tag": "wwaa-poc/v1/terms",
+      "input_hex": "",
+      "expected_hex": "00b44c98e71a4cc9ee0f3ef930a7d5c271327671cd6224cd3b8f1e674a0f28f8f7b4c2feedb527e410b7f727af5a3307237f2032f94a9deb6e2fac07ba4b8e87",
+      "expected_text": "s512:00b44c98e71a4cc9ee0f3ef930a7d5c271327671cd6224cd3b8f1e674a0f28f8f7b4c2feedb527e410b7f727af5a3307237f2032f94a9deb6e2fac07ba4b8e87"
+    },
+    {
+      "id": "tag-terms-sample",
+      "origin": "verify2",
+      "note": "Canonical JSON terms payload.",
+      "tag": "wwaa-poc/v1/terms",
+      "input_hex": "7b22616d6f756e74223a22343030303030303030222c226173736574223a226b6e633a666978747572653a777761612d706f63227d",
+      "expected_hex": "758c07539cd9a93b00f1e4aad257562eabee9cf2df74719934913361e611965fc4c4374d183f732152c5871a4e03e4b88458f1ec94d7be2872b6c2c29cad0dff",
+      "expected_text": "s512:758c07539cd9a93b00f1e4aad257562eabee9cf2df74719934913361e611965fc4c4374d183f732152c5871a4e03e4b88458f1ec94d7be2872b6c2c29cad0dff"
+    },
+    {
+      "id": "tag-key-sample",
+      "origin": "verify2",
+      "note": "Key id digest example.",
+      "tag": "wwaa-poc/v1/key",
+      "input_hex": "736c682d6473612d7368616b652d31323873000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expected_hex": "a2abe40e3b70b8d748c04985cec0ea6b429bb0cf1870f948a667b87ce97748f7e4cbd9862258ed2c74d9554cf5a3bf3b94208383eb71c1060366550a31373ad7",
+      "expected_text": "s512:a2abe40e3b70b8d748c04985cec0ea6b429bb0cf1870f948a667b87ce97748f7e4cbd9862258ed2c74d9554cf5a3bf3b94208383eb71c1060366550a31373ad7"
+    },
+    {
+      "id": "tag-merkle-empty",
+      "origin": "verify2",
+      "note": "Empty Merkle root count binding.",
+      "tag": "wwaa-poc/v1/merkle.root",
+      "input_hex": "0000000000000000",
+      "expected_hex": "714b638bbbe2e60c9e795bf657148636e1e936deb9c5d7f806628a08de8e7ffb78a53056a9aad1f063dd9051cbc86968c98f196767228e311aad1d1daa8ad2a0",
+      "expected_text": "s512:714b638bbbe2e60c9e795bf657148636e1e936deb9c5d7f806628a08de8e7ffb78a53056a9aad1f063dd9051cbc86968c98f196767228e311aad1d1daa8ad2a0"
+    },
+    {
+      "id": "tag-domain-sep-a",
+      "origin": "verify2",
+      "note": "Domain separation pair A: tag='ab', data='cd'.",
+      "tag": "ab",
+      "input_hex": "6364",
+      "expected_hex": "18b31a186d2ecede86ef9d3f2942c974702676da5000dba026fbf4dc4ecce0ab2f4f46f34ba0ddd7450d0767bef03511c56da355497131b171da0b96d45ccdba",
+      "expected_text": "s512:18b31a186d2ecede86ef9d3f2942c974702676da5000dba026fbf4dc4ecce0ab2f4f46f34ba0ddd7450d0767bef03511c56da355497131b171da0b96d45ccdba"
+    },
+    {
+      "id": "tag-domain-sep-b",
+      "origin": "verify2",
+      "note": "Domain separation pair B: tag='abc', data='d' (same concatenation, distinct length prefix).",
+      "tag": "abc",
+      "input_hex": "64",
+      "expected_hex": "29b9125d59f0c360fdf225abc52def89c8bbb15448ec6b24f7934638adaa9cc59ccbb2e6b56f71e424d6c190c97fe548b5201385dffd6349bad03e28d411642a",
+      "expected_text": "s512:29b9125d59f0c360fdf225abc52def89c8bbb15448ec6b24f7934638adaa9cc59ccbb2e6b56f71e424d6c190c97fe548b5201385dffd6349bad03e28d411642a"
+    }
+  ],
+  "invalid_text_cases": [
+    {
+      "id": "bad-prefix",
+      "origin": "verify2",
+      "text": "sha256:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "reason": "wrong_prefix"
+    },
+    {
+      "id": "uppercase-hex",
+      "origin": "verify2",
+      "text": "s512:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "reason": "uppercase_hex_forbidden"
+    },
+    {
+      "id": "too-short",
+      "origin": "verify2",
+      "text": "s512:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "too_short"
+    },
+    {
+      "id": "too-long",
+      "origin": "verify2",
+      "text": "s512:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "too_long"
+    },
+    {
+      "id": "non-hex-char",
+      "origin": "verify2",
+      "text": "s512:0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000g",
+      "reason": "non_hex_character"
+    },
+    {
+      "id": "trailing-newline",
+      "origin": "verify2",
+      "text": "s512:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n",
+      "reason": "trailing_whitespace"
+    }
+  ]
+}
