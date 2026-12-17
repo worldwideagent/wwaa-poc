@@ -2,8 +2,9 @@
 
 Output is RFC 8785 via the ``rfc8785`` 0.1.4 library (the library the public
 draft's sample uses). Input is stricter than ``json.loads``: duplicate keys,
-non-integer numbers, NaN/Infinity, invalid UTF-8 and lone surrogates are
-rejected. Strings must already be NFC; this module never rewrites them.
+non-integer numbers, NaN/Infinity, invalid UTF-8, a byte-order mark, unescaped
+controls and lone surrogates are rejected. Strings are not normalised and pass
+through untouched.
 
 Amounts and indices are base-10 integer strings with no sign and no leading
 zeros, capped at 20 digits (enough for a Q64.64 index of 2**64 and for
@@ -11,7 +12,9 @@ micro-unit amounts). They are strings because RFC 8785 cannot carry integers
 outside ±(2**53−1).
 
 ``reject_noncanonical`` compares the raw bytes with ``dumps`` of the parsed
-value. Canonical bytes are whatever ``rfc8785`` 0.1.4 emits. That library does
+value. A lenient parse accepts ``-0`` and yields the integer 0, so ``dumps``
+writes ``0``. The strict parse rejects ``-0`` as a non-canonical byte string.
+Canonical bytes are whatever ``rfc8785`` 0.1.4 emits. That library does
 not escape U+2028 or U+2029, which the RFC text says to escape. This PoC
 follows the pinned library and records the gap; it does not silently
 "correct" the bytes.
@@ -21,7 +24,6 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from typing import Any
 
 import rfc8785
@@ -49,7 +51,8 @@ def dumps(obj: Any) -> bytes:
     """Serialise ``obj`` to RFC 8785 bytes.
 
     Rejects floats (including integer-valued floats), integers outside the
-    RFC 8785 safe range, non-string keys, lone surrogates and non-NFC strings.
+    RFC 8785 safe range, non-string keys and lone surrogates. Strings pass
+    through untouched.
     """
     _reject_types(obj, 0, DEFAULT_MAX_DEPTH)
     try:
@@ -68,10 +71,11 @@ def loads_strict(
     """Parse ``data`` as strict JSON.
 
     Always rejects duplicate keys, floats, exponents, NaN/Infinity, invalid
-    UTF-8, lone surrogates, non-NFC strings and integers outside ±(2**53−1).
-    When ``reject_noncanonical`` is set, also rejects any byte string that
-    is not exactly ``dumps`` of the parsed value (key order, whitespace,
-    escapes).
+    UTF-8, a byte-order mark, unescaped controls, lone surrogates and integers
+    outside ±(2**53−1). Strings are not normalised. ``-0`` parses as the
+    integer 0. When ``reject_noncanonical`` is set, also rejects any byte
+    string that is not exactly ``dumps`` of the parsed value (key order,
+    whitespace, escapes, ``-0``).
     """
     if not isinstance(data, bytes):
         raise CanonicalError("JSON input must be bytes")
@@ -230,15 +234,14 @@ def _check_text(text: str) -> None:
         code = ord(char)
         if 0xD800 <= code <= 0xDFFF:
             raise CanonicalError("lone surrogate in string")
-    if unicodedata.normalize("NFC", text) != text:
-        raise CanonicalError("string is not NFC")
 
 
 def _scan_tokens(text: str) -> None:
     """Reject float, exponent and leading-zero number tokens, and lone surrogates.
 
-    Runs before ``json.loads`` so a token such as ``-0`` or ``1e2`` cannot be
-    collapsed into a value we would otherwise accept.
+    Runs before ``json.loads`` so a token such as ``1e2`` or ``01`` cannot be
+    collapsed into a value we would otherwise accept. ``-0`` is left for
+    ``json.loads``, which yields 0; only the strict parse rejects those bytes.
     """
     index = 0
     length = len(text)
@@ -253,7 +256,6 @@ def _scan_tokens(text: str) -> None:
 
 
 def _scan_number(text: str, index: int) -> int:
-    start = index
     if text[index] == "-":
         index += 1
         if index >= len(text) or not text[index].isdigit():
@@ -269,8 +271,6 @@ def _scan_number(text: str, index: int) -> int:
             index += 1
     if index < len(text) and text[index] in ".eE":
         raise CanonicalError("JSON numbers must be integers")
-    if text[start:index] == "-0":
-        raise CanonicalError("negative zero is not canonical")
     return index
 
 
