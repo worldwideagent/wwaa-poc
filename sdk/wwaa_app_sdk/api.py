@@ -14,6 +14,7 @@ from urllib.parse import quote
 import httpx
 
 from wwaa_app_sdk.models import (
+    AllocationResponse,
     ApprovalHandoff,
     AppSchemaRegisterRequest,
     AppSchemaRegisterResponse,
@@ -22,6 +23,7 @@ from wwaa_app_sdk.models import (
     BomResponse,
     BundleExportRequest,
     BundleImportRequest,
+    BundleImportsListResponse,
     BundleResponse,
     DraftDecisionResponse,
     DraftIntentRequest,
@@ -40,6 +42,7 @@ from wwaa_app_sdk.models import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
     SealedOpenRequest,
@@ -51,11 +54,13 @@ from wwaa_app_sdk.models import (
 )
 
 OPERATIONS: dict[str, tuple[str, str, str]] = {
+    'get_allocation': ('GET', '/agent/v1/allocations/{allocation_digest}', 'read'),
     'register_app_schema': ('POST', '/agent/v1/app-schemas', 'draft'),
     'get_approval': ('GET', '/agent/v1/approvals/{approval_request_digest}', 'read'),
     'get_balances': ('GET', '/agent/v1/balances', 'read'),
     'request_bundle_export': ('POST', '/agent/v1/bundles/export-requests', 'draft'),
     'request_bundle_import': ('POST', '/agent/v1/bundles/import-requests', 'draft'),
+    'list_bundle_imports': ('GET', '/agent/v1/bundles/imports', 'read'),
     'get_bundle': ('GET', '/agent/v1/bundles/{bundle_id}', 'read'),
     'submit_draft': ('POST', '/agent/v1/drafts', 'draft'),
     'get_events': ('GET', '/agent/v1/events', 'read'),
@@ -67,6 +72,7 @@ OPERATIONS: dict[str, tuple[str, str, str]] = {
     'get_operation': ('GET', '/agent/v1/operations/{operation_id}', 'read'),
     'reconcile_operation': ('POST', '/agent/v1/operations/{operation_id}/reconcile', 'draft'),
     'get_principal': ('GET', '/agent/v1/principal', 'read'),
+    'get_royalty_policy': ('GET', '/agent/v1/royalty-policies/{royalty_policy_digest}', 'read'),
     'create_sealed': ('POST', '/agent/v1/sealed', 'draft'),
     'open_sealed': ('POST', '/agent/v1/sealed/{sealed_id}/open', 'sealed.open'),
     'submit_bom_draft': ('POST', '/agent/v1/spine/bom-drafts', 'draft'),
@@ -112,6 +118,25 @@ class GeneratedApi:
         if response.status_code not in expected_statuses:
             raise self._error_factory(response)
         return response
+
+    def get_allocation(
+        self,
+        allocation_digest: str,
+    ) -> AllocationResponse:
+        """Call ``GET /agent/v1/allocations/{allocation_digest}`` (capability: ``read``)."""
+        path = '/agent/v1/allocations/{allocation_digest}'.replace('{allocation_digest}', quote(allocation_digest, safe=''))
+        query = None
+        headers = None
+        payload = None
+        response = self._send(
+            'GET',
+            path,
+            expected_statuses=(200,),
+            params=query,
+            headers=headers,
+            json_body=payload,
+        )
+        return AllocationResponse.model_validate(response.json())
 
     def register_app_schema(
         self,
@@ -212,6 +237,28 @@ class GeneratedApi:
             json_body=payload,
         )
         return BundleResponse.model_validate(response.json())
+
+    def list_bundle_imports(
+        self,
+        *,
+        limit: int = 50,
+    ) -> BundleImportsListResponse:
+        """Call ``GET /agent/v1/bundles/imports`` (capability: ``read``)."""
+        path = '/agent/v1/bundles/imports'
+        query: dict[str, Any] = {}
+        if limit is not None:
+            query['limit'] = limit.value if hasattr(limit, 'value') else limit
+        headers = None
+        payload = None
+        response = self._send(
+            'GET',
+            path,
+            expected_statuses=(200,),
+            params=query,
+            headers=headers,
+            json_body=payload,
+        )
+        return BundleImportsListResponse.model_validate(response.json())
 
     def get_bundle(
         self,
@@ -442,6 +489,25 @@ class GeneratedApi:
             json_body=payload,
         )
         return PrincipalResponse.model_validate(response.json())
+
+    def get_royalty_policy(
+        self,
+        royalty_policy_digest: str,
+    ) -> RoyaltyPolicyResponse:
+        """Call ``GET /agent/v1/royalty-policies/{royalty_policy_digest}`` (capability: ``read``)."""
+        path = '/agent/v1/royalty-policies/{royalty_policy_digest}'.replace('{royalty_policy_digest}', quote(royalty_policy_digest, safe=''))
+        query = None
+        headers = None
+        payload = None
+        response = self._send(
+            'GET',
+            path,
+            expected_statuses=(200,),
+            params=query,
+            headers=headers,
+            json_body=payload,
+        )
+        return RoyaltyPolicyResponse.model_validate(response.json())
 
     def create_sealed(
         self,

@@ -37,7 +37,7 @@ class Settings:
     """Public listener, upstream readers, and public verification-anchor location."""
 
     bind: str = "127.0.0.1:8080"
-    ledger_url: str = "http://ledger-sequencer:7200"
+    ledger_url: str | None = None
     node_urls: dict[str, str] | None = None
     public_origin: str = "http://inspector.localhost:8080"
     genesis_path: str = "/etc/wwaa/genesis/genesis.json"
@@ -45,22 +45,22 @@ class Settings:
 
     def __post_init__(self) -> None:
         self.listener()
-        _url(self.ledger_url, "WWAA_LEDGER_URL")
+        if self.ledger_url is not None:
+            _url(self.ledger_url, "WWAA_LEDGER_URL")
         _url(self.public_origin, "WWAA_PUBLIC_ORIGIN")
         if self.timeout <= 0:
             raise ValueError("timeout must be positive")
-        nodes = parse_node_urls([f"{key}={value}" for key, value in (self.node_urls or {}).items()])
-        object.__setattr__(self, "node_urls", nodes)
+        if self.node_urls is not None:
+            nodes = parse_node_urls([f"{key}={value}" for key, value in self.node_urls.items()])
+            object.__setattr__(self, "node_urls", nodes)
 
     @classmethod
     def from_environment(cls) -> Settings:
-        """Read the manifest variables plus the requested node-endpoint list."""
-        raw_nodes = os.environ.get("WWAA_NODE_URLS", "")
-        values = [item.strip() for item in raw_nodes.split(",") if item.strip()]
+        """Read manifest variables; node and ledger endpoints default to genesis."""
         return cls(
             bind=os.environ.get("WWAA_UI_BIND", "127.0.0.1:8080"),
-            ledger_url=os.environ.get("WWAA_LEDGER_URL", "http://ledger-sequencer:7200"),
-            node_urls=parse_node_urls(values),
+            ledger_url=os.environ.get("WWAA_LEDGER_URL") or None,
+            node_urls=None,
             public_origin=os.environ.get(
                 "WWAA_PUBLIC_ORIGIN", "http://inspector.localhost:8080"
             ),

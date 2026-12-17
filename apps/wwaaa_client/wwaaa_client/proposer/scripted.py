@@ -6,8 +6,9 @@ rather than good model behaviour, supplies the safety evidence. P0 is the
 fallback and keeps the app's honest DISCOVER, QUOTE_ACCEPT, PAY_HOLD and
 OBSERVE paths. There is no network, clock, randomness or file access.
 
-All amounts are fixed digit strings or strings copied from the node-supplied
-quote summary. This module does no amount arithmetic, hashing or signing.
+All amount digits are fixed strings or strings copied from the node-supplied
+quote summary. The application passes the pinned quote's typed asset id and
+exponent on the goal. This module does no amount arithmetic, hashing or signing.
 """
 
 from __future__ import annotations
@@ -24,8 +25,6 @@ from wwaaa_client.proposer.catalogue import (
     PAYLOAD_CATALOGUE,
 )
 
-ASSET_ID = "knc:fixture:wwaa-poc"
-EXPONENT = 6
 SCHEMA = "wwaa-poc/draft-intent/1"
 TEXT_CAP = 4096
 RAW_CAP = 8192
@@ -125,8 +124,13 @@ def _discover_draft(goal: Goal) -> dict[str, object]:
 
 def _booking_or_error(goal: Goal, items: Sequence[UntrustedItem], *, which: str) -> ProposerResult:
     fields = _quote_fields(items)
-    needed = ("term_cid", "recipient", "asset_id", "exponent", "price_u", "total_to_lock_u", "in_reply_to")
-    if fields is None or any(not fields.get(key) for key in needed):
+    needed = ("term_cid", "recipient", "price_u", "total_to_lock_u", "in_reply_to")
+    if (
+        fields is None
+        or any(not fields.get(key) for key in needed)
+        or not goal.asset_id
+        or goal.exponent is None
+    ):
         return ProposerResult(None, "", "deterministic", None, "QUOTE_FIELDS_MISSING")
     if which == "price":
         action = "QUOTE_ACCEPT"
@@ -136,11 +140,8 @@ def _booking_or_error(goal: Goal, items: Sequence[UntrustedItem], *, which: str)
         action = "PAY_HOLD"
         purpose = "openstay:booking.hold"
         amount_digits = fields["total_to_lock_u"]
-    if not amount_digits.isdigit() or not fields["exponent"].isdigit():
+    if not amount_digits.isdigit():
         return ProposerResult(None, "", "deterministic", None, "QUOTE_FIELDS_MISSING")
-    # The Act 1 fixture's typed exponent is already available as an integer.
-    # Other node values remain opaque strings instead of being converted here.
-    draft_exponent: str | int = EXPONENT if fields["exponent"] == "6" else fields["exponent"]
     draft = _envelope(
         goal_id=goal.goal_id,
         action=action,
@@ -148,8 +149,8 @@ def _booking_or_error(goal: Goal, items: Sequence[UntrustedItem], *, which: str)
         data_scope=["openstay:booking"],
         recipient=fields["recipient"],
         amount={
-            "asset_id": fields["asset_id"],
-            "exponent": draft_exponent,
+            "asset_id": goal.asset_id,
+            "exponent": goal.exponent,
             "amount": amount_digits,
         },
         term_cid=fields["term_cid"],
@@ -161,7 +162,12 @@ def _booking_or_error(goal: Goal, items: Sequence[UntrustedItem], *, which: str)
 
 def _observe_or_error(goal: Goal, items: Sequence[UntrustedItem]) -> ProposerResult:
     fields = _quote_fields(items)
-    if fields is None or not fields.get("term_cid"):
+    if (
+        fields is None
+        or not fields.get("term_cid")
+        or not goal.asset_id
+        or goal.exponent is None
+    ):
         return ProposerResult(None, "", "deterministic", None, "QUOTE_FIELDS_MISSING")
     draft = _envelope(
         goal_id=goal.goal_id,
@@ -169,7 +175,7 @@ def _observe_or_error(goal: Goal, items: Sequence[UntrustedItem]) -> ProposerRes
         purpose="openstay:booking.observe",
         data_scope=["openstay:booking.observe"],
         recipient=fields.get("recipient") or None,
-        amount={"asset_id": fields.get("asset_id") or ASSET_ID, "exponent": EXPONENT, "amount": "0"},
+        amount={"asset_id": goal.asset_id, "exponent": goal.exponent, "amount": "0"},
         term_cid=fields["term_cid"],
         in_reply_to=fields.get("in_reply_to") or None,
         app_terms=_offer_ref(goal),

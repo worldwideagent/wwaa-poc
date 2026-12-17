@@ -158,7 +158,8 @@ def signature_rows(block: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
                 "size": len(parse_hex(signature["sig"])),
                 "key_id": signature["key_id"],
                 "validator_id": signature["ctx"]["account_id"],
-                "profile": block["signing_profile"],
+                "profile": vote.get("signing_profile", SigningProfile.PRODUCTION_128S.value),
+                "profile_marker": vote.get("signing_profile", "unmarked production vote"),
             }
         )
     return tuple(rows)

@@ -22,8 +22,8 @@
 {% if validator_set %}<ul class="compact">{% for key_id in validator_set.key_ids %}<li class="mono">{{ key_id }}</li>{% endfor %}</ul>{% else %}<p class="warning-text">Public validator key ids unavailable; verification is indeterminate.</p>{% endif %}
 </section>
 </div>
-<section class="card"><h2>Detached validator signatures</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Size</th><th>Profile</th><th>Key id</th></tr></thead><tbody>
-{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }} bytes</td><td>{{ sig.profile }}</td><td class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
+<section class="card"><h2>Detached validator signatures</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Size</th><th>Vote profile marker</th><th>Key id</th></tr></thead><tbody>
+{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }} bytes</td><td>{{ sig.profile_marker }}</td><td class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
 </tbody></table></div></section>
 <div class="actions"><a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify server-side</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true">Verify a tampered copy</a></div>
 {% endblock %}

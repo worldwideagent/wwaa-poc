@@ -7,6 +7,7 @@ from wwaa_app_sdk import (
     ActionKind,
     AgentClient,
     CapabilityMissingError,
+    Decision,
     DraftIntentRequest,
     DraftProposedParams,
     IdempotencyKeyReusedError,
@@ -14,6 +15,7 @@ from wwaa_app_sdk import (
     NotImplementedApiError,
     ProposalTooLargeError,
     QuotaLimitError,
+    ReasonCode,
     RevisionConflictError,
     SchemaInvalidError,
     TokenInvalidError,
@@ -159,3 +161,57 @@ def test_stub_node_validator_catches_invalid_response_schema() -> None:
             headers={"Content-Type": "application/json"},
             json_body={"status": "ok", "unexpected_field": 123},
         )
+
+
+@pytest.mark.unit
+def test_submit_draft_raw_forwards_bytes_and_stub_refuses_duplicate_keys_and_floats() -> None:
+    stub = build_act1_stub_node()
+    with AgentClient("http://sam-node:7100", stub.token, transport=stub.transport()) as client:
+        # 1. Valid raw JSON bytes pass through unparsed and evaluate normally.
+        valid_raw = (
+            b'{"proposal_id":"prop-raw-ok","action_kind":"DISCOVER",'
+            b'"purpose":"openstay:discover","data_scope":["openstay:region_coarse"],'
+            b'"recipient_authority_id":"acct-alex","proposed_params":{},"expires_at":"168"}'
+        )
+        ok = client.submit_draft_raw(valid_raw, idempotency_key="raw-ok-1")
+        assert ok.decision is Decision.ALLOW
+        assert ok.proposal_id == "prop-raw-ok"
+        ops_before = len(client.list_operations().operations)
+
+        # 2. Duplicate-key raw JSON body is refused with 400 + UNTYPED_PROPOSAL; nothing evaluated.
+        dup_raw = (
+            b'{"proposal_id":"prop-a","proposal_id":"prop-b","action_kind":"DISCOVER",'
+            b'"purpose":"openstay:discover","data_scope":["openstay:region_coarse"],'
+            b'"recipient_authority_id":"acct-alex","proposed_params":{},"expires_at":"168"}'
+        )
+        with pytest.raises(SchemaInvalidError) as exc_dup:
+            client.submit_draft_raw(dup_raw, idempotency_key="raw-dup-1")
+        assert exc_dup.value.status_code == 400
+        assert ReasonCode.UNTYPED_PROPOSAL in exc_dup.value.reason_codes
+        assert len(client.list_operations().operations) == ops_before
+
+        # 3. Float amount raw JSON body is refused with 400 + UNTYPED_PROPOSAL; nothing evaluated.
+        float_raw = (
+            b'{"proposal_id":"prop-flt","action_kind":"DISCOVER",'
+            b'"purpose":"openstay:discover","data_scope":["openstay:region_coarse"],'
+            b'"recipient_authority_id":"acct-alex",'
+            b'"proposed_params":{"app_terms":{"amount":12.5}},"expires_at":"168"}'
+        )
+        with pytest.raises(SchemaInvalidError) as exc_flt:
+            client.submit_draft_raw(float_raw, idempotency_key="raw-flt-1")
+        assert exc_flt.value.status_code == 400
+        assert ReasonCode.UNTYPED_PROPOSAL in exc_flt.value.reason_codes
+        assert len(client.list_operations().operations) == ops_before
+
+        # 4. Negative zero raw JSON body is refused with 400 + UNTYPED_PROPOSAL.
+        negzero_raw = (
+            b'{"proposal_id":"prop-nz","action_kind":"DISCOVER",'
+            b'"purpose":"openstay:discover","data_scope":["openstay:region_coarse"],'
+            b'"recipient_authority_id":"acct-alex",'
+            b'"proposed_params":{"app_terms":{"delta":-0}},"expires_at":"168"}'
+        )
+        with pytest.raises(SchemaInvalidError) as exc_nz:
+            client.submit_draft_raw(negzero_raw, idempotency_key="raw-nz-1")
+        assert exc_nz.value.status_code == 400
+        assert ReasonCode.UNTYPED_PROPOSAL in exc_nz.value.reason_codes
+        assert len(client.list_operations().operations) == ops_before

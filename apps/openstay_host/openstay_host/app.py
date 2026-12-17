@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
@@ -162,6 +162,14 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             status_code=503,
         )
 
+    @app.get("/healthz", include_in_schema=False)
+    async def healthz() -> JSONResponse:
+        body: dict[str, str | bool] = {"application": "openstay_host", "mode": "standalone"}
+        if isinstance(port, SdkHostDataPort):
+            body["mode"] = "node"
+            body["node_contact_succeeded"] = port.last_contact_succeeded
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:
         return RedirectResponse(url="/listings", status_code=303)
@@ -194,7 +202,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         )
         operation = port.submit_draft(
             DraftIntent(
-                action_kind="OFFER_PUBLISH",
+                action_kind="PUBLISH",
                 term_cid=terms.term_cid,
                 in_reply_to=None,
                 app_terms=app_terms,
@@ -238,7 +246,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             raise HTTPException(status_code=409, detail="Publish the offer before issuing a quote")
         operation = port.submit_draft(
             DraftIntent(
-                action_kind="QUOTE_ISSUE",
+                action_kind="QUOTE_OFFER",
                 term_cid=listing.term_cid,
                 in_reply_to=_form_text(form, "episode_id", maximum=200),
                 app_terms=listing.terms_draft.app_terms,
@@ -311,7 +319,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         )
         operation = port.submit_draft(
             DraftIntent(
-                action_kind="HOLD_INSTRUCT",
+                action_kind="HOLD_RELEASE",
                 term_cid=listing.term_cid,
                 in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
                 app_terms=app_terms,

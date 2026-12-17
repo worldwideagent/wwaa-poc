@@ -33,6 +33,7 @@ from turnover_oracle.formatting import (
     format_bp_percent,
     format_knc_display,
     format_micro_knc,
+    format_scaled_reading,
     sanitize_untrusted_text,
 )
 from turnover_oracle.handler import ConsultationHandlerLoop, publish_module_to_node
@@ -82,6 +83,7 @@ def _build_jinja_env() -> Environment:
     env.filters["knc"] = format_micro_knc
     env.filters["knc_display"] = format_knc_display
     env.filters["bp_percent"] = format_bp_percent
+    env.filters["reading_x100"] = format_scaled_reading
     env.filters["untrusted"] = sanitize_untrusted_text
     return env
 

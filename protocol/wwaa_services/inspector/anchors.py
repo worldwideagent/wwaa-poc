@@ -1,69 +1,44 @@
-"""Load public checkpoint-verification anchors without any secret-key import."""
+"""Adapt the frozen bootstrap genesis record to inspector verification inputs."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wwaa_core.dst import DigestError, parse_digest_text
-from wwaa_core.types import SchemaError, validate
-from wwaa_ledger.quorum import key_id_for
+from wwaa_ledger.quorum import validator_set_digest
+
+from wwaa_services.bootstrap import Genesis, genesis_digest, load
 
 
 @dataclass(frozen=True, slots=True)
 class VerificationAnchors:
-    """Genesis-pinned public validator set, key records, and execution domain."""
+    """Public trust anchors, peer readers, and recomputed genesis identifiers."""
 
     validator_set: dict[str, Any]
     key_records: dict[str, dict[str, Any]]
     execution_domain_digest: str
-
-    def __post_init__(self) -> None:
-        validated_set = validate("validator_set", self.validator_set)
-        parse_digest_text(self.execution_domain_digest)
-        records: dict[str, dict[str, Any]] = {}
-        for claimed_id, record in self.key_records.items():
-            validated = validate("key", record)
-            derived_id = key_id_for(validated)
-            if claimed_id != derived_id:
-                raise ValueError("validator key id does not match its public record")
-            records[claimed_id] = validated
-        if set(records) != set(validated_set["key_ids"]):
-            raise ValueError("validator set and public key directory differ")
-        object.__setattr__(self, "validator_set", validated_set)
-        object.__setattr__(self, "key_records", records)
+    genesis_digest: str
+    validator_set_digest: str
+    node_urls: dict[str, str]
+    ledger_url: str
+    demo_hooks_enabled: bool
 
     @classmethod
-    def from_dict(cls, value: dict[str, Any]) -> VerificationAnchors:
-        """Validate the public anchor fields used by chain bundles and genesis."""
-        try:
-            key_records = value["key_records"]
-            validator_set = value["validator_set"]
-            domain = value["execution_domain_digest"]
-        except KeyError as exc:
-            raise ValueError(f"public genesis anchor is missing {exc.args[0]}") from exc
-        if not isinstance(key_records, dict) or not isinstance(validator_set, dict):
-            raise ValueError("public genesis validator anchors must be objects")
-        if not isinstance(domain, str):
-            raise ValueError("execution domain digest must be text")
+    def from_genesis(cls, genesis: Genesis) -> VerificationAnchors:
+        """Build anchors exclusively through the frozen Genesis accessors."""
         return cls(
-            validator_set=validator_set,
-            key_records=key_records,
-            execution_domain_digest=domain,
+            validator_set=genesis.validators.validator_set,
+            key_records=genesis.validator_keys_by_id(),
+            execution_domain_digest=genesis.ledger.execution_domain_digest,
+            genesis_digest=genesis_digest(genesis.to_dict()),
+            validator_set_digest=validator_set_digest(genesis.validators.validator_set),
+            node_urls={node_id: peer.url for node_id, peer in genesis.peers.nodes.items()},
+            ledger_url=genesis.peers.sequencer.url,
+            demo_hooks_enabled=genesis.demo_flags.hooks_enabled,
         )
 
     @classmethod
     def load(cls, path: str | Path) -> VerificationAnchors:
-        """Read and validate a public JSON genesis file; never read key files."""
-        try:
-            value = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ValueError("public genesis anchors are unavailable") from exc
-        if not isinstance(value, dict):
-            raise ValueError("public genesis anchors must be a JSON object")
-        try:
-            return cls.from_dict(value)
-        except (SchemaError, DigestError, TypeError, ValueError) as exc:
-            raise ValueError(f"invalid public genesis anchors: {exc}") from exc
+        """Load the exact canonical bootstrap artifact through its strict loader."""
+        return cls.from_genesis(load(path))
