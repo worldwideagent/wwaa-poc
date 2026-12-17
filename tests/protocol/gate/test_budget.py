@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import pytest
+from wwaa_core.actions import ActionKind
 from wwaa_core.broker import (
+    EFFECT_SPECS,
+    AudienceRule,
     BudgetError,
     BudgetKey,
     BudgetLedger,
     BudgetReservation,
     confirm,
+    effect_spec_for,
+    expected_audience_rule,
+    extract_effect_value,
     in_flight_for,
+    is_term_funded,
     release,
     remaining_for,
     reserve,
@@ -18,6 +25,7 @@ from wwaa_core.broker import (
 )
 from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision, DecisionError, ReasonCode
+from wwaa_core.types import example_for
 
 pytestmark = [pytest.mark.unit, pytest.mark.broker]
 
@@ -107,3 +115,55 @@ def test_budget_rejects_invalid_amounts_and_duplicates() -> None:
         confirm(ledger, "r-dup", settled_amount=11)
     with pytest.raises(BudgetError):
         release(ledger, "r-missing")
+
+
+def test_budget_term_cid_funded_once_and_freed_on_release() -> None:
+    key = BudgetKey("acct-owner", "budget-1", FIXTURE_ASSET_ID)
+    term_cid = "s512:" + f"{77:0128x}"
+    ledger0 = BudgetLedger.empty()
+    assert not is_term_funded(ledger0, key, term_cid)
+
+    r1 = BudgetReservation("res:pay:1", key, "op-1", 100, term_cid=term_cid)
+    ledger1 = reserve(ledger0, r1, 500)
+    assert is_term_funded(ledger1, key, term_cid)
+
+    # Second reservation for same term_cid while in-flight raises BudgetError
+    r2 = BudgetReservation("res:pay:2", key, "op-2", 100, term_cid=term_cid)
+    with pytest.raises(BudgetError, match="already funded"):
+        reserve(ledger1, r2, 500)
+
+    # Releasing unconfirmed reservation allows a retry
+    ledger_rel = release(ledger1, "res:pay:1")
+    assert not is_term_funded(ledger_rel, key, term_cid)
+    ledger_retry = reserve(ledger_rel, r2, 500)
+    assert is_term_funded(ledger_retry, key, term_cid)
+
+    # Confirming permanently locks term_cid against re-funding
+    ledger_conf = confirm(ledger_retry, "res:pay:2")
+    assert is_term_funded(ledger_conf, key, term_cid)
+    r3 = BudgetReservation("res:pay:3", key, "op-3", 100, term_cid=term_cid)
+    with pytest.raises(BudgetError, match="already funded"):
+        reserve(ledger_conf, r3, 500)
+
+
+def test_effects_closed_table_completeness_and_refusals() -> None:
+    assert set(EFFECT_SPECS.keys()) == set(ActionKind)
+    assert effect_spec_for("UNKNOWN_ACTION") is None
+    assert expected_audience_rule(ActionKind.PAY_HOLD, "terms") is AudienceRule.LEDGER
+    assert expected_audience_rule(ActionKind.PAY_HOLD, "route.interest") is None
+    assert expected_audience_rule(ActionKind.DISCOVER, "route.interest") is AudienceRule.RECIPIENT
+
+    # extract_effect_value reads amount/fee from terms & vouch.instruction and refuses unlisted pairs
+    terms_ex = example_for("terms")
+    val_terms = extract_effect_value(ActionKind.PAY_HOLD, "terms", terms_ex)
+    assert val_terms.asset_id == FIXTURE_ASSET_ID
+    assert val_terms.amount > 0
+
+    vi_ex = example_for("vouch.instruction")
+    val_rel = extract_effect_value(ActionKind.HOLD_RELEASE, "vouch.instruction", vi_ex)
+    assert val_rel.amount == 0 and val_rel.fee == 0
+    val_tx = extract_effect_value(ActionKind.TRANSFER, "vouch.instruction", vi_ex)
+    assert val_tx.amount == 400_000_000 and val_tx.fee == 0
+
+    with pytest.raises(ValueError, match="disallowed effect"):
+        extract_effect_value(ActionKind.PAY_HOLD, "route.interest", example_for("route.interest"))

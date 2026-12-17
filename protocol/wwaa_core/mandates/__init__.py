@@ -31,6 +31,8 @@ from wwaa_core.mandates.verify import (
     asset_limits_map,
     audience_permits,
     check_attenuation,
+    mandate_per_action_limits,
+    resolve_delegate_binding,
     verify_mandate_chain,
     verify_signature_block,
 )
@@ -59,8 +61,10 @@ __all__ = [
     "keyset_commitment",
     "make_key_record",
     "mandate_digest",
+    "mandate_per_action_limits",
     "mandate_type_id",
     "normalize_per_action_limits",
+    "resolve_delegate_binding",
     "verify_mandate_chain",
     "verify_signature_block",
 ]
