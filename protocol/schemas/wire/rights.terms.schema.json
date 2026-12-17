@@ -1,0 +1,41 @@
+{
+  "$id": "wwaa-poc/v1/rights.terms",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Rights terms a publisher signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "grant_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "license_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "quote_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "royalty_policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/rights.terms/1"
+    },
+    "term_cid": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "quote_digest",
+    "license_digest",
+    "grant_digest",
+    "royalty_policy_digest",
+    "term_cid"
+  ],
+  "title": "rights.terms",
+  "type": "object"
+}

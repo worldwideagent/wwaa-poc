@@ -262,6 +262,9 @@ class SpineBom(Record):
     clock here. Completeness labels match the sketch. A strict profile admits
     only ``COMPLETE_FOR_DECLARED_CLOSURE`` with no revoked dependency; that
     rule belongs to the promoter, and this record still allows the other labels.
+    ``mandate_digest`` is optional and names an ``auth.mandate`` or
+    ``auth.child_mandate`` object digest. A producer cites that mandate as an
+    essential dependency. The example omits the key.
     """
 
     type_id = "spine.bom"
@@ -284,6 +287,7 @@ class SpineBom(Record):
         enum("completeness_label", _COMPLETENESS),
         digest("term_cid", null=True, optional=True),
         Field("mandate_id", "str", min_len=1, max_len=256, null=True, optional=True),
+        digest("mandate_digest", optional=True),
         arr("contributors", obj("_", _CONTRIBUTOR), min_items=0, optional=True),
     )
     example = ex(
@@ -345,3 +349,37 @@ class SpineBom(Record):
                 "spine.bom.completeness_label",
                 "unknown-source completeness requires an unknown dependency",
             )
+
+
+class ModuleProcedure(Record):
+    """Procedure reference a publisher signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    ``revision`` counts from 1. The object digest is the procedure digest a
+    completion attestation names. Promotion into PROCEDURES still uses
+    ``spine.owner_approval`` and ``spine.promotion_decision``. This record
+    does not choose whether revision 1 is seeded at genesis.
+    """
+
+    type_id = "module.procedure"
+    origin = "amendment 3; the module procedure reference"
+    fields = (
+        schema_field(type_id),
+        ident("procedure_id"),
+        index("revision"),
+        ident("publisher_authority_id"),
+        digest("bom_revision_digest"),
+        digest("code_digest"),
+    )
+    example = ex(
+        type_id,
+        procedure_id="procedure-1",
+        revision="1",
+        publisher_authority_id="acct-a",
+        bom_revision_digest=D(55),
+        code_digest=D(210),
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        if parse_index(obj["revision"]) < 1:
+            raise SchemaError("module.procedure.revision", "revision counts from 1")

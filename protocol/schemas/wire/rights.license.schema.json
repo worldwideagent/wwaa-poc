@@ -1,0 +1,40 @@
+{
+  "$id": "wwaa-poc/v1/rights.license",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Licence a publisher signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "consult_only": {
+      "type": "boolean"
+    },
+    "grant_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "issuer_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "license_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "resource_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/rights.license/1"
+    }
+  },
+  "required": [
+    "schema",
+    "license_id",
+    "issuer_authority_id",
+    "resource_digest",
+    "grant_digest",
+    "consult_only"
+  ],
+  "title": "rights.license",
+  "type": "object"
+}

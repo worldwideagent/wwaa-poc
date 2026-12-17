@@ -22,8 +22,9 @@ from collections.abc import Mapping, Set
 from enum import Enum
 from typing import Any
 
+from wwaa_core.actions import is_namespaced_label
 from wwaa_core.canonical import CanonicalError, parse_amount
-from wwaa_core.dst import RECORD_TYPES
+from wwaa_core.dst import RECORD_TYPES, DigestError, parse_digest_text
 from wwaa_core.errors import Decision, DecisionError, ReasonCode
 from wwaa_core.types.examples import H, ex
 from wwaa_core.types.model import (
@@ -181,8 +182,12 @@ _RECHECK_KEYS = frozenset(
         "asset_id",
         "action_kind",
         "per_action_limits",
+        "observation_history",
     }
 )
+_HISTORY_MAX = 64
+_HISTORY_KEYS = frozenset({"key_id", "term_cid", "observation_slot", "body_digest"})
+_HISTORY_REQUIRED = ("key_id", "observation_slot", "body_digest")
 _APPROVAL_CODE = r"^[A-Za-z0-9._-]{6,64}$"
 
 
@@ -198,6 +203,11 @@ class SignerRequest(Record):
     accept, and only on those operations. Omitting them keeps an older request
     valid. The daemon, not this record, still requires a payload or an envelope
     on the operations that bind one. The signed message remains ``m``.
+
+    ``recheck_context.observation_history`` is an optional list of at most 64
+    rows. Each row names ``key_id``, ``observation_slot`` and ``body_digest``,
+    and may name ``term_cid``. The delegate daemon's durable store is not
+    this field.
     """
 
     type_id = "signer.request"
@@ -634,4 +644,46 @@ def _check_recheck(ctx: dict[str, Any]) -> dict[str, Any]:
                 validated_rows.append(dict(row))
             validated_limits[digest_key] = validated_rows
         out["per_action_limits"] = validated_limits
+    if "observation_history" in ctx and ctx["observation_history"] is not None:
+        out["observation_history"] = _check_history(ctx["observation_history"])
     return out
+
+
+def _check_history(rows: Any) -> list[dict[str, Any]]:
+    if type(rows) is not list or len(rows) > _HISTORY_MAX:
+        raise SchemaError(
+            "signer.request.recheck_context.observation_history",
+            "expected a list of at most 64 coordinates",
+        )
+    parsed: list[dict[str, Any]] = []
+    for position, row in enumerate(rows):
+        path = f"signer.request.recheck_context.observation_history[{position}]"
+        if type(row) is not dict:
+            raise SchemaError(path, "expected an object")
+        unknown = sorted(set(row) - _HISTORY_KEYS)
+        if unknown:
+            raise SchemaError(path, "unknown fields: " + ", ".join(unknown))
+        missing = [name for name in _HISTORY_REQUIRED if name not in row]
+        if missing:
+            raise SchemaError(path, "missing fields: " + ", ".join(missing))
+        entry: dict[str, Any] = {}
+        for name in ("key_id", "body_digest"):
+            entry[name] = _history_digest(row[name], f"{path}.{name}")
+        slot = row["observation_slot"]
+        if not isinstance(slot, str) or not is_namespaced_label(slot):
+            raise SchemaError(f"{path}.observation_slot", "expected a namespaced label")
+        entry["observation_slot"] = slot
+        if "term_cid" in row:
+            entry["term_cid"] = _history_digest(row["term_cid"], f"{path}.term_cid")
+        parsed.append(entry)
+    return parsed
+
+
+def _history_digest(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        raise SchemaError(path, "expected a digest string")
+    try:
+        parse_digest_text(value)
+    except DigestError as exc:
+        raise SchemaError(path, "expected s512: and 128 lower-case hex characters") from exc
+    return value

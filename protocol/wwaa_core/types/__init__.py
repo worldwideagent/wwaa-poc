@@ -17,6 +17,7 @@ from wwaa_core.types import commerce as _commerce  # noqa: F401
 from wwaa_core.types import ledger as _ledger  # noqa: F401
 from wwaa_core.types import signing as _signing  # noqa: F401
 from wwaa_core.types import spine as _spine  # noqa: F401
+from wwaa_core.types import verify as _verify  # noqa: F401
 from wwaa_core.types.auth import MANDATE_ALIASES
 from wwaa_core.types.model import REGISTRY, SchemaError, digest_body, example_for, validate
 

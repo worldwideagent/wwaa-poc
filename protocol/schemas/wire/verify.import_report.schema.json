@@ -1,0 +1,43 @@
+{
+  "$id": "wwaa-poc/v1/verify.import_report",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Canonical import report. Two reports match when their canonical bytes match.",
+  "properties": {
+    "items_verified": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "manifest_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/verify.import_report/1"
+    },
+    "unresolved_effects_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "writer_fence": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "manifest_digest",
+    "items_verified",
+    "writer_fence",
+    "unresolved_effects_digest"
+  ],
+  "title": "verify.import_report",
+  "type": "object"
+}
