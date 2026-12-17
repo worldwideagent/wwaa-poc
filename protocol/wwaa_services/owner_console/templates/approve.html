@@ -1,0 +1,350 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="approval-card" id="approval-card" aria-label="Verified approval card">
+  <div class="card-header">
+    <div>
+      <p class="eyebrow"><bdi>{{ card.kind }}</bdi></p>
+      <h1><bdi>{{ card.kind_title }}</bdi></h1>
+    </div>
+    <span class="status-pill status-{{ card.status|lower }}"><bdi>{{ card.status }}</bdi></span>
+  </div>
+
+  {% if card.non_ascii_warning %}
+    <div class="alert-box alert-warn" role="alert">
+      <strong>Display escape warning:</strong> non-ASCII or control characters in directory metadata were escaped; signed canonical bytes are unchanged.
+    </div>
+  {% endif %}
+
+  <div class="field-group">
+    <h2>Owner &amp; Node</h2>
+    <dl class="kv-list">
+      <div>
+        <dt>Approval kind</dt>
+        <dd><code><bdi>{{ card.kind }}</bdi></code></dd>
+      </div>
+      <div>
+        <dt>Owner account</dt>
+        <dd>
+          <code><bdi>{{ card.account_id }}</bdi></code>
+          {% if card.owner_petname %}
+            (<bdi>{{ card.owner_petname }}</bdi>)
+          {% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Owner node</dt>
+        <dd>
+          <code><bdi>{{ card.node_id }}</bdi></code>
+          {% if card.node_endpoint %}
+            · <code><bdi>{{ card.node_endpoint }}</bdi></code>
+          {% endif %}
+        </dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="field-group">
+    <h2>Actions Granted</h2>
+    <ul class="chip-list">
+      {% for act in card.actions_granted %}
+        <li class="chip chip-allow"><bdi>{{ act }}</bdi></li>
+      {% else %}
+        <li class="chip">NONE</li>
+      {% endfor %}
+    </ul>
+  </div>
+
+  <div class="field-group">
+    <h2>Rights That Remain Denied</h2>
+    <ul class="chip-list">
+      {% for denied in card.denied_rights_actions %}
+        <li class="chip chip-deny"><bdi>{{ denied }}</bdi></li>
+      {% else %}
+        <li class="chip">NONE</li>
+      {% endfor %}
+    </ul>
+  </div>
+
+  <div class="field-group">
+    <h2>Exact Integer Amounts</h2>
+    {% if card.amounts %}
+      {% for amt in card.amounts %}
+        <div class="amount-box">
+          <div class="key-role"><bdi>{{ amt.category }}</bdi></div>
+          <div class="amount-primary"><bdi>{{ amt.exact_decimal }}</bdi></div>
+          <div class="amount-meta">
+            Asset: <code><bdi>{{ amt.asset_id }}</bdi></code> ·
+            Exact integer units: <code><bdi>{{ amt.raw_units }}</bdi></code> ·
+            Exponent: <code>10^-<bdi>{{ amt.exponent }}</bdi></code> (exponent=<bdi>{{ amt.exponent }}</bdi>)
+          </div>
+        </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No monetary amount limits apply to this approval kind.</p>
+    {% endif %}
+  </div>
+
+  <div class="field-group">
+    <h2>Expiry &amp; Logical Clock</h2>
+    <dl class="kv-list">
+      <div>
+        <dt>Expires at ledger epoch</dt>
+        <dd>Epoch <code><bdi>{{ card.expires_at_epoch }}</bdi></code></dd>
+      </div>
+      <div>
+        <dt>Remaining time (hours)</dt>
+        <dd>
+          {% if card.clock_unavailable %}
+            <strong>Unavailable (ledger logical clock unreachable — fail closed)</strong>
+          {% elif card.is_expired %}
+            <strong>0 hours remaining (EXPIRED)</strong>
+          {% else %}
+            <bdi>{{ card.remaining_hours }}</bdi> hours remaining (current epoch <code><bdi>{{ card.current_epoch }}</bdi></code>)
+          {% endif %}
+        </dd>
+      </div>
+      {% if card.window_hours is not none %}
+        <div>
+          <dt>Budget window</dt>
+          <dd><bdi>{{ card.window_hours }}</bdi> hours (<code><bdi>{{ card.window_hours }}</bdi></code> epochs)</dd>
+        </div>
+      {% endif %}
+    </dl>
+  </div>
+
+  {% if card.mandate_id is not none %}
+    <div class="field-group">
+      <h2>Mandate Scope</h2>
+      <dl class="kv-list">
+        <div>
+          <dt>Mandate ID</dt>
+          <dd><code><bdi>{{ card.mandate_id }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Delegate ID</dt>
+          <dd><code><bdi>{{ card.delegate_id }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Budget authority ID</dt>
+          <dd><code><bdi>{{ card.budget_authority_id }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Recipient rules</dt>
+          <dd>
+            {% if card.recipient_rules %}
+              {% for rec in card.recipient_rules %}<code><bdi>{{ rec }}</bdi></code>{% if not loop.last %}, {% endif %}{% endfor %}
+            {% else %}
+              None
+            {% endif %}
+          </dd>
+        </div>
+        <div>
+          <dt>Purpose rules</dt>
+          <dd>
+            {% if card.purpose_rules %}
+              {% for purp in card.purpose_rules %}<code><bdi>{{ purp }}</bdi></code>{% if not loop.last %}, {% endif %}{% endfor %}
+            {% else %}
+              None
+            {% endif %}
+          </dd>
+        </div>
+        <div>
+          <dt>Data scope</dt>
+          <dd>
+            {% if card.data_scope %}
+              {% for ds in card.data_scope %}<code><bdi>{{ ds }}</bdi></code>{% if not loop.last %}, {% endif %}{% endfor %}
+            {% else %}
+              None
+            {% endif %}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  {% endif %}
+
+  {% if card.policy_transition is not none %}
+    <div class="field-group">
+      <h2>Policy Epoch &amp; Key Transition</h2>
+      <dl class="kv-list">
+        <div>
+          <dt>Old policy epoch</dt>
+          <dd>Epoch <code><bdi>{{ card.policy_transition.old_policy_epoch }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>New policy epoch</dt>
+          <dd>Epoch <code><bdi>{{ card.policy_transition.new_policy_epoch }}</bdi></code></dd>
+        </div>
+        {% if card.policy_transition.old_delegate_key_ids %}
+          <div>
+            <dt>Previous delegate key IDs</dt>
+            <dd>
+              {% for okid in card.policy_transition.old_delegate_key_ids %}
+                <code><bdi>{{ okid }}</bdi></code>{% if not loop.last %}<br>{% endif %}
+              {% endfor %}
+            </dd>
+          </div>
+        {% endif %}
+        {% if card.policy_transition.new_delegate_key_id %}
+          <div>
+            <dt>New delegate key ID</dt>
+            <dd><code><bdi>{{ card.policy_transition.new_delegate_key_id }}</bdi></code></dd>
+          </div>
+        {% endif %}
+        {% if card.policy_transition.keyset_commitment %}
+          <div>
+            <dt>New keyset commitment</dt>
+            <dd><code><bdi>{{ card.policy_transition.keyset_commitment }}</bdi></code></dd>
+          </div>
+        {% endif %}
+        {% if card.policy_transition.active_policy_root %}
+          <div>
+            <dt>Active policy root</dt>
+            <dd><code><bdi>{{ card.policy_transition.active_policy_root }}</bdi></code></dd>
+          </div>
+        {% endif %}
+        {% if card.policy_transition.writer_fence %}
+          <div>
+            <dt>Writer fence</dt>
+            <dd><code><bdi>{{ card.policy_transition.writer_fence }}</bdi></code></dd>
+          </div>
+        {% endif %}
+        <div>
+          <dt>Predecessor update digest</dt>
+          <dd><code><bdi>{{ card.policy_transition.predecessor_update_digest or "none" }}</bdi></code></dd>
+        </div>
+      </dl>
+    </div>
+  {% endif %}
+
+  {% if card.promotion is not none %}
+    <div class="field-group">
+      <h2>SPINE Promotion Target</h2>
+      <dl class="kv-list">
+        <div>
+          <dt>Target class</dt>
+          <dd><code><bdi>{{ card.promotion.target_spine_class or "PROCEDURES" }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Proposal ID</dt>
+          <dd><code><bdi>{{ card.promotion.proposal_id or "none" }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Target object ID</dt>
+          <dd><code><bdi>{{ card.promotion.target_object_id or "none" }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Source revision digest</dt>
+          <dd><code><bdi>{{ card.promotion.source_revision_digest or card.subject_digest }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Expected head digest</dt>
+          <dd><code><bdi>{{ card.promotion.expected_head_digest or "none" }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>SPINE-BOM revision digest</dt>
+          <dd><code><bdi>{{ card.promotion.bom_revision_digest or "none" }}</bdi></code></dd>
+        </div>
+      </dl>
+    </div>
+  {% endif %}
+
+  <div class="field-group">
+    <h2>Terms &amp; Verified Digests</h2>
+    <dl class="kv-list">
+      <div>
+        <dt>Terms ID (<code>term_cid</code>)</dt>
+        <dd><code><bdi>{{ card.term_cid or "Not applicable" }}</bdi></code></dd>
+      </div>
+      <div>
+        <dt>Approval request digest</dt>
+        <dd><code><bdi>{{ card.approval_request_digest }}</bdi></code></dd>
+      </div>
+      <div>
+        <dt>Verified payload digest (<code><bdi>{{ card.canonical_payload_type }}</bdi></code>)</dt>
+        <dd><code><bdi>{{ card.canonical_payload_digest }}</bdi></code></dd>
+      </div>
+      <div>
+        <dt>Subject digest</dt>
+        <dd><code><bdi>{{ card.subject_digest }}</bdi></code></dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="field-group">
+    <h2>Key Fingerprints Involved</h2>
+    {% for kfp in card.key_fingerprints %}
+      <div class="key-row">
+        <div class="key-role"><bdi>{{ kfp.role }}</bdi></div>
+        <div class="key-fp"><code><bdi>{{ kfp.fingerprint }}</bdi></code></div>
+        <div class="key-full"><code><bdi>{{ kfp.full_digest }}</bdi></code></div>
+      </div>
+    {% else %}
+      <p class="muted">No key fingerprints available.</p>
+    {% endfor %}
+  </div>
+
+  <details class="canonical-details">
+    <summary>Verified canonical bytes (RFC 8785)</summary>
+    <pre><code><bdi>{{ card.canonical_json }}</bdi></code></pre>
+  </details>
+</section>
+
+{% if card.can_approve %}
+  <section class="decision-panel" aria-label="Owner decision">
+    <h2>Confirm Owner Decision</h2>
+    <p class="muted">
+      Approving requests a real SLH-DSA-SHAKE-128s signature from the simulated cold device over the
+      verified canonical bytes above. To prevent cross-site forgery, type this single-use code back:
+    </p>
+    <div class="code-banner">
+      <span class="eyebrow">Per-Approval Confirmation Code</span>
+      <code class="code-value" id="approval-code-display"><bdi>{{ approval_code }}</bdi></code>
+    </div>
+
+    <div class="action-grid">
+      <form class="form-stack" method="post" action="/approve/{{ card.approval_request_digest }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="decision" value="approve">
+        <div>
+          <label for="approval_code">Type confirmation code to approve</label>
+          <input
+            id="approval_code"
+            name="approval_code"
+            type="text"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="XXXX-XXXX"
+          >
+        </div>
+        <button class="btn btn-approve" type="submit">Approve &amp; Sign with Cold Root</button>
+      </form>
+
+      <form class="form-stack" method="post" action="/approve/{{ card.approval_request_digest }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="decision" value="decline">
+        <button class="btn btn-decline" type="submit">Decline Request</button>
+      </form>
+    </div>
+  </section>
+{% else %}
+  <section class="decision-panel" aria-label="Decision unavailable">
+    {% if card.clock_unavailable %}
+      <div class="alert-box alert-error" role="alert">
+        <strong>Fail closed:</strong> the ledger logical clock is unreachable, so expiry cannot be verified and signing is disabled.
+      </div>
+    {% elif card.is_expired %}
+      <div class="alert-box alert-error" role="alert">
+        <strong>Request expired:</strong> this request expired at ledger epoch <code><bdi>{{ card.expires_at_epoch }}</bdi></code> and cannot be approved.
+      </div>
+    {% else %}
+      <div class="alert-box alert-warn" role="alert">
+        <strong>Already resolved:</strong> status is <code><bdi>{{ card.status }}</bdi></code>; this request cannot be approved again.
+      </div>
+    {% endif %}
+    <div class="action-grid">
+      <a class="btn btn-secondary" href="/inbox">Back to Inbox</a>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}
