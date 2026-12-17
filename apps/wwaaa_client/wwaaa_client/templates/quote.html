@@ -16,8 +16,12 @@
   <h2>Hold breakdown</h2>
   <div class="figures">
     <p>Price {{ show_money(quote.price) }}</p>
-    <p>Refundable hold {{ show_money(quote.refundable_hold) }}</p>
-    <p>Carry buffer {{ show_money(quote.carry_buffer) }}</p>
+    {% if quote.refundable_hold %}
+      <p>Refundable hold {{ show_money(quote.refundable_hold) }}</p>
+    {% endif %}
+    {% if quote.carry_buffer %}
+      <p>Carry buffer {{ show_money(quote.carry_buffer) }}</p>
+    {% endif %}
     {% for line in quote.lock_lines %}
       <p>{{ line.label }} {{ show_money(line.amount) }}</p>
     {% endfor %}

@@ -189,3 +189,28 @@ These were decided by the integrator when a merged package or a cross-check rais
      that drafts any other name is wrong and gets a recorded DENY.
    Where a frozen record cannot carry what a rule above needs, the service author files a change
    request naming the record and field, and keeps the behaviour behind a clearly named shim.
+10. **A health check never connects to a signer socket.** Boundary rule 10 counts connections at
+    socket accept: the count must equal the number of ALLOW decisions, and the signer's audit log
+    must match them one to one. A container health check that pings the socket every few seconds
+    (and is refused, because it runs under the signer's own uid) would add connections and audit
+    lines that no decision explains. So the health check of every signer and of the cold device
+    reads the daemon's ready file and checks that the socket path exists and is a socket, and
+    nothing more. Reaching the socket is proven by the peer that is allowed to use it: the
+    node's own health check reports whether its signer answered a ping at start-up, once.
+11. **Contract amendment 2.** Corrections and promotions found while building the services:
+    - The envelope payload cap of ruling 7 was too small: a co-signed observation carries two
+      128f signatures as hex, about 70 KiB. `wwap.envelope.payload` may be up to 131,072 bytes
+      (an envelope then still fits a 256 KiB signer socket frame with its own signature).
+    - Evidence for a settlement travels with the instruction: the ledger's operation request
+      gains an optional list of evidence envelopes; the two-step registration the sequencer
+      accepts today stays valid.
+    - The journal's "supplement" objects become frozen records, one per operation that needs
+      one (hold open, hold settle, hold dispose, policy update, bond post, bond slash), and the
+      journal's digest tags are registered. A hold line in the terms names its default action
+      at the time limit and its claim window explicitly, so no service infers them from a rule
+      digest.
+    - `equivocation.evidence` for an observation carries the observation slot.
+    - Genesis digest tags are registered. `signer.response.stats` keeps two shapes, one for the
+      isolated signer and one for the cold device, each frozen under its own name.
+    - A bond's default beneficiary may be a commons account; an account's first policy epoch is
+      1 and its policy state exposes the digest of the update that set it.

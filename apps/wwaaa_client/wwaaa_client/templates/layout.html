@@ -14,6 +14,12 @@
     <header class="mast">
       <p class="app-name">WWAAA</p>
       <p class="whose">sam's agent</p>
+      {% if node_label %}
+        <p class="node">Node {{ node_label }}</p>
+      {% endif %}
+      {% if standalone %}
+        <p class="banner" role="status">standalone</p>
+      {% endif %}
     </header>
     <main id="content">
       {% block body %}{% endblock %}

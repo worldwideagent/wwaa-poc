@@ -117,6 +117,21 @@ a {
   letter-spacing: 0.01em;
 }
 
+.node,
+.banner {
+  margin: 0.35rem 0 0;
+  font-size: 0.95rem;
+}
+
+.banner {
+  align-self: flex-start;
+  padding: 0.2rem 0.55rem;
+  background: var(--clay);
+  color: var(--clay-ink);
+  border-radius: 999px;
+  font-weight: 700;
+}
+
 main {
   padding: 1rem 1rem 0.25rem;
 }
@@ -279,7 +294,24 @@ pre {
   font-weight: 750;
 }
 
+.case-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.7rem 0;
+}
+
+.case-link {
+  flex: 1 1 10rem;
+  max-width: 100%;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
 .agent-panel {
+  max-width: 100%;
   margin-top: 0.35rem;
   padding: 0.7rem;
   background: var(--sheet);
@@ -291,11 +323,14 @@ pre {
 .agent-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
   gap: 0.7rem;
 }
 
 .pane {
   min-width: 0;
+  max-width: 100%;
   padding: 0.7rem;
   border-radius: 14px;
 }
@@ -311,8 +346,10 @@ pre {
 }
 
 .draft-pane pre {
+  max-width: 100%;
   margin: 0.55rem 0 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   font-size: 0.8125rem;
   line-height: 1.35;
@@ -527,7 +564,9 @@ pre {
   font-weight: 800;
 }
 
-@media (min-width: 360px) {
+/* Below 480px the unsigned draft and the gate decision stay one column.
+   The draft is first in the markup. Two columns only on wider screens. */
+@media (min-width: 480px) {
   .agent-split {
     grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
   }

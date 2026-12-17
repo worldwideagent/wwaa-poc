@@ -1,0 +1,7 @@
+# Planted boundary rule 3 violation: an application package copied into the protocol image.
+# Built only by `make images-check` as a negative canary and removed immediately after.
+FROM wwaa-poc/protocol:local
+USER 0:0
+COPY apps/openstay_host/openstay_host /opt/wwaa/protocol/openstay_host
+RUN chmod -R a+rX /opt/wwaa/protocol/openstay_host
+USER 10002:10002

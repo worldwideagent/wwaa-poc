@@ -14,11 +14,13 @@ from typing import Literal, Protocol
 
 @dataclass(frozen=True)
 class Goal:
-    """What the user just asked for. ``text`` is the user's words, not a listing."""
+    """User intent plus the pinned quote's typed asset id and exponent for money-bearing goals."""
 
     goal_id: str
     text: str
     booking_ref: str | None = None
+    asset_id: str | None = None
+    exponent: int | None = None
 
 
 @dataclass(frozen=True)

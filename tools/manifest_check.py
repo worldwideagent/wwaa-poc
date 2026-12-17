@@ -70,6 +70,13 @@ SIGNER_SOCKETS = [
     "/run/wwaa/adjudicator.sock",
     "/run/wwaa/kem.sock",
 ]
+TOKEN_PAIRS = {
+    "sam-token": ("sam-node", "wwaaa-client-app"),
+    "alex-token": ("alex-node", "openstay-host-app"),
+    "nomad-token": ("nomad-node", "nomad-client-app"),
+    "maya-token": ("maya-node", "turnover-oracle-app"),
+}
+_MODULE_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
@@ -165,8 +172,17 @@ def validate_manifest(manifest):
             bad("%s is root" % name)
         if service.get("cap_add") and name != "vol-init":
             bad("%s adds capabilities" % name)
-    if services.get("vol-init", {}).get("cap_add") != ["CHOWN", "FOWNER"]:
-        bad("vol-init capabilities are not CHOWN and FOWNER only")
+        if "module" not in service:
+            bad("%s is missing the module field" % name)
+        else:
+            mod = service["module"]
+            if service.get("plane") == "deployment":
+                if mod is not None:
+                    bad("%s deployment service must have module null" % name)
+            elif not isinstance(mod, str) or not _MODULE_RE.fullmatch(mod):
+                bad("%s has invalid module %r" % (name, mod))
+    if services.get("vol-init", {}).get("cap_add") != ["CHOWN", "FOWNER", "FSETID"]:
+        bad("vol-init capabilities are not CHOWN, FOWNER and FSETID only")
     if by_milestone != MILESTONES:
         bad("milestone sets differ from the plan: %s" % sorted(by_milestone))
     oneshots = {name for name, service in services.items() if service.get("oneshot")}
@@ -289,15 +305,76 @@ def validate_manifest(manifest):
                 groups = {int(reader["gid"])} | {int(item) for item in reader.get("group_add") or []}
                 if int(tmpfs["gid"]) not in groups:
                     bad("socket reader %s cannot access %s" % (reader_name, vol_name))
+        if vol.get("kind") == "token":
+            pair = TOKEN_PAIRS.get(vol_name)
+            if pair is None:
+                bad("unexpected token volume %s" % vol_name)
+                continue
+            expected_node, expected_app = pair
+            if vol.get("holder") != expected_node or readers != [expected_app]:
+                bad("token volume %s must pair %s (rw) with %s (ro)" % (vol_name, expected_node, expected_app))
+            mode_val = int(str(vol.get("mode", "0")), 8)
+            if mode_val != 0o2750:
+                bad("token volume %s mode must be 2750, got %s" % (vol_name, vol.get("mode")))
+            tok_gid = int(vol["gid"])
+            node_svc = services.get(expected_node) or {}
+            app_svc = services.get(expected_app) or {}
+            if int(node_svc.get("uid", -1)) != int(vol["uid"]):
+                bad("token volume %s uid must match %s" % (vol_name, expected_node))
+            if int(node_svc.get("uid", -1)) == int(app_svc.get("uid", -1)):
+                bad("token volume %s shares a uid across node and app" % vol_name)
+            holders_of_gid = sorted(
+                svc_name
+                for svc_name, svc in services.items()
+                if tok_gid in ({int(svc["gid"])} | {int(g) for g in svc.get("group_add") or []})
+            )
+            if holders_of_gid != sorted([expected_node, expected_app]):
+                bad("token volume %s group %d held by %s" % (vol_name, tok_gid, holders_of_gid))
+            for svc_name in (expected_node, expected_app):
+                svc = services.get(svc_name) or {}
+                tok_file = (svc.get("environment") or {}).get("WWAA_APP_TOKEN_FILE", "")
+                mount_paths = [m["path"] for m in svc.get("volume_mounts") or [] if m["volume"] == vol_name]
+                if not mount_paths or not tok_file.startswith(mount_paths[0].rstrip("/") + "/"):
+                    bad("%s WWAA_APP_TOKEN_FILE %r is not inside %s" % (svc_name, tok_file, vol_name))
+    token_vols = {v for v, info in volumes.items() if info.get("kind") == "token"}
+    if token_vols != set(TOKEN_PAIRS):
+        bad("token volumes must be %s, found %s" % (sorted(TOKEN_PAIRS), sorted(token_vols)))
+    for svc_name, svc in services.items():
+        if svc.get("plane") != "application":
+            continue
+        app_tokens = [
+            m["volume"] for m in svc.get("volume_mounts") or []
+            if volumes.get(m["volume"], {}).get("kind") == "token"
+        ]
+        if len(app_tokens) != 1:
+            bad("application %s must mount exactly one token volume, got %s" % (svc_name, app_tokens))
     for name in ("sam-signer", "nomad-signer", "alex-signer", "maya-signer"):
         described = services.get(name) or {}
         paths = [sock["path"] for sock in described.get("sockets") or []]
         peers = {sock.get("peer_uid") for sock in described.get("sockets") or []}
         if paths != SIGNER_SOCKETS or peers != {10002}:
             bad("socket path or peer uid on %s" % name)
-    cold = [sock["path"] for sock in services.get("cold-device", {}).get("sockets") or []]
+        if described.get("image") != "wwaa-poc/stub:local":
+            senv = described.get("environment") or {}
+            for req_key in ("WWAA_SOCKET_DIR", "WWAA_AUDIT_LOG", "WWAA_ALLOWED_UIDS", "WWAA_ACCOUNT_ID", "WWAA_READY_FILE"):
+                if not senv.get(req_key):
+                    bad("%s missing required signer env %s" % (name, req_key))
+    cold_svc = services.get("cold-device") or {}
+    cold = [sock["path"] for sock in cold_svc.get("sockets") or []]
     if cold != ["/run/wwaa/cold.sock"]:
         bad("socket path on cold-device")
+    if cold_svc.get("image") != "wwaa-poc/stub:local":
+        cenv = cold_svc.get("environment") or {}
+        for req_key in (
+            "WWAA_COLD_SOCKET",
+            "WWAA_COLD_KEYS_DIR",
+            "WWAA_COLD_AUDIT_LOG",
+            "WWAA_COLD_ALLOWED_UIDS",
+            "WWAA_COLD_OWNERS",
+            "WWAA_READY_FILE",
+        ):
+            if not cenv.get(req_key):
+                bad("cold-device missing required env %s" % req_key)
     verify = [sock["path"] for sock in services.get("nomad-verify2", {}).get("sockets") or []]
     if verify != ["/run/wwaa-verify2/verify2.sock"]:
         bad("socket path on nomad-verify2")
@@ -340,8 +417,8 @@ def validate_manifest(manifest):
                 bad("edge-proxy does not listen for every published port on %s" % endpoint["network"])
         elif endpoint.get("listeners"):
             bad("edge-proxy listens on %s" % endpoint["network"])
-    # C1 §5 names 38 volumes once the four app-token volumes are left out.
-    if len(networks) != 18 or len(volumes) != 38 or len(services) != 28:
+    # C2 §2.3 names 42 volumes (38 from round one plus the four app-token volumes).
+    if len(networks) != 18 or len(volumes) != 42 or len(services) != 28:
         bad("closed size is %d services, %d networks, %d volumes" % (
             len(services), len(networks), len(volumes)))
     return errors
