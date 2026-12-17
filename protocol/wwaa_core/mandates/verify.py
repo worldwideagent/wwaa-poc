@@ -292,21 +292,57 @@ def _key_matches_binding(binding: str | frozenset[str], key_id: str) -> bool:
     return key_id in binding
 
 
+def _resolve_ledger_epoch(
+    ledger_epoch: int | None,
+    current_epoch: int | None,
+) -> int:
+    """Resolve ``ledger_epoch`` or its backwards-compatible ``current_epoch`` alias."""
+    if ledger_epoch is not None and current_epoch is not None:
+        if ledger_epoch != current_epoch:
+            raise ValueError("ledger_epoch and current_epoch alias disagree")
+        return ledger_epoch
+    if ledger_epoch is not None:
+        return ledger_epoch
+    if current_epoch is not None:
+        return current_epoch
+    raise TypeError("ledger_epoch (or current_epoch alias) is required")
+
+
 def verify_mandate_chain(
     chain: Sequence[SignedMandate],
     snapshot: AccountStateSnapshot,
     *,
-    current_epoch: int,
+    ledger_epoch: int | None = None,
+    current_epoch: int | None = None,
     check_policy_freshness: bool = True,
     per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
 ) -> MandateVerificationResult:
     """Verify a root-to-leaf mandate chain against a block-attested ``AccountStateSnapshot``.
 
+    Epoch separation:
+    - ``ledger_epoch`` (alias ``current_epoch``) is the ledger's logical clock
+      (counted in hours). It is compared ONLY with mandate ``expires_at`` and
+      signed-context ``validity_and_fence`` (``not_before``, ``expires_at``).
+    - ``policy_epoch`` is the account's monotonic policy counter read from
+      ``snapshot.policy_state`` and ``snapshot.keyset``. It is compared ONLY
+      against each signature context's ``policy_epoch`` (never ``ledger_epoch``).
+
     When ``check_policy_freshness`` is ``False`` (used by the gate when the status
     watermark is stale), structural, cryptographic, and attenuation checks still
-    run, but epoch/keyset revocation checks are withheld so stale state yields
-    ``INDETERMINATE (STALE)`` rather than a false ``DENY`` (spec p.111, CRY-034).
+    run, but policy-epoch/keyset revocation checks are withheld so stale state
+    yields ``INDETERMINATE (STALE)`` rather than a false ``DENY`` (spec p.111, CRY-034).
     """
+    resolved_ledger_epoch = _resolve_ledger_epoch(ledger_epoch, current_epoch)
+    if (
+        isinstance(resolved_ledger_epoch, bool)
+        or not isinstance(resolved_ledger_epoch, int)
+        or resolved_ledger_epoch < 0
+    ):
+        return MandateVerificationResult(
+            valid=False,
+            reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+            mandate_digests=(),
+        )
     reasons: list[ReasonCode] = []
     if not chain:
         return MandateVerificationResult(
@@ -408,10 +444,12 @@ def verify_mandate_chain(
                 child_per_action_limits=action_caps_by_digest.get(m_digest),
             )
 
-        if current_epoch >= parse_index(body["expires_at"]):
+        if resolved_ledger_epoch >= parse_index(body["expires_at"]):
             _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
         vf = ctx["validity_and_fence"]
-        if current_epoch < parse_index(vf["not_before"]) or current_epoch >= parse_index(vf["expires_at"]):
+        if resolved_ledger_epoch < parse_index(vf["not_before"]) or resolved_ledger_epoch >= parse_index(
+            vf["expires_at"]
+        ):
             _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
 
     leaf = validated_bodies[-1]

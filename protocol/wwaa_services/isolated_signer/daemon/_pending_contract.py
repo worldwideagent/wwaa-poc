@@ -10,9 +10,11 @@ frozen records:
    - ``payload_type`` (registered record type in ``wwaa_core.dst.RECORD_TYPES``)
    - ``payload`` (canonical JSON record whose ``record_digest`` must equal
      ``m["payload_digest"]``)
-2. Stateless re-check context on ``SIGN_DISPATCH`` and ``SIGN_CHILD_MANDATE``:
-   - ``recheck_context`` (optional canonical JSON dict passed through to the
-     stateless re-check hook)
+2. Stateless re-check evidence on ``SIGN_DISPATCH`` and ``SIGN_CHILD_MANDATE``:
+   - ``recheck_context`` (optional canonical JSON dict carrying the resolved
+     ``mandate_chain``, ``public_keys``, logical ``current_epoch``, ``amount``,
+     ``fee_amount``, ``asset_id``, ``action_kind``, and ``per_action_limits``
+     passed to ``wwaa_core.broker:recheck_stateless``)
 3. Enclosing signed envelope verification on ``KEM_DECAPSULATE``:
    - ``envelope`` (``wwap.envelope`` wrapping an ``access.release`` record whose
      9,752-byte FrodoKEM ciphertext currently exceeds ``WwapEnvelope``'s 8,192 B
@@ -47,6 +49,7 @@ from wwaa_core.canonical import (
     dumps,
     encode_frame,
     loads_strict,
+    parse_amount,
 )
 from wwaa_core.dst import RECORD_TYPES
 from wwaa_core.types import SchemaError, validate
@@ -94,6 +97,20 @@ ALLOWED_REQUEST_EXTENSIONS: dict[SignerOp, frozenset[str]] = {
     SignerOp.GET_STATS: frozenset(),
 }
 
+# Closed field set inside ``recheck_context`` for stateless re-check evidence.
+ALLOWED_RECHECK_CONTEXT_KEYS: frozenset[str] = frozenset(
+    {
+        "mandate_chain",
+        "public_keys",
+        "current_epoch",
+        "amount",
+        "fee_amount",
+        "asset_id",
+        "action_kind",
+        "per_action_limits",
+    }
+)
+
 # Expected payload_type per signing op (None means any registered record type).
 REQUIRED_PAYLOAD_TYPE: dict[SignerOp, str | None] = {
     SignerOp.SIGN_DISPATCH: "dispatch.envelope",
@@ -108,6 +125,150 @@ POLICY_UPDATE_SCHEMAS: dict[str, str] = {
 }
 
 _RECORD_TYPE_SET: frozenset[str] = frozenset(RECORD_TYPES)
+_MANDATE_SCHEMAS: dict[str, str] = {
+    "wwaa-poc/auth.mandate/1": "auth.mandate",
+    "wwaa-poc/auth.child_mandate/1": "auth.child_mandate",
+}
+
+
+def validate_recheck_context(ctx: Any) -> dict[str, Any]:
+    """Validate structured stateless re-check evidence carried in ``recheck_context``."""
+    if type(ctx) is not dict:
+        raise SchemaError("signer.request.recheck_context", "expected an object or null")
+    unknown = sorted(set(ctx) - ALLOWED_RECHECK_CONTEXT_KEYS)
+    if unknown:
+        raise SchemaError(
+            "signer.request.recheck_context",
+            "unknown fields: " + ", ".join(unknown),
+        )
+    out: dict[str, Any] = {}
+
+    if "mandate_chain" in ctx and ctx["mandate_chain"] is not None:
+        raw_chain = ctx["mandate_chain"]
+        if type(raw_chain) is not list:
+            raise SchemaError("signer.request.recheck_context.mandate_chain", "expected a list")
+        validated_chain: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw_chain):
+            if type(item) is not dict or set(item) != {"body", "signature"}:
+                raise SchemaError(
+                    f"signer.request.recheck_context.mandate_chain[{idx}]",
+                    "expected {body, signature}",
+                )
+            body = item["body"]
+            if type(body) is not dict:
+                raise SchemaError(
+                    f"signer.request.recheck_context.mandate_chain[{idx}].body",
+                    "expected an object",
+                )
+            m_type = _MANDATE_SCHEMAS.get(body.get("schema", ""))
+            if m_type is None:
+                raise SchemaError(
+                    f"signer.request.recheck_context.mandate_chain[{idx}].body.schema",
+                    "expected auth.mandate or auth.child_mandate schema",
+                )
+            validated_chain.append(
+                {
+                    "body": validate(m_type, body),
+                    "signature": validate("signature.block", item["signature"]),
+                }
+            )
+        out["mandate_chain"] = validated_chain
+
+    if "public_keys" in ctx and ctx["public_keys"] is not None:
+        raw_pks = ctx["public_keys"]
+        if type(raw_pks) is not dict:
+            raise SchemaError("signer.request.recheck_context.public_keys", "expected an object")
+        validated_pks: dict[str, dict[str, Any]] = {}
+        for kid, rec in raw_pks.items():
+            if not isinstance(kid, str):
+                raise SchemaError(
+                    "signer.request.recheck_context.public_keys", "key ids must be strings"
+                )
+            validated_pks[kid] = validate("key", rec)
+        out["public_keys"] = validated_pks
+
+    if "current_epoch" in ctx and ctx["current_epoch"] is not None:
+        val = ctx["current_epoch"]
+        if type(val) is not int or val < 0:
+            raise SchemaError(
+                "signer.request.recheck_context.current_epoch",
+                "expected a non-negative integer",
+            )
+        out["current_epoch"] = val
+
+    for amt_field in ("amount", "fee_amount"):
+        if amt_field in ctx and ctx[amt_field] is not None:
+            val = ctx[amt_field]
+            if type(val) is int and val >= 0:
+                out[amt_field] = val
+            elif isinstance(val, str):
+                try:
+                    out[amt_field] = parse_amount(val)
+                except CanonicalError as exc:
+                    raise SchemaError(f"signer.request.recheck_context.{amt_field}", str(exc)) from exc
+            else:
+                raise SchemaError(
+                    f"signer.request.recheck_context.{amt_field}",
+                    "expected a non-negative integer or amount string",
+                )
+
+    for str_field in ("asset_id", "action_kind"):
+        if str_field in ctx and ctx[str_field] is not None:
+            val = ctx[str_field]
+            if not isinstance(val, str) or not val:
+                raise SchemaError(
+                    f"signer.request.recheck_context.{str_field}",
+                    "expected a non-empty string",
+                )
+            out[str_field] = val
+
+    if "per_action_limits" in ctx and ctx["per_action_limits"] is not None:
+        raw_pal = ctx["per_action_limits"]
+        if type(raw_pal) is not dict:
+            raise SchemaError(
+                "signer.request.recheck_context.per_action_limits", "expected an object"
+            )
+        validated_pal: dict[str, list[dict[str, Any]]] = {}
+        for digest_key, rows in raw_pal.items():
+            if not isinstance(digest_key, str) or type(rows) is not list:
+                raise SchemaError(
+                    "signer.request.recheck_context.per_action_limits",
+                    "expected mapping of digest string to list of limit rows",
+                )
+            validated_rows: list[dict[str, Any]] = []
+            for row in rows:
+                if type(row) is not dict or set(row) != {"action_kind", "asset_id", "max_amount"}:
+                    raise SchemaError(
+                        "signer.request.recheck_context.per_action_limits",
+                        "each row must carry action_kind, asset_id, max_amount",
+                    )
+                if not isinstance(row["action_kind"], str) or not isinstance(row["asset_id"], str):
+                    raise SchemaError(
+                        "signer.request.recheck_context.per_action_limits",
+                        "action_kind and asset_id must be strings",
+                    )
+                max_amt = row["max_amount"]
+                if not ((type(max_amt) is int and max_amt >= 0) or isinstance(max_amt, str)):
+                    raise SchemaError(
+                        "signer.request.recheck_context.per_action_limits",
+                        "max_amount must be a non-negative integer or amount string",
+                    )
+                if isinstance(max_amt, str):
+                    try:
+                        parse_amount(max_amt)
+                    except CanonicalError as exc:
+                        raise SchemaError(
+                            "signer.request.recheck_context.per_action_limits", str(exc)
+                        ) from exc
+                validated_rows.append(dict(row))
+            validated_pal[digest_key] = validated_rows
+        out["per_action_limits"] = validated_pal
+
+    try:
+        dumps(ctx)
+    except CanonicalError as exc:
+        raise SchemaError("signer.request.recheck_context", str(exc)) from exc
+    return out
 
 
 def validate_access_release_envelope(envelope: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -200,14 +361,7 @@ def _validate_request_extensions(op: SignerOp, ext: dict[str, Any]) -> dict[str,
         out["payload"] = validate(payload_type, ext["payload"])
 
         if "recheck_context" in ext and ext["recheck_context"] is not None:
-            ctx = ext["recheck_context"]
-            if type(ctx) is not dict:
-                raise SchemaError("signer.request.recheck_context", "expected an object or null")
-            try:
-                dumps(ctx)
-            except CanonicalError as exc:
-                raise SchemaError("signer.request.recheck_context", str(exc)) from exc
-            out["recheck_context"] = ctx
+            out["recheck_context"] = validate_recheck_context(ext["recheck_context"])
         elif "recheck_context" in ext:
             out["recheck_context"] = None
 
@@ -346,6 +500,7 @@ def loads_canonical_object(raw_body: bytes) -> dict[str, Any]:
 
 
 __all__ = [
+    "ALLOWED_RECHECK_CONTEXT_KEYS",
     "ALLOWED_REQUEST_EXTENSIONS",
     "FROZEN_REQUEST_KEYS",
     "FROZEN_RESPONSE_KEYS",
@@ -358,5 +513,6 @@ __all__ = [
     "loads_canonical_object",
     "split_request",
     "validate_access_release_envelope",
+    "validate_recheck_context",
     "validate_stats_object",
 ]

@@ -1,0 +1,17 @@
+{
+  "name": "wwaa-poc",
+  "include": [
+    {
+      "path": "deploy/compose.edge.yml"
+    },
+    {
+      "path": "deploy/compose.protocol.yml"
+    },
+    {
+      "path": "deploy/compose.apps.yml"
+    },
+    {
+      "path": "deploy/compose.harness.yml"
+    }
+  ]
+}

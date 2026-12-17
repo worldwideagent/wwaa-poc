@@ -6,7 +6,8 @@ Public surface exported for tests, deployment and SDK wiring:
   `UnsignedPredicateResult`, `MODULE_TITLE`, `MODULE_ADDRESS`, `PREDICATE_VERSION`.
 - Part 2 (publisher UI & handler): `create_app`, `AppSettings`,
   `PublisherDataPort`, `InMemoryPublisherPort`, `SdkPublisherDataPort`,
-  `ConsultationHandlerLoop`, `publish_module_to_node`, `format_micro_knc`.
+  `ConsultationHandlerLoop`, `publish_module_to_node`, `format_micro_knc`,
+  `NodePortError`, `NodeUnreachableError`, `NodeAuthError`.
 """
 
 from turnover_oracle.app import create_app
@@ -44,15 +45,19 @@ from turnover_oracle.models import (
     LicenceTerms,
     ModuleSnapshot,
     MoneyAmount,
+    NodeAuthError,
+    NodePortError,
+    NodeUnreachableError,
     OperationStatus,
     PayoutLeg,
     PrincipalState,
+    ReceiptSummaryView,
     TermsDraftReceipt,
     UnsignedBomDraft,
     UnsignedDraftIntent,
     UnsignedTermsDraft,
 )
-from turnover_oracle.port import PublisherDataPort, SdkPublisherDataPort
+from turnover_oracle.port import PublisherDataPort
 from turnover_oracle.predicate import (
     MODULE_ADDRESS,
     MODULE_TITLE,
@@ -65,8 +70,10 @@ from turnover_oracle.predicate import (
     UnsignedPredicateResult,
     evaluate_turnover_predicate,
 )
+from turnover_oracle.sdk_port import APP_TERMS_SCHEMA_DOCUMENT, SdkPublisherDataPort
 
 __all__ = [
+    "APP_TERMS_SCHEMA_DOCUMENT",
     "AcousticReadings",
     "AgentEvent",
     "AppSettings",
@@ -91,12 +98,16 @@ __all__ = [
     "MODULE_TITLE",
     "ModuleSnapshot",
     "MoneyAmount",
+    "NodeAuthError",
+    "NodePortError",
+    "NodeUnreachableError",
     "OperationStatus",
     "PREDICATE_VERSION",
     "PayoutLeg",
     "PrincipalState",
     "PublishOutcome",
     "PublisherDataPort",
+    "ReceiptSummaryView",
     "SdkPublisherDataPort",
     "TelemetrySummary",
     "TermsDraftReceipt",

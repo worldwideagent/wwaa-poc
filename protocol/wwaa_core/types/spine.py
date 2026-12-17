@@ -22,6 +22,7 @@ from wwaa_core.canonical import parse_index
 from wwaa_core.types.checks import require_order
 from wwaa_core.types.examples import D, ex
 from wwaa_core.types.model import (
+    Field,
     Record,
     SchemaError,
     arr,
@@ -30,6 +31,7 @@ from wwaa_core.types.model import (
     enum,
     ident,
     index,
+    integer,
     item,
     label,
     obj,
@@ -41,6 +43,7 @@ _COMPARTMENTS = ("PRIVATE", "MESH", "PUBLIC_ADVISORY")
 _EVENTS = (
     "REVISION_APPENDED",
     "EVALUATED",
+    "PROMOTION_REQUESTED",
     "PROMOTED",
     "REJECTED",
     "PROMOTION_CONFLICT",
@@ -51,6 +54,8 @@ _EVENTS = (
     "CHECKPOINT_ISSUED",
     "IMPORTED",
 )
+_REVISION_STATUS = ("CAPTURED", "PROMOTION_REQUESTED", "PROMOTED", "REJECTED", "SUPERSEDED")
+_REV_ID_PATTERN = r"^(?:[a-z0-9][a-z0-9._:-]{0,127}|s512:[0-9a-f]{128})$"
 _APPROVALS = (
     "MANDATE_ISSUE",
     "PROMOTION_APPROVAL",
@@ -68,11 +73,17 @@ _COMPLETENESS = (
 )
 _ACTIONS = tuple(kind.value for kind in ActionKind)
 
-_REVREF = (ident("issuer"), ident("revision_id"), digest("digest"))
+
+def _rev_id(name: str) -> Field:
+    """A short revision ident, or the full ``s512:`` revision id."""
+    return Field(name, "str", pattern=_REV_ID_PATTERN, max_len=133)
+
+
+_REVREF = (ident("issuer"), _rev_id("revision_id"), digest("digest"))
 _ARTIFACT = (
     enum("kind", ("ANSWER", "PROCEDURE")),
     ident("object_id"),
-    ident("revision_id"),
+    _rev_id("revision_id"),
     digest("digest"),
 )
 _LIMITS = (
@@ -94,7 +105,9 @@ _DEP = (
     enum("materiality", _MATERIAL),
     obj("rights", _RIGHTS),
     obj("royalty", _ROYALTY),
+    enum("status", _REVISION_STATUS, optional=True),
 )
+_CONTRIBUTOR = (ident("contributor_id"), integer("weight", minimum=0, maximum=2**53 - 1))
 _UNKNOWN = (digest("hint_digest"), label("reason"))
 _REVOKED = (obj("ref", _REVREF), digest("withdrawal_digest"))
 
@@ -269,6 +282,9 @@ class SpineBom(Record):
         arr("unknown_dependencies", obj("_", _UNKNOWN), min_items=0),
         arr("revoked_dependencies", obj("_", _REVOKED), min_items=0),
         enum("completeness_label", _COMPLETENESS),
+        digest("term_cid", null=True, optional=True),
+        Field("mandate_id", "str", min_len=1, max_len=256, null=True, optional=True),
+        arr("contributors", obj("_", _CONTRIBUTOR), min_items=0, optional=True),
     )
     example = ex(
         type_id,
@@ -296,3 +312,36 @@ class SpineBom(Record):
         revoked_dependencies=[],
         completeness_label="COMPLETE_FOR_DECLARED_CLOSURE",
     )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        contributors = obj.get("contributors")
+        if contributors is not None:
+            seen: list[str] = []
+            for row in contributors:
+                if row["contributor_id"] in seen:
+                    raise SchemaError("spine.bom.contributors", "duplicate contributor")
+                seen.append(row["contributor_id"])
+            kind = obj["artifact"]["kind"]
+            if kind == "PROCEDURE" and not contributors:
+                raise SchemaError(
+                    "spine.bom.contributors",
+                    "a published procedure manifest declares its upstream contributors",
+                )
+            if kind == "ANSWER" and contributors:
+                raise SchemaError(
+                    "spine.bom.contributors",
+                    "contributor weights are for published procedure manifests",
+                )
+        if obj["completeness_label"] == "COMPLETE_FOR_DECLARED_CLOSURE" and (
+            obj["unknown_dependencies"] or obj["revoked_dependencies"]
+        ):
+            raise SchemaError(
+                "spine.bom.completeness_label",
+                "complete closure cannot contain unknown or revoked dependencies",
+            )
+        if obj["completeness_label"] == "UNKNOWN_SOURCE" and not obj["unknown_dependencies"]:
+            raise SchemaError(
+                "spine.bom.completeness_label",
+                "unknown-source completeness requires an unknown dependency",
+            )
