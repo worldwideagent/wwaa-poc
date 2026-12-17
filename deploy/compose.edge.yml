@@ -1,0 +1,912 @@
+{
+  "services": {
+    "vol-init": {
+      "image": "wwaa-poc/vol-init:local",
+      "labels": {
+        "wwaa.gid": "0",
+        "wwaa.intended-image": "wwaa-poc/edge:local",
+        "wwaa.milestone": "M0",
+        "wwaa.oneshot": "true",
+        "wwaa.plane": "deployment",
+        "wwaa.uid": "0"
+      },
+      "user": "0:0",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "cap_add": [
+        "CHOWN",
+        "FOWNER"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "64m",
+      "pids_limit": 32,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_CHOWN": "alex-node-data:10002:10002:0700,alex-signer-keys:10001:10001:0700,alex-signer-pub:10001:10020:0755,cold-device-keys:10006:10006:0700,cold-device-pub:10006:10021:0755,genesis:10009:10009:0755,ledger-sequencer-data:10003:10003:0700,maya-node-data:10002:10002:0700,maya-signer-keys:10001:10001:0700,maya-signer-pub:10001:10020:0755,nomad-client-app-data:20003:20003:0700,nomad-node-data:10002:10002:0700,nomad-signer-keys:10001:10001:0700,nomad-signer-pub:10001:10020:0755,openstay-host-app-data:20002:20002:0700,owner-console-data:10004:10004:0700,redteam-actor-keys:30003:30003:0700,redteam-actor-pub:30003:30003:0755,sam-node-data:10002:10002:0700,sam-signer-keys:10001:10001:0700,sam-signer-pub:10001:10020:0755,validator-1-data:10003:10003:0700,validator-1-keys:10003:10003:0700,validator-1-pub:10003:10003:0755,validator-2-data:10003:10003:0700,validator-2-keys:10003:10003:0700,validator-2-pub:10003:10003:0755,validator-3-data:10003:10003:0700,validator-3-keys:10003:10003:0700,validator-3-pub:10003:10003:0755,watchtower-data:10003:10003:0700,wwaaa-client-app-data:20001:20001:0700",
+        "WWAA_SERVICE": "vol-init",
+        "WWAA_UID": "0"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "alex-node-data",
+          "target": "/mnt/alex-node-data"
+        },
+        {
+          "type": "volume",
+          "source": "alex-signer-keys",
+          "target": "/mnt/alex-signer-keys"
+        },
+        {
+          "type": "volume",
+          "source": "alex-signer-pub",
+          "target": "/mnt/alex-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "cold-device-keys",
+          "target": "/mnt/cold-device-keys"
+        },
+        {
+          "type": "volume",
+          "source": "cold-device-pub",
+          "target": "/mnt/cold-device-pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/mnt/genesis"
+        },
+        {
+          "type": "volume",
+          "source": "ledger-sequencer-data",
+          "target": "/mnt/ledger-sequencer-data"
+        },
+        {
+          "type": "volume",
+          "source": "maya-node-data",
+          "target": "/mnt/maya-node-data"
+        },
+        {
+          "type": "volume",
+          "source": "maya-signer-keys",
+          "target": "/mnt/maya-signer-keys"
+        },
+        {
+          "type": "volume",
+          "source": "maya-signer-pub",
+          "target": "/mnt/maya-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-client-app-data",
+          "target": "/mnt/nomad-client-app-data"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-node-data",
+          "target": "/mnt/nomad-node-data"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-signer-keys",
+          "target": "/mnt/nomad-signer-keys"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-signer-pub",
+          "target": "/mnt/nomad-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "openstay-host-app-data",
+          "target": "/mnt/openstay-host-app-data"
+        },
+        {
+          "type": "volume",
+          "source": "owner-console-data",
+          "target": "/mnt/owner-console-data"
+        },
+        {
+          "type": "volume",
+          "source": "redteam-actor-keys",
+          "target": "/mnt/redteam-actor-keys"
+        },
+        {
+          "type": "volume",
+          "source": "redteam-actor-pub",
+          "target": "/mnt/redteam-actor-pub"
+        },
+        {
+          "type": "volume",
+          "source": "sam-node-data",
+          "target": "/mnt/sam-node-data"
+        },
+        {
+          "type": "volume",
+          "source": "sam-signer-keys",
+          "target": "/mnt/sam-signer-keys"
+        },
+        {
+          "type": "volume",
+          "source": "sam-signer-pub",
+          "target": "/mnt/sam-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "validator-1-data",
+          "target": "/mnt/validator-1-data"
+        },
+        {
+          "type": "volume",
+          "source": "validator-1-keys",
+          "target": "/mnt/validator-1-keys"
+        },
+        {
+          "type": "volume",
+          "source": "validator-1-pub",
+          "target": "/mnt/validator-1-pub"
+        },
+        {
+          "type": "volume",
+          "source": "validator-2-data",
+          "target": "/mnt/validator-2-data"
+        },
+        {
+          "type": "volume",
+          "source": "validator-2-keys",
+          "target": "/mnt/validator-2-keys"
+        },
+        {
+          "type": "volume",
+          "source": "validator-2-pub",
+          "target": "/mnt/validator-2-pub"
+        },
+        {
+          "type": "volume",
+          "source": "validator-3-data",
+          "target": "/mnt/validator-3-data"
+        },
+        {
+          "type": "volume",
+          "source": "validator-3-keys",
+          "target": "/mnt/validator-3-keys"
+        },
+        {
+          "type": "volume",
+          "source": "validator-3-pub",
+          "target": "/mnt/validator-3-pub"
+        },
+        {
+          "type": "volume",
+          "source": "watchtower-data",
+          "target": "/mnt/watchtower-data"
+        },
+        {
+          "type": "volume",
+          "source": "wwaaa-client-app-data",
+          "target": "/mnt/wwaaa-client-app-data"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-vol-init/volinit.py"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "edge-proxy": {
+      "image": "wwaa-poc/edge:local",
+      "labels": {
+        "wwaa.gid": "30001",
+        "wwaa.intended-image": "wwaa-poc/edge:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "deployment",
+        "wwaa.uid": "30001"
+      },
+      "user": "30001:30001",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "64m",
+      "pids_limit": 64,
+      "cpus": "0.25",
+      "stop_grace_period": "2s",
+      "networks": {
+        "edge": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.138",
+          "aliases": [
+            "inspector.localhost",
+            "guest.localhost",
+            "host.localhost",
+            "nomad.localhost",
+            "control.localhost",
+            "publisher.localhost",
+            "owner.localhost"
+          ]
+        },
+        "harness": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.122",
+          "aliases": [
+            "inspector.localhost",
+            "guest.localhost",
+            "host.localhost",
+            "nomad.localhost",
+            "control.localhost",
+            "publisher.localhost",
+            "owner.localhost"
+          ]
+        },
+        "ui-inspector": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.74"
+        },
+        "ui-wwaaa": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.82"
+        },
+        "ui-openstay": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.90"
+        },
+        "ui-nomad": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.98"
+        },
+        "ui-control": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.106"
+        },
+        "ui-owner": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.114"
+        },
+        "ui-publisher": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.154"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_INSPECTOR:-8080},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_GUEST:-8081},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_HOST:-8082},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_NOMAD:-8083},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_CONTROL:-8084},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_PUBLISHER:-8085},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_OWNER:-8088},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_INSPECTOR:-8080},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_GUEST:-8081},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_HOST:-8082},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_NOMAD:-8083},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_CONTROL:-8084},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_PUBLISHER:-8085},tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_ROUTES": "${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_INSPECTOR:-8080}=${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_INSPECTOR:-8080}=${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080};${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_GUEST:-8081}=${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_GUEST:-8081}=${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081};${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_HOST:-8082}=${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_HOST:-8082}=${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082};${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_NOMAD:-8083}=${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_NOMAD:-8083}=${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083};${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_CONTROL:-8084}=${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_CONTROL:-8084}=${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084};${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_PUBLISHER:-8085}=${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_PUBLISHER:-8085}=${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085};${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_OWNER:-8088}=${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088};${WWAA_SUBNET_PREFIX:-10.213.77}.122:${WWAA_PORT_OWNER:-8088}=${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_SERVICE": "edge-proxy",
+        "WWAA_UID": "30001"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-edge/relay.py"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "10s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "inspector": {
+          "condition": "service_healthy"
+        },
+        "wwaaa-client-app": {
+          "condition": "service_healthy"
+        },
+        "openstay-host-app": {
+          "condition": "service_healthy"
+        },
+        "nomad-client-app": {
+          "condition": "service_healthy"
+        },
+        "scenario-runner": {
+          "condition": "service_healthy"
+        },
+        "turnover-oracle-app": {
+          "condition": "service_healthy"
+        },
+        "owner-console": {
+          "condition": "service_healthy"
+        }
+      },
+      "ports": [
+        "127.0.0.1:${WWAA_PORT_INSPECTOR:-8080}:${WWAA_PORT_INSPECTOR:-8080}",
+        "127.0.0.1:${WWAA_PORT_GUEST:-8081}:${WWAA_PORT_GUEST:-8081}",
+        "127.0.0.1:${WWAA_PORT_HOST:-8082}:${WWAA_PORT_HOST:-8082}",
+        "127.0.0.1:${WWAA_PORT_NOMAD:-8083}:${WWAA_PORT_NOMAD:-8083}",
+        "127.0.0.1:${WWAA_PORT_CONTROL:-8084}:${WWAA_PORT_CONTROL:-8084}",
+        "127.0.0.1:${WWAA_PORT_PUBLISHER:-8085}:${WWAA_PORT_PUBLISHER:-8085}",
+        "127.0.0.1:${WWAA_PORT_OWNER:-8088}:${WWAA_PORT_OWNER:-8088}"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "edge-lan": {
+      "profiles": [
+        "lan"
+      ],
+      "image": "wwaa-poc/edge:local",
+      "labels": {
+        "wwaa.gid": "30005",
+        "wwaa.intended-image": "wwaa-poc/edge:local",
+        "wwaa.milestone": "M5",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "deployment",
+        "wwaa.uid": "30005"
+      },
+      "user": "30005:30005",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "64m",
+      "pids_limit": 64,
+      "cpus": "0.25",
+      "stop_grace_period": "2s",
+      "networks": {
+        "edge": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.139"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.139:9081,tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.139:9082,tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.139:9083",
+        "WWAA_ROUTES": "${WWAA_SUBNET_PREFIX:-10.213.77}.139:9081=${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_GUEST:-8081};${WWAA_SUBNET_PREFIX:-10.213.77}.139:9082=${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_HOST:-8082};${WWAA_SUBNET_PREFIX:-10.213.77}.139:9083=${WWAA_SUBNET_PREFIX:-10.213.77}.138:${WWAA_PORT_NOMAD:-8083}",
+        "WWAA_SERVICE": "edge-lan",
+        "WWAA_UID": "30005"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-edge/relay.py"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "10s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "edge-proxy": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "ollama-gateway": {
+      "profiles": [
+        "ollama"
+      ],
+      "image": "wwaa-poc/edge:local",
+      "labels": {
+        "wwaa.gid": "30004",
+        "wwaa.intended-image": "wwaa-poc/edge:local",
+        "wwaa.milestone": "M5",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "deployment",
+        "wwaa.uid": "30004"
+      },
+      "user": "30004:30004",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "64m",
+      "pids_limit": 64,
+      "cpus": "0.25",
+      "stop_grace_period": "2s",
+      "networks": {
+        "llm": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.131",
+          "aliases": [
+            "ollama.internal"
+          ]
+        },
+        "llm-out": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.146"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "tcp://${WWAA_SUBNET_PREFIX:-10.213.77}.131:11434",
+        "WWAA_ROUTES": "${WWAA_SUBNET_PREFIX:-10.213.77}.131:11434=host.docker.internal:11434",
+        "WWAA_SERVICE": "ollama-gateway",
+        "WWAA_UID": "30004"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-edge/relay.py"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "10s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    }
+  },
+  "networks": {
+    "mesh": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.0/28"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "hooks": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.16/28"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ledger": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.32/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "app-sam": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.40/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "app-nomad": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.48/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "app-alex": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.56/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "app-maya": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.64/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ui-inspector": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.72/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ui-wwaaa": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.80/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ui-openstay": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.88/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ui-nomad": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.96/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ui-control": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.104/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "ui-owner": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.112/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "harness": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.120/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "llm": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.128/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    },
+    "edge": {
+      "internal": false,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.136/29"
+          }
+        ]
+      }
+    },
+    "llm-out": {
+      "internal": false,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.144/29"
+          }
+        ]
+      }
+    },
+    "ui-publisher": {
+      "internal": true,
+      "enable_ipv6": false,
+      "ipam": {
+        "config": [
+          {
+            "subnet": "${WWAA_SUBNET_PREFIX:-10.213.77}.152/29"
+          }
+        ]
+      },
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated"
+      }
+    }
+  },
+  "volumes": {
+    "genesis": {
+      "driver": "local"
+    },
+    "sam-signer-keys": {
+      "driver": "local"
+    },
+    "sam-signer-sock": {
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "uid=10001,gid=10020,mode=2750"
+      }
+    },
+    "sam-signer-pub": {
+      "driver": "local"
+    },
+    "nomad-signer-keys": {
+      "driver": "local"
+    },
+    "nomad-signer-sock": {
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "uid=10001,gid=10020,mode=2750"
+      }
+    },
+    "nomad-signer-pub": {
+      "driver": "local"
+    },
+    "alex-signer-keys": {
+      "driver": "local"
+    },
+    "alex-signer-sock": {
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "uid=10001,gid=10020,mode=2750"
+      }
+    },
+    "alex-signer-pub": {
+      "driver": "local"
+    },
+    "maya-signer-keys": {
+      "driver": "local"
+    },
+    "maya-signer-sock": {
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "uid=10001,gid=10020,mode=2750"
+      }
+    },
+    "maya-signer-pub": {
+      "driver": "local"
+    },
+    "cold-device-keys": {
+      "driver": "local"
+    },
+    "cold-device-sock": {
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "uid=10006,gid=10021,mode=2750"
+      }
+    },
+    "cold-device-pub": {
+      "driver": "local"
+    },
+    "validator-1-keys": {
+      "driver": "local"
+    },
+    "validator-1-data": {
+      "driver": "local"
+    },
+    "validator-1-pub": {
+      "driver": "local"
+    },
+    "validator-2-keys": {
+      "driver": "local"
+    },
+    "validator-2-data": {
+      "driver": "local"
+    },
+    "validator-2-pub": {
+      "driver": "local"
+    },
+    "validator-3-keys": {
+      "driver": "local"
+    },
+    "validator-3-data": {
+      "driver": "local"
+    },
+    "validator-3-pub": {
+      "driver": "local"
+    },
+    "nomad-verify2-sock": {
+      "driver": "local",
+      "driver_opts": {
+        "type": "tmpfs",
+        "device": "tmpfs",
+        "o": "uid=10007,gid=10022,mode=2750"
+      }
+    },
+    "redteam-actor-keys": {
+      "driver": "local"
+    },
+    "redteam-actor-pub": {
+      "driver": "local"
+    },
+    "ledger-sequencer-data": {
+      "driver": "local"
+    },
+    "sam-node-data": {
+      "driver": "local"
+    },
+    "nomad-node-data": {
+      "driver": "local"
+    },
+    "alex-node-data": {
+      "driver": "local"
+    },
+    "maya-node-data": {
+      "driver": "local"
+    },
+    "watchtower-data": {
+      "driver": "local"
+    },
+    "owner-console-data": {
+      "driver": "local"
+    },
+    "wwaaa-client-app-data": {
+      "driver": "local"
+    },
+    "openstay-host-app-data": {
+      "driver": "local"
+    },
+    "nomad-client-app-data": {
+      "driver": "local"
+    }
+  }
+}
