@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Calendar{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <p class="eyebrow">Reservations</p>
+    <h1>Calendar</h1>
+    <p>One reservation is keyed to the original hold operation. Reconciliation never creates another entry.</p>
+  </section>
+  {% if calendar.entries %}
+    <div class="card-list">
+      {% for entry in calendar.entries %}
+        <article class="card">
+          <p class="status-line">{{ entry.status }}</p>
+          <h2><bdi>{{ entry.title }}</bdi></h2>
+          <dl>
+            <div><dt>Starts</dt><dd>{{ entry.starts_at }}</dd></div>
+            <div><dt>Ends</dt><dd>{{ entry.ends_at }}</dd></div>
+            <div><dt>Original operation</dt><dd><code>{{ entry.operation_id }}</code></dd></div>
+          </dl>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <section class="card empty-state">
+      <h2>No confirmed reservation</h2>
+      <p>A pending or unknown hold does not add a second calendar entry. Reconcile it from the stay inbox.</p>
+      <a class="button-link" href="/stays">Open stay inbox</a>
+    </section>
+  {% endif %}
+{% endblock %}

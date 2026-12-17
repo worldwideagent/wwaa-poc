@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"historyEnabled":false}'>
+  <meta name="color-scheme" content="light">
+  <title>{% block title %}OpenStay Host{% endblock %} · unofficial PoC</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/htmx.min.js" integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" crossorigin="anonymous" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="shell">
+    <header class="app-header">
+      <a class="brand" href="/listings">OpenStay <span>Host</span></a>
+      <span class="act-chip">Act 1</span>
+    </header>
+    {% if fixture_mode %}
+      <p class="fixture-banner">Standalone fixture · no network, signing, sealing or ledger is performed.</p>
+    {% endif %}
+    <main id="main" tabindex="-1">
+      {% block content %}{% endblock %}
+    </main>
+    <footer class="page-footer">
+      <strong>Independent, unofficial proof of concept.</strong>
+      KNC is valueless test credit.
+    </footer>
+  </div>
+  <nav class="bottom-nav" aria-label="Primary navigation">
+    <a href="/listings" {% if active_nav == "listings" %}aria-current="page"{% endif %}>Listings</a>
+    <a href="/calendar" {% if active_nav == "calendar" %}aria-current="page"{% endif %}>Calendar</a>
+    <a href="/stays" {% if active_nav == "stays" %}aria-current="page"{% endif %}>Stays</a>
+    <a href="/modules" {% if active_nav == "modules" %}aria-current="page"{% endif %}>Modules</a>
+    <a href="/earnings" {% if active_nav == "earnings" %}aria-current="page"{% endif %}>Earnings</a>
+  </nav>
+</body>
+</html>

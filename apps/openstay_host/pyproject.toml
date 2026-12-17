@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openstay-host"
+version = "0.1.0"
+description = "Independent, unofficial WWAA PoC host application"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.168.1",
+  "jinja2==3.1.6",
+  "uvicorn==0.58.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["openstay_host*"]
+
+[tool.setuptools.package-data]
+openstay_host = ["templates/*.html", "static/*", "static/vendor/*"]

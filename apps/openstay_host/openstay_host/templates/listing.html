@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Listing editor{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <p class="eyebrow">Provider offer</p>
+    <h1>Listing editor</h1>
+    <p>Edit application text. Your node constructs and binds the terms; this app never computes their identifier.</p>
+  </section>
+  {% include "_notice.html" %}
+  <section class="card" aria-labelledby="offer-summary">
+    <h2 id="offer-summary">Pinned economics</h2>
+    <dl class="amount-list">
+      <div><dt>Stay price</dt><dd>{{ money(listing.terms_draft.protocol_terms.price) }}</dd></div>
+      {% for hold in listing.terms_draft.protocol_terms.holds %}
+        <div><dt>{{ hold.hold_id }}</dt><dd>{{ money(hold.amount) }}</dd></div>
+      {% endfor %}
+      <div class="total"><dt>All-in node preview</dt><dd>{{ money(listing.all_in_total) }}</dd></div>
+    </dl>
+    <p>The second hold is refundable. Its release rule opens 24 hours after the stay ends.</p>
+    <p class="status-line">{% if listing.published %}Published · {{ listing.revision }}{% else %}Draft · not yet published{% endif %}</p>
+    {% if listing.term_cid %}<p class="reference">Terms reference: <code>{{ listing.term_cid }}</code></p>{% endif %}
+  </section>
+  <form class="card form-stack" method="post" action="/listings/publish">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+    <h2>Offer details</h2>
+    <label for="title">Title</label>
+    <input id="title" name="title" type="text" required maxlength="180" value="{{ listing.title }}">
+    <label for="description">Description</label>
+    <textarea id="description" name="description" required maxlength="1200" rows="5">{{ listing.description }}</textarea>
+    <label for="coarse-region">Coarse region</label>
+    <input id="coarse-region" name="coarse_region" type="text" required maxlength="180" value="{{ listing.coarse_region }}" aria-describedby="region-help">
+    <p id="region-help" class="field-help">Discovery shares this coarse region only. No street address is requested or displayed.</p>
+    <button type="submit">Publish offer as unsigned draft</button>
+  </form>
+{% endblock %}

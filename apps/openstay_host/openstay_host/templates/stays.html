@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Stay inbox{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <p class="eyebrow">Node event feed</p>
+    <h1>Stay inbox</h1>
+    <p>The app polls its own node every two seconds. Requests are answered only as unsigned drafts.</p>
+  </section>
+  {% include "_notice.html" %}
+  {% include "_feed.html" %}
+  <section class="card future-slot" aria-labelledby="telemetry-title">
+    <p class="eyebrow">Later act</p>
+    <h2 id="telemetry-title">Telemetry simulator</h2>
+    <p>Reserved for Act 2. Act 1 collects no telemetry and sends only the co-signed observation summary below.</p>
+  </section>
+{% endblock %}
