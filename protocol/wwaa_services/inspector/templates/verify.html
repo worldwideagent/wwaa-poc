@@ -9,6 +9,6 @@
   {% for item in report.checks %}<tr><td>{{ item.name }}</td><td class="{{ 'pass-text' if item.passed else 'fail-text' }}">{{ 'PASS' if item.passed else 'FAIL' }}</td><td>{{ item.detail }}</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
-<section class="card"><h2>Signature metadata</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Bytes</th><th>Profile</th></tr></thead><tbody>{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }}</td><td>{{ sig.profile }}</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card"><h2>Signature metadata</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Bytes</th><th>Vote profile marker</th></tr></thead><tbody>{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }}</td><td>{{ sig.profile_marker }}</td></tr>{% endfor %}</tbody></table></div></section>
 <div class="actions"><a class="button secondary" href="/blocks/{{ block.body.sequence }}">Block details</a>{% if report.tampered %}<a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify original</a>{% else %}<a class="button danger" href="/blocks/{{ block.body.sequence }}/verify?tampered=true">Verify a tampered copy</a>{% endif %}</div>
 {% endblock %}

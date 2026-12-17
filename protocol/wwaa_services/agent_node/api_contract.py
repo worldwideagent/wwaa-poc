@@ -34,6 +34,7 @@ from fastapi.routing import APIRoute, APIRouter
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from wwaa_core.actions import LABEL_PATTERN, ActionKind
+from wwaa_core.canonical import CanonicalError, loads_strict
 from wwaa_core.dst import HASH_SUITE
 from wwaa_core.errors import (
     API_ERROR_STATUS,
@@ -52,10 +53,12 @@ API_VERSION = "v1"
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 
 AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,19})$"
+BASIS_POINTS_PATTERN = r"^(0|[1-9][0-9]{0,3}|10000)$"
 DIGEST_PATTERN = r"^s512:[0-9a-f]{128}$"
 IDEMPOTENCY_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,128}$"
 
 AmountStr = Annotated[str, StringConstraints(pattern=AMOUNT_PATTERN)]
+BasisPointsStr = Annotated[str, StringConstraints(pattern=BASIS_POINTS_PATTERN)]
 IndexStr = Annotated[str, StringConstraints(pattern=AMOUNT_PATTERN)]
 DigestStr = Annotated[str, StringConstraints(pattern=DIGEST_PATTERN)]
 IdentStr = Annotated[str, StringConstraints(pattern=ID_PATTERN)]
@@ -76,6 +79,14 @@ AccountKindName = Literal[
     "suspense",
 ]
 HoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED"]
+DisputeStateName = Literal[
+    "OPEN",
+    "PROVISIONAL_HOLD",
+    "REVIEW_READY",
+    "DECIDED",
+    "DISPOSED",
+    "CLOSED",
+]
 ApprovalKindName = Literal[
     "MANDATE_ISSUE",
     "PROMOTION_APPROVAL",
@@ -160,7 +171,10 @@ ROUTE_CAPABILITIES: dict[tuple[str, str], CapabilityName] = {
     ("POST", f"{API_PREFIX}/sealed/{{sealed_id}}/open"): "sealed.open",
     ("POST", f"{API_PREFIX}/bundles/export-requests"): "draft",
     ("POST", f"{API_PREFIX}/bundles/import-requests"): "draft",
+    ("GET", f"{API_PREFIX}/bundles/imports"): "read",
     ("GET", f"{API_PREFIX}/bundles/{{bundle_id}}"): "read",
+    ("GET", f"{API_PREFIX}/royalty-policies/{{royalty_policy_digest}}"): "read",
+    ("GET", f"{API_PREFIX}/allocations/{{allocation_digest}}"): "read",
 }
 
 
@@ -179,6 +193,7 @@ class ProblemDetail(_StrictModel):
     detail: str
     instance: str | None = None
     code: ProblemCodeName
+    reason_codes: list[ReasonCode] = Field(default_factory=list)
     operation_id: IdentStr | None = None
     retryable: bool = False
     evidence_ref: DigestStr | None = None
@@ -329,6 +344,14 @@ class AssetLimitView(_StrictModel):
     max_amount: AmountStr
 
 
+class ActionLimitView(_StrictModel):
+    """Per-action spending cap matching amended ``auth.mandate.per_action_limits``."""
+
+    action_kind: ActionKind
+    asset_id: AssetIdStr
+    max_amount: AmountStr
+
+
 class MandateSummary(_StrictModel):
     """Read view of an active mandate as seen by the owner's node."""
 
@@ -346,6 +369,8 @@ class MandateSummary(_StrictModel):
     expires_at: IndexStr
     depth_remaining: IndexStr
     parent_mandate_digest: DigestStr | None = None
+    mandate_digest: DigestStr | None = None
+    per_action_limits: list[ActionLimitView] = Field(default_factory=list)
 
 
 class BudgetBreakdown(_StrictModel):
@@ -437,6 +462,7 @@ class MandateRequestInput(_StrictModel):
     window_epochs: IndexStr
     expires_at: IndexStr
     budget_authority_id: IdentStr | None = None
+    per_action_limits: list[ActionLimitView] = Field(default_factory=list)
 
 
 class MandateRequestResponse(_StrictModel):
@@ -541,6 +567,20 @@ class EventVerification(_StrictModel):
     checkpoint_seq: IndexStr | None = None
 
 
+class DisputeNoticeProjection(_StrictModel):
+    """Structured dispute projection carried on ``notice.dispute`` events."""
+
+    case_id: IdentStr
+    hold_id: IdentStr
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    disputed_amount: AmountStr
+    state: DisputeStateName
+    deadline_epoch: IndexStr
+    alleged_rule: LabelStr | None = None
+    disposition_digest: DigestStr | None = None
+
+
 class AgentEvent(_StrictModel):
     """One durable-cursor event delivered by long-polling GET /agent/v1/events."""
 
@@ -553,6 +593,7 @@ class AgentEvent(_StrictModel):
     sealed_id: IdentStr | None = None
     verification: EventVerification
     deadline: IndexStr | None = None
+    dispute: DisputeNoticeProjection | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -816,6 +857,60 @@ class BundleResponse(_StrictModel):
     reason_codes: list[ReasonCode] = Field(default_factory=list)
 
 
+class BundleImportsListResponse(_StrictModel):
+    """Import bundle reports held by this node, ordered newest first."""
+
+    imports: list[BundleResponse]
+
+
+class RoyaltySplitWeight(_StrictModel):
+    """One beneficiary split weight in basis points as an integer string."""
+
+    payee_account_id: IdentStr
+    basis_points: BasisPointsStr
+    role_label: LabelStr | None = None
+
+
+class RoyaltyPolicyResponse(_StrictModel):
+    """Final signed royalty policy weights pinned to a BOM revision (spec p.416)."""
+
+    royalty_policy_digest: DigestStr
+    bom_revision_digest: DigestStr
+    license_digest: DigestStr
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    fee_split: list[RoyaltySplitWeight] = Field(min_length=1)
+    pool_account_id: IdentStr
+    pool_split: list[RoyaltySplitWeight] = Field(min_length=1)
+    cascade: Literal["NONE"] = "NONE"
+
+
+class AllocationLeg(_StrictModel):
+    """One finalised payout leg per beneficiary as an integer micro-unit string."""
+
+    payee_account_id: IdentStr
+    amount: AmountStr
+    basis_points: BasisPointsStr | None = None
+    role_label: LabelStr | None = None
+
+
+class AllocationResponse(_StrictModel):
+    """Finalised ledger allocation legs bound to a royalty policy and BOM revision."""
+
+    allocation_digest: DigestStr
+    royalty_policy_digest: DigestStr
+    bom_revision_digest: DigestStr
+    use_receipt_digest: DigestStr | None = None
+    utilization_event_digest: DigestStr | None = None
+    term_cid: DigestStr | None = None
+    checkpoint_seq: IndexStr | None = None
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    gross_amount: AmountStr
+    legs: list[AllocationLeg] = Field(min_length=1)
+    finalized: Literal[True] = True
+
+
 class ApiProblemError(Exception):
     """Structured error turned into an application/problem+json HTTP response."""
 
@@ -826,6 +921,7 @@ class ApiProblemError(Exception):
         status: int,
         title: str,
         detail: str,
+        reason_codes: Sequence[ReasonCode] = (),
         operation_id: str | None = None,
         retryable: bool = False,
         evidence_ref: str | None = None,
@@ -835,6 +931,7 @@ class ApiProblemError(Exception):
         self.status = status
         self.title = title
         self.detail = detail
+        self.reason_codes = list(reason_codes)
         self.operation_id = operation_id
         self.retryable = retryable
         self.evidence_ref = evidence_ref
@@ -848,6 +945,7 @@ class ApiProblemError(Exception):
         detail: str,
         *,
         title: str | None = None,
+        reason_codes: Sequence[ReasonCode] = (),
         operation_id: str | None = None,
         retryable: bool | None = None,
         evidence_ref: str | None = None,
@@ -861,6 +959,7 @@ class ApiProblemError(Exception):
             status=status,
             title=title or code.value.replace("_", " ").title(),
             detail=detail,
+            reason_codes=reason_codes,
             operation_id=operation_id,
             retryable=default_retryable if retryable is None else retryable,
             evidence_ref=evidence_ref,
@@ -900,6 +999,7 @@ class ApiProblemError(Exception):
             detail=self.detail,
             instance=self.instance or instance,
             code=self.code,
+            reason_codes=list(self.reason_codes),
             operation_id=self.operation_id,
             retryable=self.retryable,
             evidence_ref=self.evidence_ref,
@@ -1090,11 +1190,30 @@ class NodeBackend(Protocol):
         idempotency_key: str,
     ) -> BundleResponse | Awaitable[BundleResponse]: ...
 
+    def list_bundle_imports(
+        self,
+        caller: CallerAuth,
+        *,
+        limit: int = 50,
+    ) -> BundleImportsListResponse | Awaitable[BundleImportsListResponse]: ...
+
     def get_bundle(
         self,
         caller: CallerAuth,
         bundle_id: str,
     ) -> BundleResponse | Awaitable[BundleResponse]: ...
+
+    def get_royalty_policy(
+        self,
+        caller: CallerAuth,
+        royalty_policy_digest: str,
+    ) -> RoyaltyPolicyResponse | Awaitable[RoyaltyPolicyResponse]: ...
+
+    def get_allocation(
+        self,
+        caller: CallerAuth,
+        allocation_digest: str,
+    ) -> AllocationResponse | Awaitable[AllocationResponse]: ...
 
 
 class UnimplementedNodeBackend:
@@ -1203,9 +1322,70 @@ def _draft_http_status(result: DraftDecisionResponse) -> int:
     return 202
 
 
+def _has_negative_zero_token(text: str) -> bool:
+    """Return True when raw JSON text contains a ``-0`` numeric token outside strings."""
+    idx = 0
+    length = len(text)
+    while idx < length:
+        ch = text[idx]
+        if ch == '"':
+            idx += 1
+            while idx < length:
+                c = text[idx]
+                if c == "\\":
+                    idx += 2
+                    continue
+                if c == '"':
+                    idx += 1
+                    break
+                idx += 1
+        elif ch == "-" and idx + 1 < length and text[idx + 1] == "0":
+            end = idx + 2
+            if end >= length or text[end] not in "0123456789.eE":
+                return True
+            idx = end
+        else:
+            idx += 1
+    return False
+
+
+def parse_strict_api_json(raw_bytes: bytes) -> dict[str, Any]:
+    """Parse raw POST bytes strictly (no duplicate keys, floats or non-canonical numbers)."""
+    parsed = loads_strict(raw_bytes)
+    if _has_negative_zero_token(raw_bytes.decode("utf-8")):
+        raise CanonicalError("negative zero is not canonical")
+    if not isinstance(parsed, dict):
+        raise CanonicalError("request body must be a JSON object")
+    return parsed
+
+
+class _StrictJsonAPIRoute(APIRoute):
+    """APIRoute enforcing strict raw-bytes JSON parsing on every POST before Pydantic runs."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        original_handler = super().get_route_handler()
+
+        async def _strict_handler(request: Request) -> Response:
+            if request.method == "POST":
+                raw_bytes = await request.body()
+                try:
+                    parse_strict_api_json(raw_bytes)
+                except CanonicalError as exc:
+                    err = ApiProblemError.from_api_error(
+                        ApiErrorCode.SCHEMA_INVALID,
+                        f"UNTYPED_PROPOSAL: {exc}",
+                        reason_codes=(ReasonCode.UNTYPED_PROPOSAL,),
+                        instance=str(request.url.path),
+                    )
+                    return _problem_response(err.to_problem(instance=str(request.url.path)))
+            return await original_handler(request)
+
+        return _strict_handler
+
+
 def create_agent_api_router(backend: NodeBackend) -> APIRouter:
     """Create the ``/agent/v1`` FastAPI router bound to ``backend``."""
-    router = APIRouter(prefix=API_PREFIX)
+    router = APIRouter(prefix=API_PREFIX, route_class=_StrictJsonAPIRoute)
 
     read_auth = _make_auth_dependency(backend, "read")
     draft_auth = _make_auth_dependency(backend, "draft")
@@ -1615,6 +1795,20 @@ def create_agent_api_router(backend: NodeBackend) -> APIRouter:
     ) -> BundleResponse:
         return await _invoke(backend.request_bundle_import, caller, body, idempotency_key=idempotency_key)
 
+    # Register /bundles/imports before /bundles/{bundle_id} so the literal segment wins.
+    @router.get(
+        "/bundles/imports",
+        operation_id="list_bundle_imports",
+        response_model=BundleImportsListResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def list_bundle_imports(
+        limit: int = Query(default=50, ge=1, le=200),
+        caller: CallerAuth = Depends(read_auth),
+    ) -> BundleImportsListResponse:
+        return await _invoke(backend.list_bundle_imports, caller, limit=limit)
+
     @router.get(
         "/bundles/{bundle_id}",
         operation_id="get_bundle",
@@ -1627,6 +1821,32 @@ def create_agent_api_router(backend: NodeBackend) -> APIRouter:
         caller: CallerAuth = Depends(read_auth),
     ) -> BundleResponse:
         return await _invoke(backend.get_bundle, caller, bundle_id)
+
+    @router.get(
+        "/royalty-policies/{royalty_policy_digest}",
+        operation_id="get_royalty_policy",
+        response_model=RoyaltyPolicyResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_royalty_policy(
+        royalty_policy_digest: DigestStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> RoyaltyPolicyResponse:
+        return await _invoke(backend.get_royalty_policy, caller, royalty_policy_digest)
+
+    @router.get(
+        "/allocations/{allocation_digest}",
+        operation_id="get_allocation",
+        response_model=AllocationResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_allocation(
+        allocation_digest: DigestStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> AllocationResponse:
+        return await _invoke(backend.get_allocation, caller, allocation_digest)
 
     return router
 

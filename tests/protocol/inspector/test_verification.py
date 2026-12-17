@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from conftest import FakeLedger, FakeNode, ProtocolState
 from fastapi.testclient import TestClient
 from wwaa_services.inspector import create_app
@@ -35,6 +36,29 @@ def test_tampered_copy_fails_and_names_cryptographic_check(client: TestClient) -
     assert "validator signatures and quorum" in response.text
     assert "cryptographic signature verification failed" in response.text
     assert "previous checkpoint chain link" in response.text
+
+
+@pytest.mark.slow
+def test_vote_profile_markers_for_production_and_test_blocks(
+    client: TestClient,
+    production_state: ProtocolState,
+) -> None:
+    test_text = client.get("/blocks/1").text
+    assert "test-128f" in test_text
+    assert "17088 bytes" in test_text
+    production_app = create_app(
+        FakeLedger(production_state),
+        {"node-a": FakeNode()},
+        anchors=production_state.anchors,
+    )
+    with TestClient(production_app) as production_client:
+        production_text = production_client.get("/blocks/0").text
+        verify_text = production_client.get("/blocks/0/verify").text
+    assert "unmarked production vote" in production_text
+    assert "slh-dsa-shake-128s" in production_text
+    assert "7856 bytes" in production_text
+    assert "production-128s" in production_text
+    assert "PASS · checkpoint and chain link verified" in verify_text
 
 
 def test_missing_public_anchors_fail_closed(

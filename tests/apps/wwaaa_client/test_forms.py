@@ -562,3 +562,26 @@ def test_agent_case_form_accepts_only_the_public_origin(client: TestClient, port
     foreign = _post_origin(client, "/agent", preview.text, "http://evil.example", case="P1")
     assert foreign.status_code == 403
     assert port.calls == []
+
+
+def test_healthz_is_standalone_liveness_without_cookies(client: TestClient) -> None:
+    response = client.get("/healthz")
+    assert response.status_code == 200
+    assert response.json() == {"app": "wwaaa-client-app", "mode": "standalone"}
+    assert response.headers["cache-control"] == "no-store"
+    assert "set-cookie" not in response.headers
+
+
+def test_request_mandate_uses_scripted_labels_and_sample_handoff(
+    client: TestClient,
+    port: FixturePort,
+) -> None:
+    page = client.get("/mandate")
+    assert "Request mandate" in page.text
+    port.calls.clear()
+    response = _post(client, "/mandate", page.text)
+    assert response.status_code == 200
+    assert "Approval requested" in response.text
+    assert f'href="{APPROVAL_URL}"' in response.text
+    calls = [payload for name, payload in port.calls if name == "request_mandate"]
+    assert len(calls) == 1

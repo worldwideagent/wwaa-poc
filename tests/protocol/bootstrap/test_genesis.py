@@ -349,7 +349,7 @@ def test_envelope_snapshot_verifies_real_signer_envelope_for_every_owner(
         )
         assert stale_res.decision is Decision.INDETERMINATE
         assert stale_res.sub_state is SubState.STALE
-        assert stale_res.reason_code == ReasonCode.STATUS_WATERMARK_STALE.value
+        assert stale_res.reason_code is ReasonCode.STATUS_WATERMARK_STALE
 
 
 @pytest.mark.crypto

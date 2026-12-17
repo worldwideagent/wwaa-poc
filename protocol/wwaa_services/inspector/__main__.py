@@ -10,6 +10,7 @@ import uvicorn
 from wwaa_services.agent_node.mesh_contract import InspectClient
 from wwaa_services.ledger_node.contract import SequencerClient
 
+from .anchors import VerificationAnchors
 from .app import create_app
 from .config import Settings, parse_node_urls
 
@@ -44,15 +45,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     }
     configured = Settings(**values)
     address, port = configured.listener()
-    ledger = SequencerClient(configured.ledger_url, timeout=configured.timeout)
+    anchors = VerificationAnchors.load(configured.genesis_path)
+    ledger_endpoint = configured.ledger_url or anchors.ledger_url
+    node_endpoints = configured.node_urls if configured.node_urls is not None else anchors.node_urls
+    ledger = SequencerClient(ledger_endpoint, timeout=configured.timeout)
     nodes = {
         node_id: InspectClient(base_url, timeout=configured.timeout)
-        for node_id, base_url in (configured.node_urls or {}).items()
+        for node_id, base_url in node_endpoints.items()
     }
     app = create_app(
         ledger,
         nodes,
-        genesis_path=configured.genesis_path,
+        anchors=anchors,
         public_origin=configured.public_origin,
     )
     uvicorn.run(app, address, port, log_config=None)
