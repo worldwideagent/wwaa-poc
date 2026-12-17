@@ -301,15 +301,15 @@ def test_bool_ledger_epoch_is_rejected(world) -> None:
 
 
 def test_payload_one_byte_over_the_cap_is_refused() -> None:
-    """65,536 canonical payload bytes pass the cap. 65,537 do not.
+    """131,072 canonical payload bytes pass the cap. 131,073 do not (ruling 11).
 
     ``{"pad":"<n a's>"}`` is n+10 bytes. The under-cap body is then refused as
     the wrong record type, which is a different error from the byte cap.
     """
-    under = {"pad": "a" * (65536 - 10)}
-    over = {"pad": "a" * (65537 - 10)}
-    assert len(dumps(under)) == 65536
-    assert len(dumps(over)) == 65537
+    under = {"pad": "a" * (131072 - 10)}
+    over = {"pad": "a" * (131073 - 10)}
+    assert len(dumps(under)) == 131072
+    assert len(dumps(over)) == 131073
     envelope = {
         "schema": schema("wwap.envelope"),
         "v": 1,

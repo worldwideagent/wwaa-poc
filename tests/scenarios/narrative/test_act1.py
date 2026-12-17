@@ -92,7 +92,7 @@ def test_standalone_host_publish_and_bond() -> None:
     title = load_fixture("strings")["strings"]["listing_title"]
     assert world.host.get_listing().title == title
     assert world.host.get_listing().coarse_region == "lakes"
-    assert world.host.draft_requests[-1][0].action_kind == "OFFER_PUBLISH"
+    assert world.host.draft_requests[-1][0].action_kind == "PUBLISH"
 
 
 def test_standalone_guest_book_reconcile_access_checkout_and_receipt() -> None:
