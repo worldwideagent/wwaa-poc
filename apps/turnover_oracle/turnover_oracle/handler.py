@@ -3,11 +3,12 @@
 Two responsibilities:
 1. `publish_module_to_node(port, operation_key)`: submits Maya's unsigned
    SPINE-BOM draft, unsigned module rights terms draft, and unsigned
-   `OFFER_PUBLISH` DraftIntent to `maya-node` through the data port.
-2. `ConsultationHandlerLoop`: polls `maya-node`'s event feed (`GET /agent/v1/events`)
-   for `request.evaluation` events, runs the pure deterministic predicate
-   `evaluate_turnover_predicate`, and submits the UNSIGNED `RESULT_SUBMIT`
-   DraftIntent back to `maya-node` for signing as a `completion.attestation`.
+   `PUBLISH` DraftIntent to `maya-node` through the data port.
+2. `ConsultationHandlerLoop`: long-polls `maya-node`'s event feed
+   (`GET /agent/v1/events` via `EventPoller`) for `request.evaluation` events,
+   checks deadlines (never auto-accepting a missed deadline), runs the pure
+   deterministic predicate `evaluate_turnover_predicate`, and submits the
+   UNSIGNED `ATTEST` DraftIntent carrying `in_reply_to` back to `maya-node`.
 
 Neither workflow ever hashes, signs, canonicalises, or touches money maths.
 """
@@ -19,12 +20,13 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from turnover_oracle.fixtures import FIXTURE_APP_SCHEMA_CID, default_bom_contributors
+from turnover_oracle.fixtures import default_bom_contributors
 from turnover_oracle.models import (
     AgentEvent,
     BomDraftReceipt,
     BomLimits,
     DraftSubmissionResult,
+    NodePortError,
     TermsDraftReceipt,
     UnsignedBomDraft,
     UnsignedDraftIntent,
@@ -55,7 +57,7 @@ class HandledConsultation:
     """Audit record of one consultation request processed by the handler loop."""
 
     event_id: str
-    request_operation_id: str
+    request_operation_id: str | None
     predicate_result: UnsignedPredicateResult | None
     submission: DraftSubmissionResult | None
     error: str | None = None
@@ -64,7 +66,7 @@ class HandledConsultation:
 def build_module_bom_draft() -> UnsignedBomDraft:
     """Build Maya's unsigned SPINE-BOM draft declaring the two upstream contributors."""
     return UnsignedBomDraft(
-        bom_id="bom-maya-turnover-verifier",
+        bom_id="bom-pub-v1",
         bom_revision=1,
         module_address=MODULE_ADDRESS,
         module_title=MODULE_TITLE,
@@ -79,36 +81,34 @@ def build_module_bom_draft() -> UnsignedBomDraft:
     )
 
 
-def build_module_terms_draft(*, bom_revision_digest: str, royalty_policy_digest: str) -> UnsignedTermsDraft:
-    """Build Maya's unsigned WWAP-RIGHTS terms draft for `POST /terms-drafts`."""
+def build_module_terms_draft(
+    *,
+    bom_revision_digest: str,
+    royalty_policy_digest: str | None,
+) -> UnsignedTermsDraft:
+    """Build Maya's unsigned WWAP-RIGHTS terms draft for `POST /terms-drafts`.
+
+    All domain vocabulary stays strictly inside `app_terms`; `protocol_terms`
+    carries only generic asset/fee/digest fields.
+    """
     return UnsignedTermsDraft(
         protocol_terms={
             "fee_asset_id": "knc:fixture:wwaa-poc",
             "fee_exponent": 6,
             "fee_amount": "10000000",
+            "bom_revision_digest": bom_revision_digest,
+            "royalty_policy_digest": royalty_policy_digest,
+        },
+        app_schema_cid=None,
+        app_terms={
+            "module_title": MODULE_TITLE,
+            "module_address": MODULE_ADDRESS,
+            "predicate_version": PREDICATE_VERSION,
             "rights_catalogue": {
                 "CONSULT_EXECUTE": "ALLOW",
                 "AI_TRAINING": "DENY",
                 "REDISTRIBUTE": "DENY",
             },
-            "bom_revision_digest": bom_revision_digest,
-            "royalty_policy_digest": royalty_policy_digest,
-            "royalty_split_bp": {
-                "publisher": "7000",
-                "upstream_pool": "2800",
-                "commons_reserve": "200",
-            },
-            "upstream_weights_bp": {
-                "acoustic_lab": "6000",
-                "hvac_coop": "4000",
-            },
-            "cascade": "NONE",
-        },
-        app_schema_cid=FIXTURE_APP_SCHEMA_CID,
-        app_terms={
-            "module_title": MODULE_TITLE,
-            "module_address": MODULE_ADDRESS,
-            "predicate_version": PREDICATE_VERSION,
             "privacy_policy": "Summary decibel and HVAC readings only; raw audio forbidden.",
         },
     )
@@ -139,9 +139,9 @@ def publish_module_to_node(
     )
 
     offer_draft = UnsignedDraftIntent(
-        suggested_action="OFFER_PUBLISH",
-        purpose="rights:module.publish",
-        data_scope=("rights:catalogue", "spine:bom.declared"),
+        suggested_action="PUBLISH",
+        purpose="rights:publish",
+        data_scope=("rights:catalogue",),
         term_cid=terms_receipt.term_cid,
         bom_revision_digest=bom_receipt.bom_revision_digest,
         app_terms={
@@ -166,23 +166,43 @@ def publish_module_to_node(
     )
 
 
+def _is_deadline_missed(deadline: str | None, watermark: str) -> bool:
+    """Return True if an epoch-integer deadline has already passed at `watermark`.
+
+    Deadlines and watermarks are protocol epoch counters (not money amounts).
+    A missed deadline never auto-accepts an inbound consultation request.
+    """
+    if not deadline or not deadline.isascii() or not deadline.isdigit():
+        return False
+    if not watermark.isascii() or not watermark.isdigit():
+        return False
+    return int(watermark) > int(deadline)
+
+
 class ConsultationHandlerLoop:
-    """Polls Maya's node event feed for consultation requests and submits unsigned results.
+    """Long-polls Maya's node event feed for consultation requests and submits unsigned results.
 
     Follows Reference C3 §2 and PLAN.md Control Flow rule 5: the node never calls
-    the app; the app polls `GET /agent/v1/events` (`read` capability) and answers
-    each `request.evaluation` event with an unsigned `RESULT_SUBMIT` DraftIntent.
+    the app; the app polls `GET /agent/v1/events` (`read` capability) through
+    `EventPoller` and answers each `request.evaluation` event with an unsigned
+    `ATTEST` DraftIntent carrying `in_reply_to`.
     """
 
     def __init__(self, port: PublisherDataPort, *, initial_cursor: str | None = None) -> None:
         self._port = port
         self._cursor: str | None = initial_cursor
         self._handled: list[HandledConsultation] = []
+        self._last_error: str | None = None
 
     @property
     def cursor(self) -> str | None:
         """Current durable event-feed cursor."""
         return self._cursor
+
+    @property
+    def last_error(self) -> str | None:
+        """Most recent transient polling error, if any."""
+        return self._last_error
 
     @property
     def handled_history(self) -> tuple[HandledConsultation, ...]:
@@ -191,6 +211,21 @@ class ConsultationHandlerLoop:
 
     def handle_event(self, event: AgentEvent) -> HandledConsultation:
         """Evaluate one `request.evaluation` event and submit its unsigned result draft."""
+        principal = self._port.get_principal()
+        if _is_deadline_missed(event.deadline, principal.watermark):
+            record = HandledConsultation(
+                event_id=event.event_id,
+                request_operation_id=event.operation_id,
+                predicate_result=None,
+                submission=None,
+                error=(
+                    f"Evaluation request deadline {event.deadline} missed at watermark "
+                    f"{principal.watermark}; declined without auto-accept"
+                ),
+            )
+            self._handled.append(record)
+            return record
+
         raw_telemetry = event.payload.get("telemetry")
         if not isinstance(raw_telemetry, dict):
             record = HandledConsultation(
@@ -218,14 +253,18 @@ class ConsultationHandlerLoop:
 
         predicate_result = evaluate_turnover_predicate(summary)
         snapshot = self._port.get_module_snapshot()
+        in_reply_to = event.episode_id or event.operation_id
+        req_ref = event.operation_id or event.event_id
 
         draft = UnsignedDraftIntent(
-            suggested_action="RESULT_SUBMIT",
-            purpose="rights:module.consultation_result",
-            data_scope=("commerce:completion.result",),
+            suggested_action="ATTEST",
+            purpose="rights:attest",
+            data_scope=("rights:result",),
+            recipient_authority_id=event.counterparty_authority_id,
+            expires_at=event.deadline,
             term_cid=event.term_cid or snapshot.term_cid,
-            in_reply_to=event.operation_id,
-            bom_revision_digest=snapshot.bom.bom_revision_digest,
+            in_reply_to=in_reply_to,
+            bom_revision_digest=snapshot.bom.bom_revision_digest if snapshot.bom else None,
             app_terms={
                 "predicate_result": predicate_result.model_dump(mode="json"),
                 "utilization_event_id": event.payload.get("utilization_event_id"),
@@ -236,7 +275,7 @@ class ConsultationHandlerLoop:
         )
         submission = self._port.submit_draft(
             draft,
-            idempotency_key=f"eval-result:{event.operation_id}:{event.event_id}",
+            idempotency_key=f"eval-result:{req_ref}:{event.event_id}",
         )
         record = HandledConsultation(
             event_id=event.event_id,
@@ -253,8 +292,9 @@ class ConsultationHandlerLoop:
         batch = self._port.poll_events(
             cursor=self._cursor,
             wait_seconds=wait_seconds,
-            kinds=("request.evaluation",),
+            kinds=("request.evaluation", "receipt.final", "operation.updated"),
         )
+        self._last_error = None
         results: list[HandledConsultation] = []
         for event in batch.events:
             if event.kind != "request.evaluation":
@@ -268,10 +308,14 @@ class ConsultationHandlerLoop:
         *,
         stop_event: asyncio.Event | None = None,
         poll_interval_seconds: float = 2.0,
+        poll_wait_seconds: int = 0,
     ) -> None:
-        """Continuously poll the node event feed until cancelled or `stop_event` is set."""
+        """Continuously long-poll the node event feed until cancelled or `stop_event` is set."""
         while stop_event is None or not stop_event.is_set():
-            await asyncio.to_thread(self.process_once, wait_seconds=0)
+            try:
+                await asyncio.to_thread(self.process_once, wait_seconds=poll_wait_seconds)
+            except NodePortError as exc:
+                self._last_error = exc.message
             if stop_event is not None:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=poll_interval_seconds)
