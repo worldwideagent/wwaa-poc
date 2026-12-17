@@ -6,16 +6,39 @@
       "title": "Core contracts as code: canonical JSON, digest tags, registries, wire types and schemas, signer and ledger protocol definitions",
       "plane": "protocol",
       "owns": [
-        "protocol/wwaa_core/canonical.py", "protocol/wwaa_core/dst.py", "protocol/wwaa_core/errors.py",
-        "protocol/wwaa_core/actions.py", "protocol/wwaa_core/types/", "protocol/schemas/wire/",
-        "protocol/schemas/registry/", "protocol/wwaa_services/isolated_signer/__init__.py",
-        "protocol/wwaa_services/isolated_signer/protocol.py", "protocol/wwaa_services/cold_device/__init__.py",
-        "protocol/wwaa_services/cold_device/protocol.py", "protocol/wwaa_ledger/txtypes.py",
-        "protocol/wwaa_services/agent_node/__init__.py", "protocol/wwaa_services/agent_node/ports.py",
-        "tests/protocol/contracts/", "tools/gen_schemas.py", "mk/0B.mk", "docs/design/CONTRACTS.md"
+        "protocol/wwaa_core/canonical.py",
+        "protocol/wwaa_core/dst.py",
+        "protocol/wwaa_core/errors.py",
+        "protocol/wwaa_core/actions.py",
+        "protocol/wwaa_core/types/",
+        "protocol/schemas/wire/",
+        "protocol/schemas/registry/",
+        "protocol/wwaa_services/isolated_signer/__init__.py",
+        "protocol/wwaa_services/isolated_signer/protocol.py",
+        "protocol/wwaa_services/cold_device/__init__.py",
+        "protocol/wwaa_services/cold_device/protocol.py",
+        "protocol/wwaa_ledger/txtypes.py",
+        "protocol/wwaa_services/agent_node/__init__.py",
+        "protocol/wwaa_services/agent_node/ports.py",
+        "tests/protocol/contracts/",
+        "tools/gen_schemas.py",
+        "mk/0B.mk",
+        "docs/design/CONTRACTS.md"
       ],
       "checks": [
-        {"image": "protocol-test", "mounts": ["."], "pythonpath": ["protocol", "."], "pytest": ["tests/protocol/contracts"]}
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/contracts"
+          ]
+        }
       ]
     },
     "0S": {
@@ -23,73 +46,275 @@
       "plane": "bridge",
       "base": "wp/0B",
       "owns": [
-        "protocol/wwaa_services/agent_node/api_contract.py", "protocol/schemas/openapi/", "tools/gen_sdk.py",
-        "sdk/", "tests/sdk/", "tests/stubnode/", "tests/protocol/api_contract/", "mk/0S.mk"
+        "protocol/wwaa_services/agent_node/api_contract.py",
+        "protocol/schemas/openapi/",
+        "tools/gen_sdk.py",
+        "sdk/",
+        "tests/sdk/",
+        "tests/stubnode/",
+        "tests/protocol/api_contract/",
+        "mk/0S.mk"
       ],
       "checks": [
-        {"image": "protocol-test", "mounts": ["."], "pythonpath": ["protocol", "."], "pytest": ["tests/protocol/api_contract"]},
-        {"image": "app-test", "mounts": ["sdk", "tests/sdk", "tests/stubnode", "protocol/schemas/openapi"], "pythonpath": ["sdk", "."], "pytest": ["tests/sdk"]}
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/api_contract"
+          ]
+        },
+        {
+          "image": "app-test",
+          "mounts": [
+            "sdk",
+            "tests/sdk",
+            "tests/stubnode",
+            "protocol/schemas/openapi"
+          ],
+          "pythonpath": [
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/sdk"
+          ]
+        }
       ]
     },
     "P1": {
       "title": "Post-quantum crypto module (public half, secret half, sealed box, self-test) and benchmark",
       "plane": "protocol",
-      "owns": ["protocol/wwaa_core/crypto_pq/", "tests/protocol/crypto/", "tools/bench_pq.py", "mk/P1.mk"],
+      "owns": [
+        "protocol/wwaa_core/crypto_pq/",
+        "tests/protocol/crypto/",
+        "tools/bench_pq.py",
+        "mk/P1.mk"
+      ],
       "checks": [
-        {"image": "protocol-test", "mounts": ["."], "pythonpath": ["protocol", "."], "pytest": ["tests/protocol/crypto"]}
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/crypto"
+          ]
+        }
       ]
     },
     "0C": {
       "title": "Import contracts, static boundary lints and canaries",
       "plane": "boundary",
       "owns": [
-        ".importlinter", "BOUNDARIES.md", "tools/vocab_lint.py", "tools/ast_lint.py", "tools/plane_map.py",
-        "tools/boundary_static.py", "tests/boundary/static/", "tests/boundary/canaries/", "mk/0C.mk"
+        ".importlinter",
+        "BOUNDARIES.md",
+        "tools/vocab_lint.py",
+        "tools/ast_lint.py",
+        "tools/plane_map.py",
+        "tools/boundary_static.py",
+        "tests/boundary/static/",
+        "tests/boundary/canaries/",
+        "mk/0C.mk"
       ],
       "checks": [
-        {"image": "protocol-test", "mounts": ["."], "pythonpath": ["."], "pytest": ["tests/boundary/static"]}
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/boundary/static"
+          ]
+        }
       ]
     },
     "0D": {
       "title": "Service manifest, compose skeleton, edge proxy, volume init, topology smoke, doctor",
       "plane": "deployment",
       "owns": [
-        "deploy/services.manifest.json", "deploy/compose.protocol.yml", "deploy/compose.apps.yml",
-        "deploy/compose.harness.yml", "deploy/compose.edge.yml", "docker-compose.yml", ".env.example",
-        "deploy/edge/", "deploy/vol-init/", "deploy/smoke/", "deploy/stub/", "deploy/images/",
-        "tools/doctor.py", "tools/manifest_check.py", "tests/boundary/topology/", "mk/0D.mk",
+        "deploy/services.manifest.json",
+        "deploy/compose.protocol.yml",
+        "deploy/compose.apps.yml",
+        "deploy/compose.harness.yml",
+        "deploy/compose.edge.yml",
+        "docker-compose.yml",
+        ".env.example",
+        "deploy/edge/",
+        "deploy/vol-init/",
+        "deploy/smoke/",
+        "deploy/stub/",
+        "deploy/images/",
+        "tools/doctor.py",
+        "tools/manifest_check.py",
+        "tests/boundary/topology/",
+        "mk/0D.mk",
         "docs/design/TOPOLOGY-FINDINGS.md"
       ],
       "checks": [
-        {"image": "app-test", "mounts": ["."], "pythonpath": ["."], "pytest": ["tests/boundary/topology"]}
+        {
+          "image": "app-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/boundary/topology"
+          ]
+        }
       ]
     },
     "Y1": {
       "title": "Independent verify-only implementation: primitives (canonical JSON, digests, Merkle, FIPS 205 verification) and known-answer vectors",
       "plane": "protocol-verify2",
-      "owns": ["protocol/wwaa_verify2/", "tests/verify2/", "protocol/schemas/vectors/", "tools/vectors.py", "mk/Y1.mk"],
+      "owns": [
+        "protocol/wwaa_verify2/",
+        "tests/verify2/",
+        "protocol/schemas/vectors/",
+        "tools/vectors.py",
+        "mk/Y1.mk"
+      ],
       "checks": [
-        {"image": "app-test", "mounts": ["protocol/wwaa_verify2", "tests/verify2", "protocol/schemas/vectors"], "pythonpath": ["protocol"], "pytest": ["tests/verify2"]}
+        {
+          "image": "app-test",
+          "mounts": [
+            "protocol/wwaa_verify2",
+            "tests/verify2",
+            "protocol/schemas/vectors"
+          ],
+          "pythonpath": [
+            "protocol"
+          ],
+          "pytest": [
+            "tests/verify2"
+          ]
+        }
       ]
     },
     "MONEY": {
       "title": "Money maths: demurrage index, holds, carry buffer, liens, royalty allocator, dispute and bond arithmetic, spec accrual, golden-number generator",
       "plane": "protocol",
       "owns": [
-        "protocol/wwaa_core/demurrage_q64.py", "protocol/wwaa_core/accrual_spec.py", "protocol/wwaa_core/vouch/",
-        "tools/golden_numbers.py", "tests/fixtures/contract/golden_numbers.json", "tests/protocol/money/", "mk/MONEY.mk"
+        "protocol/wwaa_core/demurrage_q64.py",
+        "protocol/wwaa_core/accrual_spec.py",
+        "protocol/wwaa_core/vouch/",
+        "tools/golden_numbers.py",
+        "tests/fixtures/contract/golden_numbers.json",
+        "tests/protocol/money/",
+        "mk/MONEY.mk"
       ],
       "checks": [
-        {"image": "protocol-test", "mounts": ["."], "pythonpath": ["protocol", "."], "pytest": ["tests/protocol/money"]}
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/money"
+          ]
+        }
       ]
     },
     "ACC": {
       "title": "Executable Act 1 acceptance test (expected to fail until M1) and a read-only walk of the four acts against the contracts",
       "plane": "test",
       "base": "wp/0S",
-      "owns": ["tests/e2e/", "scenarios/fixtures/", "scenarios/__init__.py", "docs/design/ACT-WALK.md", "mk/ACC.mk"],
+      "owns": [
+        "tests/e2e/",
+        "scenarios/fixtures/",
+        "scenarios/__init__.py",
+        "docs/design/ACT-WALK.md",
+        "mk/ACC.mk"
+      ],
       "checks": [
-        {"image": "protocol-test", "mounts": ["."], "pythonpath": ["protocol", "."], "pytest": ["tests/e2e", "--collect-only"]}
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/e2e",
+            "--collect-only"
+          ]
+        }
+      ]
+    },
+    "A1": {
+      "title": "Host app (openstay_host): mobile-first screens for Act 1, on a data port that the SDK will back",
+      "plane": "application",
+      "owns": [
+        "apps/openstay_host/",
+        "tests/apps/openstay_host/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "apps/openstay_host",
+            "sdk",
+            "tests/apps/openstay_host",
+            "tests/stubnode",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "apps/openstay_host",
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/apps/openstay_host"
+          ]
+        }
+      ]
+    },
+    "A2": {
+      "title": "Guest app (wwaaa_client): mobile-first screens for Act 1, on a data port that the SDK will back",
+      "plane": "application",
+      "owns": [
+        "apps/wwaaa_client/",
+        "tests/apps/wwaaa_client/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "apps/wwaaa_client",
+            "sdk",
+            "tests/apps/wwaaa_client",
+            "tests/stubnode",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "apps/wwaaa_client",
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/apps/wwaaa_client"
+          ]
+        }
       ]
     }
   }
