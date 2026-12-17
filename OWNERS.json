@@ -429,6 +429,7 @@
           "mounts": [
             "scenarios",
             "tests/scenarios",
+            "protocol/schemas/registry",
             "tests/fixtures/contract",
             "tools"
           ],
