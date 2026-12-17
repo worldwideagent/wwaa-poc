@@ -317,6 +317,62 @@
           ]
         }
       ]
+    },
+    "A3": {
+      "title": "Rival guest app (nomad_client): a deliberately separate codebase for the exit drill, on a data port",
+      "plane": "application",
+      "owns": [
+        "apps/nomad_client/",
+        "tests/apps/nomad_client/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "apps/nomad_client",
+            "sdk",
+            "tests/apps/nomad_client",
+            "tests/stubnode",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "apps/nomad_client",
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/apps/nomad_client"
+          ]
+        }
+      ]
+    },
+    "A4": {
+      "title": "Module publisher app (turnover_oracle): predicate computation and a one-screen publisher page, on a data port",
+      "plane": "application",
+      "owns": [
+        "apps/turnover_oracle/",
+        "tests/apps/turnover_oracle/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "apps/turnover_oracle",
+            "sdk",
+            "tests/apps/turnover_oracle",
+            "tests/stubnode",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "apps/turnover_oracle",
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/apps/turnover_oracle"
+          ]
+        }
+      ]
     }
   }
 }
