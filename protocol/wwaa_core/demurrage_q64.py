@@ -36,6 +36,16 @@ class Sweep:
     account: Account
     decay: int
 
+    @property
+    def account_amount(self) -> int:
+        """Return the signed debit to the decaying account."""
+        return -self.decay
+
+    @property
+    def commons_amount(self) -> int:
+        """Return the signed credit to the exempt commons account."""
+        return self.decay
+
 
 @cache
 def index_at(epoch: int) -> int:

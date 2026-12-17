@@ -29,6 +29,8 @@ def test_sweep_is_balanced_and_reanchors(booked: int, ref: int, elapsed: int) ->
     assert result.decay == booked - value_at(account, epoch) == decay_at(account, epoch)
     assert result.account.ref == epoch
     assert result.account.booked + result.decay == booked
+    assert result.account_amount + result.commons_amount == 0
+    assert result.commons_amount == result.decay
     assert value_at(result.account, epoch) == result.account.booked
     assert value_at(account, epoch) <= booked
 
