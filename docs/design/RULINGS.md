@@ -94,3 +94,31 @@ No new third-party dependency without a change request to the integrator.
 - Names: owners `sam`, `alex`, `maya`; runtimes `sam`, `nomad`, `alex`, `maya` (`<p>-node`,
   `<p>-signer`); apps `wwaaa-client-app`, `nomad-client-app`, `openstay-host-app`,
   `turnover-oracle-app`. No rental vocabulary anywhere under `protocol/`.
+
+## Rulings made during the build (2026-12-17)
+
+These were decided by the integrator when a merged package or a cross-check raised a question.
+
+1. **Import direction inside the protocol plane.** `wwaa_services` may import `wwaa_ledger` and
+   `wwaa_core`; `wwaa_ledger` may import `wwaa_core`; nothing imports upward. (The sentence in
+   `CONTRACTS.md` that the two "do not import each other" describes the contracts package only.)
+   `wwaa_verify2` imports nothing from the other three, and they import nothing from it.
+2. **JSON profile.** The wire format is RFC 8785 with exactly one restriction: numbers are integers
+   in the range ±(2^53 − 1). There is no Unicode-normalisation rule: strings pass through untouched,
+   as RFC 8785 section 3.1 requires, so the RFC's own published examples parse. `-0` is accepted only
+   by the lenient parse and is written back as `0`; the strict parse (the one every inbound protocol
+   path uses) rejects it as non-canonical, like any other non-canonical byte. Reason: the first
+   cross-check of `wwaa_core.canonical` against the independently produced vectors
+   (`tests/protocol/crosscheck/`) showed the two implementations disagreeing on precisely these two
+   points, and the plan lists the restrictions without either of them.
+3. **`secrets` in application code (boundary rule 4).** Applications may use the standard library's
+   `secrets` module for anti-forgery tokens and idempotency keys (`token_urlsafe`, `token_hex`,
+   `token_bytes`, `compare_digest`) and nothing else from it. Hashing, signing, canonicalising and
+   arithmetic on amounts stay forbidden in `apps/` and `sdk/`.
+4. **Scenario strings.** The design brief's fixed strings (listing title with its em dash, module
+   title and address, waiver label, injection sentence) must be byte-exact wherever they appear;
+   `make strings-check` enforces it once the fixtures package lands.
+5. **Signing budget (first gate question, measured).** 128s signatures take about 1.4 s and 128f
+   about 60 ms in the image on the development machine; three validators signing at once reach two
+   signatures in about 2 s. Validators and cold roots stay on 128s; no fallback from the plan's
+   table is needed.

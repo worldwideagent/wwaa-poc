@@ -451,6 +451,204 @@
           ]
         }
       ]
+    },
+    "INTEG": {
+      "title": "Integrator: repository tooling, base images, design documents, ownership, and cross-package checks",
+      "plane": "integration",
+      "owns": [
+        "Makefile",
+        "pyproject.toml",
+        "OWNERS.json",
+        "LICENSE",
+        ".gitignore",
+        ".dockerignore",
+        "tools/wp_check.py",
+        "tools/make_locks.py",
+        "deploy/base/",
+        "deploy/versions.env",
+        "docs/design/PLAN.md",
+        "docs/design/RULINGS.md",
+        "docs/design/notes/",
+        "third_party/",
+        "tests/protocol/crosscheck/",
+        "protocol/wwaa_core/__init__.py",
+        "protocol/wwaa_ledger/__init__.py",
+        "protocol/wwaa_services/__init__.py",
+        "mk/INTEG.mk"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/crosscheck"
+          ]
+        }
+      ]
+    },
+    "GATE": {
+      "title": "Mandates, mandate chains and the deterministic gate (broker)",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/mandates/",
+        "protocol/wwaa_core/broker/",
+        "mk/GATE.mk",
+        "tests/protocol/gate/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/gate"
+          ]
+        }
+      ]
+    },
+    "SPINE": {
+      "title": "SPINE governed memory store and the SPINE-BOM bill of materials",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/spine/",
+        "protocol/wwaa_core/spine_bom/",
+        "mk/SPINE.mk",
+        "tests/protocol/spine/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/spine"
+          ]
+        }
+      ]
+    },
+    "SIGNER": {
+      "title": "Isolated signer daemon and the simulated cold device, over Unix sockets",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_services/isolated_signer/daemon/",
+        "protocol/wwaa_services/isolated_signer/__main__.py",
+        "protocol/wwaa_services/isolated_signer/client.py",
+        "protocol/wwaa_services/cold_device/daemon/",
+        "protocol/wwaa_services/cold_device/__main__.py",
+        "protocol/wwaa_services/cold_device/client.py",
+        "mk/SIGNER.mk",
+        "tests/protocol/signer/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/signer"
+          ]
+        }
+      ]
+    },
+    "JOURNAL": {
+      "title": "Double-entry SQLite journal and deterministic application of ledger operations",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_ledger/journal.py",
+        "protocol/wwaa_ledger/apply.py",
+        "protocol/wwaa_ledger/handlers/",
+        "protocol/wwaa_ledger/sql/",
+        "protocol/wwaa_ledger/state.py",
+        "mk/JOURNAL.mk",
+        "tests/protocol/journal/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/journal"
+          ]
+        }
+      ]
+    },
+    "CHAIN": {
+      "title": "Merkle trees, checkpoint blocks, validator signatures, quorum and equivocation evidence",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/merkle.py",
+        "protocol/wwaa_ledger/checkpoint.py",
+        "protocol/wwaa_ledger/quorum.py",
+        "protocol/wwaa_ledger/evidence.py",
+        "mk/CHAIN.mk",
+        "tests/protocol/chain/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/chain"
+          ]
+        }
+      ]
+    },
+    "WWAP": {
+      "title": "WWAP envelopes, pinned terms, operation state machine, sealed delivery and co-signed observations",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/wwap/",
+        "mk/WWAP.mk",
+        "tests/protocol/wwap/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/wwap"
+          ]
+        }
+      ]
     }
   }
 }
