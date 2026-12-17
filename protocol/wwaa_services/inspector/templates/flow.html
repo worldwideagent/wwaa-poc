@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Flow · {{ flow.node_id }}{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Node {{ flow.node_id }} · account {{ flow.account_id }}</p><h1>Draft → gate → signer</h1><p>Watermark {{ flow.watermark }}. Signer invocation is reported per evaluated draft.</p></div>
+<div class="metrics"><section class="metric"><span>ALLOW decisions</span><strong>{{ allow_count }}</strong></section><section class="metric"><span>Signer connections</span><strong>{{ signer_connections }}</strong></section><section class="metric"><span>Accepted / refused</span><strong>{{ flow.signer_accept_count }} / {{ flow.signer_refuse_count }}</strong></section></div>
+<p id="counter-check" class="badge large {{ 'ok' if counters_match else 'bad' }}">{{ 'COUNTERS AGREE' if counters_match else 'MISMATCH · ALLOW decisions and signer connections differ' }}</p>
+{% for entry in flow.entries %}<article class="card"><div class="section-heading"><h2>{{ entry.operation_id }}</h2><span class="badge {{ 'ok' if entry.decision == 'ALLOW' else 'bad' }}">{{ entry.decision }}</span></div>
+<p class="meta">proposal {{ entry.proposal_id }} · {{ entry.action_kind }} · stage {{ entry.stage }} · sub-state {{ entry.sub_state or "none" }} · logical epoch {{ entry.recorded_epoch }}</p>
+<p><strong>Signer invoked: {{ 'yes' if entry.signer_invoked else 'no' }}</strong></p>
+<p>Reason codes: {% if entry.reason_codes %}<span class="mono">{{ entry.reason_codes|join(', ') }}</span>{% else %}none{% endif %}</p>
+<dl><div><dt>Action intent digest</dt><dd class="mono">{{ entry.action_intent_digest or "none" }}</dd></div><div><dt>Terms content id</dt><dd class="mono">{{ entry.term_cid or "none" }}</dd></div></dl>
+</article>{% else %}<p class="empty">No evaluated drafts are reported.</p>{% endfor %}
+{% endblock %}

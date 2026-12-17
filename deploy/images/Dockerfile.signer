@@ -1,0 +1,30 @@
+# Isolated signer and simulated cold-device image (protocol plane, no web stack).
+# Built from the local protocol-base image with no network access.
+# Copies only wwaa_core, wwaa_ledger, and the signer/cold_device/bootstrap services.
+FROM wwaa-poc/protocol-base:local AS signer-core
+
+COPY protocol/wwaa_core /opt/wwaa/protocol/wwaa_core
+COPY protocol/wwaa_ledger /opt/wwaa/protocol/wwaa_ledger
+COPY protocol/wwaa_services/__init__.py /opt/wwaa/protocol/wwaa_services/__init__.py
+COPY protocol/wwaa_services/isolated_signer /opt/wwaa/protocol/wwaa_services/isolated_signer
+COPY protocol/wwaa_services/cold_device /opt/wwaa/protocol/wwaa_services/cold_device
+
+# Mount-point parents exist on the read-only rootfs; named volumes hide the leaves.
+RUN mkdir -p /var/lib/wwaa/keys /var/lib/wwaa/pub /etc/wwaa/genesis /run/wwaa /pub \
+ && chmod 755 /var/lib/wwaa /etc/wwaa /run /pub \
+ && chmod -R a+rX /opt/wwaa
+
+ENV PYTHONPATH=/opt/wwaa/protocol \
+    HOME=/tmp \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /opt/wwaa
+USER 10001:10020
+CMD ["python", "-m", "wwaa_services.isolated_signer"]
+
+# Selected automatically by deploy/images/build.py once protocol/wwaa_services/bootstrap lands.
+FROM signer-core AS signer-with-bootstrap
+USER 0:0
+COPY protocol/wwaa_services/bootstrap /opt/wwaa/protocol/wwaa_services/bootstrap
+RUN chmod -R a+rX /opt/wwaa/protocol/wwaa_services/bootstrap
+USER 10001:10020
+CMD ["python", "-m", "wwaa_services.isolated_signer"]

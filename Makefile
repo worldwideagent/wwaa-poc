@@ -12,6 +12,7 @@ help:
 	@echo "Exists now:  doctor lock base smoke bench | g0 test boundaries | wp WP=<ID>"
 	@echo "             contracts-check golden-check vectors-check strings-check docs-check"
 	@echo "             boundaries-static manifest-check render-compose topo-smoke"
+	@echo "             images images-check (final per-plane images and their content lock)"
 	@echo "Planned:     setup web demo test-stack boundaries-stack audit (milestone M1)"
 
 ## lock: resolve and hash-pin Python dependencies (network; part of setup)
@@ -39,8 +40,9 @@ wp:
 	@test -n "$(WP)" || (echo "usage: make wp WP=<ID>"; exit 2)
 	@python3 tools/wp_check.py $(WP) $(WPFLAGS)
 
-## boundaries: every boundary check that exists today (static rules; the runtime probes join at M1)
-boundaries: boundaries-static
+## boundaries: every boundary check that exists today (static rules, topology declaration, image
+## contents; run `make images` first; the runtime probes join at M1)
+boundaries: boundaries-static manifest-check render-compose images-check
 
 ## g0: the foundation gate. Every command must exit 0.
 g0: smoke contracts-check golden-check vectors-check strings-check docs-check boundaries-static manifest-check render-compose

@@ -11,6 +11,9 @@
         "wwaa.uid": "20001"
       },
       "user": "20001:20001",
+      "group_add": [
+        "10031"
+      ],
       "read_only": true,
       "cap_drop": [
         "ALL"
@@ -46,6 +49,7 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081}/healthz",
         "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081}",
         "WWAA_NODE_URL": "http://sam-node:7100/agent/v1",
@@ -59,6 +63,12 @@
           "type": "volume",
           "source": "wwaaa-client-app-data",
           "target": "/var/lib/app"
+        },
+        {
+          "type": "volume",
+          "source": "sam-token",
+          "target": "/run/wwaa-token",
+          "read_only": true
         }
       ],
       "command": [
@@ -105,6 +115,9 @@
         "wwaa.uid": "20002"
       },
       "user": "20002:20002",
+      "group_add": [
+        "10032"
+      ],
       "read_only": true,
       "cap_drop": [
         "ALL"
@@ -137,6 +150,7 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082}/healthz",
         "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082}",
         "WWAA_NODE_URL": "http://alex-node:7100/agent/v1",
@@ -150,6 +164,12 @@
           "type": "volume",
           "source": "openstay-host-app-data",
           "target": "/var/lib/app"
+        },
+        {
+          "type": "volume",
+          "source": "alex-token",
+          "target": "/run/wwaa-token",
+          "read_only": true
         }
       ],
       "command": [
@@ -196,6 +216,9 @@
         "wwaa.uid": "20003"
       },
       "user": "20003:20003",
+      "group_add": [
+        "10033"
+      ],
       "read_only": true,
       "cap_drop": [
         "ALL"
@@ -228,6 +251,7 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083}/healthz",
         "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083}",
         "WWAA_NODE_URL": "http://nomad-node:7100/agent/v1",
@@ -241,6 +265,12 @@
           "type": "volume",
           "source": "nomad-client-app-data",
           "target": "/var/lib/app"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-token",
+          "target": "/run/wwaa-token",
+          "read_only": true
         }
       ],
       "command": [
@@ -287,6 +317,9 @@
         "wwaa.uid": "20004"
       },
       "user": "20004:20004",
+      "group_add": [
+        "10034"
+      ],
       "read_only": true,
       "cap_drop": [
         "ALL"
@@ -319,6 +352,7 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085}/healthz",
         "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085}",
         "WWAA_NODE_URL": "http://maya-node:7100/agent/v1",
@@ -327,6 +361,14 @@
         "WWAA_UID": "20004",
         "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085}"
       },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "maya-token",
+          "target": "/run/wwaa-token",
+          "read_only": true
+        }
+      ],
       "command": [
         "python",
         "-S",

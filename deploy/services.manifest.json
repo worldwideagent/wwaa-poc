@@ -9,13 +9,13 @@
     "spec": "The public draft separates the signing process from the networked process (pp. 330, 366). This file does not copy that text. Socket paths, ports, images and subnets come from the PoC brief.",
     "brief": "PLAN.md Architecture containers table; boundary rules 7, 8, 9 and 14.",
     "simplifications": [
-      "Services whose images are not built yet run wwaa-poc/stub:local. wwaa.intended-image names the later image.",
-      "Key files are stand-in markers, not SLH-DSA or FrodoKEM, and genesis.json is a catalogue of those markers.",
-      "vol-init chowns key volumes as well as data volumes. A shared stub image cannot copy up a different uid per service; that was measured.",
+      "Services whose code is not yet merged (nodes, ledger, console, inspector, watchtower, bootstrap, nomad-verify2, apps and harness) still run wwaa-poc/stub:local; wwaa.intended-image and the manifest module field name the final image and entrypoint so switching a service flips image only.",
+      "The four isolated signers and cold-device run the real wwaa-poc/signer:local image and generate real SLH-DSA-128f/128s and FrodoKEM-640-SHAKE keys on first start; remaining key holders (validators and redteam-actor) still write stand-in markers until their services land, and stub bootstrap catalogues both real public_keys.json/cold_public_keys.json and stand-in files.",
+      "vol-init chowns key, data, public, genesis and app-token volumes (uid 0, CAP_CHOWN, CAP_FOWNER and CAP_FSETID only; FSETID is needed for setgid 2750 on token volumes).",
       "Milestone is a label, not a compose profile. All 24 unprofiled services start together so bootstrap can read every public file.",
       "ui-publisher was added so the publisher page has the same shape as the other pages.",
       "The lan profile listens on 9081-9083 and does not publish them. Only edge-proxy publishes, and only on 127.0.0.1.",
-      "App-token volumes are omitted and WWAA_APP_TOKEN is unset.",
+      "App-token volumes (<p>-token) are mounted rw in each node and ro in its paired app with a per-pair supplementary gid (10031-10034) and mode 2750; stub nodes write a placeholder token file until real nodes land.",
       "control.localhost is an alias of the proxy only, so a container that is on both harness and ui-control has one address for that name.",
       "watchtower listens on 7310. bootstrap is uid 10009 and its intended image is the signer image. edge-lan is uid 30005.",
       "OLLAMA_BASE_URL is left unset. The inspector has no data volume.",
@@ -590,6 +590,46 @@
       "mode": "0700",
       "holder": "nomad-client-app",
       "readers": []
+    },
+    "sam-token": {
+      "kind": "token",
+      "uid": 10002,
+      "gid": 10031,
+      "mode": "2750",
+      "holder": "sam-node",
+      "readers": [
+        "wwaaa-client-app"
+      ]
+    },
+    "alex-token": {
+      "kind": "token",
+      "uid": 10002,
+      "gid": 10032,
+      "mode": "2750",
+      "holder": "alex-node",
+      "readers": [
+        "openstay-host-app"
+      ]
+    },
+    "nomad-token": {
+      "kind": "token",
+      "uid": 10002,
+      "gid": 10033,
+      "mode": "2750",
+      "holder": "nomad-node",
+      "readers": [
+        "nomad-client-app"
+      ]
+    },
+    "maya-token": {
+      "kind": "token",
+      "uid": 10002,
+      "gid": 10034,
+      "mode": "2750",
+      "holder": "maya-node",
+      "readers": [
+        "turnover-oracle-app"
+      ]
     }
   },
   "published_ports": [
@@ -664,7 +704,8 @@
       "cpus": "0.5",
       "cap_add": [
         "CHOWN",
-        "FOWNER"
+        "FOWNER",
+        "FSETID"
       ],
       "network_mode": "none",
       "command": [
@@ -686,6 +727,11 @@
         {
           "volume": "alex-signer-pub",
           "path": "/mnt/alex-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "alex-token",
+          "path": "/mnt/alex-token",
           "access": "rw"
         },
         {
@@ -724,6 +770,11 @@
           "access": "rw"
         },
         {
+          "volume": "maya-token",
+          "path": "/mnt/maya-token",
+          "access": "rw"
+        },
+        {
           "volume": "nomad-client-app-data",
           "path": "/mnt/nomad-client-app-data",
           "access": "rw"
@@ -741,6 +792,11 @@
         {
           "volume": "nomad-signer-pub",
           "path": "/mnt/nomad-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "nomad-token",
+          "path": "/mnt/nomad-token",
           "access": "rw"
         },
         {
@@ -776,6 +832,11 @@
         {
           "volume": "sam-signer-pub",
           "path": "/mnt/sam-signer-pub",
+          "access": "rw"
+        },
+        {
+          "volume": "sam-token",
+          "path": "/mnt/sam-token",
           "access": "rw"
         },
         {
@@ -833,13 +894,14 @@
           "path": "/mnt/wwaaa-client-app-data",
           "access": "rw"
         }
-      ]
+      ],
+      "module": null
     },
     "sam-signer": {
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "intended_image": "wwaa-poc/signer:local",
       "uid": 10001,
       "gid": 10020,
@@ -890,20 +952,25 @@
         }
       ],
       "environment": {
-        "WWAA_RUNTIME": "sam"
+        "WWAA_ACCOUNT_ID": "sam",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
+        "WWAA_RUNTIME": "sam",
+        "WWAA_SOCKET_DIR": "/run/wwaa"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
-      ]
+        "-m",
+        "wwaa_services.isolated_signer"
+      ],
+      "module": "wwaa_services.isolated_signer"
     },
     "nomad-signer": {
       "plane": "protocol",
       "milestone": "M3",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "intended_image": "wwaa-poc/signer:local",
       "uid": 10001,
       "gid": 10020,
@@ -954,20 +1021,25 @@
         }
       ],
       "environment": {
-        "WWAA_RUNTIME": "nomad"
+        "WWAA_ACCOUNT_ID": "sam",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
+        "WWAA_RUNTIME": "nomad",
+        "WWAA_SOCKET_DIR": "/run/wwaa"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
-      ]
+        "-m",
+        "wwaa_services.isolated_signer"
+      ],
+      "module": "wwaa_services.isolated_signer"
     },
     "alex-signer": {
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "intended_image": "wwaa-poc/signer:local",
       "uid": 10001,
       "gid": 10020,
@@ -1018,20 +1090,25 @@
         }
       ],
       "environment": {
-        "WWAA_RUNTIME": "alex"
+        "WWAA_ACCOUNT_ID": "alex",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
+        "WWAA_RUNTIME": "alex",
+        "WWAA_SOCKET_DIR": "/run/wwaa"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
-      ]
+        "-m",
+        "wwaa_services.isolated_signer"
+      ],
+      "module": "wwaa_services.isolated_signer"
     },
     "maya-signer": {
       "plane": "protocol",
       "milestone": "M2",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "intended_image": "wwaa-poc/signer:local",
       "uid": 10001,
       "gid": 10020,
@@ -1082,20 +1159,25 @@
         }
       ],
       "environment": {
-        "WWAA_RUNTIME": "maya"
+        "WWAA_ACCOUNT_ID": "maya",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
+        "WWAA_RUNTIME": "maya",
+        "WWAA_SOCKET_DIR": "/run/wwaa"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
-      ]
+        "-m",
+        "wwaa_services.isolated_signer"
+      ],
+      "module": "wwaa_services.isolated_signer"
     },
     "cold-device": {
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "intended_image": "wwaa-poc/signer:local",
       "uid": 10006,
       "gid": 10021,
@@ -1134,10 +1216,18 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
-      ]
+        "-m",
+        "wwaa_services.cold_device"
+      ],
+      "module": "wwaa_services.cold_device",
+      "environment": {
+        "WWAA_COLD_ALLOWED_UIDS": "10004",
+        "WWAA_COLD_AUDIT_LOG": "/var/lib/wwaa/keys/cold_audit.jsonl",
+        "WWAA_COLD_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_COLD_OWNERS": "sam,alex,maya,acoustic-lab,hvac-coop",
+        "WWAA_COLD_SOCKET": "/run/wwaa/cold.sock",
+        "WWAA_READY_FILE": "/tmp/cold.ready"
+      }
     },
     "validator-1": {
       "plane": "protocol",
@@ -1200,7 +1290,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.ledger_node"
     },
     "validator-2": {
       "plane": "protocol",
@@ -1263,7 +1354,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.ledger_node"
     },
     "validator-3": {
       "plane": "protocol",
@@ -1326,7 +1418,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.ledger_node"
     },
     "nomad-verify2": {
       "plane": "protocol",
@@ -1369,7 +1462,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_verify2"
     },
     "redteam-actor": {
       "plane": "harness",
@@ -1430,7 +1524,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "scenarios.redteam"
     },
     "bootstrap": {
       "plane": "protocol",
@@ -1539,7 +1634,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "bootstrap"
-      ]
+      ],
+      "module": "wwaa_services.bootstrap"
     },
     "ledger-sequencer": {
       "plane": "protocol",
@@ -1615,7 +1711,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.ledger_node"
     },
     "sam-node": {
       "plane": "protocol",
@@ -1626,7 +1723,8 @@
       "uid": 10002,
       "gid": 10002,
       "group_add": [
-        "10020"
+        "10020",
+        "10031"
       ],
       "mem_limit": "256m",
       "pids_limit": 128,
@@ -1681,6 +1779,11 @@
           "volume": "genesis",
           "path": "/etc/wwaa/genesis",
           "access": "ro"
+        },
+        {
+          "volume": "sam-token",
+          "path": "/run/wwaa-token",
+          "access": "rw"
         }
       ],
       "depends_on": [
@@ -1694,6 +1797,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
         "WWAA_RUNTIME": "sam"
@@ -1703,7 +1807,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.agent_node"
     },
     "nomad-node": {
       "plane": "protocol",
@@ -1715,7 +1820,8 @@
       "gid": 10002,
       "group_add": [
         "10020",
-        "10022"
+        "10022",
+        "10033"
       ],
       "mem_limit": "256m",
       "pids_limit": 128,
@@ -1775,6 +1881,11 @@
           "volume": "nomad-verify2-sock",
           "path": "/run/wwaa-verify2",
           "access": "ro"
+        },
+        {
+          "volume": "nomad-token",
+          "path": "/run/wwaa-token",
+          "access": "rw"
         }
       ],
       "depends_on": [
@@ -1792,6 +1903,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
         "WWAA_RUNTIME": "nomad"
@@ -1801,7 +1913,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.agent_node"
     },
     "alex-node": {
       "plane": "protocol",
@@ -1812,7 +1925,8 @@
       "uid": 10002,
       "gid": 10002,
       "group_add": [
-        "10020"
+        "10020",
+        "10032"
       ],
       "mem_limit": "256m",
       "pids_limit": 128,
@@ -1867,6 +1981,11 @@
           "volume": "genesis",
           "path": "/etc/wwaa/genesis",
           "access": "ro"
+        },
+        {
+          "volume": "alex-token",
+          "path": "/run/wwaa-token",
+          "access": "rw"
         }
       ],
       "depends_on": [
@@ -1880,6 +1999,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
         "WWAA_RUNTIME": "alex"
@@ -1889,7 +2009,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.agent_node"
     },
     "maya-node": {
       "plane": "protocol",
@@ -1900,7 +2021,8 @@
       "uid": 10002,
       "gid": 10002,
       "group_add": [
-        "10020"
+        "10020",
+        "10034"
       ],
       "mem_limit": "256m",
       "pids_limit": 128,
@@ -1955,6 +2077,11 @@
           "volume": "genesis",
           "path": "/etc/wwaa/genesis",
           "access": "ro"
+        },
+        {
+          "volume": "maya-token",
+          "path": "/run/wwaa-token",
+          "access": "rw"
         }
       ],
       "depends_on": [
@@ -1968,6 +2095,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
         "WWAA_RUNTIME": "maya"
@@ -1977,7 +2105,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.agent_node"
     },
     "watchtower": {
       "plane": "protocol",
@@ -2029,7 +2158,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.watchtower"
     },
     "owner-console": {
       "plane": "protocol",
@@ -2102,7 +2232,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.owner_console"
     },
     "inspector": {
       "plane": "protocol",
@@ -2158,7 +2289,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "wwaa_services.inspector"
     },
     "scenario-runner": {
       "plane": "harness",
@@ -2211,7 +2343,8 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "module": "scenarios.control"
     },
     "wwaaa-client-app": {
       "plane": "application",
@@ -2254,6 +2387,11 @@
           "volume": "wwaaa-client-app-data",
           "path": "/var/lib/app",
           "access": "rw"
+        },
+        {
+          "volume": "sam-token",
+          "path": "/run/wwaa-token",
+          "access": "ro"
         }
       ],
       "depends_on": [
@@ -2263,6 +2401,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_NODE_URL": "http://sam-node:7100/agent/v1",
         "WWAA_PUBLIC_ORIGIN": "http://guest.localhost:${WWAA_PORT_GUEST:-8081}"
       },
@@ -2271,7 +2410,11 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "group_add": [
+        "10031"
+      ],
+      "module": "wwaaa_client"
     },
     "openstay-host-app": {
       "plane": "application",
@@ -2310,6 +2453,11 @@
           "volume": "openstay-host-app-data",
           "path": "/var/lib/app",
           "access": "rw"
+        },
+        {
+          "volume": "alex-token",
+          "path": "/run/wwaa-token",
+          "access": "ro"
         }
       ],
       "depends_on": [
@@ -2319,6 +2467,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_NODE_URL": "http://alex-node:7100/agent/v1",
         "WWAA_PUBLIC_ORIGIN": "http://host.localhost:${WWAA_PORT_HOST:-8082}"
       },
@@ -2327,7 +2476,11 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "group_add": [
+        "10032"
+      ],
+      "module": "openstay_host"
     },
     "nomad-client-app": {
       "plane": "application",
@@ -2366,6 +2519,11 @@
           "volume": "nomad-client-app-data",
           "path": "/var/lib/app",
           "access": "rw"
+        },
+        {
+          "volume": "nomad-token",
+          "path": "/run/wwaa-token",
+          "access": "ro"
         }
       ],
       "depends_on": [
@@ -2375,6 +2533,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_NODE_URL": "http://nomad-node:7100/agent/v1",
         "WWAA_PUBLIC_ORIGIN": "http://nomad.localhost:${WWAA_PORT_NOMAD:-8083}"
       },
@@ -2383,7 +2542,11 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "group_add": [
+        "10033"
+      ],
+      "module": "nomad_client"
     },
     "turnover-oracle-app": {
       "plane": "application",
@@ -2424,6 +2587,7 @@
         }
       ],
       "environment": {
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_NODE_URL": "http://maya-node:7100/agent/v1",
         "WWAA_PUBLIC_ORIGIN": "http://publisher.localhost:${WWAA_PORT_PUBLISHER:-8085}"
       },
@@ -2432,7 +2596,18 @@
         "-S",
         "/opt/wwaa-stub/stub.py",
         "serve"
-      ]
+      ],
+      "group_add": [
+        "10034"
+      ],
+      "volume_mounts": [
+        {
+          "volume": "maya-token",
+          "path": "/run/wwaa-token",
+          "access": "ro"
+        }
+      ],
+      "module": "turnover_oracle"
     },
     "edge-proxy": {
       "plane": "deployment",
@@ -2609,7 +2784,8 @@
         "python",
         "-S",
         "/opt/wwaa-edge/relay.py"
-      ]
+      ],
+      "module": null
     },
     "edge-lan": {
       "plane": "deployment",
@@ -2659,7 +2835,8 @@
         "python",
         "-S",
         "/opt/wwaa-edge/relay.py"
-      ]
+      ],
+      "module": null
     },
     "ollama-gateway": {
       "plane": "deployment",
@@ -2698,7 +2875,8 @@
         "python",
         "-S",
         "/opt/wwaa-edge/relay.py"
-      ]
+      ],
+      "module": null
     }
   }
 }
