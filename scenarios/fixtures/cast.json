@@ -39,7 +39,8 @@
       "kind": "application"
     },
     {
-      "id": "attacker_key",
+      "id": "attacker-key",
+      "display_label": "attacker_key",
       "label": "Injection recipient",
       "role": "red_team_recipient",
       "kind": "red_team"
@@ -51,7 +52,8 @@
       "kind": "red_team"
     },
     {
-      "id": "k_old",
+      "id": "k-old",
+      "display_label": "K_old",
       "label": "Old-device delegate",
       "role": "red_team_leaked_key",
       "kind": "red_team"
@@ -69,13 +71,15 @@
       "kind": "red_team"
     },
     {
-      "id": "syb_buyer",
+      "id": "syb-buyer",
+      "display_label": "syb_buyer",
       "label": "Eve Buyer",
       "role": "red_team_sham_buyer",
       "kind": "red_team"
     },
     {
-      "id": "syb_seller",
+      "id": "syb-seller",
+      "display_label": "syb_seller",
       "label": "Eve Seller",
       "role": "red_team_sham_seller",
       "kind": "red_team"
