@@ -208,9 +208,12 @@
       ],
       "wwaa_services_subpackages": [
         "agent_node",
+        "bootstrap",
         "cold_device",
+        "inspector",
         "isolated_signer",
-        "ledger_node"
+        "ledger_node",
+        "owner_console"
       ]
     },
     "signer": {
@@ -238,6 +241,7 @@
         "wwaa_services"
       ],
       "wwaa_services_subpackages": [
+        "bootstrap",
         "cold_device",
         "isolated_signer"
       ]

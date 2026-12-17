@@ -189,3 +189,11 @@ These were decided by the integrator when a merged package or a cross-check rais
      that drafts any other name is wrong and gets a recorded DENY.
    Where a frozen record cannot carry what a rule above needs, the service author files a change
    request naming the record and field, and keeps the behaviour behind a clearly named shim.
+10. **A health check never connects to a signer socket.** Boundary rule 10 counts connections at
+    socket accept: the count must equal the number of ALLOW decisions, and the signer's audit log
+    must match them one to one. A container health check that pings the socket every few seconds
+    (and is refused, because it runs under the signer's own uid) would add connections and audit
+    lines that no decision explains. So the health check of every signer and of the cold device
+    reads the daemon's ready file and checks that the socket path exists and is a socket, and
+    nothing more. Reaching the socket is proven by the peer that is allowed to use it: the
+    node's own health check reports whether its signer answered a ping at start-up, once.
