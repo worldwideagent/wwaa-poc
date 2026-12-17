@@ -821,6 +821,33 @@
           ]
         }
       ]
+    },
+    "RUNNER": {
+      "plane": "harness",
+      "title": "Scripted users: the Act 1 story driven through the web pages over HTTP only",
+      "owns": [
+        "scenarios/narrative/",
+        "tests/scenarios/narrative/",
+        "tests/scenarios/__init__.py",
+        "mk/RUNNER.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            ".",
+            "sdk",
+            "apps/wwaaa_client",
+            "apps/openstay_host"
+          ],
+          "pytest": [
+            "tests/scenarios/narrative"
+          ]
+        }
+      ]
     }
   }
 }
