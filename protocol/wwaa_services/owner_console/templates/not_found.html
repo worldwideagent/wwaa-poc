@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card" id="not-found-card" aria-label="Approval request not found">
+  <p class="eyebrow">Not Found</p>
+  <h1>Approval Request Not Found</h1>
+  <div class="alert-box alert-warn" role="status">
+    No registered owner node holds an approval request matching that reference.
+  </div>
+  <p class="muted">
+    Confirm the approval link issued by your owner node, or return to the inbox to look up a pending request.
+  </p>
+  <div class="action-grid">
+    <a class="btn btn-secondary" href="/inbox">Return to Owner Inbox</a>
+  </div>
+</section>
+{% endblock %}

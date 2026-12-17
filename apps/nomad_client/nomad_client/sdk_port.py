@@ -1,28 +1,36 @@
-"""Adapter slot for the upcoming `wwaa_app_sdk`-backed `NomadNodePort`.
+"""Local Agent API v1 adapter for Nomad, backed by the frozen application SDK.
 
-Work package 0S is freezing the Local Agent API v1 OpenAPI contract and
-generating `sdk/wwaa_app_sdk` in parallel. Once `wwaa_app_sdk` lands, wire
-each method below directly to the generated SDK client endpoints documented in
-`docs/design/notes/appendix-A` and `docs/design/notes/reference-C3`:
-
-- `get_meta`              -> GET  /agent/v1/meta
-- `get_principal`         -> GET  /agent/v1/principal
-- `get_balances`          -> GET  /agent/v1/balances
-- `list_holds`            -> GET  /agent/v1/holds
-- `request_mandate`       -> POST /agent/v1/mandate-requests
-- `create_terms_draft`    -> POST /agent/v1/terms-drafts
-- `submit_draft`          -> POST /agent/v1/drafts
-- `get_operation`         -> GET  /agent/v1/operations/{id}
-- `reconcile_operation`   -> POST /agent/v1/operations/{id}/reconcile
-- `get_events`            -> GET  /agent/v1/events?cursor=...
-- `submit_bundle_import`  -> POST /agent/v1/bundles/import-requests
-- `get_latest_bundle_import` -> GET /agent/v1/bundles/{id}
-- `open_sealed`           -> POST /agent/v1/sealed/{id}/open
-- `get_bom`               -> GET  /agent/v1/spine/boms/{bom_revision_digest}
-- stay / dispute / offer / receipt projections -> GET /agent/v1/spine/query
+Application vocabulary is carried in registered ``app_terms`` bodies. The adapter
+performs no signing, hashing, identifier construction or monetary arithmetic.
+API v1 has no bundle-list operation, so latest-import resume lasts for this
+adapter instance only.
 """
 
 from __future__ import annotations
+
+import asyncio
+import base64
+import threading
+from collections.abc import Callable
+from typing import TypeVar
+
+import httpx
+from wwaa_app_sdk import (
+    ActionKind,
+    AgentApiError,
+    AgentClient,
+    AgentEvent,
+    AppSchemaRegisterRequest,
+    AppTermsObject,
+    AssetLimitView,
+    BundleImportRequest,
+    DraftIntentRequest,
+    DraftProposedParams,
+    EventPoller,
+    ProtocolTermsInput,
+    TermsDraftRequest,
+)
+from wwaa_app_sdk import MandateRequestInput as SdkMandateRequestInput
 
 from nomad_client.port import (
     ApprovalHandoff,
@@ -38,6 +46,7 @@ from nomad_client.port import (
     OfferView,
     OperationView,
     PrincipalState,
+    ReceiptLineItem,
     ReceiptView,
     SealedDeliveryRef,
     SealedPlaintext,
@@ -47,94 +56,407 @@ from nomad_client.port import (
     TermsDraftInput,
     TermsDraftResult,
 )
+from nomad_client.sdk_translate import (
+    approval_view,
+    balance_view,
+    bom_view,
+    bundle_view,
+    draft_view,
+    event_view,
+    hold_view,
+    node_meta_view,
+    offer_view,
+    operation_view,
+    principal_view,
+    sealed_plaintext_view,
+    sealed_ref_view,
+)
+
+APP_SCHEMA_DOCUMENT = {
+    "type": "object",
+    "title": "NomadAppTermsV1",
+    "additionalProperties": True,
+}
+GENERIC_PURPOSE = "nomad:draft"
+_ACTION_ALIASES = {
+    "SEALED_DELIVER": "DELIVER_SEALED",
+    "HOLD_INSTRUCT": "HOLD_RELEASE",
+}
+_RECEIPT_AMOUNT_KEYS = ("payee_amount", "demurrage", "rebate", "returned")
+T = TypeVar("T")
 
 
-class SdkNotWiredError(NotImplementedError):
-    """Raised until `wwaa_app_sdk` is frozen and wired into `SdkNomadPort`."""
+class NodeConnectionError(Exception):
+    """A node request failed and should be shown with an explicit retry action."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        self.status_code = status_code
+        super().__init__(message)
 
 
 class SdkNomadPort:
-    """Thin Local Agent API v1 adapter placeholder backed by `wwaa_app_sdk`."""
+    """Translate Nomad's data port to synchronous ``AgentClient`` calls."""
 
-    def __init__(self, *, node_url: str, app_token: str) -> None:
+    standalone = False
+
+    def __init__(
+        self,
+        *,
+        node_url: str,
+        app_token: str,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         if not node_url:
             raise ValueError("WWAA_NODE_URL is required for SdkNomadPort")
         if not app_token:
-            raise ValueError("WWAA_APP_TOKEN is required for SdkNomadPort")
+            raise ValueError("WWAA_APP_TOKEN or WWAA_APP_TOKEN_FILE is required for SdkNomadPort")
         self.node_url = node_url.rstrip("/")
-        self._app_token = app_token
+        self._client = AgentClient(self.node_url, app_token, transport=transport)
+        self._schema_cid: str | None = None
+        self._schema_lock = threading.Lock()
+        self._poll_lock = threading.Lock()
+        self._poller: EventPoller = self._client.poller(wait_ms=5000)
+        self._poll_task: asyncio.Task[None] | None = None
+        self._latest_bundle_id: str | None = None
+        self._offers: dict[str, OfferView] = {}
+        self._receipt_final_seen = False
 
-    def _unwired(self, endpoint: str) -> SdkNotWiredError:
-        return SdkNotWiredError(
-            f"SdkNomadPort is waiting on frozen wwaa_app_sdk (WP 0S) to call {endpoint} on {self.node_url}"
+    @property
+    def polling(self) -> bool:
+        """Whether the application-lifespan event task is currently running."""
+        return self._poll_task is not None and not self._poll_task.done()
+
+    async def start(self) -> None:
+        """Start long-polling node events when the FastAPI app starts."""
+        if self._poll_task is None or self._poll_task.done():
+            self._poll_task = asyncio.create_task(self._poll_loop())
+
+    async def stop(self) -> None:
+        """Stop event polling and close the SDK client when the app stops."""
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+            try:
+                await self._poll_task
+            except asyncio.CancelledError:
+                pass
+            self._poll_task = None
+        self._client.close()
+
+    def _call(self, operation: str, call: Callable[[], T]) -> T:
+        try:
+            return call()
+        except AgentApiError as exc:
+            if exc.status_code in {401, 403}:
+                message = (
+                    f"Node authentication failed (HTTP {exc.status_code}). "
+                    "Check the app token and its capabilities."
+                )
+            else:
+                message = f"Node request failed during {operation}: {exc.detail}"
+            raise NodeConnectionError(message, status_code=exc.status_code) from exc
+        except (httpx.HTTPError, OSError) as exc:
+            raise NodeConnectionError(
+                f"Node unreachable during {operation}. Check that the node is running and retry."
+            ) from exc
+
+    async def _poll_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(self.poll_pending_events)
+                await asyncio.sleep(0.05)
+            except NodeConnectionError:
+                await asyncio.sleep(1)
+
+    def poll_pending_events(self) -> None:
+        """Poll one page and answer safe request events with unsigned drafts."""
+        with self._poll_lock:
+            page = self._call("event polling", self._poller.poll_once)
+        for event in page.events:
+            if event.kind == "receipt.final":
+                self._receipt_final_seen = True
+            if event.kind.startswith("request."):
+                self._answer_request(event)
+
+    def _answer_request(self, event: AgentEvent) -> None:
+        # Payment and acceptance always require a deliberate form submission.
+        action = event.payload.get("action_kind")
+        if action in {"QUOTE_ACCEPT", "PAY_HOLD"} or not isinstance(action, str):
+            return
+        if not event.episode_id:
+            return
+        draft = DraftIntentInput(
+            suggested_action=action,
+            purpose="nomad:event",
+            counterparty_authority_id=event.verification.sender_authority_id,
+            proposed_params={
+                "in_reply_to": event.episode_id,
+                "request_kind": event.kind,
+                "request_payload": event.payload,
+            },
         )
+        self.submit_draft(draft, idempotency_key=event.event_id)
+
+    def _ensure_schema(self) -> str:
+        if self._schema_cid is not None:
+            return self._schema_cid
+        with self._schema_lock:
+            if self._schema_cid is None:
+                response = self._call(
+                    "app schema registration",
+                    lambda: self._client.register_app_schema(
+                        AppSchemaRegisterRequest(schema_document=APP_SCHEMA_DOCUMENT),
+                        idempotency_key="nomad-app-schema-v1",
+                    ),
+                )
+                self._schema_cid = response.app_schema_cid
+        return self._schema_cid
+
+    def _active_mandate(self):
+        principal = self._call("principal lookup", self._client.get_principal)
+        if not principal.mandates:
+            raise NodeConnectionError("Node returned no active mandate for this operation.")
+        return principal.mandates[0]
+
+    def _submit_draft(self, draft: DraftIntentInput, idempotency_key: str) -> DraftOutcome:
+        mandate = self._active_mandate()
+        recipient = draft.counterparty_authority_id
+        if recipient is None and mandate.recipient_rules:
+            recipient = mandate.recipient_rules[0]
+        if not recipient:
+            raise NodeConnectionError("Node returned no counterparty authority for this draft.")
+        action = _ACTION_ALIASES.get(draft.suggested_action, draft.suggested_action)
+        body = dict(draft.proposed_params)
+        term_cid = body.pop("term_cid", None)
+        in_reply_to = body.pop("in_reply_to", None)
+        body["app_purpose"] = draft.purpose
+        body["app_data_scope"] = draft.data_scope
+        request = DraftIntentRequest(
+            proposal_id=idempotency_key,
+            action_kind=ActionKind(action),
+            purpose=GENERIC_PURPOSE,
+            data_scope=[],
+            recipient_authority_id=recipient,
+            proposed_params=DraftProposedParams(
+                term_cid=term_cid if isinstance(term_cid, str) else None,
+                in_reply_to=in_reply_to if isinstance(in_reply_to, str) else None,
+                app_terms=AppTermsObject(app_schema_cid=self._ensure_schema(), body=body),
+            ),
+            expires_at=mandate.expires_at,
+        )
+        response = self._call(
+            "draft submission",
+            lambda: self._client.submit_draft(request, idempotency_key=idempotency_key),
+        )
+        return draft_view(response)
 
     def get_meta(self) -> NodeMeta:
-        raise self._unwired("GET /agent/v1/meta")
+        meta = self._call("metadata lookup", self._client.get_meta)
+        health = self._call("health lookup", self._client.get_health)
+        return node_meta_view(meta, health)
 
     def get_principal(self) -> PrincipalState:
-        raise self._unwired("GET /agent/v1/principal")
+        return principal_view(self._call("principal lookup", self._client.get_principal))
 
     def get_balances(self) -> list[BalanceView]:
-        raise self._unwired("GET /agent/v1/balances")
+        response = self._call("balance lookup", self._client.get_balances)
+        return [balance_view(item) for item in response.balances]
 
     def list_holds(self) -> list[HoldView]:
-        raise self._unwired("GET /agent/v1/holds")
+        response = self._call("hold lookup", self._client.list_holds)
+        return [hold_view(item) for item in response.holds]
 
     def request_mandate(
         self, req: MandateRequestInput, *, idempotency_key: str
     ) -> ApprovalHandoff:
-        raise self._unwired("POST /agent/v1/mandate-requests")
+        current = self._active_mandate()
+        recipients = list(current.recipient_rules)
+        response = self._call(
+            "mandate request",
+            lambda: self._client.request_mandate(
+                SdkMandateRequestInput(
+                    allowed_actions=[ActionKind(item) for item in req.actions],
+                    data_scope=[],
+                    expires_at=current.expires_at,
+                    per_asset_limits=[
+                        AssetLimitView(
+                            asset_id=current.per_asset_limits[0].asset_id,
+                            max_amount=req.max_budget_micro,
+                        )
+                    ],
+                    purpose_rules=[GENERIC_PURPOSE],
+                    recipient_rules=recipients,
+                    window_epochs=str(req.duration_days * 24),
+                ),
+                idempotency_key=idempotency_key,
+            ),
+        )
+        approval = approval_view(response.approval)
+        assert approval is not None
+        return approval
 
     def create_terms_draft(
         self, req: TermsDraftInput, *, idempotency_key: str
     ) -> TermsDraftResult:
-        raise self._unwired("POST /agent/v1/terms-drafts")
+        self._ensure_schema()
+        protocol_terms = ProtocolTermsInput.model_validate(req.protocol_terms)
+        app_body = dict(req.app_terms)
+        if protocol_terms.observation_slots:
+            app_body["observation_slots"] = protocol_terms.observation_slots
+            protocol_terms = protocol_terms.model_copy(update={"observation_slots": []})
+        response = self._call(
+            "terms draft",
+            lambda: self._client.submit_terms_draft(
+                TermsDraftRequest(
+                    protocol_terms=protocol_terms,
+                    app_terms=AppTermsObject(
+                        app_schema_cid=self._ensure_schema(),
+                        body=app_body,
+                    ),
+                ),
+                idempotency_key=idempotency_key,
+            ),
+        )
+        return TermsDraftResult(
+            term_cid=response.term_cid,
+            all_in_total_micro=response.all_in_total.amount,
+            asset_id=response.all_in_total.asset_id,
+            exponent=response.all_in_total.exponent,
+        )
 
     def submit_draft(
         self, draft: DraftIntentInput, *, idempotency_key: str
     ) -> DraftOutcome:
-        raise self._unwired("POST /agent/v1/drafts")
+        if draft.suggested_action == "PAY_HOLD":
+            quote = draft.model_copy(update={"suggested_action": "QUOTE_ACCEPT"})
+            self._submit_draft(quote, f"{idempotency_key}:quote")
+        return self._submit_draft(draft, idempotency_key)
 
     def list_operations(self) -> list[OperationView]:
-        raise self._unwired("GET /agent/v1/operations")
+        response = self._call("operation list", self._client.list_operations)
+        return [operation_view(item) for item in response.operations]
 
     def get_operation(self, operation_id: str) -> OperationView | None:
-        raise self._unwired(f"GET /agent/v1/operations/{operation_id}")
+        try:
+            response = self._call("operation lookup", lambda: self._client.get_operation(operation_id))
+        except NodeConnectionError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return operation_view(response)
 
     def reconcile_operation(
         self, operation_id: str, *, idempotency_key: str
     ) -> OperationView:
-        raise self._unwired(f"POST /agent/v1/operations/{operation_id}/reconcile")
+        response = self._call(
+            "operation reconciliation",
+            lambda: self._client.reconcile_operation(
+                operation_id,
+                idempotency_key=idempotency_key,
+            ),
+        )
+        return operation_view(response)
 
     def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage:
-        raise self._unwired("GET /agent/v1/events")
+        page = self._call(
+            "event feed",
+            lambda: self._client.get_events(cursor=cursor, wait_ms=0, limit=limit),
+        )
+        if any(item.kind == "receipt.final" for item in page.events):
+            self._receipt_final_seen = True
+        return EventFeedPage(
+            events=[event_view(item) for item in page.events],
+            next_cursor=page.next_cursor,
+            has_more=page.has_more,
+            stream_complete=self._receipt_final_seen,
+        )
 
     def submit_bundle_import(
         self, bundle_payload: str, *, idempotency_key: str
     ) -> BundleImportView:
-        raise self._unwired("POST /agent/v1/bundles/import-requests")
+        encoded = base64.b64encode(bundle_payload.encode("utf-8")).decode("ascii")
+        response = self._call(
+            "bundle import",
+            lambda: self._client.request_bundle_import(
+                BundleImportRequest(bundle_b64=encoded),
+                idempotency_key=idempotency_key,
+            ),
+        )
+        self._latest_bundle_id = response.bundle_id
+        return bundle_view(response)
 
     def get_latest_bundle_import(self) -> BundleImportView | None:
-        raise self._unwired("GET /agent/v1/bundles/{id}")
+        if self._latest_bundle_id is None:
+            return None
+        response = self._call(
+            "bundle status",
+            lambda: self._client.get_bundle(self._latest_bundle_id),
+        )
+        return bundle_view(response)
 
     def list_sealed_deliveries(self) -> list[SealedDeliveryRef]:
-        raise self._unwired("GET /agent/v1/spine/query?class=Episodes")
+        events = self._all_events()
+        return [item for event in events if (item := sealed_ref_view(event)) is not None]
 
     def open_sealed(self, sealed_id: str, *, idempotency_key: str) -> SealedPlaintext:
-        raise self._unwired(f"POST /agent/v1/sealed/{sealed_id}/open")
+        response = self._call(
+            "sealed open",
+            lambda: self._client.open_sealed(
+                sealed_id,
+                purpose=GENERIC_PURPOSE,
+                idempotency_key=idempotency_key,
+            ),
+        )
+        return sealed_plaintext_view(response)
 
     def get_bom(self, bom_revision_cid: str) -> SpineBomView | None:
-        raise self._unwired(f"GET /agent/v1/spine/boms/{bom_revision_cid}")
+        try:
+            response = self._call("BOM lookup", lambda: self._client.get_bom(bom_revision_cid))
+        except NodeConnectionError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return bom_view(response)
 
-    def get_active_stay(self) -> StayView | None:
-        raise self._unwired("GET /agent/v1/spine/query")
+    def _all_events(self) -> list[AgentEvent]:
+        page = self._call(
+            "event history",
+            lambda: self._client.get_events(cursor=None, wait_ms=0, limit=50),
+        )
+        return list(page.events)
 
-    def get_active_dispute(self) -> DisputeView | None:
-        raise self._unwired("GET /agent/v1/spine/query")
+    def _find_offer(self, offer_id: str) -> OfferView | None:
+        offers = self._call(
+            "offer lookup",
+            lambda: self._client.query_spine(spine_class="EPISODES", object_id=offer_id),
+        )
+        if not offers.revisions:
+            return None
+        revisions = self._call(
+            "quote lookup", lambda: self._client.query_spine(spine_class="EPISODES")
+        ).revisions
+        quotes = [
+            item
+            for item in revisions
+            if isinstance(item.payload.get("term_cid"), str)
+            and item.payload.get("offer_id", offer_id) == offer_id
+        ]
+        if len(quotes) != 1:
+            return None
+        quote = quotes[0]
+        terms = self._call(
+            "pinned terms lookup",
+            lambda: self._client.get_terms(str(quote.payload["term_cid"])),
+        )
+        return offer_view(offers.revisions[0], quote, terms)
 
-    def get_receipt(self, receipt_id: str | None = None) -> ReceiptView | None:
-        raise self._unwired("GET /agent/v1/spine/query")
+    def get_offer(self, offer_id: str) -> OfferView | None:
+        cached = self._offers.get(offer_id)
+        if cached is not None:
+            return cached
+        offer = self._find_offer(offer_id)
+        if offer is not None:
+            self._offers[offer_id] = offer
+        return offer
 
     def search_offers(
         self,
@@ -144,7 +466,176 @@ class SdkNomadPort:
         check_out: str,
         idempotency_key: str,
     ) -> SearchResultView:
-        raise self._unwired("POST /agent/v1/drafts (DISCOVER)")
+        outcome = self.submit_draft(
+            DraftIntentInput(
+                suggested_action="DISCOVER",
+                purpose="nomad:action",
+                proposed_params={
+                    "region_coarse": region_coarse,
+                    "check_in": check_in,
+                    "check_out": check_out,
+                },
+            ),
+            idempotency_key=idempotency_key,
+        )
+        offers = []
+        for event in self._all_events():
+            if (
+                event.kind == "episode.captured"
+                and event.operation_id == outcome.operation_id
+                and event.episode_id
+            ):
+                episode_id = event.episode_id
+                revision = self._call(
+                    "discovered offer",
+                    lambda episode_id=episode_id: self._client.get_spine_revision(episode_id),
+                )
+                offer = self.get_offer(revision.object_id)
+                if offer is not None:
+                    offers.append(offer)
+        return SearchResultView(
+            region_coarse=region_coarse,
+            check_in=check_in,
+            check_out=check_out,
+            draft_outcome=outcome,
+            offers=offers,
+        )
 
-    def get_offer(self, offer_id: str) -> OfferView | None:
-        raise self._unwired("GET /agent/v1/spine/query")
+    def get_active_stay(self) -> StayView | None:
+        operations = self._call("operation list", self._client.list_operations).operations
+        candidates = [
+            item
+            for item in operations
+            if item.term_cid and item.action_kind in {ActionKind.PAY_HOLD, ActionKind.OBSERVE}
+        ]
+        if not candidates:
+            return None
+        operation = candidates[-1]
+        assert operation.term_cid is not None
+        terms = self._call("terms lookup", lambda: self._client.get_terms(operation.term_cid))
+        holds = [
+            item
+            for item in self._call("hold lookup", self._client.list_holds).holds
+            if item.term_cid == operation.term_cid
+        ]
+        hold = holds[0] if holds else None
+        preview = terms.hold_previews[0] if terms.hold_previews else None
+        body = terms.app_terms.body
+        events = self._all_events()
+        sealed = next(
+            (
+                item.sealed_id
+                for item in reversed(events)
+                if item.kind == "sealed.received" and item.term_cid == operation.term_cid
+            ),
+            None,
+        )
+        return StayView(
+            stay_id=body.get("stay_id") if isinstance(body.get("stay_id"), str) else None,
+            source_kind="DIRECT_BOOKING",
+            term_cid=operation.term_cid,
+            hold_id=hold.hold_id if hold else None,
+            host_authority_id=body.get("host_authority_id")
+            if isinstance(body.get("host_authority_id"), str)
+            else self._active_mandate().recipient_rules[0],
+            host_fingerprint=None,
+            listing_title_untrusted=str(body.get("title", "")),
+            listing_notes_untrusted=body.get("description")
+            if isinstance(body.get("description"), str)
+            else None,
+            region_coarse=str(body.get("region_coarse", "")),
+            check_in=body.get("check_in") if isinstance(body.get("check_in"), str) else None,
+            check_out=body.get("check_out") if isinstance(body.get("check_out"), str) else None,
+            nights_label=None,
+            status_label=operation.stage.value,
+            undisputed_settled=operation.stage.value == "SETTLED",
+            dispute_open=bool(hold and hold.frozen_slices),
+            asset_id=terms.all_in_total.asset_id,
+            exponent=terms.all_in_total.exponent,
+            principal_micro=hold.principal_amount if hold else terms.protocol_terms.price,
+            carry_buffer_micro=hold.carry_amount if hold else preview.carry_amount if preview else None,
+            total_locked_micro=hold.locked_amount if hold else terms.all_in_total.amount,
+            undisputed_micro=hold.principal_amount if hold and not hold.frozen_slices else None,
+            frozen_slice_micro=hold.frozen_slices[0].amount if hold and hold.frozen_slices else None,
+            sealed_id=sealed,
+            receipt_id=operation.receipts[0].receipt_digest if operation.receipts else None,
+        )
+
+    def get_active_dispute(self) -> DisputeView | None:
+        return None
+
+    def get_receipt(self, receipt_id: str | None = None) -> ReceiptView | None:
+        operations = self._call("operation list", self._client.list_operations).operations
+        for operation in reversed(operations):
+            for receipt in operation.receipts:
+                if receipt_id is not None and receipt.receipt_digest != receipt_id:
+                    continue
+                if not operation.bom_revision_digest:
+                    continue
+                bom = self.get_bom(operation.bom_revision_digest)
+                if bom is None:
+                    continue
+                accepted_contract_digest = receipt.accepted_contract_digest
+                terms = self._call(
+                    "receipt terms",
+                    lambda digest=accepted_contract_digest: self._client.get_terms(digest),
+                )
+                events = self._all_events()
+                operation_events = [
+                    item for item in events if item.operation_id == operation.operation_id
+                ]
+                final = next(
+                    (item for item in operation_events if item.kind == "receipt.final"),
+                    None,
+                )
+                net_cost = final.payload.get("payer_net_cost") if final else None
+                if not isinstance(net_cost, str):
+                    continue
+                line_items = []
+                for event in operation_events:
+                    for key in _RECEIPT_AMOUNT_KEYS:
+                        amount = event.payload.get(key)
+                        if isinstance(amount, str):
+                            line_items.append(
+                                ReceiptLineItem(
+                                    label=key,
+                                    party=event.verification.sender_authority_id or "",
+                                    amount_micro=amount,
+                                    asset_id=terms.all_in_total.asset_id,
+                                    exponent=terms.all_in_total.exponent,
+                                )
+                            )
+                payout = next(
+                    (
+                        item.payload["payee_amount"]
+                        for item in operation_events
+                        if isinstance(item.payload.get("payee_amount"), str)
+                    ),
+                    None,
+                )
+                refund = next(
+                    (
+                        item.payload["returned"]
+                        for item in operation_events
+                        if isinstance(item.payload.get("returned"), str)
+                    ),
+                    None,
+                )
+                return ReceiptView(
+                    receipt_id=receipt.receipt_digest,
+                    stay_id=None,
+                    term_cid=receipt.accepted_contract_digest,
+                    block_seq=int(receipt.checkpoint_seq) if receipt.checkpoint_seq else None,
+                    finalized=receipt.status == "ACCEPTED",
+                    status_label=receipt.status,
+                    asset_id=terms.all_in_total.asset_id,
+                    exponent=terms.all_in_total.exponent,
+                    total_locked_micro=terms.all_in_total.amount,
+                    payout_to_host_micro=payout,
+                    refund_to_guest_micro=refund,
+                    demurrage_to_commons_micro=None,
+                    net_guest_cost_micro=net_cost,
+                    line_items=line_items,
+                    bom=bom,
+                )
+        return None

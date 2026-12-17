@@ -19,6 +19,7 @@
       "enum": [
         "REVISION_APPENDED",
         "EVALUATED",
+        "PROMOTION_REQUESTED",
         "PROMOTED",
         "REJECTED",
         "PROMOTION_CONFLICT",

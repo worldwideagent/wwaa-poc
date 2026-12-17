@@ -51,7 +51,7 @@
           <div class="nm-untrusted">
             <span class="nm-untrusted-label">from host, unverified</span>
             <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_title_untrusted | untrusted_cap }}</bdi></span>
-            <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_description_untrusted | untrusted_cap }}</bdi></span>
+            <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_description_untrusted | default("", true) | untrusted_cap }}</bdi></span>
           </div>
 
           <dl class="nm-kv">
@@ -59,10 +59,12 @@
               <dt>Stay price</dt>
               <dd class="nm-amount">{{ offer.stay_price_micro | knc_short }}</dd>
             </div>
+            {% if offer.damage_hold_micro is not none %}
             <div class="nm-kv-row">
               <dt>Refundable damage hold</dt>
               <dd class="nm-amount">{{ offer.damage_hold_micro | knc_short }}</dd>
             </div>
+            {% endif %}
             <div class="nm-kv-row">
               <dt>All-in lock (incl. carry)</dt>
               <dd class="nm-amount">{{ offer.all_in_total_micro | knc_short }}</dd>

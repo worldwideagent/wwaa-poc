@@ -39,14 +39,18 @@
       <dt>Total locked</dt>
       <dd class="nm-amount">{{ stay.total_locked_micro | knc_short }}</dd>
     </div>
+    {% if stay.undisputed_micro is not none %}
     <div class="nm-kv-row">
       <dt>Undisputed part</dt>
       <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}</dd>
     </div>
+    {% endif %}
+    {% if stay.frozen_slice_micro is not none %}
     <div class="nm-kv-row">
       <dt>Frozen dispute slice</dt>
       <dd class="nm-amount">{{ stay.frozen_slice_micro | knc_short }}</dd>
     </div>
+    {% endif %}
   </dl>
 
   <div class="nm-btn-row">
@@ -69,7 +73,7 @@
     </div>
     <div class="nm-kv-row">
       <dt>Previous client fenced</dt>
-      <dd>{{ "Yes (writer fence active)" if principal.previous_client_fenced else "No active transfer" }}</dd>
+      <dd>{% if principal.previous_client_fenced is none %}Not reported by API{% else %}{{ "Yes (writer fence active)" if principal.previous_client_fenced else "No active transfer" }}{% endif %}</dd>
     </div>
     <div class="nm-kv-row">
       <dt>Mandate budget remaining</dt>

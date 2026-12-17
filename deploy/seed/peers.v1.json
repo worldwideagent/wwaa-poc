@@ -1,0 +1,40 @@
+{
+  "schema": "wwaa-poc/peers/1",
+  "nodes": {
+    "sam-node": {
+      "address": "10.213.77.2",
+      "port": 7000
+    },
+    "nomad-node": {
+      "address": "10.213.77.3",
+      "port": 7000
+    },
+    "alex-node": {
+      "address": "10.213.77.4",
+      "port": 7000
+    },
+    "maya-node": {
+      "address": "10.213.77.5",
+      "port": 7000
+    }
+  },
+  "sequencer": {
+    "node_id": "ledger-sequencer",
+    "address": "10.213.77.6",
+    "port": 7200
+  },
+  "validators": {
+    "validator-1": {
+      "address": "10.213.77.35",
+      "port": 7300
+    },
+    "validator-2": {
+      "address": "10.213.77.36",
+      "port": 7300
+    },
+    "validator-3": {
+      "address": "10.213.77.37",
+      "port": 7300
+    }
+  }
+}

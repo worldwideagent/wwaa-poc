@@ -16,9 +16,10 @@ Honesty note:
   ``CHECKPOINT``, which is allow-listed exclusively for ``KeyRole.VALIDATOR``.
 - Production checkpoints require ``slh-dsa-shake-128s`` (NIST category 1,
   a design-brief choice below the spec's p. 442 candidate tiers). Per plan
-  ruling 9, a clearly labelled ``test-128f`` profile permits real
-  ``slh-dsa-shake-128f`` signatures so multi-block unit tests execute rapidly;
-  production verification always rejects ``test-128f`` votes.
+  ruling 9 and contract amendment 1, a ``test-128f`` vote carries the
+  ``signing_profile: "test-128f"`` marker on ``validator.signature``; unmarked
+  128f votes and marked 128f votes presented where production is required are
+  both refused.
 - This module never imports ``wwaa_core.crypto_pq.secret`` so read-only
   protocol services (nodes, inspector, watchtower, sequencer) can verify
   quorums without pulling secret-key code into their import graph.
@@ -35,15 +36,13 @@ from typing import Any
 from wwaa_core.canonical import CanonicalError, dumps, format_hex, format_index, parse_hex, parse_index
 from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
-from wwaa_core.dst import DigestError, digest_text, parse_digest_text
+from wwaa_core.dst import DigestError, digest_text
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import PURPOSE_ALLOWLIST, KeyRole, SignPurpose
 
 SignFn = Callable[[str, bytes], bytes]
 VerifyFn = Callable[[str, bytes, bytes, bytes], bool]
 
-_VALIDATOR_VOTE_SCHEMA = "wwaa-poc/validator.signature/1"
-_VALIDATOR_VOTE_KEYS = frozenset({"schema", "body_digest", "signature"})
 _DEFAULT_VOTE_WINDOW_EPOCHS = 1000
 
 
@@ -238,6 +237,8 @@ def create_validator_vote(
 
     ``sign_fn(suite_id, canonical_ctx_bytes)`` must return raw SLH-DSA signature
     bytes produced over ``JCS(signed_context)`` under ``b"wwaa-poc/v1"``.
+    Votes under ``TEST_128F`` carry ``signing_profile: "test-128f"`` per
+    contract amendment 1; production votes omit ``signing_profile``.
     """
     profile = SigningProfile.parse(signing_profile)
     validated_key = validate("key", dict(key_record))
@@ -268,8 +269,8 @@ def create_validator_vote(
         got = len(sig_bytes) if isinstance(sig_bytes, bytes) else type(sig_bytes).__name__
         raise QuorumError(f"sign_fn returned invalid signature length for {suite_id!r}: {got}")
 
-    vote = {
-        "schema": _VALIDATOR_VOTE_SCHEMA,
+    vote: dict[str, Any] = {
+        "schema": "wwaa-poc/validator.signature/1",
         "body_digest": ctx["payload_digest"],
         "signature": {
             "schema": "wwaa-poc/signature.block/1",
@@ -279,6 +280,8 @@ def create_validator_vote(
             "ctx": ctx,
         },
     }
+    if profile is SigningProfile.TEST_128F:
+        vote["signing_profile"] = SigningProfile.TEST_128F.value
     return validate_validator_vote_shape(vote, signing_profile=profile)
 
 
@@ -289,59 +292,27 @@ def validate_validator_vote_shape(
 ) -> dict[str, Any]:
     """Validate the wire shape of a ``validator.signature`` under ``signing_profile``.
 
-    Under ``PRODUCTION_128S`` this delegates directly to the frozen contract
-    ``validate("validator.signature", vote)``. Under ``TEST_128F`` (plan
-    ruling 9), the frozen ``validator.signature`` check currently hardcodes
-    ``slh-dsa-shake-128s`` (see change request CR-CHAIN-01), so this function
-    validates the exact outer fields plus ``signature.block`` and enforces the
-    ``slh-dsa-shake-128f`` suite id and ``CHECKPOINT`` purpose.
+    Delegates directly to the frozen ``validator.signature`` contract (amendment 1),
+    which refuses unmarked 128f votes, and enforces exact agreement between the
+    vote's declared signing profile, signed-context suite id, and required
+    ``signing_profile``.
     """
     profile = SigningProfile.parse(signing_profile)
     if not isinstance(vote, Mapping):
         raise SchemaError("validator.signature", "expected an object")
-    vote_dict = dict(vote)
-
-    if profile is SigningProfile.PRODUCTION_128S:
-        validated = validate("validator.signature", vote_dict)
-        if validated["signature"]["ctx"]["suite_id"] != SUITE_SLH_DSA_128S:
-            raise SchemaError("validator.signature.signature.ctx.suite_id", "must match slh-dsa-shake-128s")
-        return validated
-
-    # TEST_128F profile: mirror ValidatorSignature fields while allowing 128f.
-    keys = set(vote_dict)
-    unknown = sorted(keys - _VALIDATOR_VOTE_KEYS)
-    if unknown:
-        raise SchemaError("validator.signature", "unknown fields: " + ", ".join(unknown))
-    missing = [name for name in ("schema", "body_digest", "signature") if name not in vote_dict]
-    if missing:
-        raise SchemaError("validator.signature", "missing fields: " + ", ".join(missing))
-    if vote_dict["schema"] != _VALIDATOR_VOTE_SCHEMA:
-        raise SchemaError("validator.signature.schema", f"expected {_VALIDATOR_VOTE_SCHEMA!r}")
-    body_digest = vote_dict["body_digest"]
-    if not isinstance(body_digest, str):
-        raise SchemaError("validator.signature.body_digest", "expected a digest string")
-    try:
-        parse_digest_text(body_digest)
-    except DigestError as exc:
-        raise SchemaError("validator.signature.body_digest", str(exc)) from exc
-
-    sig_block = validate("signature.block", vote_dict["signature"])
-    if sig_block["alg"] != SUITE_SLH_DSA_128F:
-        raise SchemaError("validator.signature.signature.alg", "test-128f profile requires slh-dsa-shake-128f")
-    if sig_block["ctx"]["suite_id"] != SUITE_SLH_DSA_128F:
+    validated = validate("validator.signature", dict(vote))
+    vote_profile = validated.get("signing_profile", SigningProfile.PRODUCTION_128S.value)
+    if vote_profile != profile.value:
+        raise SchemaError(
+            "validator.signature.signing_profile",
+            f"vote signing_profile {vote_profile!r} does not match required {profile.value!r}",
+        )
+    if validated["signature"]["ctx"]["suite_id"] != profile.suite_id:
         raise SchemaError(
             "validator.signature.signature.ctx.suite_id",
-            "test-128f profile requires slh-dsa-shake-128f",
+            f"must match {profile.suite_id}",
         )
-    if sig_block["ctx"]["purpose"] != SignPurpose.CHECKPOINT.value:
-        raise SchemaError("validator.signature.signature.ctx.purpose", "checkpoint signatures use purpose CHECKPOINT")
-    if sig_block["ctx"]["payload_digest"] != body_digest:
-        raise SchemaError("validator.signature.signature.ctx.payload_digest", "payload digest does not match body digest")
-    return {
-        "schema": _VALIDATOR_VOTE_SCHEMA,
-        "body_digest": body_digest,
-        "signature": sig_block,
-    }
+    return validated
 
 
 def verify_validator_vote(

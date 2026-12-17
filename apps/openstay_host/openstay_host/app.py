@@ -1,5 +1,7 @@
 """FastAPI routes and server-rendered views for the OpenStay host Act 1 UI."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +16,23 @@ from .fixture import InMemoryHostDataPort
 from .formatting import format_money, operation_key
 from .models import AppTerms, DraftIntent, Operation, SealedDeliveryRequest, TermsDraft
 from .ports import HostDataPort
+from .sdk_adapter import NodeAdapterError, SdkHostDataPort
 from .security import install_security, require_csrf
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    start = getattr(app.state.port, "start", None)
+    if start is not None:
+        start()
+    try:
+        yield
+    finally:
+        close = getattr(app.state.port, "close", None)
+        if close is not None:
+            close()
 
 
 def _templates() -> Jinja2Templates:
@@ -37,6 +53,13 @@ def _form_text(form: Any, name: str, *, maximum: int = 500) -> str:
     return value.strip()
 
 
+def _optional_form_text(form: Any, name: str, *, maximum: int = 500) -> str | None:
+    value = form.get(name)
+    if value is None or value == "":
+        return None
+    return _form_text(form, name, maximum=maximum)
+
+
 def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastAPI:
     """Build the documentation-free host application around one node data port."""
     app = FastAPI(
@@ -44,6 +67,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.state.port = port
     templates = _templates()
@@ -61,6 +85,9 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             "request": request,
             "csrf_token": request.state.csrf_token,
             "fixture_mode": isinstance(port, InMemoryHostDataPort),
+            "node_mode": isinstance(port, SdkHostDataPort),
+            "node_label": port.node_label if isinstance(port, SdkHostDataPort) else None,
+            "node_error": port.error_message if isinstance(port, SdkHostDataPort) else None,
             **context,
         }
         return templates.TemplateResponse(
@@ -79,10 +106,16 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
 
     def event_rows(cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
         feed = port.get_events(cursor)
-        rows = [
-            {"event": event, "operation": port.get_operation(event.operation_id)}
-            for event in feed.events
-        ]
+        rows: list[dict[str, Any]] = []
+        for event in feed.events:
+            operation = None
+            if event.operation_id is not None:
+                try:
+                    operation = port.get_operation(event.operation_id)
+                except NodeAdapterError as exc:
+                    if exc.status_code != 404:
+                        raise
+            rows.append({"event": event, "operation": operation})
         return rows, feed.next_cursor
 
     def stays_page(request: Request, notice: Operation | None = None) -> Response:
@@ -119,6 +152,15 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         if request.headers.get("hx-request") == "true":
             return feed_page(request)
         return stays_page(request, notice=operation)
+
+    @app.exception_handler(NodeAdapterError)
+    async def node_error(request: Request, exc: NodeAdapterError) -> Response:
+        return render(
+            request,
+            "node_error.html",
+            {"active_nav": None, "error_detail": str(exc)},
+            status_code=503,
+        )
 
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:
@@ -200,6 +242,8 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
                 term_cid=listing.term_cid,
                 in_reply_to=_form_text(form, "episode_id", maximum=200),
                 app_terms=listing.terms_draft.app_terms,
+                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
+                expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
             ),
             operation_key=_form_text(form, "operation_key", maximum=128),
         )
@@ -213,8 +257,10 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             SealedDeliveryRequest(
                 recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
                 term_cid=_form_text(form, "term_cid", maximum=300),
-                in_reply_to=_form_text(form, "episode_id", maximum=200),
+                in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
                 plaintext=_form_text(form, "access_code", maximum=80),
+                valid_not_before=_optional_form_text(form, "valid_not_before", maximum=40),
+                valid_expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
             ),
             operation_key=_form_text(form, "operation_key", maximum=128),
         )
@@ -240,8 +286,10 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             DraftIntent(
                 action_kind="OBSERVE",
                 term_cid=listing.term_cid,
-                in_reply_to=_form_text(form, "episode_id", maximum=200),
+                in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
                 app_terms=app_terms,
+                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
+                expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
             ),
             operation_key=_form_text(form, "operation_key", maximum=128),
         )
@@ -265,8 +313,10 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             DraftIntent(
                 action_kind="HOLD_INSTRUCT",
                 term_cid=listing.term_cid,
-                in_reply_to=_form_text(form, "episode_id", maximum=200),
+                in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
                 app_terms=app_terms,
+                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
+                expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
             ),
             operation_key=_form_text(form, "operation_key", maximum=128),
         )

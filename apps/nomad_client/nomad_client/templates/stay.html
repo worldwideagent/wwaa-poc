@@ -11,26 +11,32 @@
     <div class="nm-untrusted">
       <span class="nm-untrusted-label">from host, unverified</span>
       <span class="nm-untrusted-body"><bdi hx-disable>{{ stay.listing_title_untrusted | untrusted_cap }}</bdi></span>
-      <span class="nm-untrusted-body"><bdi hx-disable>{{ stay.listing_notes_untrusted | untrusted_cap }}</bdi></span>
+      <span class="nm-untrusted-body"><bdi hx-disable>{{ stay.listing_notes_untrusted | default("", true) | untrusted_cap }}</bdi></span>
     </div>
 
     <dl class="nm-kv">
+      {% if stay.check_in and stay.check_out %}
       <div class="nm-kv-row">
         <dt>Dates</dt>
         <dd>{{ stay.check_in }} to {{ stay.check_out }} ({{ stay.nights_label }})</dd>
       </div>
+      {% endif %}
       <div class="nm-kv-row">
         <dt>Pinned term_cid</dt>
         <dd class="nm-mono">{{ stay.term_cid | short_digest }}</dd>
       </div>
+      {% if stay.host_fingerprint %}
       <div class="nm-kv-row">
         <dt>Host fingerprint</dt>
         <dd class="nm-mono">{{ stay.host_fingerprint }}</dd>
       </div>
+      {% endif %}
+      {% if stay.undisputed_micro is not none %}
       <div class="nm-kv-row">
         <dt>Undisputed / Frozen</dt>
-        <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }} / {{ stay.frozen_slice_micro | knc_short }}</dd>
+        <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}{% if stay.frozen_slice_micro is not none %} / {{ stay.frozen_slice_micro | knc_short }}{% endif %}</dd>
       </div>
+      {% endif %}
     </dl>
 
     <div class="nm-btn-row">

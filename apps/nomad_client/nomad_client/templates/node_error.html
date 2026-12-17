@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Node connection needs attention</h1>
+  <div class="nm-alert nm-alert-danger" role="alert">{{ node_error }}</div>
+  <p class="nm-lead">Nomad has not loaded sample data as a substitute for your node.</p>
+  <a class="nm-link-btn nm-btn-accent" href="{{ request.url.path }}">Retry node connection</a>
+</section>
+{% endblock %}
