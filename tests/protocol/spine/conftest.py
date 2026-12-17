@@ -68,6 +68,10 @@ def sign_payload(
     operation_id: str,
     pair: KeyPair,
     snapshot: KeySnapshot,
+    *,
+    authority_id: str | None = None,
+    not_before: str = "0",
+    expires_at: str = "100000",
 ) -> dict[str, Any]:
     """Sign a frozen payload through its real canonical signed context."""
     record = key_record(pair, pair_suite(pair, snapshot))
@@ -80,12 +84,12 @@ def sign_payload(
         "execution_domain_digest": snapshot.execution_domain_digest,
         "account_id": snapshot.keyset["account_id"],
         "policy_epoch": snapshot.keyset["policy_epoch"],
-        "authority_id": snapshot.node_id,
+        "authority_id": snapshot.node_id if authority_id is None else authority_id,
         "purpose": purpose,
         "audience": snapshot.node_id,
         "operation_id": operation_id,
         "nonce": "42" * 16,
-        "validity_and_fence": {"not_before": "0", "expires_at": "100000", "writer_fence": None},
+        "validity_and_fence": {"not_before": not_before, "expires_at": expires_at, "writer_fence": None},
         "keyset_commitment": digest_text(object_digest("keyset", snapshot.keyset)),
         "payload_digest": digest_text(object_digest(type_id, dict(payload))),
     }
@@ -122,6 +126,52 @@ def sign_decision(
     *,
     approval: Mapping[str, Any] | None = None,
     outcome: str = "PROMOTE",
+    not_before: str = "0",
+    expires_at: str = "100000",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     body = decision_body(request, approval, outcome=outcome)
-    return body, sign_payload(body, "spine.promotion_decision", "SPINE_DECISION", request.request_id, pair, snapshot)
+    return body, sign_payload(
+        body,
+        "spine.promotion_decision",
+        "SPINE_DECISION",
+        request.request_id,
+        pair,
+        snapshot,
+        not_before=not_before,
+        expires_at=expires_at,
+    )
+
+
+def sign_console_approval(
+    approval: Mapping[str, Any],
+    pair: KeyPair,
+    snapshot: KeySnapshot,
+    *,
+    ledger_epoch: int,
+) -> dict[str, Any]:
+    """Sign with the owner console's authority, audience, operation, and epoch convention."""
+    approval_digest = digest_text(object_digest("spine.owner_approval", dict(approval)))
+    return sign_payload(
+        approval,
+        "spine.owner_approval",
+        "APPROVAL",
+        f"approval-{approval_digest[5:21]}",
+        pair,
+        snapshot,
+        authority_id=snapshot.keyset["account_id"],
+        not_before=str(ledger_epoch),
+        expires_at=str(approval["expires_at"]),
+    )
+
+
+def snapshot_at_epoch(snapshot: KeySnapshot, policy_epoch: int) -> KeySnapshot:
+    """Return the same enrolled keys under another attested policy epoch."""
+    keyset = dict(snapshot.keyset)
+    keyset["policy_epoch"] = str(policy_epoch)
+    return KeySnapshot(
+        keyset=keyset,
+        adjudicator_key=snapshot.adjudicator_key,
+        cold_root_key=snapshot.cold_root_key,
+        execution_domain_digest=snapshot.execution_domain_digest,
+        node_id=snapshot.node_id,
+    )

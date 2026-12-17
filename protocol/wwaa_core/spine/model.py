@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Any
 
 from wwaa_core.dst import digest_text, object_digest, parse_digest_text
+from wwaa_core.errors import ApiErrorCode
 from wwaa_core.types import validate
 from wwaa_core.types.model import ID_PATTERN
 
@@ -125,6 +126,24 @@ class CommitResult:
     revision_id: str
     commit_position: int
     head_seq: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChainHead:
+    """The externally publishable memory-chain anchor."""
+
+    digest: str | None
+    position: int
+
+
+@dataclass(frozen=True, slots=True)
+class RequestOutcome:
+    """A terminal request outcome folded from the event stream."""
+
+    request_id: str
+    event_type: str
+    position: int
+    reason_code: ApiErrorCode | None
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,6 +7,7 @@ memory service. Status is always folded from events and is never a stored flag.
 """
 
 from wwaa_core.spine.model import (
+    ChainHead,
     ChainReport,
     CommitResult,
     Head,
@@ -14,6 +15,7 @@ from wwaa_core.spine.model import (
     MemoryClass,
     MemoryEvent,
     PromotionRequest,
+    RequestOutcome,
     Revision,
     RevisionStatus,
 )
@@ -32,6 +34,7 @@ from wwaa_core.spine.store import (
 __all__ = [
     "CapabilityError",
     "ChainError",
+    "ChainHead",
     "ChainReport",
     "CommitResult",
     "Head",
@@ -42,6 +45,7 @@ __all__ = [
     "PromotionError",
     "PromotionRequest",
     "RequestNotFound",
+    "RequestOutcome",
     "Revision",
     "RevisionNotFound",
     "RevisionStatus",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from conftest import owner_approval, sign_decision, sign_payload
+from conftest import owner_approval, sign_console_approval, sign_decision
 from wwaa_core.crypto_pq.secret import KeyPair
 from wwaa_core.spine import (
     CapabilityError,
@@ -48,7 +48,7 @@ def test_valid_promotion_and_queries(adjudicator: KeyPair, snapshot: KeySnapshot
         episode.revision_id, MemoryClass.STATE, "request-1", capabilities=INGEST
     )
     decision, signature = sign_decision(request, adjudicator, snapshot)
-    result = store.commit_promotion(decision, signature, snapshot)
+    result = store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
 
     promoted = store.revision(result.revision_id)
     assert promoted.status is RevisionStatus.PROMOTED
@@ -74,15 +74,15 @@ def test_compare_and_set_conflict_leaves_second_source_uncommitted(
         second.revision_id, MemoryClass.STATE, "request-2", capabilities=INGEST
     )
     first_decision, first_signature = sign_decision(first_request, adjudicator, snapshot)
-    committed = store.commit_promotion(first_decision, first_signature, snapshot)
+    committed = store.commit_promotion(first_decision, first_signature, snapshot, ledger_epoch=10)
     second_decision, second_signature = sign_decision(second_request, adjudicator, snapshot)
 
     with pytest.raises(HeadConflict) as caught:
-        store.commit_promotion(second_decision, second_signature, snapshot)
+        store.commit_promotion(second_decision, second_signature, snapshot, ledger_epoch=10)
     assert caught.value.expected is None
     assert caught.value.actual == committed.revision_id
     assert store.head(MemoryClass.STATE, "object-1").revision_id == committed.revision_id
-    assert store.revision(second.revision_id).status is RevisionStatus.PROMOTION_REQUESTED
+    assert store.revision(second.revision_id).status is RevisionStatus.REJECTED
     assert store.verify_chain().ok
 
 
@@ -93,7 +93,7 @@ def test_head_advance_supersedes_old_revision(adjudicator: KeyPair, snapshot: Ke
         first.revision_id, MemoryClass.STATE, "request-1", capabilities=INGEST
     )
     decision, signature = sign_decision(first_request, adjudicator, snapshot)
-    first_result = store.commit_promotion(decision, signature, snapshot)
+    first_result = store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
 
     second = store.capture("object-1", {"version": 2}, capabilities=INGEST)
     second_request = store.request_promotion(
@@ -104,7 +104,7 @@ def test_head_advance_supersedes_old_revision(adjudicator: KeyPair, snapshot: Ke
         expected_head=first_result.revision_id,
     )
     decision, signature = sign_decision(second_request, adjudicator, snapshot)
-    second_result = store.commit_promotion(decision, signature, snapshot)
+    second_result = store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
 
     assert second_result.head_seq == 2
     assert store.revision(first_result.revision_id).status is RevisionStatus.SUPERSEDED
@@ -118,7 +118,7 @@ def test_signed_rejection_is_derived_from_events(adjudicator: KeyPair, snapshot:
         episode.revision_id, MemoryClass.NOTES, "request-1", capabilities=INGEST
     )
     decision, signature = sign_decision(request, adjudicator, snapshot, outcome="REJECT")
-    store.commit_promotion(decision, signature, snapshot)
+    store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
     assert store.revision(episode.revision_id).status is RevisionStatus.REJECTED
     assert store.head(MemoryClass.NOTES, "object-1") is None
 
@@ -143,7 +143,7 @@ def test_forged_or_wrong_key_adjudicator_is_rejected(
         signature["sig"] = raw.hex()
 
     with pytest.raises(SignatureRejected):
-        store.commit_promotion(decision, signature, snapshot)
+        store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
     assert store.head(MemoryClass.INVARIANTS, "object-1") is None
     assert store.revisions(MemoryClass.INVARIANTS) == []
     assert store.revision(episode.revision_id).status is RevisionStatus.PROMOTION_REQUESTED
@@ -163,7 +163,7 @@ def test_procedures_without_owner_approval_is_rejected(
     decision, signature = sign_decision(request, adjudicator, snapshot, approval=approval)
 
     with pytest.raises(SignatureRejected, match="requires an owner approval"):
-        store.commit_promotion(decision, signature, snapshot)
+        store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
     assert store.head(MemoryClass.PROCEDURES, "procedure-1") is None
     assert store.revisions(MemoryClass.PROCEDURES) == []
 
@@ -178,19 +178,13 @@ def test_procedures_with_real_cold_root_approval(
         episode.revision_id, MemoryClass.PROCEDURES, "request-1", capabilities=INGEST
     )
     approval = owner_approval(request, snapshot)
-    approval_signature = sign_payload(
-        approval,
-        "spine.owner_approval",
-        "APPROVAL",
-        request.request_id,
-        cold_root,
-        snapshot,
-    )
+    approval_signature = sign_console_approval(approval, cold_root, snapshot, ledger_epoch=10)
     decision, signature = sign_decision(request, adjudicator, snapshot, approval=approval)
     result = store.commit_promotion(
         decision,
         signature,
         snapshot,
+        ledger_epoch=10,
         owner_approval=approval,
         owner_signature=approval_signature,
     )
