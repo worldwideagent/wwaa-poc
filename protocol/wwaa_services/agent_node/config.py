@@ -10,6 +10,7 @@ application bearer token on first start with mode ``0440`` without logging it.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import secrets
 from collections.abc import Mapping, Sequence
@@ -45,7 +46,7 @@ class BindEndpoint:
 
 
 def parse_bind(raw: str, *, field_name: str) -> BindEndpoint:
-    """Parse ``<ip>:<port>`` and fail closed on wildcard or invalid values."""
+    """Parse ``<ip>:<port>`` using ``ipaddress`` and fail closed on wildcard, hostname, or invalid values."""
     text = raw.strip()
     if not text:
         raise ConfigError(f"{field_name} must be a non-empty address:port")
@@ -62,12 +63,22 @@ def parse_bind(raw: str, *, field_name: str) -> BindEndpoint:
     if addr in _WILDCARD_ADDRESSES:
         raise ConfigError(f"{field_name} must not use a wildcard bind address ({addr!r})")
     try:
+        ip_obj = ipaddress.ip_address(addr)
+    except ValueError as exc:
+        raise ConfigError(f"{field_name} must be a literal IP address, got {addr!r}") from exc
+    if ip_obj.is_unspecified or (
+        isinstance(ip_obj, ipaddress.IPv6Address)
+        and ip_obj.ipv4_mapped is not None
+        and ip_obj.ipv4_mapped.is_unspecified
+    ):
+        raise ConfigError(f"{field_name} must not use an unspecified bind address ({addr!r})")
+    try:
         port = int(port_raw)
     except ValueError as exc:
         raise ConfigError(f"{field_name} has non-integer port {port_raw!r}") from exc
     if not 1 <= port <= 65535:
         raise ConfigError(f"{field_name} port must be in 1..65535, got {port}")
-    return BindEndpoint(address=addr, port=port)
+    return BindEndpoint(address=str(ip_obj), port=port)
 
 
 def _parse_int_env(raw: str | None, *, default: int, field_name: str) -> int:
@@ -166,6 +177,20 @@ class AgentNodeConfig:
         api_bind = parse_bind(api_bind_raw, field_name="WWAA_API_BIND")
         border_bind = parse_bind(border_bind_raw, field_name="WWAA_BORDER_BIND")
         hooks_bind = parse_bind(hooks_bind_raw, field_name="WWAA_HOOKS_BIND")
+
+        coords = [
+            ("WWAA_API_BIND", (ipaddress.ip_address(api_bind.address), api_bind.port)),
+            ("WWAA_BORDER_BIND", (ipaddress.ip_address(border_bind.address), border_bind.port)),
+            ("WWAA_HOOKS_BIND", (ipaddress.ip_address(hooks_bind.address), hooks_bind.port)),
+        ]
+        seen_coords: dict[tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, int], str] = {}
+        for name, coord in coords:
+            if coord in seen_coords:
+                raise ConfigError(
+                    f"{name} collides with {seen_coords[coord]} on {coord[0]}:{coord[1]}; "
+                    "listeners must bind distinct addresses/ports"
+                )
+            seen_coords[coord] = name
 
         token_file_raw = ns.app_token_file or source.get("WWAA_APP_TOKEN_FILE")
         app_token_file = Path(token_file_raw) if token_file_raw else (data_dir / "app.token")

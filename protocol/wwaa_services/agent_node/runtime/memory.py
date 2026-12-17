@@ -24,12 +24,11 @@ from wwaa_core.dst import digest, digest_text, object_digest, tag_for
 from wwaa_core.errors import ApiErrorCode, ReasonCode
 from wwaa_core.merkle import merkle_root_text
 from wwaa_core.spine import (
-    HeadConflict,
+    CapabilityError,
     MemoryClass,
     PromotionError,
     Revision,
     RevisionNotFound,
-    SignatureRejected,
     Store,
     decision_body,
 )
@@ -66,6 +65,10 @@ from wwaa_services.agent_node.mesh_contract import (
     InspectSpineEntry,
     InspectSpineResponse,
     PromotionApprovalCard,
+)
+from wwaa_services.agent_node.runtime.state_facts import (
+    ALLOWED_NODE_STATE_FACTS,
+    NodeVerifiedStateFact,
 )
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 
@@ -217,12 +220,14 @@ class MemoryManager:
     def promote_own_state_record(
         self,
         *,
+        fact: NodeVerifiedStateFact,
         object_id: str,
-        purpose: str,
         payload: Mapping[str, Any],
         epoch: int,
     ) -> Revision | None:
-        """Capture and promote a node-verified record into ``STATE`` via ``adjudicator.sock``."""
+        """Capture and promote a closed-list node-verified fact into ``STATE`` via ``adjudicator.sock``."""
+        if fact not in ALLOWED_NODE_STATE_FACTS:
+            raise ValueError(f"fact {fact!r} is not in ALLOWED_NODE_STATE_FACTS")
         try:
             key_snap = self._engine.status.get_spine_key_snapshot()
         except StatusUnavailableError:
@@ -233,7 +238,7 @@ class MemoryManager:
             payload,
             capabilities=("ingest",),
             author_principal=self._engine.account_id,
-            purpose=purpose,
+            purpose=fact.value,
             compartment="PRIVATE",
             valid_from=format_index(epoch),
         )
@@ -325,13 +330,34 @@ class MemoryManager:
         *,
         idempotency_key: str,
     ) -> PromotionProposalResponse:
-        """Create a durable promotion proposal; ``PROCEDURES`` requires owner cold-root approval."""
+        """Create a durable promotion proposal; every app promotion waits for owner approval (Ruling 15).
+
+        Never calls ``adjudicator.sock`` on an application request alone.
+        """
         body_digest = digest_text(digest(tag_for("app_schema"), dumps(body.model_dump(mode="json"))))
         cached = self._engine.check_idempotency("request_promotion", idempotency_key, body_digest)
         if cached is not None:
             return PromotionProposalResponse.model_validate(cached)
 
         target_cls = MemoryClass(body.target_spine_class)
+        # Validate source revision exists and matches target_object_id (Finding #20).
+        try:
+            source_rev = self.spine.revision(body.source_revision_digest)
+        except RevisionNotFound as exc:
+            raise ApiProblemError.not_found(
+                f"source revision {body.source_revision_digest} not found"
+            ) from exc
+        if body.target_object_id != source_rev.object_id:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.SCHEMA_INVALID,
+                f"target_object_id {body.target_object_id!r} does not match source object_id {source_rev.object_id!r}",
+            )
+        if body.bom_revision_digest is not None and self._engine.store.get_bom(body.bom_revision_digest) is None:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.SCHEMA_INVALID,
+                f"bom_revision_digest {body.bom_revision_digest} does not exist in node store",
+            )
+
         current_head = self.spine.head(target_cls, body.target_object_id)
         actual_head = None if current_head is None else current_head.revision_id
         if actual_head != body.expected_head_digest:
@@ -342,89 +368,66 @@ class MemoryManager:
 
         proposal_id = f"prop-{secrets.token_hex(8)}"
         try:
+            # Pass caller's actual capabilities, never hardcoded ("ingest",) (Finding #20).
             prom_req = self.spine.request_promotion(
                 body.source_revision_digest,
                 target_cls,
                 proposal_id,
-                capabilities=("ingest",),
+                capabilities=tuple(caller.capabilities),
                 expected_head=body.expected_head_digest,
             )
         except RevisionNotFound as exc:
             raise ApiProblemError.not_found(f"source revision {body.source_revision_digest} not found") from exc
+        except CapabilityError as exc:
+            raise ApiProblemError.from_api_error(ApiErrorCode.CAPABILITY_MISSING, str(exc)) from exc
         except PromotionError as exc:
             raise ApiProblemError.from_api_error(ApiErrorCode.SCHEMA_INVALID, str(exc)) from exc
 
         epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
-        approval_handoff: ApprovalHandoff | None = None
-        approval_digest: str | None = None
-        status_str: str
-        reasons: list[ReasonCode] = []
-
-        if target_cls is MemoryClass.PROCEDURES:
-            expires_at = format_index(epoch + 168)
-            owner_approval = validate(
-                "spine.owner_approval",
-                {
-                    "schema": "wwaa-poc/spine.owner_approval/1",
-                    "kind": "PROMOTION_APPROVAL",
-                    "subject_digest": prom_req.target_revision_id,
-                    "account_id": self._engine.account_id,
-                    "node_id": self._engine.node_id,
-                    "expires_at": expires_at,
-                },
-            )
-            canonical_bytes = dumps(owner_approval)
-            approval_digest = digest_text(record_digest("spine.owner_approval", owner_approval))
-            card = PromotionApprovalCard(
-                proposal_id=proposal_id,
-                source_revision_digest=body.source_revision_digest,
-                target_object_id=body.target_object_id,
-                target_spine_class=body.target_spine_class,
-                expected_head_digest=body.expected_head_digest,
-                bom_revision_digest=body.bom_revision_digest,
-            )
-            self._engine.store.save_approval_request(
-                approval_request_digest=approval_digest,
-                kind="PROMOTION_APPROVAL",
-                subject_digest=prom_req.target_revision_id,
-                status="PENDING",
-                expires_at=expires_at,
-                card=card.model_dump(mode="json"),
-                canonical_payload_b64=base64.b64encode(canonical_bytes).decode("ascii"),
-                canonical_payload_digest=approval_digest,
-                epoch=epoch,
-            )
-            approval_handoff = ApprovalHandoff(
-                approval_request_digest=approval_digest,
-                kind="PROMOTION_APPROVAL",
-                url=f"{self._engine.config.console_origin}/approve/{approval_digest}",
-                account_id=self._engine.account_id,
-                node_id=self._engine.node_id,
-                expires_at=expires_at,
-                status="PENDING",
-            )
-            status_str = "NEEDS_APPROVAL"
-            reasons = [ReasonCode.APPROVAL_REQUIRED]
-        else:
-            # Non-Procedures promotion can be adjudicated immediately by the adjudicator socket.
-            try:
-                key_snap = self._engine.status.get_spine_key_snapshot()
-                dec_body = decision_body(prom_req, outcome="PROMOTE")
-                at_pos = self.spine.position + 1
-                sig_block = self._sign_spine_decision(
-                    decision=dec_body, key_snap=key_snap, at_position=at_pos
-                )
-                if sig_block is None:
-                    status_str = "REJECTED"
-                    reasons = [ReasonCode.VERIFICATION_UNAVAILABLE]
-                else:
-                    self.spine.commit_promotion(dec_body, sig_block, key_snap)
-                    status_str = "COMMITTED"
-            except HeadConflict as exc:
-                raise ApiProblemError.from_api_error(ApiErrorCode.REVISION_CONFLICT, str(exc)) from exc
-            except (StatusUnavailableError, SignatureRejected, PromotionError):
-                status_str = "REJECTED"
-                reasons = [ReasonCode.VERIFICATION_UNAVAILABLE]
+        expires_at = format_index(epoch + 168)
+        owner_approval = validate(
+            "spine.owner_approval",
+            {
+                "schema": "wwaa-poc/spine.owner_approval/1",
+                "kind": "PROMOTION_APPROVAL",
+                "subject_digest": prom_req.target_revision_id,
+                "account_id": self._engine.account_id,
+                "node_id": self._engine.node_id,
+                "expires_at": expires_at,
+            },
+        )
+        canonical_bytes = dumps(owner_approval)
+        approval_digest = digest_text(record_digest("spine.owner_approval", owner_approval))
+        card = PromotionApprovalCard(
+            proposal_id=proposal_id,
+            source_revision_digest=body.source_revision_digest,
+            target_object_id=body.target_object_id,
+            target_spine_class=body.target_spine_class,
+            expected_head_digest=body.expected_head_digest,
+            bom_revision_digest=body.bom_revision_digest,
+        )
+        self._engine.store.save_approval_request(
+            approval_request_digest=approval_digest,
+            kind="PROMOTION_APPROVAL",
+            subject_digest=prom_req.target_revision_id,
+            status="PENDING",
+            expires_at=expires_at,
+            card=card.model_dump(mode="json"),
+            canonical_payload_b64=base64.b64encode(canonical_bytes).decode("ascii"),
+            canonical_payload_digest=approval_digest,
+            epoch=epoch,
+        )
+        approval_handoff = ApprovalHandoff(
+            approval_request_digest=approval_digest,
+            kind="PROMOTION_APPROVAL",
+            url=f"{self._engine.config.console_origin}/approve/{approval_digest}",
+            account_id=self._engine.account_id,
+            node_id=self._engine.node_id,
+            expires_at=expires_at,
+            status="PENDING",
+        )
+        status_str = "NEEDS_APPROVAL"
+        reasons = [ReasonCode.APPROVAL_REQUIRED]
 
         self._engine.store.save_promotion_proposal(
             {

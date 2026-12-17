@@ -407,8 +407,22 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         assert {ep_by_purpose["openstay:discover"], ep_by_purpose["openstay:quote"]} <= dep_digests
         assert mandate.mandate_id in {dep.ref.revision_id for dep in bom.dependencies}
 
-        # 8. +24h (total +96h) -> Ruling 9 node-side release of secondary hold -> exact golden numbers!
+        # 8. +24h (total +96h) -> Ruling 15 gated HOLD_RELEASE draft (never released on a read!) -> exact golden numbers!
         cluster.advance_clock(24)
+        rel = cluster.alex.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="act1-release-sec",
+                action_kind=ActionKind.HOLD_RELEASE,
+                recipient_authority_id="sam",
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="act1-release-sec",
+        )
+        assert rel.decision is Decision.ALLOW
+        assert rel.stage is Stage.CONFIRMED
         final_holds = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
         assert final_holds[primary.hold_id].state == "SETTLED"
         assert final_holds[secondary.hold_id].state == "RELEASED"
@@ -468,6 +482,14 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         latest_cp = cluster.ledger_backend.get_latest_checkpoint()
         assert int(latest_cp.body["sequence"]) - initial_cp_seq == 2
         assert cluster.sam.engine.status.verify_latest_checkpoint() is not None
+
+        # Boundary rule 10 / Ruling 15: signer accepts equal ALLOW decisions 1-to-1 on BOTH nodes!
+        assert cluster.sam.engine.signer_accept_count == cluster.sam.engine.allow_decision_count
+        assert cluster.alex.engine.signer_accept_count == cluster.alex.engine.allow_decision_count
+        # Sam ALLOWs: DISCOVER (1), QUOTE_ACCEPT (1), PAY_HOLD (1), OBSERVE (1) = 4.
+        # Alex ALLOWs: PUBLISH (1), QUOTE_OFFER (1), DELIVER_SEALED (1), OBSERVE (1), HOLD_RELEASE (1) = 5.
+        assert cluster.sam.engine.allow_decision_count == 4
+        assert cluster.alex.engine.allow_decision_count == 5
     finally:
         cluster.close()
 

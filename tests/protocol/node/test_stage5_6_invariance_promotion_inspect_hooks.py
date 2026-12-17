@@ -6,6 +6,7 @@ import copy
 from pathlib import Path
 from typing import Any
 
+import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import Decision, ReasonCode
@@ -96,7 +97,7 @@ def _run_pay_hold_with_app_body(
             ),
             idempotency_key=f"inv-terms-{tag}",
         )
-        # Deliver pinned terms from Alex to Sam via real border PUBLISH.
+        # Deliver advert from Alex to Sam, then Sam accepts quote (pinning terms per Finding #11) and pays.
         pub = cluster.alex.app_client.submit_draft(
             DraftIntentRequest(
                 proposal_id=f"inv-pub-{tag}",
@@ -110,6 +111,19 @@ def _run_pay_hold_with_app_body(
             idempotency_key=f"inv-pub-{tag}",
         )
         assert pub.decision is Decision.ALLOW
+        acc = cluster.sam.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id=f"inv-acc-{tag}",
+                action_kind=ActionKind.QUOTE_ACCEPT,
+                recipient_authority_id="alex",
+                purpose="openstay:book",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key=f"inv-acc-{tag}",
+        )
+        assert acc.decision is Decision.ALLOW
 
         pay = cluster.sam.app_client.submit_draft(
             DraftIntentRequest(
@@ -211,11 +225,11 @@ def test_stage5_app_terms_mutation_invariance_rule6(
 
 
 def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCluster) -> None:
-    """Verified records auto-promote into STATE via adjudicator; PROCEDURES require cold-root approval."""
+    """Ruling 15: app requests never promote into STATE; ledger finality promotes STATE; app proposals need owner approval."""
     cluster.ensure_alex_provider_mandate()
     mandate_id = _setup_sam_mandate(cluster, idem_key="s5-mandate")
 
-    # 1. Pinning terms auto-promotes verified terms record into Alex's STATE via adjudicator.sock.
+    # 1. Pinning terms via app request NEVER reaches adjudicator.sock or promotes into STATE (Finding #30).
     schema = cluster.alex.app_client.register_app_schema(
         AppSchemaRegisterRequest(schema_document={"type": "object"}),
         idempotency_key="s5-schema",
@@ -229,12 +243,9 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
         ),
         idempotency_key="s5-terms",
     )
-    alex_state = cluster.alex.app_client.query_memory(memory_class="STATE")
-    assert any(
-        r.purpose == "protocol:pinned_terms" and r.status == "PROMOTED" for r in alex_state.revisions
-    )
+    assert cluster.alex.app_client.query_memory(memory_class="STATE").revisions == []
 
-    # 2. Deliver an Episode to Sam, then propose promoting it into PROCEDURES (needs cold-root approval).
+    # 2. Deliver an Episode to Sam, then accept + PAY_HOLD -> ledger finality promotes verified facts into Sam's STATE.
     pub = cluster.alex.app_client.submit_draft(
         DraftIntentRequest(
             proposal_id="s5-pub",
@@ -248,6 +259,44 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
         idempotency_key="s5-pub",
     )
     assert pub.decision is Decision.ALLOW
+    assert (
+        cluster.sam.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="s5-acc",
+                action_kind=ActionKind.QUOTE_ACCEPT,
+                recipient_authority_id="alex",
+                purpose="openstay:book",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="s5-acc",
+        ).decision
+        is Decision.ALLOW
+    )
+    assert (
+        cluster.sam.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="s5-pay",
+                action_kind=ActionKind.PAY_HOLD,
+                recipient_authority_id="alex",
+                purpose="openstay:book",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="s5-pay",
+        ).decision
+        is Decision.ALLOW
+    )
+    sam_state = cluster.sam.app_client.query_memory(memory_class="STATE")
+    assert any(
+        r.purpose == "protocol:holds_confirmed" and r.status == "PROMOTED" for r in sam_state.revisions
+    )
+    assert any(
+        r.purpose == "protocol:pinned_terms" and r.status == "PROMOTED" for r in sam_state.revisions
+    )
+
     sam_episodes = cluster.sam.app_client.query_memory(memory_class="EPISODES").revisions
     offer_ep = next(r for r in sam_episodes if r.purpose == "openstay:discover")
 
@@ -262,16 +311,16 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
     assert promo_resp.status == "NEEDS_APPROVAL"
     assert promo_resp.approval is not None
     assert promo_resp.approval.kind == "PROMOTION_APPROVAL"
-    # Before owner approval, PROCEDURES does NOT contain this promotion.
+    # Before owner approval, PROCEDURES does NOT contain this promotion, and OwnerConsoleService verifies the card!
     assert cluster.sam.app_client.query_memory(memory_class="PROCEDURES").revisions == []
-
-    # Approve on real cold device -> adjudicator commits into PROCEDURES!
-    ack = cluster.approve_on_console(cluster.sam, promo_resp.approval.approval_request_digest)
-    assert ack.accepted is True
-    procs = cluster.sam.app_client.query_memory(memory_class="PROCEDURES").revisions
-    assert len(procs) == 1
-    assert procs[0].status == "PROMOTED"
-    assert procs[0].spine_class == "PROCEDURES"
+    console = cluster.build_owner_console(with_sequencer=True)
+    try:
+        card = console.fetch_verified_card(promo_resp.approval.approval_request_digest)
+        assert card.kind == "PROMOTION_APPROVAL"
+        assert card.can_approve is True
+    finally:
+        if console.sequencer_client is not None:
+            console.sequencer_client.close()
 
     # 3. Draft and retrieve an explicit SPINE-BOM referencing the captured Episode + mandate.
     bom_resp = cluster.sam.app_client.submit_bom_draft(
@@ -320,6 +369,57 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
     assert fetched_bom.bom_revision_digest == bom_resp.bom_revision_digest
     assert fetched_bom.artifact.digest == pinned.term_cid
     assert len(fetched_bom.dependencies) == 2
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="CHANGE REQUEST (SPINE): protocol/wwaa_core/spine/_crypto.py:97-102 expects node_id/proposal_id/store.position instead of OwnerConsoleService signed.context (TRUST-PATH-REVIEW-1 finding 13)",
+)
+def test_stage5_procedures_commit_via_real_owner_console(cluster: NodeTestCluster) -> None:
+    """Dependent on SPINE Finding 13: committing a PROCEDURES promotion signed by real OwnerConsoleService."""
+    cluster.ensure_alex_provider_mandate()
+    schema = cluster.alex.app_client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"type": "object"}),
+        idempotency_key="s5c-schema",
+    )
+    app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
+    app_terms["app_schema_cid"] = schema.app_schema_cid
+    pinned = cluster.alex.app_client.submit_terms_draft(
+        TermsDraftRequest(
+            protocol_terms=ProtocolTermsInput.model_validate(copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)),
+            app_terms=AppTermsObject.model_validate(app_terms),
+        ),
+        idempotency_key="s5c-terms",
+    )
+    cluster.alex.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="s5c-pub",
+            action_kind=ActionKind.PUBLISH,
+            recipient_authority_id="sam",
+            purpose="openstay:discover",
+            data_scope=["openstay:region_coarse"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="168",
+        ),
+        idempotency_key="s5c-pub",
+    )
+    offer_ep = next(
+        r
+        for r in cluster.sam.app_client.query_memory(memory_class="EPISODES").revisions
+        if r.purpose == "openstay:discover"
+    )
+    promo = cluster.sam.app_client.propose_promotion(
+        PromotionProposalRequest(
+            source_revision_digest=offer_ep.revision_digest,
+            target_object_id=offer_ep.object_id,
+            target_spine_class="PROCEDURES",
+        ),
+        idempotency_key="s5c-promo",
+    )
+    assert promo.approval is not None
+    cluster.approve_on_console(cluster.sam, promo.approval.approval_request_digest)
+    procs = cluster.sam.app_client.query_memory(memory_class="PROCEDURES").revisions
+    assert len(procs) == 1 and procs[0].status == "PROMOTED"
 
 
 def test_stage6_inspect_read_only_invariant_and_demo_hooks_gating(cluster: NodeTestCluster) -> None:
