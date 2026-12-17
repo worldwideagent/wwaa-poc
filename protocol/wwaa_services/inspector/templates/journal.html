@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Journal{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Ledger</p><h1>Sealed journal rows</h1><p>The badge below ignores the upstream assertion and recomputes each asset total.</p></div>
+<section id="sum-zero" class="badge large {{ 'ok' if summary.sum_zero else 'bad' }}">{{ 'SUM TO ZERO · PASS' if summary.sum_zero else 'SUM TO ZERO · FAIL' }}</section>
+{% for entry in page.entries %}<article class="card">
+  <div class="section-heading"><h2>{{ entry.transaction.tx_id }}</h2><span class="badge">{{ entry.transaction.op }}</span></div>
+  <p class="meta">journal {{ entry.seq }} · checkpoint {{ entry.checkpoint_seq or "pending" }} · logical epoch {{ entry.recorded_epoch }} · principal {{ entry.transaction.principal_id }}</p>
+  <p class="meta">idempotency key <span class="mono">{{ entry.transaction.idem_key }}</span> · payload <span class="mono digest">{{ entry.transaction.payload_digest }}</span></p>
+  <div class="table-wrap"><table><thead><tr><th>Ordinal</th><th>Account</th><th>Direction</th><th>Amount</th></tr></thead><tbody>
+  {% for posting in entry.transaction.postings %}<tr><td>{{ posting.ordinal }}</td><td class="mono">{{ posting.account_ref }}</td><td>{{ posting.direction }}</td><td class="number">{{ money(posting.amount|int, posting.exponent) }} {{ posting.asset_id }}</td></tr>{% else %}<tr><td colspan="4">Zero-posting operation.</td></tr>{% endfor %}
+  </tbody></table></div>
+  <a href="/royalty/{{ entry.transaction.idem_key }}">View fee split selected by this event/idempotency id</a>
+</article>{% else %}<p class="empty">No journal rows.</p>{% endfor %}
+{% if page.has_more %}<a class="button secondary" href="/ledger/journal?after_seq={{ page.next_after_seq }}">Next rows</a>{% endif %}
+{% endblock %}
