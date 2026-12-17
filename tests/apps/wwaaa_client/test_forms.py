@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+import httpx
 from conftest import client_at, demo_settings
 from fastapi.testclient import TestClient
 from wwaaa_client.fixture import (
@@ -313,15 +314,26 @@ def test_foreign_host_is_rejected(port: FixturePort) -> None:
 def test_sdk_port_renders_a_plain_503() -> None:
     from fastapi.testclient import TestClient
     from wwaaa_client.app import create_app
-    from wwaaa_client.sdk_port import SdkLocalAgentPort
+    from wwaaa_client.sdk_port import UNREACHABLE, SdkLocalAgentPort
+    from wwaaa_client.settings import Settings
 
-    app = create_app(SdkLocalAgentPort("http://127.0.0.1:7100", "token"), demo_settings())
-    response = TestClient(app).get("/mandate")
+    class _Dead(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("down")
+
+    settings = Settings("127.0.0.1:8081", "http://sam-node:7100", "token", "http://testserver")
+    port = SdkLocalAgentPort("http://sam-node:7100", "token", transport=_Dead())
+    app = create_app(port, settings)
+    with TestClient(app) as client:
+        response = client.get("/mandate")
     assert response.status_code == 503
     assert "Traceback" not in response.text
     assert "http://" not in response.text
     assert "https://" not in response.text
-    assert "SDK adapter is not wired yet" in response.text
+    assert UNREACHABLE in response.text
+    assert "Try again" in response.text
+    assert "standalone" not in response.text
+    assert "Historic Timber" not in response.text
     assert "valueless test credit" in response.text
 
 
@@ -333,7 +345,14 @@ def test_build_port_switches_on_the_node_url() -> None:
     demo = demo_settings()
     assert isinstance(build_port(demo), FixturePort)
     pointed = Settings(demo.ui_bind, "http://node:7100", "t", demo.public_origin)
-    assert isinstance(build_port(pointed), SdkLocalAgentPort)
+    port = build_port(pointed)
+    assert isinstance(port, SdkLocalAgentPort)
+    port.close()
+    half = Settings(demo.ui_bind, "http://node:7100", "", demo.public_origin)
+    incomplete = build_port(half)
+    assert isinstance(incomplete, SdkLocalAgentPort)
+    assert not isinstance(incomplete, FixturePort)
+    incomplete.close()
 
 
 def test_published_hosts_include_loopback_on_the_same_port() -> None:

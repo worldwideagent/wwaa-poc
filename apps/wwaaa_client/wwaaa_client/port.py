@@ -96,15 +96,17 @@ class QuoteView:
     """Pinned terms the node is holding for an offer (spec p.369).
 
     Price, refundable hold, carry buffer and total to lock are separate
-    fields because the screen must not add them.
+    fields because the screen must not add them. A node that only returns
+    per-hold figures leaves the two aggregate fields empty; the screen then
+    shows ``lock_lines`` and does not add those figures together.
     """
 
     offer_id: str
     episode_id: str
     term_cid: str
     price: Money
-    refundable_hold: Money
-    carry_buffer: Money
+    refundable_hold: Money | None
+    carry_buffer: Money | None
     total_to_lock: Money
     lock_lines: tuple[LabelledMoney, ...]
     counterparty_fingerprint: str
@@ -207,6 +209,16 @@ class ReceiptView:
     bom: BillOfMaterials
 
 
+@dataclass(frozen=True)
+class MandateHandoff:
+    """Owner-console hand-off from a mandate request. The URL is the node's."""
+
+    decision: str
+    sub_state: str
+    reason_codes: tuple[str, ...]
+    approval_url: str
+
+
 class PortConflict(Exception):
     """The same idempotency key was sent with a different draft (spec p.87)."""
 
@@ -260,4 +272,8 @@ class LocalAgentPort(Protocol):
 
     def receipt(self, operation_id: str) -> ReceiptView | None:
         """Receipt lines and bill of materials the node has stored for an operation."""
+        ...
+
+    def request_mandate(self, *, idempotency_key: str) -> MandateHandoff:
+        """``POST /agent/v1/mandates``. Returns the owner's hand-off, not an approval."""
         ...

@@ -17,7 +17,9 @@ from wwaaa_client.web.errors import ClientError
 # Resource ids the screens put into paths. Anything else is not sent to the node.
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 # Coarse region text. PoC-invented charset; the protocol has no region field.
-REGION_RE = re.compile(r"^[A-Za-z0-9 .-]{1,64}$")
+# A colon is allowed so a node region such as ``metro:central`` can be submitted.
+# Angle brackets and slashes stay refused.
+REGION_RE = re.compile(r"^[A-Za-z0-9 .:-]{1,64}$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 CURSOR_RE = re.compile(r"^[0-9]{1,20}$")
 

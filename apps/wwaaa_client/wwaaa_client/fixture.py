@@ -41,6 +41,7 @@ from wwaaa_client.port import (
     EventView,
     HoldView,
     LabelledMoney,
+    MandateHandoff,
     MemoryEntry,
     Money,
     OfferView,
@@ -350,6 +351,16 @@ class FixturePort:
     def receipt(self, operation_id: str) -> ReceiptView | None:
         self._note("receipt", {"operation_id": operation_id})
         return self.world.receipts.get(operation_id)
+
+    def request_mandate(self, *, idempotency_key: str) -> MandateHandoff:
+        """The fixture already holds a mandate. The hand-off URL is the one it stored."""
+        self._note("request_mandate", {"idempotency_key": idempotency_key})
+        return MandateHandoff(
+            decision="INDETERMINATE",
+            sub_state="NEEDS_APPROVAL",
+            reason_codes=("APPROVAL_REQUIRED",),
+            approval_url=APPROVAL_URL,
+        )
 
     def _pay_hold(self, draft: dict[str, Any], idempotency_key: str, fingerprint: str) -> OperationView:
         if _term(draft) != TERM_CID:
