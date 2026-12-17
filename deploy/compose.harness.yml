@@ -100,7 +100,7 @@
       }
     },
     "scenario-runner": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/harness:local",
       "labels": {
         "wwaa.gid": "30002",
         "wwaa.intended-image": "wwaa-poc/harness:local",
@@ -142,8 +142,8 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_DEMO_FIXTURE_STATE": "off",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}/healthz",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}",
         "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
         "WWAA_SERVICE": "scenario-runner",
         "WWAA_UID": "30002",
@@ -151,17 +151,16 @@
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "scenarios.control"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -171,9 +170,6 @@
       },
       "depends_on": {
         "ledger-sequencer": {
-          "condition": "service_healthy"
-        },
-        "redteam-actor": {
           "condition": "service_healthy"
         }
       },

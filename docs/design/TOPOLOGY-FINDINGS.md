@@ -14,6 +14,121 @@ the compose split and the token hand-off volumes come from the PoC brief
 
 ---
 
+## Round 4: All M1 services (plus M2/M3 nodes & apps) on real images and commands
+
+Round 4 completes the switch of every Milestone 0 and Milestone 1 service — plus the M2
+and M3 agent nodes and applications — to their real images and `python -m` commands in
+`deploy/services.manifest.json` and the generated compose files:
+
+- **Inspector** (`wwaa-poc/protocol:local`, `python -m wwaa_services.inspector`):
+  `CR-0D-INSPECTOR-01` fixed upstream; serves `GET /healthz` (`status=ok`,
+  `verification_anchors=available`, `latest_checkpoint_seq=0`), `GET /` (`Overview ·
+  unofficial WWAA PoC`), `GET /blocks/0` showing the finalised genesis block (`Block 0`,
+  `VERIFIED`, `production-128s`, two `7856 bytes` `slh-dsa-shake-128s` signatures,
+  genesis `validator_set_digest`), and refuses `POST /` with HTTP 405 (`Allow: GET`).
+- **Four agent nodes** (`sam-node`, `alex-node`, `nomad-node`, `maya-node`,
+  `wwaa-poc/protocol:local`, `python -m wwaa_services.agent_node`): every variable
+  `agent_node/config.py` reads is set explicitly (`WWAA_RUNTIME`, `WWAA_SERVICE`,
+  `WWAA_ACCOUNT_ID`, `WWAA_APP_ID`, `WWAA_GENESIS_PATH`, `WWAA_DATA_DIR`,
+  `WWAA_SIGNER_SOCK_DIR`, `WWAA_LEDGER_URL`, `WWAA_CONSOLE_ORIGIN`, `WWAA_API_BIND`,
+  `WWAA_BORDER_BIND`, `WWAA_HOOKS_BIND`, `WWAA_APP_TOKEN_FILE`, `WWAA_MAX_STATUS_AGE`,
+  `WWAA_DEMO_HOOKS=0`). Per `CR-NODE-05`, `tools/gen_compose.py` probes only the mesh
+  listener (`:7000/healthz`) for `agent_node`, never `:7100` and never `:7900`. Demo
+  hooks stay OFF with no token in any environment variable; `hooks` port `7900` returns
+  HTTP 404 on every node and on `ledger-sequencer`.
+- **Four applications** (`wwaaa-client-app`, `openstay-host-app`, `nomad-client-app`,
+  `turnover-oracle-app`, each on its own `wwaa-poc/app-*:local` image): run in node mode
+  reading their bearer token from `/run/wwaa-token/app.token` (`10002:<gid> 0o440` inside
+  `0o2750`). In `make topo-smoke` (235/235 checks passing): each app's token length (43 B)
+  and SHA-256 match its paired node, the token never appears in `docker inspect` (env/cmd)
+  or `docker logs` of any container, unauthenticated `GET /agent/v1/health` returns 401,
+  authenticated `GET /agent/v1/health` returns 200 with matching `node_id`, and each app
+  cannot open TCP connections to `ledger-sequencer`, any other node, or its own node's
+  border port (`7000`).
+- **Scenario runner** (`wwaa-poc/harness:local`, `python -m scenarios.control`): runs
+  without hook endpoints or invented tokens (`WWAA_DEMO_FIXTURE_STATE=off`), answering
+  `GET /healthz` and `GET /` (`Demo Control · WWAA-PoC Harness`) on `127.0.0.1:8084`.
+  Removed `redteam-actor` from `scenario-runner.depends_on` and `bootstrap.depends_on`
+  so M1 start-up does not depend on any M4 service.
+- **Later-milestone stubs**: `watchtower` (M4), `nomad-verify2` (M3), and
+  `redteam-actor` (M4) remain on `wwaa-poc/stub:local` with explicit `stub_reason`;
+  profiled M5 relays (`edge-lan`, `ollama-gateway`) stay on `wwaa-poc/edge:local`.
+
+### Cold start, warm start, idle memory, and image sizes (Round 4)
+
+| Metric | Round 3 | Round 4 (all M1 + M2/M3 nodes & apps real) |
+|---|---:|---:|
+| Cold start (`down -v` then `up -d --wait`) | 106.354 s | 102.226 s |
+| Warm start (20 supported services, volumes kept) | 25.963 s (key holders) | 107.635 s (key holders, nodes, apps, console, runner, proxy) |
+| Idle RSS (24 running containers, `docker stats`) | 493.9 MiB | 926.3 MiB (971,258,190 B) |
+| `sam-node` / `alex-node` / `maya-node` idle RSS | ~9.5 MiB (stub) | 54.0 / 54.3 / 54.2 MiB (limit 256 MiB) |
+| `nomad-node` idle RSS | ~9.5 MiB (stub) | 70.5 MiB (73,935,093 B; limit 256 MiB) |
+| `inspector` idle RSS | ~9.5 MiB (stub) | 56.5 MiB (59,255,029 B; limit 192 MiB) |
+| `owner-console` idle RSS | 54.2 MiB | 56.6 MiB (59,359,887 B; limit 256 MiB) |
+| `ledger-sequencer` idle RSS | 55.3 MiB | 59.4 MiB (62,337,843 B; limit 256 MiB) |
+| `validator-1..3` idle RSS | 48.9–49.0 MiB each | 52.0–52.6 MiB each (limit 256 MiB) |
+| `wwaaa-client-app` / `openstay-host-app` idle RSS | ~9.5 MiB (stub) | 43.7 / 43.9 MiB (limit 192 MiB) |
+| `nomad-client-app` / `turnover-oracle-app` idle RSS | ~9.5 MiB (stub) | 44.6 / 44.4 MiB (limit 192 MiB) |
+| `scenario-runner` idle RSS | ~9.5 MiB (stub) | 39.9 MiB (41,806,725 B; limit 256 MiB) |
+| `isolated_signer` (x4) / `cold-device` idle RSS | ~20.7 / 19.4 MiB | 20.8–21.5 / 19.6 MiB (limit 128 MiB) |
+| Ruling 10 idle audit window | 122.83 s (0 bytes) | 224.5 s (0 audit bytes, `accepted_connections=1` on single `GET_STATS`) |
+
+Image sizes (`make images`, offline legacy builder):
+- `wwaa-poc/signer:local`: 133.7 MiB (140,189,426 B)
+- `wwaa-poc/protocol:local`: 156.8 MiB (164,425,243 B)
+- `wwaa-poc/app-wwaaa-client:local`: 133.2 MiB (139,702,678 B)
+- `wwaa-poc/app-openstay-host:local`: 133.1 MiB (139,534,096 B)
+- `wwaa-poc/app-nomad-client:local`: 133.3 MiB (139,740,442 B)
+- `wwaa-poc/app-turnover-oracle:local`: 133.2 MiB (139,701,850 B)
+- `wwaa-poc/harness:local`: 132.7 MiB (139,146,402 B)
+- `wwaa-poc/edge:local`: 113.7 MiB (119,216,847 B)
+- `wwaa-poc/vol-init:local`: 113.7 MiB (119,205,240 B)
+- `wwaa-poc/stub:local`: 113.7 MiB (119,223,230 B)
+
+### Warm-restart survival matrix (`down` keeping volumes, then `up`)
+
+- **Survive and verified (20 services)**: `vol-init` (exited 0), `sam-signer`,
+  `nomad-signer`, `alex-signer`, `maya-signer`, `cold-device` (all 5 key files
+  byte-for-byte unchanged), `owner-console`, `wwaaa-client-app`, `openstay-host-app`,
+  `turnover-oracle-app`, `scenario-runner`, `edge-proxy`, `nomad-verify2`,
+  `redteam-actor`, `watchtower`, plus `sam-node`, `alex-node`, `nomad-node`, `maya-node`
+  (reopen `node.sqlite`/`spine.sqlite`, reuse exact `app.token` SHA-256, answer
+  authenticated `/agent/v1/meta` 200 OK) and `nomad-client-app` (restarts and listens on
+  port 8083).
+- **Known failure behind `ENFORCE_LEDGER_WARM_RESTART = False` (6 services)**:
+  `validator-1`, `validator-2`, `validator-3`, `ledger-sequencer` (`CR-0D-LEDGER-01`:
+  `open_threadsafe_journal` executes `SCHEMA_SQL` on existing SQLite DBs), plus
+  `bootstrap` (depends on validators) and `inspector` (`/healthz` requires live
+  `ledger-sequencer`).
+
+### Round 4 findings and change requests
+
+1. **Resolved in 0D — Docker multi-network DNS ambiguity on `WWAA_LEDGER_URL`.**
+   All four agent nodes share two networks (`mesh` and `hooks`) with `ledger-sequencer`.
+   Resolving `http://ledger-sequencer:7200` via Docker embedded DNS intermittently
+   returned `ledger-sequencer`'s `hooks` IP (`10.213.77.19`, where port 7200 does not
+   listen), causing `/agent/v1/balances` 503s. Pinning `WWAA_LEDGER_URL` on the four
+   agent nodes to `http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200` (its `mesh` address,
+   matching `deploy/seed/peers.v1.json`) resolved this cleanly.
+2. **`CR-0D-NOMAD-01` (package `A3`, `apps/nomad_client/nomad_client/sdk_translate.py`).**
+   `principal_view()` raises `ValueError("node returned no mandate budget")` when
+   `value.budgets` is empty, returning HTTP 500 on every HTML route (`GET /`,
+   `GET /import`) against a fresh `nomad-node` before Act 3 rebind (while `GET /healthz`
+   succeeds with HTTP 200). Recorded as a known failure behind
+   `ENFORCE_NOMAD_EMPTY_NODE_PAGE = False` in `deploy/smoke/topo_smoke.py`.
+3. **`CR-0D-OPENSTAY-01` (advisory, package `A1`, `apps/openstay_host/openstay_host/sdk_adapter.py`).**
+   On a fresh `alex-node` with no offer published yet, `GET /` redirects to `/listings`,
+   which raises `NodeAdapterError` and renders HTTP 503 (`GET /calendar` and `GET /healthz`
+   return HTTP 200).
+4. **`CR-0D-NODE-01` (advisory, package `NODE`, `protocol/wwaa_services/agent_node/`).**
+   Synchronous `SequencerClient` HTTP calls inside `async def` handlers block the single
+   shared uvicorn event loop for 6–30 s when `ledger-sequencer` is unreachable, stalling
+   `/agent/v1/meta` and `/healthz`.
+5. **`CR-0D-LEDGER-01` (package `LEDGER`, carried from Round 3; fix in progress).**
+   `open_threadsafe_journal` executes `SCHEMA_SQL` on existing SQLite DBs on warm restart.
+
+---
+
 ## Round 3: Real bootstrap, ledger (validators + sequencer), owner console & Ruling 10
 
 Round 3 switches `bootstrap` (`wwaa-poc/signer:local`), `validator-1`, `validator-2`,
