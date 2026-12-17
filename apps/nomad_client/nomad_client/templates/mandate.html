@@ -32,10 +32,12 @@
       <dt>Active holds</dt>
       <dd class="nm-amount">{{ principal.budget.active_holds_micro | knc_short }}</dd>
     </div>
+    {% if principal.budget.carry_buffers_micro is not none %}
     <div class="nm-kv-row">
       <dt>Carry buffers</dt>
       <dd class="nm-amount">{{ principal.budget.carry_buffers_micro | knc_short }}</dd>
     </div>
+    {% endif %}
     <div class="nm-kv-row">
       <dt>Unknown reserved</dt>
       <dd class="nm-amount">{{ principal.budget.unknown_reserved_micro | knc_short }}</dd>
