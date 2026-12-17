@@ -173,8 +173,18 @@ def host_dns(name: str) -> str:
 
 def dump_logs(root: str) -> None:
     result = compose(root, ["logs", "--no-color"])
+    listed = compose(root, ["ps", "-aq"])
+    ids = [line for line in (listed.stdout or "").split() if line]
+    health = ""
+    if ids and listed.returncode == 0:
+        inspected = run(
+            ["docker", "inspect", "-f", "{{.Name}} status={{.State.Status}} health={{json .State.Health}}"] + ids
+        )
+        health = inspected.stdout or ""
     with open(LOG_PATH, "w", encoding="utf-8") as handle:
         handle.write(result.stdout or "")
+        handle.write("\n-- health --\n")
+        handle.write(health)
 
 
 def write_report(report: dict) -> None:

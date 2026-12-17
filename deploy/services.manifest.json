@@ -18,7 +18,8 @@
       "App-token volumes are omitted and WWAA_APP_TOKEN is unset.",
       "control.localhost is an alias of the proxy only, so a container that is on both harness and ui-control has one address for that name.",
       "watchtower listens on 7310. bootstrap is uid 10009 and its intended image is the signer image. edge-lan is uid 30005.",
-      "OLLAMA_BASE_URL is left unset. The inspector has no data volume."
+      "OLLAMA_BASE_URL is left unset. The inspector has no data volume.",
+      "Health timeout is 10s, not the 3s in the notes. An idle probe on this Docker Desktop VM took about 2.5s, so 3s killed a healthy container once the rest of the stack was starting."
     ]
   },
   "defaults": {
@@ -42,7 +43,7 @@
     },
     "health": {
       "interval": "15s",
-      "timeout": "3s",
+      "timeout": "10s",
       "retries": 4,
       "start_period": "30s",
       "start_interval": "1s"

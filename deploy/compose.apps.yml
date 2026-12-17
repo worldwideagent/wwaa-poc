@@ -76,7 +76,7 @@
           "health"
         ],
         "interval": "15s",
-        "timeout": "3s",
+        "timeout": "10s",
         "retries": 4,
         "start_period": "30s",
         "start_interval": "1s"
@@ -167,7 +167,7 @@
           "health"
         ],
         "interval": "15s",
-        "timeout": "3s",
+        "timeout": "10s",
         "retries": 4,
         "start_period": "30s",
         "start_interval": "1s"
@@ -258,7 +258,7 @@
           "health"
         ],
         "interval": "15s",
-        "timeout": "3s",
+        "timeout": "10s",
         "retries": 4,
         "start_period": "30s",
         "start_interval": "1s"
@@ -342,7 +342,7 @@
           "health"
         ],
         "interval": "15s",
-        "timeout": "3s",
+        "timeout": "10s",
         "retries": 4,
         "start_period": "30s",
         "start_interval": "1s"
