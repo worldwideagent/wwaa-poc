@@ -22,6 +22,6 @@ def format_money(value: Amount) -> str:
 
 def operation_key() -> str:
     """Return an idempotency key for one rendered form submission."""
-    from secrets import token_urlsafe
+    from secrets import token_hex
 
-    return token_urlsafe(18)
+    return token_hex(18)

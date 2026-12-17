@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Node connection needed{% endblock %}
+{% block content %}
+  <section class="card" aria-labelledby="node-error-title">
+    <p class="eyebrow">Node mode</p>
+    <h1 id="node-error-title">Node connection needed</h1>
+    <p>{{ error_detail }}</p>
+    <p>The app has stayed in node mode. Sample data is not substituted for node data.</p>
+    <a class="button-link" href="{{ request.url.path }}">Retry node</a>
+  </section>
+{% endblock %}

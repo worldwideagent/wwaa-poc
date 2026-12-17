@@ -7,9 +7,9 @@
     <p>Every value below is an integer micro-unit amount supplied by the node and formatted here as text.</p>
   </section>
   <section class="metric-grid" aria-label="Balance summary">
-    <div class="metric"><span>Spendable</span><strong>{{ money(earnings.spendable) }}</strong></div>
-    <div class="metric"><span>Bond</span><strong>{{ money(earnings.bond) }}</strong></div>
-    <div class="metric"><span>Settled earnings</span><strong>{{ money(earnings.settled_total) }}</strong></div>
+    <div class="metric"><span>Spendable</span><strong>{% if earnings.spendable %}{{ money(earnings.spendable) }}{% else %}Not reported by node{% endif %}</strong></div>
+    <div class="metric"><span>Bond</span><strong>{% if earnings.bond %}{{ money(earnings.bond) }}{% else %}Not reported by node{% endif %}</strong></div>
+    <div class="metric"><span>Settled earnings</span><strong>{% if earnings.settled_total %}{{ money(earnings.settled_total) }}{% else %}Not reported by node{% endif %}</strong></div>
   </section>
   <section class="card" aria-labelledby="holds-title">
     <h2 id="holds-title">Holds</h2>
@@ -22,7 +22,7 @@
           <code>{{ hold.term_cid }}</code>
         </article>
       {% endfor %}
-    {% else %}<p>No holds reported in this fixture state.</p>{% endif %}
+    {% else %}<p>No holds reported in this state.</p>{% endif %}
   </section>
   <section class="card" aria-labelledby="liens-title">
     <h2 id="liens-title">Bond liens</h2>
@@ -32,7 +32,7 @@
           <div><dt>{{ lien.lien_id }} · {{ lien.state }}</dt><dd>{{ money(lien.amount) }}</dd></div>
         {% endfor %}
       </dl>
-    {% else %}<p>No liens reported in this fixture state.</p>{% endif %}
+    {% else %}<p>No liens reported in this state.</p>{% endif %}
   </section>
   <section class="card" aria-labelledby="postings-title">
     <h2 id="postings-title">Settled amounts</h2>

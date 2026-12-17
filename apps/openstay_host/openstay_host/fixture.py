@@ -137,6 +137,8 @@ class InMemoryHostDataPort:
                 price=_knc("400000000"),
                 holds=(payment, refundable),
                 observation_slots=("fixture:observation:end-of-stay",),
+                completion_predicate_digest="fixture:predicate:co-signed-observation",
+                dispute_policy_digest="fixture:dispute-policy:act1",
                 bond_ref="fixture:bond:alex",
             ),
             app_terms=AppTerms(
@@ -158,6 +160,7 @@ class InMemoryHostDataPort:
             coarse_region=self._coarse_region,
             terms_draft=self._terms_draft(),
             revision="fixture-r1",
+            memory_status=None,
             term_cid=_TERM_REFERENCE if self._at_least(FixtureState.PUBLISHED) else None,
             all_in_total=_knc("500391598"),
             published=self._at_least(FixtureState.PUBLISHED),
