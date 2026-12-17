@@ -80,6 +80,7 @@ _HOLD_LINE = (
     index("max_hold_epochs"),
     enum("default_action", ("release", "settle"), optional=True),
     index("claim_window_epochs", optional=True),
+    label("settle_slot", optional=True),
 )
 _RIGHT = (
     digest("license_digest"),
@@ -148,6 +149,11 @@ class Terms(Record):
     ``claim_window_epochs``. Omitting ``default_action`` means release.
     Omitting ``claim_window_epochs`` means no claim window. Neither key is
     written back when the sender leaves it out.
+
+    ``settle_slot``, when present, is one of this record's
+    ``observation_slots``. A line without one cannot be settled by an
+    observation. Two lines may name the same slot. One observation still
+    settles only one hold: the ledger tracks which observation it has consumed.
     """
 
     type_id = "terms"
@@ -197,6 +203,46 @@ class Terms(Record):
         bond_ref=D(56),
         app_terms=copy.deepcopy(AppTerms.example),
     )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        declared = set(obj["observation_slots"])
+        for line in obj["holds"]:
+            slot = line.get("settle_slot")
+            if slot is not None and slot not in declared:
+                raise SchemaError(
+                    "terms.holds.settle_slot",
+                    "settle_slot must be one of observation_slots",
+                )
+
+
+def act1_terms_example() -> dict[str, Any]:
+    """Terms in the Act 1 shape: one line settles on a declared slot, one releases.
+
+    The release line names ``claim_window_epochs`` and no slot. Amounts here
+    are shape data. Two lines may name one slot; consumption is the ledger's.
+    """
+    body = copy.deepcopy(Terms.example)
+    body["observation_slots"] = ["poc:completion"]
+    body["holds"] = [
+        {
+            "hold_id": "hold-primary",
+            "amount": "400000000",
+            "release_rule_digest": D(50),
+            "max_hold_epochs": "24",
+            "default_action": "settle",
+            "settle_slot": "poc:completion",
+        },
+        {
+            "hold_id": "hold-secondary",
+            "amount": "100000000",
+            "release_rule_digest": D(50),
+            "max_hold_epochs": "48",
+            "default_action": "release",
+            "claim_window_epochs": "24",
+        },
+    ]
+    return body
 
 
 class RouteInterest(Record):
@@ -459,9 +505,11 @@ class Observation(Record):
 
     ``observation_slot`` uses the same namespaced-label grammar as
     ``terms.observation_slots``. Bond evidence is defined per declared slot.
-    ``term_cid`` is optional. The coordinate is the signing key on the
-    signature block, ``term_cid`` when this statement carries one, and
-    ``observation_slot``.
+    ``subject_ref`` is the subject a settlement binds to the hold's term id.
+    ``term_cid``, when present, is that same digest and must equal
+    ``subject_ref``. Omitting it leaves a statement that predates the field
+    valid. The coordinate is the signing key on the signature block,
+    ``subject_ref`` and ``observation_slot``.
     """
 
     type_id = "obs.statement"
@@ -487,6 +535,11 @@ class Observation(Record):
         previous_digest=None,
         observation_slot="poc:alpha",
     )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        if "term_cid" in obj and obj["term_cid"] != obj["subject_ref"]:
+            raise SchemaError("obs.statement.term_cid", "term_cid must equal subject_ref")
 
 
 class CosignedObservation(Record):

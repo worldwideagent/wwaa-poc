@@ -59,6 +59,10 @@
                   "pattern": "^s512:[0-9a-f]{128}$",
                   "type": "string"
                 },
+                "mandate_digest": {
+                  "pattern": "^s512:[0-9a-f]{128}$",
+                  "type": "string"
+                },
                 "nonce": {
                   "pattern": "^(?:[0-9a-f]{2}){16,64}$",
                   "type": "string"
@@ -217,6 +221,10 @@
                         "type": "string"
                       },
                       "keyset_commitment": {
+                        "pattern": "^s512:[0-9a-f]{128}$",
+                        "type": "string"
+                      },
+                      "mandate_digest": {
                         "pattern": "^s512:[0-9a-f]{128}$",
                         "type": "string"
                       },
@@ -536,6 +544,10 @@
               "pattern": "^s512:[0-9a-f]{128}$",
               "type": "string"
             },
+            "mandate_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
             "nonce": {
               "pattern": "^(?:[0-9a-f]{2}){16,64}$",
               "type": "string"
@@ -669,6 +681,10 @@
                   "type": "string"
                 },
                 "keyset_commitment": {
+                  "pattern": "^s512:[0-9a-f]{128}$",
+                  "type": "string"
+                },
+                "mandate_digest": {
                   "pattern": "^s512:[0-9a-f]{128}$",
                   "type": "string"
                 },

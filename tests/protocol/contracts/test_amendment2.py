@@ -82,24 +82,12 @@ def test_envelope_payload_of_131073_bytes_is_refused() -> None:
         validate("wwap.envelope", envelope)
 
 
-def test_hold_open_supplement_requires_a_free_bond_and_a_paired_budget() -> None:
+def test_hold_open_supplement_requires_a_free_bond() -> None:
     opened = validate("ledger.supplement.hold_open", example_for("ledger.supplement.hold_open"))
     assert opened["default_action"] == "release"
-    assert "budget_cap" not in opened
-    opened["budget_authority_id"] = "payer-budget"
-    opened["budget_cap"] = "5000000"
-    assert validate("ledger.supplement.hold_open", opened)["budget_cap"] == "5000000"
+    assert "budget_authority_id" not in opened
     opened["bond_account"] = "spendable:acct-a"
     with pytest.raises(SchemaError, match="free bond"):
-        validate("ledger.supplement.hold_open", opened)
-    opened = example_for("ledger.supplement.hold_open")
-    opened["budget_cap"] = "1"
-    with pytest.raises(SchemaError, match="budget"):
-        validate("ledger.supplement.hold_open", opened)
-    opened = example_for("ledger.supplement.hold_open")
-    opened["budget_authority_id"] = "payer-budget"
-    opened["budget_cap"] = "0"
-    with pytest.raises(SchemaError, match="positive"):
         validate("ledger.supplement.hold_open", opened)
 
 

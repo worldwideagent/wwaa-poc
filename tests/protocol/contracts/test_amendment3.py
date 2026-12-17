@@ -328,8 +328,8 @@ def test_child_mandate_already_has_the_attenuation_fields() -> None:
 def test_observation_term_cid_is_optional_and_refused_on_a_checkpoint_slot() -> None:
     statement = example_for("obs.statement")
     assert "term_cid" not in statement
-    statement["term_cid"] = D(30)
-    assert validate("obs.statement", statement)["term_cid"] == D(30)
+    statement["term_cid"] = statement["subject_ref"]
+    assert validate("obs.statement", statement)["term_cid"] == statement["subject_ref"]
     evidence = example_for("equivocation.evidence")
     assert "term_cid" not in evidence
     evidence["term_cid"] = D(30)

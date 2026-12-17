@@ -74,6 +74,12 @@ class SignedContext(Record):
     Spec p.443, fourteen fields, plus a PoC ``schema`` constant. ``payload_digest``
     is an object digest (tag of the payload type plus canonical payload bytes),
     not a bare hash. ``purpose`` is a ``SignPurpose``, not an action label.
+
+    ``mandate_digest`` is optional and is not one of the fourteen. It is the
+    object digest of the ``auth.mandate`` a dispatch acts under.
+    ``authority_id`` is an identifier and cannot carry a digest. Omitting
+    ``mandate_digest`` leaves every context that predates it, including this
+    example, byte-identical.
     """
 
     type_id = "signed.context"
@@ -94,6 +100,7 @@ class SignedContext(Record):
         obj("validity_and_fence", _VALIDITY),
         digest("keyset_commitment"),
         digest("payload_digest"),
+        digest("mandate_digest", optional=True),
     )
     example = ex(
         type_id,
@@ -214,7 +221,10 @@ class Mandate(Record):
     """Root mandate. The nineteen p.555 fields plus the attenuation extension.
 
     A root has a null ``parent_mandate_digest``. A child is a separate type so
-    the two cannot share a digest tag.
+    the two cannot share a digest tag. The cold root signs this record with
+    purpose ``ROOT_MANDATE``. Registration is a ``wwap.envelope`` whose
+    ``type`` is ``auth.mandate``, whose payload is this record, and whose
+    ``att`` holds that signature block. There is no separate registration type.
     """
 
     type_id = "auth.mandate"
