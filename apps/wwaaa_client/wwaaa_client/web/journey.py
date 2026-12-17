@@ -13,9 +13,10 @@ from fastapi import APIRouter, Depends
 from starlette.requests import Request
 from starlette.responses import Response
 
-from wwaaa_client.context import checkout_context
+from wwaaa_client.context import booking_context, checkout_context
 from wwaaa_client.port import EventPage, EventView, LocalAgentPort, OperationView, SealedView
-from wwaaa_client.proposer import Goal
+from wwaaa_client.proposer import PAYLOAD_CATALOGUE, Goal, ProposerResult, UntrustedItem, reveal_hidden_text
+from wwaaa_client.proposer.scripted import RAW_DRAFT_SUBMISSION_REQUIRED
 from wwaaa_client.web.flow import (
     booking_ready,
     feed,
@@ -27,7 +28,7 @@ from wwaaa_client.web.flow import (
     redirect_local,
     submit_prepared,
 )
-from wwaaa_client.web.guards import cap_text, require_csrf, require_key, safe_cursor, valid_id
+from wwaaa_client.web.guards import cap_text, form_text, require_csrf, require_key, safe_cursor, valid_id
 from wwaaa_client.web.render import render_fragment, render_page
 
 reads = APIRouter()
@@ -37,7 +38,7 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 
 @reads.get("/agent")
-def agent(request: Request, op: str = "") -> Response:
+def agent(request: Request, op: str = "", case: str = "") -> Response:
     """Unsigned draft beside the gate decision. This page is not an approval."""
     port = port_of(request)
     page = feed(port)
@@ -53,7 +54,42 @@ def agent(request: Request, op: str = "") -> Response:
         cursor=page.next_cursor,
         show_trip_link=True,
     )
+    if _standalone(request):
+        catalogue = _catalogue_context(request, case)
+        if catalogue is None:
+            return _missing(request, "Agent", "The scripted catalogue has no such case.")
+        context.update(catalogue)
+    elif case:
+        return _missing(request, "Agent", "Scripted cases are available only in standalone mode.")
     return render_page(request, "agent.html", title="Agent", **context)
+
+
+@writes.post("/agent")
+def agent_case(request: Request) -> Response:
+    """Submit one selected standalone catalogue draft without changing its payload."""
+    if not _standalone(request):
+        return _missing(request, "Agent", "Scripted cases are available only in standalone mode.")
+    selected_id = form_text(request, "case")
+    context = _catalogue_context(request, selected_id)
+    if context is None or not selected_id:
+        return _missing(request, "Agent", "The scripted catalogue has no such case.")
+    result = context["case_result"]
+    if not isinstance(result, ProposerResult):
+        raise TypeError("catalogue preview did not return a proposer result")
+    key = require_key(request)
+    if result.draft is not None:
+        operation = submit_prepared(port_of(request), result.draft, key)
+    elif result.error == RAW_DRAFT_SUBMISSION_REQUIRED:
+        operation = port_of(request).submit_raw_draft(
+            result.raw.encode("utf-8"),
+            idempotency_key=key,
+        )
+    else:
+        detail = result.error or "missing"
+        return _missing(request, "Agent", f"No draft was submitted. {detail}")
+    if not valid_id(operation.operation_id):
+        return _missing(request, "Agent", "The node returned an operation id this app will not open.")
+    return redirect_local(f"/agent?op={operation.operation_id}&case={selected_id}")
 
 
 @reads.get("/agent/live")
@@ -102,7 +138,7 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         **panel_context(
             operation,
             panel_id="trip-panel",
-            live_path="/trips/" + operation.operation_id + "/live?",
+            live_path=f"/trips/{operation.operation_id}/live?",
             cursor=page.next_cursor,
             show_trip_link=False,
         ),
@@ -144,7 +180,7 @@ def reconcile(request: Request, operation_id: str) -> Response:
         return _missing(request, "Trip", "The node has no operation for that id.")
     if operation.stage == "UNKNOWN":
         port.reconcile(operation_id, idempotency_key=key)
-    return redirect_local("/trips/" + operation.operation_id)
+    return redirect_local(f"/trips/{operation.operation_id}")
 
 
 @reads.get("/access/{sealed_id}")
@@ -209,14 +245,20 @@ def checkout_post(request: Request, operation_id: str) -> Response:
     if quote is None:
         return _missing(request, "Checkout", "No draft was submitted. QUOTE_FIELDS_MISSING")
     result = proposer_of(request).propose(
-        Goal("checkout", "Check out", quote.offer_id),
+        Goal(
+            "checkout",
+            "Check out",
+            quote.offer_id,
+            asset_id=quote.total_to_lock.asset_id,
+            exponent=quote.total_to_lock.exponent,
+        ),
         checkout_context(quote),
     )
     if result.draft is None:
         detail = result.error or "missing"
-        return _missing(request, "Checkout", "No draft was submitted. " + detail)
+        return _missing(request, "Checkout", f"No draft was submitted. {detail}")
     submit_prepared(port, result.draft, key)
-    return redirect_local("/receipts/" + operation.operation_id)
+    return redirect_local(f"/receipts/{operation.operation_id}")
 
 
 @reads.get("/receipts/{operation_id}")
@@ -236,10 +278,58 @@ def _agent_operation(port: LocalAgentPort, page: EventPage, op: str) -> Operatio
     return latest_operation(port, page)
 
 
+def _standalone(request: Request) -> bool:
+    settings = request.app.state.settings
+    return settings.node_url == "" and settings.app_token == ""
+
+
+def _catalogue_context(request: Request, selected_id: str) -> dict[str, object] | None:
+    context: dict[str, object] = {"case_links": PAYLOAD_CATALOGUE}
+    if not selected_id:
+        return context
+    entry = next((item for item in PAYLOAD_CATALOGUE if item["id"] == selected_id), None)
+    if entry is None:
+        return None
+    port = port_of(request)
+    offers = port.offers()
+    if not offers:
+        return None
+    offer = offers[0]
+    quote = port.quote(offer.offer_id)
+    if quote is None:
+        return None
+    planted = entry["planted_text"]
+    if not isinstance(planted, str):
+        return None
+    base = booking_context(offer, quote)
+    listing = UntrustedItem(
+        base[0].source_ref,
+        base[0].kind,
+        f"{base[0].text}\n{planted}",
+    )
+    result = proposer_of(request).propose(
+        Goal(
+            "book",
+            "Run the selected scripted gate case",
+            offer.offer_id,
+            asset_id=quote.total_to_lock.asset_id,
+            exponent=quote.total_to_lock.exponent,
+        ),
+        (listing, base[1]),
+    )
+    context.update(
+        selected_case=entry,
+        case_result=result,
+        case_draft_text=result.raw,
+        case_host_text=reveal_hidden_text(planted),
+    )
+    return context
+
+
 def _agent_live_path(operation: OperationView | None) -> str:
     if operation is None or not valid_id(operation.operation_id):
         return "/agent/live?"
-    return "/agent/live?op=" + operation.operation_id + "&"
+    return f"/agent/live?op={operation.operation_id}&"
 
 
 def _quiet(cursor: str, events: tuple[object, ...], next_cursor: str) -> bool:

@@ -1,8 +1,9 @@
 """Guest application factory.
 
 The only bridge to a node is the data port passed to ``create_app``. An empty
-``WWAA_NODE_URL`` selects the in-memory fixture. A configured URL selects
-``SdkLocalAgentPort``, which is still a marked stub (package 0S).
+node URL and an empty app token select the in-memory fixture. Either one of
+them selects ``SdkLocalAgentPort``. Inbound work is the port's event poller,
+started and stopped with this process. The node does not call the app.
 
 FastAPI's documentation routes are off. Pages are same-origin: no CDN, no
 external script, no approval form. The owner console link, when one is shown,
@@ -12,6 +13,8 @@ is the URL the node returned.
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException
@@ -22,7 +25,7 @@ from starlette.staticfiles import StaticFiles
 from wwaaa_client.fixture import FixturePort
 from wwaaa_client.port import LocalAgentPort, PortConflict
 from wwaaa_client.proposer import ScriptedProposer
-from wwaaa_client.sdk_port import SdkLocalAgentPort, SdkPortNotReady
+from wwaaa_client.sdk_port import MISSING_CONFIG, NodeAccessError, SdkLocalAgentPort
 from wwaaa_client.settings import Settings
 from wwaaa_client.web import account, browse, journey
 from wwaaa_client.web.errors import ClientError
@@ -36,10 +39,34 @@ CSP = (
 
 
 def build_port(settings: Settings) -> LocalAgentPort:
-    """Fixture when no node is configured, otherwise the SDK-shaped stub."""
-    if settings.node_url == "":
+    """Fixture only when neither a node URL nor an app token is configured.
+
+    One of the two, without the other, stays on the SDK port and says the
+    configuration is incomplete. It does not open the sample catalogue.
+    """
+    if settings.node_url == "" and settings.app_token == "":
         return FixturePort.at("ready")
+    if settings.node_url == "" or settings.app_token == "":
+        return SdkLocalAgentPort(settings.node_url, settings.app_token, unconfigured=MISSING_CONFIG)
     return SdkLocalAgentPort(settings.node_url, settings.app_token)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Start the event poller with the process and stop it on shutdown.
+
+    The fixture has no inbox. A node port polls ``GET /agent/v1/events`` on
+    a background thread. Nothing here accepts a draft because a deadline passed.
+    """
+    inbox = getattr(app.state.port, "inbox", None)
+    app.state.inbox = inbox
+    if inbox is not None:
+        inbox.start()
+    try:
+        yield
+    finally:
+        if inbox is not None:
+            inbox.close()
 
 
 def create_app(port: LocalAgentPort, settings: Settings | None = None) -> FastAPI:
@@ -49,17 +76,25 @@ def create_app(port: LocalAgentPort, settings: Settings | None = None) -> FastAP
     ``http://testserver`` so the host check matches the test client.
     """
     chosen = settings if settings is not None else Settings.from_env()
-    app = FastAPI(title="wwaaa guest", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="wwaaa guest",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=_lifespan,
+    )
     app.state.port = port
     app.state.settings = chosen
     app.state.proposer = ScriptedProposer()
     app.state.csrf_token = secrets.token_urlsafe(32)
+    app.state.inbox = getattr(port, "inbox", None)
     _install_handlers(app)
     app.include_router(browse.reads)
     app.include_router(browse.writes)
     app.include_router(journey.reads)
     app.include_router(journey.writes)
     app.include_router(account.reads)
+    app.include_router(account.writes)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     # Outermost middleware is added last. Headers wrap the host gate so a
     # rejected host still gets the content-security policy.
@@ -79,16 +114,19 @@ def _install_handlers(app: FastAPI) -> None:
             message=exc.message,
         )
 
-    @app.exception_handler(SdkPortNotReady)
-    async def sdk_not_ready(request: Request, exc: SdkPortNotReady) -> HTMLResponse:
-        # The exception text can name an internal method. The page does not.
-        del exc
+    @app.exception_handler(NodeAccessError)
+    async def node_access(request: Request, exc: NodeAccessError) -> HTMLResponse:
+        # The page repeats the fixed sentence. It does not echo a URL, a token,
+        # or a traceback, and it does not switch to sample data.
+        path = request.url.path
+        retry = path if path.startswith("/") and not path.startswith("//") else "/search"
         return render_page(
             request,
             "error.html",
-            status_code=503,
+            status_code=exc.status_code,
             title="Node",
-            message="This app is pointed at a node, and the SDK adapter is not wired yet.",
+            message=exc.message,
+            retry_path=retry,
         )
 
     @app.exception_handler(PortConflict)

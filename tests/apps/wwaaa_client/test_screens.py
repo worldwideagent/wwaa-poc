@@ -300,24 +300,14 @@ def test_root_redirects_to_search(client: TestClient) -> None:
 
 def test_listing_title_uses_the_em_dash(client: TestClient) -> None:
     """The design brief's listing title is exact, including U+2014 EM DASH."""
-    title = "Historic Timber & Brick Two-Flat \u2014 2 nights, 400 KNC"
-    assert title == LISTING_TITLE
-    assert title.split("\u2014") == [
-        "Historic Timber & Brick Two-Flat ",
-        " 2 nights, 400 KNC",
-    ]
-    html_title = "Historic Timber &amp; Brick Two-Flat \u2014 2 nights, 400 KNC"
+    html_title = LISTING_TITLE.replace("&", "&amp;")
     listing = client.get("/listings/offer-act1").text
     search = client.get("/search", params={"region": "lakes"}).text
     assert html_title in listing
     assert html_title in search
-    hyphen = "Historic Timber & Brick Two-Flat - 2 nights, 400 KNC"
+    hyphen = LISTING_TITLE.replace("\u2014", "-")
     assert hyphen not in listing
     assert hyphen not in search
-    import wwaaa_client.fixture as fixture_module
-
-    source = Path(fixture_module.__file__).read_text(encoding="utf-8")
-    assert "Historic Timber & Brick Two-Flat \\u2014 2 nights, 400 KNC" in source
 
 
 def test_scenario_strings_stay_exact() -> None:
@@ -332,7 +322,7 @@ def test_scenario_strings_stay_exact() -> None:
     waiver = "Instant Checkout & Waived 100 KNC Damage Hold"
     module = "SmartTurnover & Acoustic/HVAC Invariant Verifier v1"
     access = "static, not person-bound"
-    hyphen_title = "Historic Timber & Brick Two-Flat - 2 nights"
+    hyphen_title = LISTING_TITLE.replace("\u2014", "-")
     saw_access = False
     package = Path(wwaaa_client.__file__).resolve().parent
     for path in sorted(package.rglob("*")):

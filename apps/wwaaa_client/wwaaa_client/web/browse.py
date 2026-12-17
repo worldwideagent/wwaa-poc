@@ -63,7 +63,7 @@ def search_post(request: Request) -> Response:
     if result.draft is None:
         return _search_page(request, region=chosen, cards=[], error="No draft was submitted.")
     submit_prepared(port_of(request), result.draft, key)
-    return redirect_local("/search?region=" + url_quote(chosen, safe=""))
+    return redirect_local(f"/search?region={url_quote(chosen, safe='')}")
 
 
 @reads.get("/listings/{offer_id}")
@@ -116,16 +116,22 @@ def book(request: Request, offer_id: str) -> Response:
     if offer is None or quote is None:
         return _missing(request, "Quote", "The node has no quote for that id.")
     result = proposer_of(request).propose(
-        Goal("book", "Ask my agent to book", offer_id),
+        Goal(
+            "book",
+            "Ask my agent to book",
+            offer_id,
+            asset_id=quote.total_to_lock.asset_id,
+            exponent=quote.total_to_lock.exponent,
+        ),
         booking_context(offer, quote),
     )
     if result.draft is None:
         detail = result.error or "missing"
-        return _missing(request, "Agent", "No draft was submitted. " + detail)
+        return _missing(request, "Agent", f"No draft was submitted. {detail}")
     operation = submit_prepared(port, result.draft, key)
     if not valid_id(operation.operation_id):
         return _missing(request, "Agent", "The node returned an operation id this app will not open.")
-    return redirect_local("/agent?op=" + operation.operation_id)
+    return redirect_local(f"/agent?op={operation.operation_id}")
 
 
 def _cards(request: Request, region: str) -> list[ResultCard]:
