@@ -262,7 +262,14 @@ class HoldRefundBreach(Record):
 
 
 class HoldFreezeSlice(Record):
-    """Freeze a slice of a hold. The plan's name; appendix C.3's HOLD_FREEZE lost."""
+    """Name the slice a freeze records. The plan's name; appendix C.3's HOLD_FREEZE lost.
+
+    The payload always carries ``asset_id``, ``exponent``, ``hold_id``,
+    ``slice_id``, ``hold_account``, ``frozen_account`` and ``amount``.
+    Those fields name the slice. They are not postings, and they do not
+    move value by themselves. The transaction may carry no postings, or a
+    balanced list.
+    """
 
     type_id = "ledger.payload.hold_freeze_slice"
     origin = "PLAN op HOLD_FREEZE_SLICE; spec p.378 covers the disputed slice only"
@@ -428,12 +435,33 @@ class PayloadDecisionRecord(Record):
 
 
 class PayloadPolicyUpdate(Record):
-    """Point a zero-posting transaction at an ``auth.policy_update`` digest."""
+    """Point a zero-posting transaction at one attested digest.
+
+    Exactly one of ``policy_update_digest`` (an ``auth.policy_update``) or
+    ``client_rebind_digest`` (a ``client.rebind``). Both, or neither, is
+    refused. ``unresolved_effects_digest`` may accompany either. The example
+    names only the policy update.
+    """
 
     type_id = "ledger.payload.policy_update"
     origin = "PLAN op POLICY_UPDATE"
-    fields = (schema_field(type_id), digest("policy_update_digest"))
+    fields = (
+        schema_field(type_id),
+        digest("policy_update_digest", optional=True),
+        digest("client_rebind_digest", optional=True),
+        digest("unresolved_effects_digest", optional=True),
+    )
     example = ex(type_id, policy_update_digest=D(41))
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        has_policy = "policy_update_digest" in obj
+        has_rebind = "client_rebind_digest" in obj
+        if has_policy == has_rebind:
+            raise SchemaError(
+                "ledger.payload.policy_update",
+                "name exactly one of policy_update_digest or client_rebind_digest",
+            )
 
 
 class Posting(Record):
@@ -464,10 +492,13 @@ class Posting(Record):
 class LedgerTransaction(Record):
     """A journal transaction. The payload is a digest, not an embedded union.
 
-    Zero-posting operations are exactly ``CLOCK_ADVANCE``, ``DECISION_RECORD``
-    and ``POLICY_UPDATE``. Every other operation has at least two postings,
-    and credits equal debits for each asset and exponent. Ordinals are
-    ``"0"``, ``"1"``, ... in position order.
+    ``CLOCK_ADVANCE``, ``DECISION_RECORD`` and ``POLICY_UPDATE`` refuse
+    postings. ``HOLD_FREEZE_SLICE`` may carry none, or a balanced list.
+    Every other operation has at least two postings, and credits equal
+    debits for each asset and exponent. Ordinals are ``"0"``, ``"1"``,
+    ... in position order. An empty freeze list does not move value. The
+    payload still names the slice: ``asset_id``, ``exponent``, ``hold_id``,
+    ``slice_id``, ``hold_account``, ``frozen_account`` and ``amount``.
     """
 
     type_id = "ledger.transaction"
@@ -523,6 +554,8 @@ class LedgerTransaction(Record):
         if obj["op"] in ZERO_POSTING:
             if postings:
                 raise SchemaError("ledger.transaction.postings", "this operation posts nothing")
+            return
+        if obj["op"] == "HOLD_FREEZE_SLICE" and not postings:
             return
         if len(postings) < 2:
             raise SchemaError("ledger.transaction.postings", "a posting operation needs at least two postings")
@@ -640,9 +673,10 @@ class EquivocationEvidence(Record):
     Absent ``slot_type`` means a checkpoint slot, and that form is the one this
     record already published. An observation slot nulls the checkpoint
     coordinate, names ``subject_ref``, ``role`` and ``kind``, and carries
-    ``observation_slot``. Shape only: same key id, different body digests, and
-    each signature's payload digest equals its body digest. No cryptographic
-    verify.
+    ``observation_slot``. ``term_cid`` is optional on an observation slot and
+    refused on a checkpoint slot. Shape only: same key id, different body
+    digests, and each signature's payload digest equals its body digest. No
+    cryptographic verify.
     """
 
     type_id = "equivocation.evidence"
@@ -664,6 +698,7 @@ class EquivocationEvidence(Record):
         label("role", optional=True),
         label("kind", optional=True),
         label("observation_slot", optional=True),
+        digest("term_cid", optional=True),
     )
     example = ex(
         type_id,
@@ -754,6 +789,12 @@ class DecisionRecord(Record):
     """Recorded finding. ``EQUIVOCATION_PROVEN`` is a finding, not a gate denial.
 
     Appendix C.6. Appeal is ``RECORDED_NO_PROCESS``. This record does not slash.
+    ``shortfall`` is the outstanding amount a later slash does not cover.
+    Omitting it states no outstanding amount. ``ledger.payload.decision_record``
+    names this record and posts nothing. ``ledger.payload.bond_freeze`` and
+    ``ledger.payload.bond_slash`` name it in ``decision_digest`` and carry the
+    units those operations move. Validators re-verify those digests and
+    ``evidence_digest``.
     """
 
     type_id = "decision.record"
@@ -767,6 +808,7 @@ class DecisionRecord(Record):
         ident("authority_id"),
         amount("amount"),
         amount("remaining_cap"),
+        amount("shortfall", optional=True),
         const("appeal", "RECORDED_NO_PROCESS"),
     )
     example = _ex(
@@ -897,24 +939,37 @@ class HoldDisposeSupplement(Record):
 
 
 class PolicyUpdateSupplement(Record):
-    """Supplement beside ``ledger.payload.policy_update``: the update body and checkpoint digest.
+    """Supplement beside a policy-update transaction: one attested body and the checkpoint digest.
 
-    The body is an ``auth.policy_update``. The handler compares its digest
-    with the payload digest.
+    Exactly one of ``policy_update`` (an ``auth.policy_update``) or
+    ``client_rebind``. ``unresolved_effects_digest`` may accompany either.
+    The example carries the policy update and omits the other keys.
     """
 
     type_id = "ledger.supplement.policy_update"
     origin = "journal POLICY_UPDATE supplement; ruling 11"
     fields = (
         schema_field(type_id),
-        ref("policy_update", "auth.policy_update"),
+        ref("policy_update", "auth.policy_update", optional=True),
+        ref("client_rebind", "client.rebind", optional=True),
         digest("checkpoint_digest"),
+        digest("unresolved_effects_digest", optional=True),
     )
     example = ex(
         type_id,
         policy_update=copy.deepcopy(PolicyUpdate.example),
         checkpoint_digest=D(25),
     )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        has_policy = "policy_update" in obj
+        has_rebind = "client_rebind" in obj
+        if has_policy == has_rebind:
+            raise SchemaError(
+                "ledger.supplement.policy_update",
+                "name exactly one of policy_update or client_rebind",
+            )
 
 
 class BondPostSupplement(Record):
@@ -1027,7 +1082,7 @@ def _require_slot_sigs(obj: dict[str, Any]) -> None:
         for name in ("issuer", "log_namespace", "branch_id", "sequence"):
             if obj[name] is None:
                 raise SchemaError(f"equivocation.evidence.{name}", "a checkpoint slot names its coordinate")
-        for name in ("subject_ref", "role", "kind"):
+        for name in ("subject_ref", "role", "kind", "term_cid"):
             if obj.get(name) is not None:
                 raise SchemaError("equivocation.evidence", "observation coordinates belong on an observation slot")
         for path, block, body_digest in pairs:

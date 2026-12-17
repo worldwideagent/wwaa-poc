@@ -1,0 +1,576 @@
+{
+  "$id": "wwaa-poc/v1/verify.request",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Socket request from a node to an independent verifier.",
+  "properties": {
+    "manifest": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_digests": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "budget_state": {
+          "additionalProperties": false,
+          "properties": {
+            "asset_id": {
+              "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+              "type": "string"
+            },
+            "budget_authority_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "exponent": {
+              "maximum": 18,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "remaining_amount": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "spent_amount": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "budget_authority_id",
+            "asset_id",
+            "exponent",
+            "spent_amount",
+            "remaining_amount"
+          ],
+          "type": "object"
+        },
+        "carry_anchors": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              "anchor_digest": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "hold_id": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "hold_id",
+              "amount",
+              "anchor_digest"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "chain_head": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "checkpoint_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "completeness": {
+          "enum": [
+            "COMPLETE",
+            "TRUNCATED"
+          ],
+          "type": "string"
+        },
+        "excluded": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              "reason": {
+                "enum": [
+                  "SIGNING_KEYS",
+                  "LOCAL_ONLY"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "count"
+            ],
+            "type": "object"
+          },
+          "maxItems": 256,
+          "minItems": 0,
+          "type": "array"
+        },
+        "items_root": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "mandate_digests": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "operations": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "idem_key": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "operation_id": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "DRAFT",
+                  "ELIGIBLE",
+                  "RESERVED",
+                  "DISPATCHED",
+                  "UNKNOWN",
+                  "CONFIRMED",
+                  "SETTLED",
+                  "DENIED",
+                  "EXPIRED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation_id",
+              "idem_key",
+              "stage"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "receipt_digests": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "schema": {
+          "const": "wwaa-poc/bundle.manifest/1"
+        },
+        "snapshot_watermark": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "summary": {
+          "additionalProperties": false,
+          "properties": {
+            "approval_digests": {
+              "items": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 0,
+              "type": "array"
+            },
+            "balances": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "account_ref": {
+                    "maxLength": 256,
+                    "minLength": 0,
+                    "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+                    "type": "string"
+                  },
+                  "asset_id": {
+                    "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+                    "type": "string"
+                  },
+                  "booked": {
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
+                  },
+                  "ref_epoch": {
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "account_ref",
+                  "asset_id",
+                  "booked",
+                  "ref_epoch"
+                ],
+                "type": "object"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "budget_state": {
+              "additionalProperties": false,
+              "properties": {
+                "asset_id": {
+                  "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+                  "type": "string"
+                },
+                "budget_authority_id": {
+                  "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                  "type": "string"
+                },
+                "exponent": {
+                  "maximum": 18,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "remaining_amount": {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                },
+                "spent_amount": {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "budget_authority_id",
+                "asset_id",
+                "exponent",
+                "spent_amount",
+                "remaining_amount"
+              ],
+              "type": "object"
+            },
+            "carry_anchors": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
+                  },
+                  "anchor_digest": {
+                    "pattern": "^s512:[0-9a-f]{128}$",
+                    "type": "string"
+                  },
+                  "hold_id": {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "hold_id",
+                  "amount",
+                  "anchor_digest"
+                ],
+                "type": "object"
+              },
+              "maxItems": 64,
+              "minItems": 0,
+              "type": "array"
+            },
+            "frozen_slices": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
+                  },
+                  "asset_id": {
+                    "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+                    "type": "string"
+                  },
+                  "hold_id": {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  },
+                  "slice_id": {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "slice_id",
+                  "hold_id",
+                  "asset_id",
+                  "amount"
+                ],
+                "type": "object"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "holds": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
+                  },
+                  "asset_id": {
+                    "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+                    "type": "string"
+                  },
+                  "exponent": {
+                    "maximum": 18,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "hold_id": {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  },
+                  "state": {
+                    "enum": [
+                      "OPEN",
+                      "FROZEN",
+                      "SETTLED",
+                      "RELEASED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "hold_id",
+                  "asset_id",
+                  "exponent",
+                  "amount",
+                  "state"
+                ],
+                "type": "object"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "liabilities": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "account_ref": {
+                    "maxLength": 256,
+                    "minLength": 0,
+                    "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+                    "type": "string"
+                  },
+                  "amount": {
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "type": "string"
+                  },
+                  "asset_id": {
+                    "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "account_ref",
+                  "asset_id",
+                  "amount"
+                ],
+                "type": "object"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "mandate_digests": {
+              "items": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 0,
+              "type": "array"
+            },
+            "operations": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "idem_key": {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  },
+                  "stage": {
+                    "enum": [
+                      "DRAFT",
+                      "ELIGIBLE",
+                      "RESERVED",
+                      "DISPATCHED",
+                      "UNKNOWN",
+                      "CONFIRMED",
+                      "SETTLED",
+                      "DENIED",
+                      "EXPIRED"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation_id",
+                  "idem_key",
+                  "stage"
+                ],
+                "type": "object"
+              },
+              "maxItems": 64,
+              "minItems": 0,
+              "type": "array"
+            },
+            "pending_operation_ids": {
+              "items": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "receipt_digests": {
+              "items": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 0,
+              "type": "array"
+            },
+            "schema": {
+              "const": "wwaa-poc/active_state.summary/1"
+            },
+            "term_cids": {
+              "items": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 0,
+              "type": "array"
+            },
+            "unknown_operation_ids": {
+              "items": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "unresolved_effects_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "watermark": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "balances",
+            "holds",
+            "frozen_slices",
+            "liabilities",
+            "pending_operation_ids",
+            "unknown_operation_ids",
+            "watermark"
+          ],
+          "type": "object"
+        },
+        "term_cids": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "unresolved_effects_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "writer_fence": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "snapshot_watermark",
+        "items_root",
+        "chain_head",
+        "checkpoint_digest",
+        "writer_fence",
+        "completeness",
+        "excluded",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "req_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/verify.request/1"
+    },
+    "type": {
+      "enum": [
+        "VERIFY_IMPORT"
+      ],
+      "type": "string"
+    },
+    "v": {
+      "const": 1
+    }
+  },
+  "required": [
+    "schema",
+    "v",
+    "req_id",
+    "type",
+    "manifest"
+  ],
+  "title": "verify.request",
+  "type": "object"
+}

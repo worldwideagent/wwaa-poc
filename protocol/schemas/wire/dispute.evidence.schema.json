@@ -1,0 +1,51 @@
+{
+  "$id": "wwaa-poc/v1/dispute.evidence",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Evidence a claimant signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "body": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    },
+    "case_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "evidence_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "exhibit_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "hold_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/dispute.evidence/1"
+    },
+    "submitter_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "term_cid": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "evidence_id",
+    "case_id",
+    "term_cid",
+    "hold_id",
+    "submitter_authority_id",
+    "exhibit_digest",
+    "body"
+  ],
+  "title": "dispute.evidence",
+  "type": "object"
+}
