@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from wwaa_core.crypto_pq import (
     SIG_SUITES,
     SUITE_FRODOKEM_640_SHAKE,
     SUITE_SLH_DSA_128F,
+    SUITE_SLH_DSA_128S,
 )
 from wwaa_core.crypto_pq.secret import generate_kem_keypair, generate_sig_keypair
 from wwaa_core.dst import digest_text
@@ -194,8 +196,7 @@ class SignerState:
         cold_root = raw.get("pinned_cold_root")
         cold_key_id: str | None = None
         if cold_root is not None:
-            cold_root = validate("key", cold_root)
-            cold_key_id = digest_text(record_digest("key", cold_root))
+            cold_root, cold_key_id = _validate_cold_root_record(cold_root)
             stored_kid = raw.get("pinned_cold_root_key_id")
             if stored_kid is not None and stored_kid != cold_key_id:
                 raise ValueError("persisted pinned_cold_root_key_id does not match key record")
@@ -211,6 +212,21 @@ class SignerState:
             pending_delegate_key_id=raw.get("pending_delegate_key_id"),
             counters=SignerCounters.from_dict(raw_counters),
         )
+
+
+def _validate_cold_root_record(cold_root: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    validated = validate("key", dict(cold_root))
+    if validated["suite_id"] != SUITE_SLH_DSA_128S:
+        raise ValueError(
+            f"cold root pin requires {SUITE_SLH_DSA_128S}, got {validated['suite_id']!r}"
+        )
+    pk_bytes = bytes.fromhex(validated["public_key"])
+    expected_len = SIG_SUITES[SUITE_SLH_DSA_128S].public_key_len
+    if len(pk_bytes) != expected_len:
+        raise ValueError(
+            f"cold root public key must be {expected_len} bytes, got {len(pk_bytes)}"
+        )
+    return validated, digest_text(record_digest("key", validated))
 
 
 def _expected_lengths(suite_id: str) -> tuple[int, int]:
@@ -330,8 +346,7 @@ class SignerKeyStore:
                 raise ValueError(f"corrupt state file {self.state_path}")
             state = SignerState.from_dict(raw)
             if pinned_cold_root is not None:
-                validated = validate("key", pinned_cold_root)
-                kid = digest_text(record_digest("key", validated))
+                validated, kid = _validate_cold_root_record(pinned_cold_root)
                 if state.pinned_cold_root_key_id is None:
                     state.pinned_cold_root = validated
                     state.pinned_cold_root_key_id = kid
@@ -345,8 +360,7 @@ class SignerKeyStore:
         cold_rec: dict[str, Any] | None = None
         cold_kid: str | None = None
         if pinned_cold_root is not None:
-            cold_rec = validate("key", pinned_cold_root)
-            cold_kid = digest_text(record_digest("key", cold_rec))
+            cold_rec, cold_kid = _validate_cold_root_record(pinned_cold_root)
         state = SignerState(
             policy_epoch=max(1, int(initial_epoch)),
             pinned_cold_root=cold_rec,
@@ -364,6 +378,23 @@ class SignerKeyStore:
     def save_state(self) -> None:
         """Persist the current epoch, pin, and counter state atomically."""
         self._save_state(self.state)
+
+    def pin_cold_root(self, cold_root_record: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+        """Validate and atomically persist the account's cold-root public key pin.
+
+        Once persisted, the pin is immutable: re-pinning the same key is a no-op
+        and attempting to pin a different key raises ``ValueError``.
+        """
+        validated, kid = _validate_cold_root_record(cold_root_record)
+        if self.state.pinned_cold_root_key_id is not None:
+            if self.state.pinned_cold_root_key_id != kid:
+                raise ValueError("cannot replace an already-persisted cold root pin")
+            assert self.state.pinned_cold_root is not None
+            return dict(self.state.pinned_cold_root), kid
+        self.state.pinned_cold_root = validated
+        self.state.pinned_cold_root_key_id = kid
+        self.save_state()
+        return dict(validated), kid
 
     def get_key(self, role: KeyRole) -> StoredKey:
         """Return the active key for ``role``."""

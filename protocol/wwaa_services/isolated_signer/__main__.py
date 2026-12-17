@@ -85,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to JSON file holding the pinned cold-root public key record",
     )
     parser.add_argument(
+        "--genesis-path",
+        default=os.environ.get("WWAA_GENESIS_PATH"),
+        help="Path to genesis.json used for lazy cold-root pinning once present",
+    )
+    parser.add_argument(
         "--initial-epoch",
         type=int,
         default=int(os.environ.get("WWAA_INITIAL_EPOCH", "1")),
@@ -115,11 +120,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         recheck_hook=args.recheck_hook,
         account_id=args.account_id,
         pinned_cold_root=pinned_cold_root,
+        genesis_path=Path(args.genesis_path) if args.genesis_path else None,
         initial_epoch=args.initial_epoch,
         ready_file=Path(args.ready_file) if args.ready_file else None,
     )
     daemon = IsolatedSignerDaemon(config)
-    daemon.start()
+    try:
+        daemon.start()
+    except ValueError as exc:
+        print(f"isolated_signer startup refused: {exc}", file=sys.stderr)
+        return 2
     daemon.serve_forever()
     return 0
 

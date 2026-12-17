@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, encode_frame
+from wwaa_core.canonical import dumps
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.crypto_pq.secret import generate_sig_keypair
@@ -32,13 +32,14 @@ from wwaa_core.mandates import (
     mandate_digest,
 )
 from wwaa_core.types import example_for, record_digest
-from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
+from wwaa_core.types.signing import SignerResult, SignPurpose
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.bootstrap import (
     PublicKeyBundle,
     build_genesis,
     read_cold_device_public_record,
     read_signer_public_record,
+    read_validator_public_record,
     write_validator_public_record,
 )
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
@@ -78,14 +79,14 @@ def _build_minimal_genesis_bytes(
         vdir = val_dir / vid
         write_validator_public_record(
             vdir,
-            validator_id=vid,
-            suite_id=SUITE_SLH_DSA_128F,
-            public_key=kp.public_key,
+            vid,
+            make_key_record(SUITE_SLH_DSA_128F, kp.public_key),
+        )
+        val_recs[vid] = read_validator_public_record(
+            vdir,
+            expected_validator_id=vid,
             signing_profile=SigningProfile.TEST_128F,
         )
-        from wwaa_services.bootstrap import read_validator_public_record
-
-        val_recs[vid] = read_validator_public_record(vdir, holder_id=vid)
 
     signer_rec = read_signer_public_record(signer_pub_dir, holder_id="alpha-signer")
     cold_rec = read_cold_device_public_record(cold_pub_dir, holder_id="cold-device")
@@ -167,22 +168,25 @@ def _build_minimal_genesis_bytes(
         ],
         "bonds": [],
         "royalty_acceptances": [],
+        "extra_delegates": [],
     }
     peers: dict[str, Any] = {
         "schema": "wwaa-poc/peers/1",
-        "version": 1,
-        "ledger_sequencer_url": "http://127.0.0.1:7200",
-        "owner_console_url": "http://127.0.0.1:8088",
         "nodes": {
             NODE_A: {
-                "url": "http://127.0.0.1:7000",
-                "api_url": "http://127.0.0.1:7100/agent/v1",
+                "address": "127.0.0.1",
+                "port": 7000,
             }
         },
+        "sequencer": {
+            "node_id": "ledger-sequencer",
+            "address": "127.0.0.1",
+            "port": 7200,
+        },
         "validators": {
-            "validator-1": {"url": "http://127.0.0.1:7301"},
-            "validator-2": {"url": "http://127.0.0.1:7302"},
-            "validator-3": {"url": "http://127.0.0.1:7303"},
+            "validator-1": {"address": "127.0.0.1", "port": 7301},
+            "validator-2": {"address": "127.0.0.1", "port": 7302},
+            "validator-3": {"address": "127.0.0.1", "port": 7303},
         },
     }
     genesis = build_genesis(seed, bundle, peers, signing_profile=SigningProfile.TEST_128F)
@@ -215,10 +219,6 @@ def _write_other_signer_pub_dir(target_dir: Path) -> None:
     (target_dir / "public_keys.json").write_bytes(dumps(doc))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 6: signer currently starts without a cold-root pin or genesis path",
-)
 def test_finding_6_signer_refuses_start_without_pin_or_genesis_path(tmp_path: Path) -> None:
     """A signer configured with neither a cold-root pin nor a genesis path must refuse to start."""
     base = tmp_path / "no_pin_no_genesis"
@@ -257,10 +257,6 @@ def test_finding_6_signer_refuses_start_without_pin_or_genesis_path(tmp_path: Pa
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 6: signer lacks --genesis-path lazy cold-root pinning and allows unpinned requests",
-)
 def test_finding_6_lazy_genesis_pinning_and_wrong_genesis_refusal(
     tmp_path: Path,
     cold_device: ColdDeviceHandle,
@@ -437,6 +433,34 @@ def test_finding_6_lazy_genesis_pinning_and_wrong_genesis_refusal(
         state_after = validate_state_json(keys_dir / "state.json")
         assert state_after["pinned_cold_root_key_id"] == cold_device.cold_root_a_key_id
         assert stat.S_IMODE(os.stat(keys_dir / "state.json").st_mode) == 0o600
+
+        # 5. Once pinned, removing genesis.json still enforces the persisted pin
+        # (a caller-supplied rogue 128s root is rejected with MANDATE_ISSUER_NOT_COLD_ROOT).
+        genesis_path.unlink()
+        disp_ctx_e2 = make_signed_context(
+            account_id=OWNER_A,
+            purpose=SignPurpose.DISPATCH,
+            payload_digest=digest_text(record_digest("dispatch.envelope", dispatch)),
+            authority_id=DELEGATE_A_ID,
+            policy_epoch="2",
+            not_before="2",
+            expires_at="200",
+        )
+        res_rogue_after = client.sign_dispatch(
+            account_id=OWNER_A,
+            m=disp_ctx_e2,
+            payload=dispatch,
+            evidence={
+                "mandate_chain": [mandate_digest(rogue_root)],
+                "approval_digest": None,
+                "policy_head_digest": CHECKPOINT_DIGEST,
+            },
+            mandate_chain=(rogue_signed,),
+            public_keys={rogue_kid: rogue_key_rec},
+        )
+        assert res_rogue_after.result is SignerResult.REFUSED
+        assert res_rogue_after.code is ReasonCode.MANDATE_ISSUER_NOT_COLD_ROOT
+        assert res_rogue_after.signature is None
         assert verify_audit_log(audit_log)
     finally:
         stop_process(proc)
@@ -450,10 +474,6 @@ def validate_state_json(path: Path) -> dict[str, Any]:
     return doc
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 10: signer currently signs PROCEDURES promotion when owner_approval_signature is omitted",
-)
 def test_finding_10_procedures_promotion_refused_without_owner_approval_signature(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
@@ -487,10 +507,7 @@ def test_finding_10_procedures_promotion_refused_without_owner_approval_signatur
     assert res.signature is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 10: signer does not verify owner_approval subject_digest or owner_console signed-context fields",
-)
+@pytest.mark.slow
 def test_finding_10_procedures_promotion_verifies_subject_and_console_context(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
@@ -515,26 +532,19 @@ def test_finding_10_procedures_promotion_verifies_subject_and_console_context(
         audience=approval["node_id"],
         operation_id="op-f10-swapped-target",
     )
-    swapped_req = {
-        "schema": "wwaa-poc/signer.request/1",
-        "v": 1,
-        "req_id": "req-f10-swapped",
-        "type": SignerOp.SIGN_SPINE_DECISION.value,
-        "account_id": OWNER_A,
-        "m": swapped_ctx,
-        "kem_ciphertext": None,
-        "evidence": {"mandate_chain": [], "approval_digest": approval_digest, "policy_head_digest": None},
-        "payload_type": "spine.promotion_decision",
-        "payload": swapped_promo,
-        "owner_approval": approval,
-        "owner_approval_signature": cold_device.approval_sig_block,
-    }
-    res_swapped = client.call_raw_frame("adjudicator", encode_frame(swapped_req))
+    res_swapped = client.sign_spine_decision(
+        account_id=OWNER_A,
+        m=swapped_ctx,
+        payload=swapped_promo,
+        evidence={"mandate_chain": [], "approval_digest": approval_digest, "policy_head_digest": None},
+        owner_approval=approval,
+        owner_approval_signature=cold_device.approval_sig_block,
+    )
     assert res_swapped.result is SignerResult.REFUSED
     assert res_swapped.code is ReasonCode.APPROVAL_REQUIRED
     assert res_swapped.signature is None
 
-    # Case B: matching target_revision_digest + console-convention signed context -> SIGNED
+    # Build a valid PROCEDURES promotion targeting approval.subject_digest.
     good_promo = copy.deepcopy(swapped_promo)
     good_promo["target_revision_digest"] = approval["subject_digest"]
     good_ctx = make_signed_context(
@@ -545,23 +555,73 @@ def test_finding_10_procedures_promotion_verifies_subject_and_console_context(
         audience=approval["node_id"],
         operation_id="op-f10-valid",
     )
-    good_req = dict(
-        swapped_req,
-        req_id="req-f10-valid",
+    good_evidence = {"mandate_chain": [], "approval_digest": approval_digest, "policy_head_digest": None}
+
+    # Case B: real cold-root signature with wrong purpose (POLICY_UPDATE instead of APPROVAL) -> REFUSED
+    res_wrong_purpose = client.sign_spine_decision(
+        account_id=OWNER_A,
         m=good_ctx,
         payload=good_promo,
+        evidence=good_evidence,
+        owner_approval=approval,
+        owner_approval_signature=cold_device.policy_update_sig_block,
     )
-    res_good = client.call_raw_frame("adjudicator", encode_frame(good_req))
+    assert res_wrong_purpose.result is SignerResult.REFUSED
+    assert res_wrong_purpose.code is ReasonCode.APPROVAL_REQUIRED
+    assert res_wrong_purpose.signature is None
+
+    # Case C: real cold-root APPROVAL signature signed with wrong authority_id/audience
+    # (not matching owner_console convention: authority_id == account_id, audience == node_id) -> REFUSED
+    wrong_ctx = make_signed_context(
+        account_id=OWNER_A,
+        purpose=SignPurpose.APPROVAL,
+        payload_digest=approval_digest,
+        suite_id=SUITE_SLH_DSA_128S,
+        authority_id=approval["node_id"],  # wrong: must be account_id
+        audience="acct-wrong-audience",  # wrong: must be owner_approval.node_id
+        operation_id="op-f10-wrong-ctx",
+    )
+    wrong_ctx_res = cold_device.client.sign_approval(
+        account_id=OWNER_A,
+        m=wrong_ctx,
+        payload=approval,
+        approval_code="CODE-F10-WRONG-CTX",
+    )
+    assert wrong_ctx_res.ok and wrong_ctx_res.signature is not None
+    wrong_ctx_sig_block = {
+        "schema": "wwaa-poc/signature.block/1",
+        "alg": SUITE_SLH_DSA_128S,
+        "key_id": cold_device.cold_root_a_key_id,
+        "sig": wrong_ctx_res.signature.hex(),
+        "ctx": wrong_ctx,
+    }
+    res_wrong_ctx = client.sign_spine_decision(
+        account_id=OWNER_A,
+        m=good_ctx,
+        payload=good_promo,
+        evidence=good_evidence,
+        owner_approval=approval,
+        owner_approval_signature=wrong_ctx_sig_block,
+    )
+    assert res_wrong_ctx.result is SignerResult.REFUSED
+    assert res_wrong_ctx.code is ReasonCode.APPROVAL_REQUIRED
+    assert res_wrong_ctx.signature is None
+
+    # Case D: matching target_revision_digest + real owner-console signed-context approval -> SIGNED
+    res_good = client.sign_spine_decision(
+        account_id=OWNER_A,
+        m=good_ctx,
+        payload=good_promo,
+        evidence=good_evidence,
+        owner_approval=approval,
+        owner_approval_signature=cold_device.approval_sig_block,
+    )
     assert res_good.ok and res_good.signature is not None
     adj_pub = client.get_public("adjudicator", account_id=OWNER_A)
     assert adj_pub.ok and adj_pub.public_key is not None
     assert pq_verify(SUITE_SLH_DSA_128F, adj_pub.public_key, dumps(good_ctx), res_good.signature)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 3: SIGN_DISPATCH currently signs with an empty mandate chain",
-)
 def test_finding_3_sign_dispatch_and_child_refuse_empty_mandate_chain(
     isolated_signer: IsolatedSignerHandle,
 ) -> None:
@@ -599,10 +659,6 @@ def test_finding_3_sign_dispatch_and_child_refuse_empty_mandate_chain(
     assert res_child.signature is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 3: signer currently reads caller-asserted current_epoch and amount from recheck_context",
-)
 def test_finding_3_caller_asserted_epoch_and_amount_not_used_in_decision(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
@@ -619,7 +675,7 @@ def test_finding_3_caller_asserted_epoch_and_amount_not_used_in_decision(
     disp_digest = digest_text(record_digest("dispatch.envelope", dispatch))
 
     # Case A: signed context starts at not_before=10 while signer's applied policy_epoch is 1.
-    # Passing caller-asserted current_epoch=10 must NOT make it valid.
+    # Passing caller-asserted current_epoch=10 in recheck_context must NOT make it valid.
     future_ctx = make_signed_context(
         account_id=OWNER_A,
         purpose=SignPurpose.DISPATCH,
@@ -636,7 +692,7 @@ def test_finding_3_caller_asserted_epoch_and_amount_not_used_in_decision(
         payload=dispatch,
         evidence=evidence,
         mandate_chain=(root,),
-        current_epoch=10,
+        recheck_context={"current_epoch": 10},
     )
     assert res_future.result is SignerResult.REFUSED
     assert res_future.code is ReasonCode.MANDATE_EXPIRED
