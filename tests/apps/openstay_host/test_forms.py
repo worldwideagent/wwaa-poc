@@ -162,3 +162,61 @@ def test_missing_csrf_and_cross_origin_posts_are_refused(client_factory: ClientF
     assert missing.status_code == 403
     assert cross_origin.status_code == 403
     assert port.reconcile_requests == []
+
+
+def test_listing_post_accepts_public_origin_and_refuses_null_or_other_origins(
+    client_factory: ClientFactory,
+) -> None:
+    port = InMemoryHostDataPort()
+    client = client_factory(port=port)
+    data = {
+        "csrf_token": csrf_token(client, "/listings"),
+        "operation_key": "origin-publish-key",
+        "title": "Historic Timber & Brick Two-Flat — 2 nights, 400 KNC",
+        "description": "Timber and brick character, with a static access code.",
+        "coarse_region": "Historic district · coarse region only",
+    }
+    for origin in ("null", "http://attacker.invalid"):
+        refused = client.post("/listings/publish", data=data, headers={"Origin": origin})
+        assert refused.status_code == 403
+        assert refused.headers["referrer-policy"] == "same-origin"
+    assert port.terms_requests == []
+    assert port.draft_requests == []
+
+    accepted = client.post(
+        "/listings/publish",
+        data=data,
+        headers={"Origin": "http://testserver"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.headers["referrer-policy"] == "same-origin"
+    assert len(port.draft_requests) == 1
+
+
+def test_stay_post_accepts_public_origin_and_refuses_null_or_other_origins(
+    client_factory: ClientFactory,
+) -> None:
+    port = InMemoryHostDataPort(FixtureState.HOLD_UNKNOWN)
+    client = client_factory(port=port)
+    data = {
+        "csrf_token": csrf_token(client),
+        "operation_key": "origin-reconcile-key",
+    }
+    for origin in ("null", "http://attacker.invalid"):
+        refused = client.post(
+            "/stays/op-act1-hold/reconcile",
+            data=data,
+            headers={"Origin": origin},
+        )
+        assert refused.status_code == 403
+        assert refused.headers["referrer-policy"] == "same-origin"
+    assert port.reconcile_requests == []
+
+    accepted = client.post(
+        "/stays/op-act1-hold/reconcile",
+        data=data,
+        headers={"Origin": "http://testserver"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.headers["referrer-policy"] == "same-origin"
+    assert port.reconcile_requests == [("op-act1-hold", "origin-reconcile-key")]
