@@ -211,9 +211,11 @@ def _listen_and_health(manifest, service):
             listen.append("tcp:%s:%s" % (ip, port))
             if relay:
                 health.append("tcp://%s:%s" % (ip, port))
-            elif stub or name != "hooks":
-                # Real hooks listeners mount zero routes when disabled (boundary rule 14)
-                # and never serve /healthz.
+            elif stub or name not in ("hooks", "api"):
+                # Real hooks listeners mount zero routes when disabled (boundary rule 14).
+                # Real agent_node API listeners (7100) serve /agent/v1/health behind the
+                # bearer token and do not serve /healthz; agent_node serves unauthenticated
+                # /healthz on its mesh listener (7000) only (CR-NODE-05).
                 health.append("http://%s:%s/healthz" % (ip, port))
             bind = "%s:%s" % (ip, port)
             if name == "wwap":

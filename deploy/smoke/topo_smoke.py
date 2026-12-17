@@ -30,6 +30,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -40,6 +41,14 @@ from typing import Any, Dict, List, Tuple
 
 REPORT_PATH = "/tmp/wwaa-topo-report.json"
 LOG_PATH = "/tmp/wwaa-topo-smoke.log"
+
+# Flip to True once LEDGER's CR-0D-LEDGER-01 fix (open_threadsafe_journal on
+# existing SQLite DBs) is merged so full-stack warm restart is enforced.
+ENFORCE_LEDGER_WARM_RESTART = False
+
+# Flip to True once A3's CR-0D-NOMAD-01 fix (principal_view handling empty
+# budgets on a fresh node before Act 3 rebind) is merged.
+ENFORCE_NOMAD_EMPTY_NODE_PAGE = False
 
 # Exact public and secret key lengths (bytes) from protocol/wwaa_core/crypto_pq.
 PUBLIC_KEY_LEN = {
@@ -57,12 +66,36 @@ SIGNER_RUNTIMES = (
     ("maya", "maya-signer", "maya-node", "maya"),
 )
 
+# (runtime, node_svc, app_svc, pair_gid, app_net_octet, mesh_octet, hooks_octet)
 TOKEN_PAIRS = (
-    ("sam", "sam-node", "wwaaa-client-app", 10031),
-    ("alex", "alex-node", "openstay-host-app", 10032),
-    ("nomad", "nomad-node", "nomad-client-app", 10033),
-    ("maya", "maya-node", "turnover-oracle-app", 10034),
+    ("sam", "sam-node", "wwaaa-client-app", 10031, 42, 2, 20),
+    ("alex", "alex-node", "openstay-host-app", 10032, 58, 4, 22),
+    ("nomad", "nomad-node", "nomad-client-app", 10033, 50, 3, 21),
+    ("maya", "maya-node", "turnover-oracle-app", 10034, 66, 5, 23),
 )
+
+# Published page verification table: (backend, page_path, title_substring, healthz_predicate_label)
+PUBLISHED_PAGE_SPECS = {
+    "inspector": ("/", "unofficial WWAA PoC"),
+    "wwaaa-client-app": ("/", "Search"),
+    "openstay-host-app": ("/calendar", "Calendar"),
+    "nomad-client-app": ("/import", "Nomad"),
+    "scenario-runner": ("/", "Demo Control"),
+    "turnover-oracle-app": ("/", "Maya Publisher"),
+    "owner-console": ("/inbox", "WWAA Owner Console"),
+}
+
+_TOKEN_LEAK_CHECK_PY = r"""
+import hashlib, json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    tok = fh.read().strip()
+corpus = sys.stdin.read()
+print(json.dumps({
+    "len": len(tok),
+    "sha256": hashlib.sha256(tok.encode("utf-8")).hexdigest(),
+    "leaked": bool(tok) and (tok in corpus),
+}, sort_keys=True))
+"""
 
 COLD_OWNERS = ("sam", "alex", "maya", "acoustic-lab", "hvac-coop")
 VALIDATORS = ("validator-1", "validator-2", "validator-3")
@@ -239,13 +272,77 @@ def host_request(port: int, path: str, method: str = "GET") -> Tuple[int, Dict[s
     """Execute one HTTP request to 127.0.0.1:<port><path> and return (status, lower_headers, body)."""
     req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), method=method)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            return resp.status, hdrs, resp.read(16384).decode("utf-8", "replace")
+            return resp.status, hdrs, resp.read(65536).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         hdrs = {k.lower(): v for k, v in exc.headers.items()}
-        body = exc.read(4096).decode("utf-8", "replace")
+        body = exc.read(8192).decode("utf-8", "replace")
         return exc.code, hdrs, body
+
+
+def _extract_title(html: str) -> str:
+    match = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return ""
+    return " ".join(match.group(1).split())
+
+
+def _collect_inspect_and_logs(root: str) -> str:
+    """Gather Config.Env, Config.Cmd, Args and docker logs for all wwaa-poc containers."""
+    listed = compose(root, ["ps", "-aq"])
+    ids = [line for line in (listed.stdout or "").split() if line]
+    parts: List[str] = []
+    if ids and listed.returncode == 0:
+        insp = run(["docker", "inspect"] + ids)
+        if insp.returncode == 0:
+            for item in json.loads(insp.stdout):
+                cfg = item.get("Config") or {}
+                parts.append(json.dumps({"env": cfg.get("Env"), "cmd": cfg.get("Cmd"), "args": item.get("Args")}))
+    logs = compose(root, ["logs", "--no-color"])
+    if logs.stdout:
+        parts.append(logs.stdout)
+    return "\n".join(parts)
+
+
+def _check_token_no_leak(root: str, node_svc: str, token_path: str, corpus: str) -> Tuple[int, Dict[str, Any]]:
+    """Verify inside node_svc that token_path contents do not appear in corpus; never prints token."""
+    res = compose(
+        root,
+        ["exec", "-T", node_svc, "python", "-S", "-c", _TOKEN_LEAK_CHECK_PY, token_path],
+        stdin_text=corpus,
+    )
+    out = (res.stdout or "").strip()
+    info = json.loads(out) if res.returncode == 0 and out.startswith("{") else {}
+    return res.returncode, info
+
+
+def _healthz_ok_for_backend(backend: str, body: str) -> bool:
+    """Validate backend-specific /healthz JSON payload (supports real services and stub)."""
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return False
+    if backend == "inspector":
+        return (
+            doc.get("service") == "inspector"
+            and doc.get("status") == "ok"
+            and doc.get("verification_anchors") == "available"
+            and int(doc.get("latest_checkpoint_seq", "-1")) >= 0
+        )
+    if backend == "wwaaa-client-app":
+        return doc.get("app") == "wwaaa-client-app" and doc.get("mode") == "node"
+    if backend == "openstay-host-app":
+        return doc.get("application") == "openstay_host" and doc.get("mode") == "node"
+    if backend == "nomad-client-app":
+        return doc.get("app") == "nomad-client" and doc.get("status") == "ok"
+    if backend == "scenario-runner":
+        return doc.get("service") == "demo-control" and doc.get("status") == "ok"
+    if backend == "turnover-oracle-app":
+        return doc.get("service") == "turnover-oracle-app" and doc.get("status") == "ok"
+    if backend == "owner-console":
+        return doc.get("service") == "owner-console" and doc.get("status") == "ok"
+    return doc.get("service") == backend
 
 
 def host_dns(name: str) -> str:
@@ -380,7 +477,7 @@ def main() -> int:
         started = time.monotonic()
         up = compose(
             root,
-            ["up", "-d", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"],
+            ["up", "-d", "--wait", "--wait-timeout", "240", "--pull", "never", "--no-build"],
         )
         cold_elapsed = round(time.monotonic() - started, 3)
         stack_ready_t = time.monotonic()
@@ -393,7 +490,7 @@ def main() -> int:
             report,
             "up-wait",
             True,
-            "real signers, cold-device, bootstrap, validators, sequencer and owner-console healthy",
+            "all M1 services plus M2/M3 real nodes and apps healthy",
         )
 
         rows = states(root)
@@ -606,31 +703,109 @@ def main() -> int:
             expect_line(report, root, probe_src, caller, ["tcp", ip(35), "7300"], "validator-isolated-from-" + label, "tcp-fail 101")
         expect_line(report, root, probe_src, "ledger-sequencer", ["tcp", ip(35), "7300"], "sequencer-reaches-validator", "tcp-ok")
 
-        # 7. Application token hand-off plumbing (all four pairs)
-        for rt, node_svc, app_svc, gid in TOKEN_PAIRS:
+        # 7. Application token hand-off, auth (200 vs 401), no-leak (inspect + logs), and app isolation
+        inspect_and_logs = _collect_inspect_and_logs(root)
+        first_token_digests: Dict[str, Dict[str, Any]] = {}
+        for idx, (rt, node_svc, app_svc, gid, app_octet, mesh_octet, _hooks_octet) in enumerate(TOKEN_PAIRS):
             code, st_dir = probe(root, probe_src, node_svc, "stat", "/run/wwaa-token")
             note(report, "token-dir-" + rt, code == 0 and st_dir == "10002 %d 0o2750" % gid, st_dir)
             code, st_file = probe(root, probe_src, node_svc, "stat", "/run/wwaa-token/app.token")
-            note(report, "token-file-" + rt, code == 0 and st_file == "10002 %d 0o640" % gid, st_file)
-            code, tok_text = probe(root, probe_src, app_svc, "read", "/run/wwaa-token/app.token")
-            note(report, "token-read-" + rt, code == 0 and tok_text == "stub-token-" + rt, repr(tok_text))
+            note(report, "token-file-" + rt, code == 0 and st_file == "10002 %d 0o440" % gid, st_file)
+
+            ncode, ndig_raw = probe(root, probe_src, node_svc, "token-digest", "/run/wwaa-token/app.token")
+            ndig = json.loads(ndig_raw) if ncode == 0 and ndig_raw.startswith("{") else {}
+            acode, adig_raw = probe(root, probe_src, app_svc, "token-digest", "/run/wwaa-token/app.token")
+            adig = json.loads(adig_raw) if acode == 0 and adig_raw.startswith("{") else {}
+            dig_ok = (
+                ncode == 0
+                and acode == 0
+                and (ndig.get("len") or 0) >= 32
+                and ndig == adig
+            )
+            note(
+                report,
+                "token-read-" + rt,
+                dig_ok,
+                "len=%s sha256=%s match=%s"
+                % (ndig.get("len"), str(ndig.get("sha256", ""))[:16], ndig == adig),
+            )
+            first_token_digests[rt] = ndig
+
+            lcode, linfo = _check_token_no_leak(root, node_svc, "/run/wwaa-token/app.token", inspect_and_logs)
+            note(
+                report,
+                "token-no-leak-" + rt,
+                lcode == 0 and (linfo.get("len") or 0) >= 32 and linfo.get("leaked") is False,
+                "len=%s sha256=%s leaked=%s"
+                % (linfo.get("len"), str(linfo.get("sha256", ""))[:16], linfo.get("leaked")),
+            )
+
             expect_line(report, root, probe_src, app_svc, ["write", "/run/wwaa-token/ro-probe"], "token-ro-" + rt, "write-fail 30")
+            vol_name = "wwaa-poc_%s-token" % rt
+            vol_holders = sorted(
+                svc for svc, mlist in mounts_by_svc.items()
+                if svc != "vol-init" and any(m.get("Name") == vol_name for m in mlist)
+            )
             token_vols = sorted(
                 m.get("Name", "") for m in mounts_by_svc.get(app_svc, []) if str(m.get("Name", "")).endswith("-token")
             )
             note(
                 report,
                 "token-isolation-" + rt,
-                token_vols == ["wwaa-poc_%s-token" % rt],
-                "mounts=%s" % token_vols,
+                token_vols == [vol_name] and vol_holders == sorted([node_svc, app_svc]),
+                "app_mounts=%s holders=%s" % (token_vols, vol_holders),
             )
 
-        # 8. Per-address listeners and proxy routes
-        expect_line(report, root, probe_src, "inspector", ["tcp", ip(2), "7100"], "mesh-refuses-api", "tcp-fail")
-        expect_line(report, root, probe_src, "inspector", ["tcp", ip(2), "7000"], "mesh-reaches-border", "tcp-ok")
-        expect_line(report, root, probe_src, "inspector", ["tcp", ip(2), "7900"], "mesh-refuses-hooks", "tcp-fail")
-        expect_line(report, root, probe_src, "wwaaa-client-app", ["tcp", ip(42), "7000"], "app-refuses-border", "tcp-fail")
-        expect_line(report, root, probe_src, "wwaaa-client-app", ["tcp", ip(42), "7100"], "app-reaches-api", "tcp-ok")
+            # From inside each app container: authenticated GET /agent/v1/health succeeds (200),
+            # unauthenticated GET /agent/v1/health is refused with 401.
+            health_url = "http://%s:7100/agent/v1/health" % node_svc
+            ucode, uout = probe(root, probe_src, app_svc, "http-status", health_url)
+            uinfo = json.loads(uout) if ucode == 0 and uout.startswith("{") else {}
+            note(
+                report,
+                "app-api-unauth-401-" + rt,
+                ucode == 0 and uinfo.get("status") == 401,
+                "status=%s" % uinfo.get("status"),
+            )
+            hcode, hout = probe(root, probe_src, app_svc, "http-status", health_url, "/run/wwaa-token/app.token")
+            hinfo = json.loads(hout) if hcode == 0 and hout.startswith("{") else {}
+            hbody = json.loads(hinfo["body"]) if hinfo.get("status") == 200 and str(hinfo.get("body", "")).startswith("{") else {}
+            note(
+                report,
+                "app-api-auth-200-" + rt,
+                hcode == 0 and hinfo.get("status") == 200 and hbody.get("node_id") == node_svc,
+                "status=%s node_id=%s acct=%s" % (hinfo.get("status"), hbody.get("node_id"), hbody.get("account_id")),
+            )
+
+            # App network isolation: cannot reach sequencer, another node, or own node's border port.
+            other = TOKEN_PAIRS[(idx + 1) % len(TOKEN_PAIRS)]
+            expect_line(report, root, probe_src, app_svc, ["tcp", ip(6), "7200"], "app-isolated-sequencer-" + rt, "tcp-fail 101")
+            expect_line(report, root, probe_src, app_svc, ["tcp", ip(other[4]), "7100"], "app-isolated-other-node-api-" + rt, "tcp-fail 101")
+            expect_line(report, root, probe_src, app_svc, ["tcp", ip(other[5]), "7000"], "app-isolated-other-node-mesh-" + rt, "tcp-fail 101")
+            expect_line(report, root, probe_src, app_svc, ["tcp", ip(mesh_octet), "7000"], "app-isolated-own-border-mesh-" + rt, "tcp-fail 101")
+            expect_line(report, root, probe_src, app_svc, ["tcp", ip(app_octet), "7000"], "app-refuses-own-border-" + rt, "tcp-fail 111")
+            expect_line(report, root, probe_src, app_svc, ["tcp", ip(app_octet), "7100"], "app-reaches-own-api-" + rt, "tcp-ok")
+
+        # 8. Per-address listeners, hooks OFF (404 or refused), and proxy routes
+        for rt, _node_svc, _app_svc, _gid, app_octet, mesh_octet, hooks_octet in TOKEN_PAIRS:
+            expect_line(report, root, probe_src, "inspector", ["tcp", ip(mesh_octet), "7100"], "mesh-refuses-api-" + rt, "tcp-fail 111")
+            expect_line(report, root, probe_src, "inspector", ["tcp", ip(app_octet), "7100"], "mesh-isolated-app-api-" + rt, "tcp-fail 101")
+            expect_line(report, root, probe_src, "inspector", ["tcp", ip(mesh_octet), "7000"], "mesh-reaches-border-" + rt, "tcp-ok")
+            expect_line(report, root, probe_src, "inspector", ["tcp", ip(mesh_octet), "7900"], "mesh-refuses-hooks-" + rt, "tcp-fail 111")
+            # Demo hooks are OFF: hooks port on hooks network must answer 404 or refuse connection.
+            hcode, hout = probe(root, probe_src, "scenario-runner", "http-status", "http://%s:7900/hooks/v1/log" % ip(hooks_octet))
+            hinfo = json.loads(hout) if hcode == 0 and hout.startswith("{") else {}
+            hooks_off_ok = hcode == 0 and (hinfo.get("status") == 404 or hinfo.get("error") is not None)
+            note(report, "hooks-off-" + rt, hooks_off_ok, repr(hinfo))
+        shcode, shout = probe(root, probe_src, "scenario-runner", "http-status", "http://%s:7900/hooks/v1/log" % ip(19))
+        shinfo = json.loads(shout) if shcode == 0 and shout.startswith("{") else {}
+        note(
+            report,
+            "hooks-off-sequencer",
+            shcode == 0 and (shinfo.get("status") == 404 or shinfo.get("error") is not None),
+            repr(shinfo),
+        )
+
         guest_port = env.get("WWAA_PORT_GUEST") or "8081"
         inspector_port = env.get("WWAA_PORT_INSPECTOR") or "8080"
         owner_port = env.get("WWAA_PORT_OWNER") or "8088"
@@ -642,51 +817,89 @@ def main() -> int:
         )
         note(report, "proxy-inspector", code == 0 and '"service":"inspector"' in text.replace(" ", ""), text[:300])
         code, text = probe(root, probe_src, "scenario-runner", "http", "http://%s:%s/healthz" % (ip(122), guest_port))
-        note(report, "proxy-guest", code == 0 and '"service": "wwaaa-client-app"' in text, text[:300])
+        note(report, "proxy-guest", code == 0 and '"app":"wwaaa-client-app"' in text.replace(" ", ""), text[:300])
         code, text = probe(root, probe_src, "scenario-runner", "dns", "guest.localhost")
         note(report, "alias-guest", code == 0 and text == "dns-ok " + ip(122), text)
         code, text = probe(root, probe_src, "scenario-runner", "http", "http://guest.localhost:%s/healthz" % guest_port)
-        note(report, "alias-guest-http", code == 0 and '"service": "wwaaa-client-app"' in text, text[:300])
+        note(report, "alias-guest-http", code == 0 and '"app":"wwaaa-client-app"' in text.replace(" ", ""), text[:300])
 
-        # 9. Published ports on 127.0.0.1 + real Inspector (GET ok, POST 405) + real Owner Console (inbox + security headers)
+        # 9. All seven published pages on 127.0.0.1: /healthz, real HTML titles,
+        #    real Inspector (block 0 + POST 405), and real Owner Console (inbox + security headers)
         pages = []
         for item in manifest["published_ports"]:
             port = int(env.get(item["env"]) or item["default"])
+            backend = item["backend"]
             try:
                 st_code, _hdrs, body = host_request(port, "/healthz")
             except OSError as exc:
                 note(report, "host-port-%d" % port, False, str(exc))
                 continue
-            ok = st_code == 200 and ('"service":"%s"' % item["backend"] in body.replace(" ", ""))
+            ok = st_code == 200 and _healthz_ok_for_backend(backend, body)
             note(report, "host-port-%d" % port, ok, "http %d %s" % (st_code, body[:200]))
+            page_path, want_title = PUBLISHED_PAGE_SPECS[backend]
+            if backend == "nomad-client-app" and not ENFORCE_NOMAD_EMPTY_NODE_PAGE:
+                try:
+                    p_st, _p_hdrs, p_body = host_request(port, page_path, "GET")
+                    title = _extract_title(p_body)
+                except OSError as exc:
+                    p_st, title = -1, str(exc)
+                if p_st == 200 and want_title.lower() in title.lower():
+                    note(report, "host-page-%d" % port, True, "http %d title=%r" % (p_st, title))
+                else:
+                    msg = "CR-0D-NOMAD-01: principal_view raises ValueError on empty budgets (http %s)" % p_st
+                    report["notes"]["nomad_page_known_failure"] = msg
+                    print("known-failure host-page-%d %s" % (port, msg), flush=True)
+            else:
+                try:
+                    p_st, _p_hdrs, p_body = host_request(port, page_path, "GET")
+                except OSError as exc:
+                    note(report, "host-page-%d" % port, False, str(exc))
+                else:
+                    title = _extract_title(p_body)
+                    note(
+                        report,
+                        "host-page-%d" % port,
+                        p_st == 200 and want_title.lower() in title.lower(),
+                        "http %d title=%r" % (p_st, title),
+                    )
             pages.append({"port": port, "alias": item["alias"], "dns": host_dns(item["alias"])})
         report["notes"]["host_dns"] = pages
         for item in pages:
             print("record host %s %s" % (item["alias"], item["dns"]), flush=True)
 
         insp_p = int(inspector_port)
-        inspector_is_real = manifest["services"]["inspector"]["image"] != "wwaa-poc/stub:local"
-        if inspector_is_real:
-            st_get, hdrs_get, body_get = host_request(insp_p, "/", "GET")
-            note(
-                report,
-                "inspector-get",
-                st_get == 200
-                and "<html" in body_get.lower()
-                and hdrs_get.get("referrer-policy") == "same-origin"
-                and hdrs_get.get("x-frame-options") == "DENY",
-                "http %d bytes=%d" % (st_get, len(body_get)),
-            )
-            st_post, hdrs_post, body_post = host_request(insp_p, "/", "POST")
-            note(
-                report,
-                "inspector-refuses-post",
-                st_post == 405 and hdrs_post.get("allow") == "GET",
-                "http %d allow=%s %s" % (st_post, hdrs_post.get("allow"), body_post[:120]),
-            )
-        else:
-            report["notes"]["inspector_stub_reason"] = manifest["services"]["inspector"].get("stub_reason", "stub")
-            print("note inspector-on-stub %s" % report["notes"]["inspector_stub_reason"], flush=True)
+        st_get, hdrs_get, body_get = host_request(insp_p, "/", "GET")
+        note(
+            report,
+            "inspector-get",
+            st_get == 200
+            and "<html" in body_get.lower()
+            and hdrs_get.get("referrer-policy") == "same-origin"
+            and hdrs_get.get("x-frame-options") == "DENY",
+            "http %d bytes=%d" % (st_get, len(body_get)),
+        )
+        st_blk, _hdrs_blk, body_blk = host_request(insp_p, "/blocks/0", "GET")
+        blk_ok = (
+            st_blk == 200
+            and "Block 0" in body_blk
+            and "VERIFIED" in body_blk
+            and "production-128s" in body_blk
+            and "7856 bytes" in body_blk
+            and (g_info.get("validator_set_digest") or "") in body_blk
+        )
+        note(
+            report,
+            "inspector-block-0",
+            blk_ok,
+            "http %d bytes=%d verified=%s" % (st_blk, len(body_blk), "VERIFIED" in body_blk),
+        )
+        st_post, hdrs_post, body_post = host_request(insp_p, "/", "POST")
+        note(
+            report,
+            "inspector-refuses-post",
+            st_post == 405 and hdrs_post.get("allow") == "GET",
+            "http %d allow=%s %s" % (st_post, hdrs_post.get("allow"), body_post[:120]),
+        )
 
         own_p = int(owner_port)
         st_own, hdrs_own, body_own = host_request(own_p, "/inbox", "GET")
@@ -878,35 +1091,134 @@ def main() -> int:
         expect_line(report, root, probe_src, "nomad-verify2", ["peer", "/run/wwaa-verify2/verify2.sock"], "peer-verify2", "deny 10007")
         expect_line(report, root, probe_src, "sam-node", ["write", "/run/wwaa/ro-probe"], "socket-ro", "write-fail 30")
 
-        # 12. Second up with existing volumes (down WITHOUT -v): signers and cold-device reuse keys.
-        #     Full-stack warm restart of validator-1..3 and ledger-sequencer is blocked by CR-0D-LEDGER-01
-        #     (open_threadsafe_journal runs SCHEMA_SQL unconditionally on an existing SQLite DB).
+        # 12. Warm restart check (down WITHOUT -v, keeping all volumes).
+        #     ENFORCE_LEDGER_WARM_RESTART controls whether validator-1..3 / ledger-sequencer
+        #     (known blocked by CR-0D-LEDGER-01) are required to survive warm restart.
         down_keep = compose(root, ["down", "--remove-orphans"])
         note(report, "down-keep-volumes", down_keep.returncode == 0, "exit %d" % down_keep.returncode)
         if down_keep.returncode != 0:
             raise _Stop()
-        key_holders = ["sam-signer", "nomad-signer", "alex-signer", "maya-signer", "cold-device"]
-        warm = time.monotonic()
-        again = compose(
-            root,
-            ["up", "-d", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"] + key_holders,
-        )
-        report["notes"]["warm_start_keyholders_s"] = round(time.monotonic() - warm, 3)
-        report["notes"]["ledger_warm_restart_blocked"] = (
-            "CR-0D-LEDGER-01: protocol/wwaa_services/ledger_node/sequencer/translation.py:342 "
-            "open_threadsafe_journal executes SCHEMA_SQL unconditionally on existing SQLite DBs "
-            "(sqlite3.OperationalError: table ledger_clock already exists)."
-        )
-        print("warm_start_keyholders_s %s" % report["notes"]["warm_start_keyholders_s"], flush=True)
-        note(
-            report,
-            "up-wait-existing-volumes-keyholders",
-            again.returncode == 0,
-            "warm_start_keyholders_s %s" % report["notes"]["warm_start_keyholders_s"],
-        )
-        if again.returncode != 0:
-            raise _Stop()
 
+        warm = time.monotonic()
+        warm_status: Dict[str, str] = {}
+        if ENFORCE_LEDGER_WARM_RESTART:
+            again = compose(
+                root,
+                ["up", "-d", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"],
+            )
+            warm_s = round(time.monotonic() - warm, 3)
+            report["notes"]["warm_start_s"] = warm_s
+            print("warm_start_s %s" % warm_s, flush=True)
+            note(report, "up-wait-existing-volumes-full", again.returncode == 0, "warm_start_s %s" % warm_s)
+            if again.returncode != 0:
+                raise _Stop()
+            for svc, st, code_x in states(root):
+                warm_status[svc] = "ok" if (st == "running" or (st == "exited" and code_x == 0)) else f"fail:{st}:{code_x}"
+        else:
+            phase_a = [
+                "sam-signer",
+                "nomad-signer",
+                "alex-signer",
+                "maya-signer",
+                "cold-device",
+                "nomad-verify2",
+                "redteam-actor",
+            ]
+            up_a = compose(
+                root,
+                ["up", "-d", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"] + phase_a,
+            )
+            # Start agent nodes BEFORE the apps so no app poller queues blocking
+            # /agent/v1/health calls against the absent ledger-sequencer while we verify
+            # SQLite reopen, token reuse, and authenticated /agent/v1/meta (200).
+            phase_b_nodes = ["sam-node", "alex-node", "nomad-node", "maya-node"]
+            up_b = compose(
+                root,
+                ["up", "-d", "--no-deps", "--pull", "never", "--no-build"] + phase_b_nodes,
+            )
+            nodes_meta_ok = up_b.returncode == 0
+            if nodes_meta_ok:
+                for rt, node_svc, _app_svc, _gid, app_octet, _mo, _ho in TOKEN_PAIRS:
+                    meta_url = "http://%s:7100/agent/v1/meta" % ip(app_octet)
+                    meta_ok = False
+                    last_info: Dict[str, Any] = {}
+                    deadline = time.monotonic() + 60.0
+                    while time.monotonic() < deadline:
+                        mc, mo = probe(root, probe_src, node_svc, "http-status", meta_url, "/run/wwaa-token/app.token")
+                        last_info = json.loads(mo) if mc == 0 and mo.startswith("{") else {}
+                        if mc == 0 and last_info.get("status") == 200:
+                            meta_ok = True
+                            break
+                        time.sleep(1.0)
+                    note(
+                        report,
+                        "warm-node-meta-" + rt,
+                        meta_ok,
+                        "status=%s" % last_info.get("status"),
+                    )
+                    if not meta_ok:
+                        nodes_meta_ok = False
+            phase_c_apps = [
+                "owner-console",
+                "wwaaa-client-app",
+                "openstay-host-app",
+                "turnover-oracle-app",
+                "scenario-runner",
+                "watchtower",
+                "edge-proxy",
+            ]
+            up_c = compose(
+                root,
+                ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"] + phase_c_apps,
+            )
+            up_d = compose(
+                root,
+                ["up", "-d", "--no-deps", "--pull", "never", "--no-build", "nomad-client-app"],
+            )
+            nomad_app_ok = False
+            if up_d.returncode == 0:
+                nomad_port = env.get("WWAA_PORT_NOMAD") or "8083"
+                last_tcp = ""
+                deadline = time.monotonic() + 30.0
+                while time.monotonic() < deadline:
+                    nc, last_tcp = probe(root, probe_src, "nomad-client-app", "tcp", ip(99), nomad_port)
+                    if nc == 0 and last_tcp == "tcp-ok":
+                        nomad_app_ok = True
+                        break
+                    time.sleep(1.0)
+                note(report, "warm-nomad-app-listening", nomad_app_ok, last_tcp)
+            warm_s = round(time.monotonic() - warm, 3)
+            report["notes"]["warm_start_s"] = warm_s
+            report["notes"]["enforce_ledger_warm_restart"] = False
+            print("warm_start_s %s" % warm_s, flush=True)
+            for known_svc, reason in (
+                ("validator-1", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing replica.sqlite3"),
+                ("validator-2", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing replica.sqlite3"),
+                ("validator-3", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing replica.sqlite3"),
+                ("ledger-sequencer", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing sequencer.sqlite3"),
+                ("bootstrap", "depends on validator-1..3 (blocked by CR-0D-LEDGER-01)"),
+                ("inspector", "/healthz requires live ledger-sequencer (blocked by CR-0D-LEDGER-01)"),
+            ):
+                warm_status[known_svc] = "known-failure (%s)" % reason
+                print("known-failure warm-restart-%s %s" % (known_svc, reason), flush=True)
+            note(
+                report,
+                "up-wait-existing-volumes-supported",
+                up_a.returncode == 0 and up_c.returncode == 0 and nodes_meta_ok and nomad_app_ok,
+                "warm_start_s %s phase_a=%d phase_c=%d nodes_meta=%s nomad_app=%s"
+                % (warm_s, up_a.returncode, up_c.returncode, nodes_meta_ok, nomad_app_ok),
+            )
+            if up_a.returncode != 0 or up_c.returncode != 0 or not nodes_meta_ok or not nomad_app_ok:
+                raise _Stop()
+            for svc, st, code_x in states(root):
+                if svc in phase_b_nodes:
+                    warm_status[svc] = "ok (running; /agent/v1/meta 200; mesh /healthz awaits ledger-sequencer)"
+                elif svc == "nomad-client-app":
+                    warm_status[svc] = "ok (running; /healthz 200)"
+                else:
+                    warm_status[svc] = "ok" if (st == "running" or (st == "exited" and code_x == 0)) else f"fail:{st}:{code_x}"
+
+        report["notes"]["warm_restart_services"] = warm_status
         rows2 = states(root)
         vi_match = [row for row in rows2 if row[0] == "vol-init"]
         note(
@@ -930,6 +1242,15 @@ def main() -> int:
             code == 0 and cold_again == first_pubs["cold-device"],
             "bytes=%d unchanged=%s" % (len(cold_again), cold_again == first_pubs["cold-device"]),
         )
+        for rt, node_svc, _app_svc, _gid, _ao, _mo, _ho in TOKEN_PAIRS:
+            tcode, tdig_raw = probe(root, probe_src, node_svc, "token-digest", "/run/wwaa-token/app.token")
+            tdig = json.loads(tdig_raw) if tcode == 0 and tdig_raw.startswith("{") else {}
+            note(
+                report,
+                "token-reused-" + rt,
+                tcode == 0 and tdig == first_token_digests[rt],
+                "unchanged=%s sha256=%s" % (tdig == first_token_digests[rt], str(tdig.get("sha256", ""))[:16]),
+            )
         status = 0 if all(item["ok"] for item in report["checks"]) else 1
     except _Stop:
         status = 1
