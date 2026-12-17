@@ -51,11 +51,12 @@ class RightsGrant:
 
 @dataclass(frozen=True)
 class PinnedTermsEntry:
-    """A pinned ``terms`` record paired with its expiry epoch and integer carry buffer.
+    """A pinned ``terms`` record paired with its ledger expiry epoch and integer carry buffer.
 
     The gate validates ``terms`` against ``wwaa_core.types`` and inspects ONLY
     typed protocol fields (``asset_id``, ``price``, ``fees``, ``holds``,
     ``rights_dependencies``). It never reads ``terms['app_terms']['body']``.
+    ``expires_at`` is a ledger logical clock epoch (hours), never a ``policy_epoch``.
     """
 
     terms: Mapping[str, Any]
@@ -83,10 +84,19 @@ class SignerKeyRecord:
 
 @dataclass(frozen=True)
 class StatelessSignRequest:
-    """A ``signer.request`` paired with stateless evidence for ``recheck_stateless``."""
+    """A ``signer.request`` paired with stateless evidence for ``recheck_stateless``.
+
+    Epoch separation:
+    - ``ledger_epoch`` (alias ``current_epoch``): ledger logical clock (hours),
+      compared only with validity windows and mandate expiries.
+    - ``policy_epoch``: optional account policy counter, compared only with
+      signed-context ``policy_epoch`` fields.
+    """
 
     request: Mapping[str, Any] | bytes
+    ledger_epoch: int | None = None
     current_epoch: int | None = None
+    policy_epoch: int | None = None
     payload_type: str | None = None
     payload_body: Mapping[str, Any] | bytes | None = None
     mandate_chain: Sequence[SignedMandate] | None = None

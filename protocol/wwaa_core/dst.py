@@ -86,6 +86,7 @@ RECORD_TYPES: tuple[str, ...] = (
     "bond.terms",
     "bundle.manifest",
     "client.rebind",
+    "compartment.manifest",
     "commerce.acceptance",
     "commerce.quote",
     "completion.attestation",
@@ -95,6 +96,7 @@ RECORD_TYPES: tuple[str, ...] = (
     "dispute.disposition",
     "draft_intent",
     "equivocation.evidence",
+    "finalized.checkpoint",
     "gate.decision",
     "key",
     "keyset",
@@ -119,6 +121,7 @@ RECORD_TYPES: tuple[str, ...] = (
     "ledger.transaction",
     "obs.cosigned",
     "obs.statement",
+    "rights.grant",
     "rights.use_receipt",
     "route.advert",
     "route.interest",
@@ -144,8 +147,11 @@ RECORD_TYPES: tuple[str, ...] = (
 # Tags that are not JSON records. Callers hash a raw preimage with digest().
 DOMAIN_TYPES: tuple[str, ...] = (
     "app_schema",
+    "cold.approval_code",
     "merkle.root",
     "sealed.kdf",
+    "signer.audit",
+    "spine.payload",
 )
 
 TAGS: dict[str, str] = {name: TAG_PREFIX + name for name in RECORD_TYPES}

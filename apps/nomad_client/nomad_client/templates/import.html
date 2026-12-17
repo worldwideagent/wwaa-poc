@@ -45,8 +45,10 @@
     {% endif %}
     {% if bundle.read_only_mode %}
       <span class="nm-badge nm-badge-danger">READ-ONLY MODE</span>
-    {% else %}
+    {% elif bundle.state == 'IMPORTED' %}
       <span class="nm-badge nm-badge-ok">IMPORTED</span>
+    {% else %}
+      <span class="nm-badge nm-badge-warn">{{ bundle.state }}</span>
     {% endif %}
   </div>
 
@@ -59,18 +61,40 @@
       <dt>Import state</dt>
       <dd class="nm-mono">{{ bundle.state }}</dd>
     </div>
+    {% if bundle.watermark_seq is not none %}
     <div class="nm-kv-row">
       <dt>Watermark sequence</dt>
       <dd class="nm-mono">W={{ bundle.watermark_seq }}</dd>
     </div>
+    {% endif %}
+    {% if bundle.unresolved_effects_digest %}
     <div class="nm-kv-row">
       <dt>Unresolved effects digest</dt>
       <dd class="nm-mono">{{ bundle.unresolved_effects_digest | short_digest }}</dd>
     </div>
+    {% endif %}
+    {% if bundle.manifest_digest %}
+    <div class="nm-kv-row">
+      <dt>Manifest digest</dt>
+      <dd class="nm-mono">{{ bundle.manifest_digest | short_digest }}</dd>
+    </div>
+    {% endif %}
+    {% if bundle.items_verified is not none %}
+    <div class="nm-kv-row">
+      <dt>Items verified</dt>
+      <dd class="nm-mono">{{ bundle.items_verified }}</dd>
+    </div>
+    {% endif %}
+    {% if bundle.writer_fence_digest %}
+    <div class="nm-kv-row">
+      <dt>Writer fence</dt>
+      <dd class="nm-mono">{{ bundle.writer_fence_digest | short_digest }}</dd>
+    </div>
+    {% endif %}
   </dl>
 </section>
 
-{% for report in [bundle.report_primary, bundle.report_secondary] %}
+{% for report in [bundle.report_primary, bundle.report_secondary] if report %}
 <section class="nm-card" aria-label="Verification report: {{ report.verifier_name }}">
   <div class="nm-chip-row">
     <h3 class="nm-card-title">{{ report.verifier_name }}</h3>
@@ -112,6 +136,7 @@
 </section>
 {% endfor %}
 
+{% if bundle.previous_client_fenced is not none %}
 <section class="nm-card" aria-label="Previous client writer fence">
   <div class="nm-chip-row">
     <h2 class="nm-card-title">Previous Client Fenced</h2>
@@ -144,7 +169,9 @@
     </div>
   </dl>
 </section>
+{% endif %}
 
+{% if bundle.carried_budget %}
 <section class="nm-card" aria-label="Budget carried over">
   <h2 class="nm-card-title">Budget Carried Over</h2>
   <dl class="nm-kv">
@@ -170,7 +197,9 @@
     </div>
   </dl>
 </section>
+{% endif %}
 
+{% if bundle.carried_holds %}
 <section class="nm-card" aria-label="Holds carried over">
   <h2 class="nm-card-title">Holds Carried Over</h2>
   {% for hold in bundle.carried_holds %}
@@ -202,7 +231,9 @@
     </dl>
   {% endfor %}
 </section>
+{% endif %}
 
+{% if bundle.carried_liabilities or bundle.residual_notes or bundle.honesty_disclosure %}
 <section class="nm-card" aria-label="Liabilities and unresolved effects carried over">
   <h2 class="nm-card-title">Liabilities &amp; Unresolved Effects Carried Over</h2>
   <dl class="nm-kv">
@@ -227,13 +258,16 @@
     </ul>
   {% endif %}
 
+  {% if bundle.honesty_disclosure %}
   <div class="nm-alert nm-alert-warn">
     <strong>Honest independence note:</strong> {{ bundle.honesty_disclosure }}
   </div>
+  {% endif %}
 
   {% if not bundle.read_only_mode %}
     <a class="nm-link-btn" href="/stay">Continue to Trip Timeline</a>
   {% endif %}
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}
