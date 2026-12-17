@@ -488,8 +488,7 @@
         "protocol/wwaa_core/__init__.py",
         "protocol/wwaa_ledger/__init__.py",
         "protocol/wwaa_services/__init__.py",
-        "mk/INTEG.mk",
-        "tools/test_all.py"
+        "mk/INTEG.mk"
       ],
       "checks": [
         {
