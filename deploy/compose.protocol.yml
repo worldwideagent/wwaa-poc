@@ -1,7 +1,7 @@
 {
   "services": {
     "sam-signer": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "labels": {
         "wwaa.gid": "10020",
         "wwaa.intended-image": "wwaa-poc/signer:local",
@@ -33,13 +33,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_ACCOUNT_ID": "sam",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
-        "WWAA_PEER_UID": "10002",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "sam",
         "WWAA_SERVICE": "sam-signer",
+        "WWAA_SOCKET_DIR": "/run/wwaa",
         "WWAA_UID": "10001"
       },
       "volumes": [
@@ -67,17 +69,15 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.isolated_signer"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
-          "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -99,7 +99,7 @@
       }
     },
     "nomad-signer": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "labels": {
         "wwaa.gid": "10020",
         "wwaa.intended-image": "wwaa-poc/signer:local",
@@ -131,13 +131,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_ACCOUNT_ID": "sam",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
-        "WWAA_PEER_UID": "10002",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "nomad",
         "WWAA_SERVICE": "nomad-signer",
+        "WWAA_SOCKET_DIR": "/run/wwaa",
         "WWAA_UID": "10001"
       },
       "volumes": [
@@ -165,17 +167,15 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.isolated_signer"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
-          "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -197,7 +197,7 @@
       }
     },
     "alex-signer": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "labels": {
         "wwaa.gid": "10020",
         "wwaa.intended-image": "wwaa-poc/signer:local",
@@ -229,13 +229,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_ACCOUNT_ID": "alex",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
-        "WWAA_PEER_UID": "10002",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "alex",
         "WWAA_SERVICE": "alex-signer",
+        "WWAA_SOCKET_DIR": "/run/wwaa",
         "WWAA_UID": "10001"
       },
       "volumes": [
@@ -263,17 +265,15 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.isolated_signer"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
-          "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -295,7 +295,7 @@
       }
     },
     "maya-signer": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "labels": {
         "wwaa.gid": "10020",
         "wwaa.intended-image": "wwaa-poc/signer:local",
@@ -327,13 +327,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_ACCOUNT_ID": "maya",
+        "WWAA_ALLOWED_UIDS": "10002",
+        "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
-        "WWAA_PEER_UID": "10002",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "maya",
         "WWAA_SERVICE": "maya-signer",
+        "WWAA_SOCKET_DIR": "/run/wwaa",
         "WWAA_UID": "10001"
       },
       "volumes": [
@@ -361,17 +363,15 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.isolated_signer"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
-          "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -393,7 +393,7 @@
       }
     },
     "cold-device": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "labels": {
         "wwaa.gid": "10021",
         "wwaa.intended-image": "wwaa-poc/signer:local",
@@ -425,11 +425,14 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_HEALTH": "unix:/run/wwaa/cold.sock",
+        "WWAA_COLD_ALLOWED_UIDS": "10004",
+        "WWAA_COLD_AUDIT_LOG": "/var/lib/wwaa/keys/cold_audit.jsonl",
+        "WWAA_COLD_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_COLD_OWNERS": "sam,alex,maya,acoustic-lab,hvac-coop",
+        "WWAA_COLD_SOCKET": "/run/wwaa/cold.sock",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LISTEN": "unix:/run/wwaa/cold.sock",
-        "WWAA_PEER_UID": "10004",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_READY_FILE": "/tmp/cold.ready",
         "WWAA_SERVICE": "cold-device",
         "WWAA_UID": "10006"
       },
@@ -452,17 +455,15 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.cold_device"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
-          "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.cold_device.client import ColdDeviceClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = ColdDeviceClient(os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'), timeout=3.0); acct = os.environ.get('WWAA_COLD_OWNERS', 'sam').split(',')[0]; r = c.get_public(account_id=acct); ok = r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED); assert ok, r"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -1132,7 +1133,8 @@
       },
       "user": "10002:10002",
       "group_add": [
-        "10020"
+        "10020",
+        "10031"
       ],
       "read_only": true,
       "cap_drop": [
@@ -1167,6 +1169,7 @@
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900/healthz",
@@ -1194,6 +1197,11 @@
           "source": "genesis",
           "target": "/etc/wwaa/genesis",
           "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "sam-token",
+          "target": "/run/wwaa-token"
         }
       ],
       "command": [
@@ -1245,7 +1253,8 @@
       "user": "10002:10002",
       "group_add": [
         "10020",
-        "10022"
+        "10022",
+        "10033"
       ],
       "read_only": true,
       "cap_drop": [
@@ -1280,6 +1289,7 @@
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900/healthz",
@@ -1313,6 +1323,11 @@
           "source": "nomad-verify2-sock",
           "target": "/run/wwaa-verify2",
           "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "nomad-token",
+          "target": "/run/wwaa-token"
         }
       ],
       "command": [
@@ -1366,7 +1381,8 @@
       },
       "user": "10002:10002",
       "group_add": [
-        "10020"
+        "10020",
+        "10032"
       ],
       "read_only": true,
       "cap_drop": [
@@ -1401,6 +1417,7 @@
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900/healthz",
@@ -1428,6 +1445,11 @@
           "source": "genesis",
           "target": "/etc/wwaa/genesis",
           "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "alex-token",
+          "target": "/run/wwaa-token"
         }
       ],
       "command": [
@@ -1478,7 +1500,8 @@
       },
       "user": "10002:10002",
       "group_add": [
-        "10020"
+        "10020",
+        "10034"
       ],
       "read_only": true,
       "cap_drop": [
@@ -1513,6 +1536,7 @@
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100",
+        "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900/healthz",
@@ -1540,6 +1564,11 @@
           "source": "genesis",
           "target": "/etc/wwaa/genesis",
           "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "maya-token",
+          "target": "/run/wwaa-token"
         }
       ],
       "command": [

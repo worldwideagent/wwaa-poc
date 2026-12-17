@@ -1,0 +1,1783 @@
+"""Keyless ledger sequencer implementing ``SequencerBackend`` and ``SequencerHooksBackend``.
+
+Honesty note:
+- Local, permissioned hash-chained checkpoint log operated by one administrator
+  on one machine (not a public blockchain, not Byzantine-fault-tolerant;
+  WWAA v5.3 p. 71 requires no native chain, p. 464 labels checkpoints issuer
+  finality).
+- Holds NO signing key and never imports ``wwaa_core.crypto_pq.secret``.
+- Finalises blocks strictly on threshold distinct valid validator signatures
+  (2-of-3 in the demo) verified via ``wwaa_ledger.quorum`` and
+  ``wwaa_ledger.checkpoint.finalize_checkpoint``.
+- All read routes (status, checkpoint, proof, account, hold, journal, stream)
+  read finalised state only. Nothing pays out or unlocks before finality.
+- On quorum timeout/failure, the block is NOT final, no receipt is released,
+  and the exact same block (same height, transactions, and body digest) is
+  frozen and retried when validators return.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import copy
+import hmac
+import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from wwaa_core.canonical import dumps, format_amount, format_index, parse_index
+from wwaa_core.demurrage_q64 import Account, value_at
+from wwaa_core.dst import digest, digest_text
+from wwaa_core.errors import ReasonCode, Stage
+from wwaa_core.merkle import hash_leaf, inclusion_proof
+from wwaa_core.types import record_digest, validate
+from wwaa_ledger.checkpoint import (
+    FinalizedCheckpoint,
+    ProposedCheckpoint,
+    build_checkpoint,
+    canonical_leaf_bytes,
+    finalize_checkpoint,
+)
+from wwaa_ledger.journal import ClockRejected, JournalError
+from wwaa_ledger.quorum import verify_validator_vote
+from wwaa_ledger.state import substate_digests
+from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, LedgerOp, is_exempt
+
+from wwaa_services.agent_node.border_contract import ServiceProblemError
+from wwaa_services.agent_node.hooks_contract import (
+    ClockAdvanceRequest,
+    ClockAdvanceResponse,
+    HooksLogResponse,
+    RecordedHookEntry,
+    create_sequencer_hooks_app,
+)
+from wwaa_services.bootstrap.genesis import Genesis
+from wwaa_services.bootstrap.genesis import load as load_genesis
+from wwaa_services.ledger_node.config import SequencerConfig, install_json_request_logging
+from wwaa_services.ledger_node.contract import (
+    AccountStatusResponse,
+    CompartmentManifestView,
+    FinalizedCheckpointView,
+    InclusionProofResponse,
+    JournalEntryView,
+    LedgerAccountResponse,
+    LedgerAccountRow,
+    LedgerClientError,
+    LedgerFrozenSlice,
+    LedgerHoldResponse,
+    LedgerJournalPageResponse,
+    LedgerOperationStatusResponse,
+    LedgerOpRequest,
+    LedgerOpResponse,
+    LedgerProblemError,
+    LedgerStreamEvent,
+    LedgerStreamResponse,
+    MerkleProofView,
+    PolicyUpdateRequest,
+    PolicyUpdateResponse,
+    SequencerHealthResponse,
+    ValidatorClient,
+    ValidatorFinalRequest,
+    ValidatorProposalRequest,
+    create_sequencer_app,
+)
+from wwaa_services.ledger_node.sequencer.store import SequencerStore, StoredPendingProposal
+from wwaa_services.ledger_node.sequencer.translation import (
+    PlannedTx,
+    PolicyUpdatePlan,
+    ReplicaMetadata,
+    TranslationRejected,
+    apply_policy_plan_metadata,
+    build_wire_tx,
+    clone_journal_in_memory,
+    genesis_operations,
+    open_threadsafe_journal,
+    plan_clock_advance,
+    verify_and_plan_envelope,
+    verify_and_plan_policy_update,
+)
+
+_MAX_BATCH_ITEMS = 64
+
+
+def _req_digest(tag_suffix: str, obj: Mapping[str, Any]) -> str:
+    return digest_text(digest(f"wwaa-poc/v1/{tag_suffix}", dumps(dict(obj))))
+
+
+@dataclass
+class _BatchTicket:
+    """One queued write operation waiting for block assembly and finality."""
+
+    kind: str  # "op" | "policy" | "clock"
+    idempotency_key: str
+    body_digest: str
+    payload: Any
+    wait_ms: int
+    done: threading.Event = field(default_factory=threading.Event)
+    result: Any = None
+    error: Exception | None = None
+
+
+class SequencerService:
+    """Keyless sequencer implementing ``SequencerBackend`` and ``SequencerHooksBackend``."""
+
+    def __init__(
+        self,
+        config: SequencerConfig,
+        *,
+        genesis: Genesis | None = None,
+        validator_clients: Mapping[str, ValidatorClient] | None = None,
+    ) -> None:
+        self.config = config
+        self.genesis: Genesis = (
+            genesis if genesis is not None else load_genesis(config.genesis_path)
+        )
+        self.config.data_dir.mkdir(parents=True, exist_ok=True)
+        self._store = SequencerStore(config.data_dir / "sequencer_meta.sqlite3")
+        self._journal = open_threadsafe_journal(config.data_dir / "sequencer.sqlite3")
+
+        saved_meta = self._store.load_metadata()
+        self._meta: ReplicaMetadata = (
+            ReplicaMetadata.from_dict(saved_meta)
+            if saved_meta is not None
+            else ReplicaMetadata.from_genesis(self.genesis)
+        )
+
+        self._owns_clients = validator_clients is None
+        if validator_clients is not None:
+            self._validators: dict[str, ValidatorClient] = dict(validator_clients)
+        else:
+            self._validators = self._build_validator_clients()
+
+        self._cut_lock = threading.Lock()
+        self._batch_cond = threading.Condition()
+        self._batch_queue: list[_BatchTicket] = []
+        self._deferred_queue: list[_BatchTicket] = []
+        self._batch_leader_active = False
+        self._stream_cond = threading.Condition()
+        self._closed = False
+
+    def _build_validator_clients(self) -> dict[str, ValidatorClient]:
+        clients: dict[str, ValidatorClient] = {}
+        timeout_s = max(1.0, self.config.quorum_timeout_ms / 1000.0)
+        for member in self.genesis.validators.members:
+            vid = member.validator_id
+            if self.config.validator_urls and vid in self.config.validator_urls:
+                url = self.config.validator_urls[vid]
+            else:
+                peer = self.genesis.peer_for_validator(vid)
+                url = f"http://{peer.address}:{peer.port}"
+            clients[vid] = ValidatorClient(url, timeout=timeout_s)
+        return clients
+
+    def start(self) -> FinalizedCheckpoint | None:
+        """Ensure genesis Block 0 is finalised (idempotent if already persisted)."""
+        with self._cut_lock:
+            latest = self._store.latest_checkpoint()
+            if latest is not None:
+                return FinalizedCheckpoint.from_dict(latest[2])
+            return self._cut_and_finalize_genesis_locked()
+
+    def close(self) -> None:
+        with self._batch_cond:
+            self._closed = True
+            self._batch_cond.notify_all()
+        with self._stream_cond:
+            self._stream_cond.notify_all()
+        if self._owns_clients:
+            for client in self._validators.values():
+                client.close()
+        with self._cut_lock:
+            self._journal.close()
+            self._store.close()
+
+    def create_app(self) -> FastAPI:
+        """Create the sequencer FastAPI app via the frozen contract factory."""
+        app = create_sequencer_app(self)
+        return install_json_request_logging(app, service_id=self.genesis.ledger.issuer)
+
+    def create_hooks_app(self, *, enabled: bool | None = None) -> FastAPI:
+        """Create the env-gated demo clock-hook FastAPI app (zero routes when off)."""
+        flag = self.config.demo_hooks if enabled is None else enabled
+        app = create_sequencer_hooks_app(self if flag else None, enabled=flag)
+        return install_json_request_logging(app, service_id=f"{self.genesis.ledger.issuer}-hooks")
+
+    # -- Genesis block (height 0) --------------------------------------------
+
+    def _cut_and_finalize_genesis_locked(self) -> FinalizedCheckpoint | None:
+        pending = self._store.get_pending_proposal()
+        if pending is not None and pending.sequence == 0:
+            return self._try_finalize_pending_locked(
+                pending, wait_ms=self.config.quorum_timeout_ms
+            )
+
+        staged_journal = clone_journal_in_memory(self._journal)
+        staged_meta = self._meta.clone()
+        try:
+            planned = genesis_operations(self.genesis, staged_meta)
+            applied_wire: list[dict[str, Any]] = []
+            journal_rows: list[dict[str, Any]] = []
+            for item in planned:
+                result = staged_journal.apply(item.tx_header, item.payload, item.supplement)
+                wire = build_wire_tx(item.tx_header, result)
+                leaf_idx = staged_meta.append_history_leaf(wire)
+                tx_dig = digest_text(record_digest("ledger.transaction", wire))
+                l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+                applied_wire.append(wire)
+                journal_rows.append(
+                    {
+                        "tx_id": wire["tx_id"],
+                        "tx_digest": tx_dig,
+                        "leaf_hash": l_hash,
+                        "leaf_index": leaf_idx,
+                        "recorded_epoch": result.ledger_epoch,
+                        "op": wire["op"],
+                        "tx": wire,
+                    }
+                )
+            staged_journal.verify_conservation()
+            substates = substate_digests(staged_journal)
+            proposed = build_checkpoint(
+                height=0,
+                previous_checkpoint_digest=None,
+                block_transactions=applied_wire,
+                substate_roots=substates,
+                validator_set=self.genesis.validators.validator_set,
+                epoch=staged_journal.clock(),
+                issued_at=staged_journal.clock(),
+                prior_events=[],
+                issuer=self.genesis.ledger.issuer,
+                log_namespace=self.genesis.ledger.log_namespace,
+                branch_id=self.genesis.ledger.branch_id,
+                genesis_sequence=0,
+            )
+        finally:
+            staged_journal.close()
+
+        proposal_req = ValidatorProposalRequest(
+            signing_profile=self.genesis.validators.signing_profile.value,  # type: ignore[arg-type]
+            execution_domain_digest=self.genesis.ledger.execution_domain_digest,
+            body=proposed.body,
+            body_digest=proposed.body_digest,
+            tx_root=proposed.tx_root,
+            compartment_manifest=CompartmentManifestView.model_validate(
+                proposed.compartment_manifest
+            ),
+            envelopes=[],
+            transactions=applied_wire,
+        )
+        bundle = {
+            "proposal": proposal_req.model_dump(mode="json", by_alias=True),
+            "proposed": {
+                "body": proposed.body,
+                "body_digest": proposed.body_digest,
+                "tx_root": proposed.tx_root,
+                "compartment_manifest": proposed.compartment_manifest,
+            },
+            "planned_txs": [
+                {
+                    "tx_header": p.tx_header,
+                    "payload": p.payload,
+                    "supplement": p.supplement,
+                }
+                for p in planned
+            ],
+            "journal_rows": journal_rows,
+            "meta": staged_meta.to_dict(),
+            "op_items": [],
+            "policy_items": [],
+            "clock_items": [],
+            "hook_entries": [],
+        }
+        self._store.save_pending_proposal(0, proposed.body_digest, bundle)
+        stored = self._store.get_pending_proposal()
+        assert stored is not None
+        return self._try_finalize_pending_locked(stored, wait_ms=self.config.quorum_timeout_ms)
+
+    # -- Validator quorum & catch-up -----------------------------------------
+
+    def _catch_up_validator(self, vid: str, client: ValidatorClient, target_seq: int) -> None:
+        """Replay missing finalised blocks to a validator that fell behind while stopped."""
+        try:
+            health = client.get_healthz()
+        except (httpx.HTTPError, LedgerClientError, OSError):
+            return
+        if health.head_digest is None:
+            v_next = 0
+        else:
+            v_next = parse_index(health.head_sequence) + 1
+        while v_next < target_seq:
+            archived_prop = self._store.get_proposal_archive(v_next)
+            archived_final = self._store.get_checkpoint(v_next)
+            if archived_prop is None or archived_final is None:
+                return
+            try:
+                prop_req = ValidatorProposalRequest.model_validate(archived_prop)
+                client.submit_validator_proposal(
+                    prop_req, idempotency_key=f"catchup-prop-{v_next}"
+                )
+                fin_req = ValidatorFinalRequest(
+                    finalized_checkpoint=FinalizedCheckpointView.model_validate(archived_final)
+                )
+                fin_resp = client.submit_validator_final(
+                    fin_req, idempotency_key=f"catchup-final-{v_next}"
+                )
+                if not fin_resp.applied:
+                    return
+            except (httpx.HTTPError, LedgerClientError, OSError):
+                return
+            v_next += 1
+
+    def _propose_to_one(
+        self,
+        vid: str,
+        client: ValidatorClient,
+        proposal_req: ValidatorProposalRequest,
+        seq: int,
+    ) -> dict[str, Any] | None:
+        idem = f"prop-{seq}-{proposal_req.body_digest[:24]}"
+        try:
+            resp = client.submit_validator_proposal(proposal_req, idempotency_key=idem)
+        except (httpx.HTTPError, LedgerClientError, OSError):
+            return None
+        if resp.accepted and resp.vote is not None:
+            return resp.vote
+        # If the validator lagged while stopped, catch it up and retry the same proposal.
+        if seq > 0 and resp.detail and "expected next sequence" in resp.detail:
+            self._catch_up_validator(vid, client, seq)
+            try:
+                resp2 = client.submit_validator_proposal(proposal_req, idempotency_key=idem)
+                if resp2.accepted and resp2.vote is not None:
+                    return resp2.vote
+            except (httpx.HTTPError, LedgerClientError, OSError):
+                return None
+        return None
+
+    def _deliver_final_to_all(
+        self,
+        finalized: FinalizedCheckpoint,
+        proposal_req: ValidatorProposalRequest,
+        seq: int,
+    ) -> None:
+        fin_req = ValidatorFinalRequest(
+            finalized_checkpoint=FinalizedCheckpointView.model_validate(finalized.to_dict())
+        )
+        prop_idem = f"prop-{seq}-{proposal_req.body_digest[:24]}"
+        fin_idem = f"final-{seq}-{finalized.body_digest[:24]}"
+
+        def _send(vid: str, client: ValidatorClient) -> None:
+            try:
+                resp = client.submit_validator_final(fin_req, idempotency_key=fin_idem)
+                if not resp.applied:
+                    # A reachable validator that missed proposal voting catches up now.
+                    if seq > 0:
+                        self._catch_up_validator(vid, client, seq)
+                    client.submit_validator_proposal(proposal_req, idempotency_key=prop_idem)
+                    client.submit_validator_final(fin_req, idempotency_key=fin_idem)
+            except (httpx.HTTPError, LedgerClientError, OSError):
+                pass
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, len(self._validators))
+        ) as pool:
+            futs = [pool.submit(_send, vid, c) for vid, c in self._validators.items()]
+            concurrent.futures.wait(futs, timeout=max(2.0, self.config.quorum_timeout_ms / 1000.0))
+
+    def _collect_quorum(
+        self,
+        proposed: ProposedCheckpoint,
+        proposal_req: ValidatorProposalRequest,
+        *,
+        wait_ms: int,
+    ) -> FinalizedCheckpoint | None:
+        threshold = self.genesis.validators.threshold
+        vset = self.genesis.validators.validator_set
+        key_records = self.genesis.validator_keys_by_id()
+        profile = self.genesis.validators.signing_profile
+        domain = self.genesis.ledger.execution_domain_digest
+        seq = parse_index(proposed.body["sequence"])
+        timeout_s = max(0.05, wait_ms / 1000.0)
+
+        valid_votes: list[dict[str, Any]] = []
+        seen_key_ids: set[str] = set()
+
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, len(self._validators))
+        )
+        try:
+            futures = {
+                pool.submit(self._propose_to_one, vid, client, proposal_req, seq): vid
+                for vid, client in self._validators.items()
+            }
+            try:
+                for fut in concurrent.futures.as_completed(futures, timeout=timeout_s):
+                    vote = fut.result()
+                    if vote is None:
+                        continue
+                    check = verify_validator_vote(
+                        vote,
+                        body_digest=proposed.body_digest,
+                        validator_set=vset,
+                        key_records=key_records,
+                        signing_profile=profile,
+                        expected_execution_domain_digest=domain,
+                        expected_policy_epoch=proposed.body["epoch"],
+                    )
+                    if check.valid and check.key_id is not None and check.key_id not in seen_key_ids:
+                        seen_key_ids.add(check.key_id)
+                        valid_votes.append(vote)
+                        if len(valid_votes) >= threshold:
+                            break
+            except concurrent.futures.TimeoutError:
+                pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        if len(valid_votes) < threshold:
+            return None
+
+        return finalize_checkpoint(
+            proposed,
+            valid_votes,
+            validator_set=vset,
+            key_records=key_records,
+            signing_profile=profile,
+            expected_execution_domain_digest=domain,
+        )
+
+    def _try_finalize_pending_locked(
+        self,
+        pending: StoredPendingProposal,
+        *,
+        wait_ms: int,
+    ) -> FinalizedCheckpoint | None:
+        """Attempt to finalise the exact frozen pending proposal; commit ONLY on quorum."""
+        bundle = pending.bundle
+        prop_meta = bundle["proposed"]
+        proposed = ProposedCheckpoint(
+            body=prop_meta["body"],
+            body_digest=prop_meta["body_digest"],
+            tx_root=prop_meta["tx_root"],
+            compartment_manifest=prop_meta["compartment_manifest"],
+        )
+        proposal_req = ValidatorProposalRequest.model_validate(bundle["proposal"])
+        finalized = self._collect_quorum(proposed, proposal_req, wait_ms=wait_ms)
+        if finalized is None:
+            return None
+
+        # Deliver finalised checkpoint to all reachable validators.
+        self._deliver_final_to_all(finalized, proposal_req, pending.sequence)
+
+        # Commit to sequencer's durable finalised journal atomically ONLY AFTER quorum finality.
+        commit_journal = clone_journal_in_memory(self._journal)
+        try:
+            for raw_tx in bundle["planned_txs"]:
+                commit_journal.apply(
+                    raw_tx["tx_header"],
+                    raw_tx["payload"],
+                    raw_tx["supplement"],
+                )
+            commit_journal.verify_conservation()
+            commit_journal.connection.backup(self._journal.connection)
+        finally:
+            commit_journal.close()
+
+        # Update metadata policy checkpoint digest anchor to this finalised block digest.
+        new_meta = ReplicaMetadata.from_dict(bundle["meta"])
+        prev_anchor = (
+            self.genesis.ledger.genesis_checkpoint_digest
+            if finalized.body["previous_checkpoint_digest"] is None
+            else str(finalized.body["previous_checkpoint_digest"])
+        )
+        for ps in new_meta.account_policy_states.values():
+            if ps["checkpoint_digest"] == prev_anchor:
+                ps["checkpoint_digest"] = finalized.body_digest
+
+        all_leaves = new_meta.history_leaves()
+        seq_str = format_index(pending.sequence)
+
+        # Build finalised responses (with inclusion proofs and receipts!) for every op in the block.
+        op_records: list[tuple[str, str, str, str, dict[str, Any]]] = []
+        for item in bundle["op_items"]:
+            leaf_idx = int(item["primary_leaf_index"])
+            proof = inclusion_proof(all_leaves, leaf_idx)
+            proof_view = MerkleProofView.model_validate(proof.to_dict())
+            receipt = validate(
+                "vouch.receipt",
+                {
+                    "schema": "wwaa-poc/vouch.receipt/1",
+                    "accepted_contract_digest": item["contract_digest"],
+                    "allocation_digest": item["primary_tx_digest"],
+                    "status": "ACCEPTED",
+                    "finality_basis": finalized.body_digest,
+                },
+            )
+            resp = LedgerOpResponse(
+                operation_id=item["operation_id"],
+                status="FINAL",
+                reason_codes=[],
+                tx_id=item["primary_tx_id"],
+                tx_digest=item["primary_tx_digest"],
+                receipt=receipt,
+                checkpoint_seq=seq_str,
+                checkpoint_digest=finalized.body_digest,
+                inclusion_proof=proof_view,
+                replayed=False,
+            )
+            op_records.append(
+                (
+                    item["operation_id"],
+                    item["idempotency_key"],
+                    item["body_digest"],
+                    "FINAL",
+                    resp.model_dump(mode="json"),
+                )
+            )
+
+        policy_records: list[tuple[str, str, dict[str, Any]]] = []
+        for item in bundle["policy_items"]:
+            acct_id = item["account_id"]
+            ps_final = copy.deepcopy(new_meta.account_policy_states[acct_id])
+            ps_final["checkpoint_digest"] = finalized.body_digest
+            new_meta.account_policy_states[acct_id] = ps_final
+            pol_resp = PolicyUpdateResponse(
+                account_id=acct_id,
+                policy_epoch=ps_final["policy_epoch"],
+                status="FINAL",
+                reason_codes=[],
+                policy_state=ps_final,
+                unresolved_effects_digest=item["unresolved_effects_digest"],
+                checkpoint_seq=seq_str,
+                checkpoint_digest=finalized.body_digest,
+            )
+            policy_records.append(
+                (
+                    item["idempotency_key"],
+                    item["body_digest"],
+                    pol_resp.model_dump(mode="json"),
+                )
+            )
+
+        clock_records: list[tuple[str, str, dict[str, Any]]] = []
+        for item in bundle["clock_items"]:
+            clk_resp = ClockAdvanceResponse(
+                recorded_seq="0",
+                previous_epoch=item["previous_epoch"],
+                new_epoch=item["new_epoch"],
+                hours_advanced=int(item["hours_advanced"]),
+                tx_id=item["tx_id"],
+                checkpoint_seq=seq_str,
+            )
+            clock_records.append(
+                (
+                    item["idempotency_key"],
+                    item["body_digest"],
+                    clk_resp.model_dump(mode="json"),
+                )
+            )
+
+        stream_events: list[dict[str, Any]] = []
+        for jrow in bundle["journal_rows"]:
+            stream_events.append(
+                {
+                    "event_id": f"tx-{jrow['tx_id']}",
+                    "event_type": f"ledger.tx.{jrow['op'].lower()}",
+                    "tx_id": jrow["tx_id"],
+                    "checkpoint_seq": pending.sequence,
+                    "recorded_epoch": format_index(int(jrow["recorded_epoch"])),
+                    "payload": {
+                        "op": jrow["op"],
+                        "tx_id": jrow["tx_id"],
+                        "tx_digest": jrow["tx_digest"],
+                        "checkpoint_seq": seq_str,
+                    },
+                }
+            )
+        stream_events.append(
+            {
+                "event_id": f"checkpoint-{pending.sequence}",
+                "event_type": "ledger.checkpoint.final",
+                "tx_id": None,
+                "checkpoint_seq": pending.sequence,
+                "recorded_epoch": str(finalized.body["epoch"]),
+                "payload": {
+                    "sequence": seq_str,
+                    "body_digest": finalized.body_digest,
+                    "signature_count": len(finalized.signatures),
+                    "signing_profile": finalized.signing_profile.value,
+                },
+            }
+        )
+
+        self._store.commit_finalized_block(
+            sequence=pending.sequence,
+            body_digest=finalized.body_digest,
+            checkpoint_dict=finalized.to_dict(),
+            proposal_dict=bundle["proposal"],
+            meta_dict=new_meta.to_dict(),
+            journal_rows=bundle["journal_rows"],
+            op_records=op_records,
+            policy_records=policy_records,
+            clock_records=clock_records,
+            hook_entries=bundle["hook_entries"],
+            stream_events=stream_events,
+        )
+        self._meta = new_meta
+        with self._stream_cond:
+            self._stream_cond.notify_all()
+        return finalized
+
+    def retry_pending(self, *, wait_ms: int | None = None) -> FinalizedCheckpoint | None:
+        """Retry finalising any frozen pending proposal (same height, identical bytes)."""
+        with self._cut_lock:
+            pending = self._store.get_pending_proposal()
+            if pending is None:
+                return None
+            return self._try_finalize_pending_locked(
+                pending,
+                wait_ms=self.config.quorum_timeout_ms if wait_ms is None else wait_ms,
+            )
+
+    # -- Batching with configurable linger -----------------------------------
+
+    def _enqueue_and_wait(self, ticket: _BatchTicket) -> Any:
+        is_leader = False
+        with self._batch_cond:
+            self._batch_queue.append(ticket)
+            if not self._batch_leader_active:
+                self._batch_leader_active = True
+                is_leader = True
+            elif len(self._batch_queue) >= _MAX_BATCH_ITEMS:
+                self._batch_cond.notify_all()
+
+        if is_leader:
+            try:
+                if self.config.linger_ms > 0:
+                    deadline = time.monotonic() + (self.config.linger_ms / 1000.0)
+                    with self._batch_cond:
+                        while (
+                            not self._closed
+                            and len(self._batch_queue) < _MAX_BATCH_ITEMS
+                        ):
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                break
+                            self._batch_cond.wait(timeout=rem)
+                with self._batch_cond:
+                    batch = list(self._deferred_queue) + list(self._batch_queue)
+                    self._deferred_queue.clear()
+                    self._batch_queue.clear()
+                    self._batch_leader_active = False
+                    self._batch_cond.notify_all()
+                self._process_batch(batch)
+            except BaseException as exc:
+                with self._batch_cond:
+                    remaining = list(self._batch_queue)
+                    self._batch_queue.clear()
+                    self._batch_leader_active = False
+                    self._batch_cond.notify_all()
+                for t in remaining:
+                    if not t.done.is_set():
+                        t.error = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
+                        t.done.set()
+                raise
+        else:
+            ticket.done.wait(timeout=max(5.0, (ticket.wait_ms + self.config.quorum_timeout_ms) / 1000.0))
+
+        if ticket.error is not None:
+            raise ticket.error
+        return ticket.result
+
+    def _process_batch(self, tickets: list[_BatchTicket]) -> None:
+        with self._cut_lock:
+            # Ensure genesis block 0 exists before processing any non-genesis block.
+            latest = self._store.latest_checkpoint()
+            if latest is None:
+                fin0 = self._cut_and_finalize_genesis_locked()
+                if fin0 is None:
+                    err = LedgerProblemError(
+                        code="INDETERMINATE",
+                        status=503,
+                        title="Indeterminate",
+                        detail="genesis block not yet finalised; validator quorum unavailable",
+                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                        retryable=True,
+                    )
+                    for t in tickets:
+                        t.error = err
+                        t.done.set()
+                    return
+                latest = self._store.latest_checkpoint()
+                assert latest is not None
+
+            # If an earlier block failed quorum, retry that EXACT block first!
+            pending = self._store.get_pending_proposal()
+            if pending is not None:
+                max_wait = max(t.wait_ms for t in tickets) if tickets else self.config.quorum_timeout_ms
+                fin = self._try_finalize_pending_locked(pending, wait_ms=max_wait)
+                if fin is None:
+                    for t in tickets:
+                        op_id = t.payload.operation_id if t.kind == "op" else None
+                        if t.kind == "clock":
+                            t.error = ServiceProblemError(
+                                code="VERIFICATION_UNAVAILABLE",
+                                status=503,
+                                title="Quorum Unavailable",
+                                detail="pending block at current height has not reached validator quorum",
+                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                retryable=True,
+                            )
+                        else:
+                            t.error = LedgerProblemError(
+                                code="INDETERMINATE",
+                                status=503,
+                                title="Indeterminate",
+                                detail="pending block at current height has not reached validator quorum",
+                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                operation_id=op_id,
+                                retryable=True,
+                            )
+                        t.done.set()
+                    return
+                latest = self._store.latest_checkpoint()
+                assert latest is not None
+
+            # Re-check idempotency after any pending block just finalised.
+            remaining_tickets: list[_BatchTicket] = []
+            for t in tickets:
+                if self._try_resolve_idempotent_locked(t):
+                    continue
+                remaining_tickets.append(t)
+
+            if not remaining_tickets:
+                return
+
+            prev_seq, prev_digest, _ = latest
+            next_seq = prev_seq + 1
+            staged_journal = clone_journal_in_memory(self._journal)
+            staged_meta = self._meta.clone()
+            prior_leaves = staged_meta.history_leaves()
+
+            block_envelopes: list[dict[str, Any]] = []
+            block_planned_txs: list[PlannedTx] = []
+            block_wire_txs: list[dict[str, Any]] = []
+            block_journal_rows: list[dict[str, Any]] = []
+            block_op_items: list[dict[str, Any]] = []
+            block_policy_items: list[dict[str, Any]] = []
+            block_clock_items: list[dict[str, Any]] = []
+            block_hook_entries: list[dict[str, Any]] = []
+            evidence_only_tickets: list[tuple[_BatchTicket, LedgerOpResponse]] = []
+            block_tickets: list[_BatchTicket] = []
+
+            try:
+                for t in remaining_tickets:
+                    if t.kind == "op":
+                        req: LedgerOpRequest = t.payload
+                        # Execute atomically per operation (all hold lines or none).
+                        snap_j = clone_journal_in_memory(staged_journal)
+                        snap_m = staged_meta.clone()
+                        try:
+                            plan = verify_and_plan_envelope(
+                                req.envelope,
+                                operation_id=req.operation_id,
+                                idempotency_key=t.idempotency_key,
+                                genesis=self.genesis,
+                                journal=snap_j,
+                                meta=snap_m,
+                            )
+                            if not plan.transactions:
+                                # Zero-tx evidence registration (obs.cosigned / royalty_policy / use_receipt).
+                                staged_meta = snap_m
+                                resp = LedgerOpResponse(
+                                    operation_id=req.operation_id,
+                                    status="ACCEPTED",
+                                    reason_codes=[],
+                                    replayed=False,
+                                )
+                                evidence_only_tickets.append((t, resp))
+                                snap_j.close()
+                                continue
+
+                            op_wire: list[dict[str, Any]] = []
+                            op_jrows: list[dict[str, Any]] = []
+                            for ptx in plan.transactions:
+                                res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
+                                wire = build_wire_tx(ptx.tx_header, res)
+                                leaf_idx = snap_m.append_history_leaf(wire)
+                                tx_dig = digest_text(record_digest("ledger.transaction", wire))
+                                l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+                                op_wire.append(wire)
+                                op_jrows.append(
+                                    {
+                                        "tx_id": wire["tx_id"],
+                                        "tx_digest": tx_dig,
+                                        "leaf_hash": l_hash,
+                                        "leaf_index": leaf_idx,
+                                        "recorded_epoch": res.ledger_epoch,
+                                        "op": wire["op"],
+                                        "tx": wire,
+                                    }
+                                )
+                            snap_j.verify_conservation()
+                        except TranslationRejected as exc:
+                            snap_j.close()
+                            rej = LedgerOpResponse(
+                                operation_id=req.operation_id,
+                                status="REJECTED",
+                                reason_codes=[exc.reason],
+                                replayed=False,
+                            )
+                            self._store.record_operation(
+                                operation_id=req.operation_id,
+                                idempotency_key=t.idempotency_key,
+                                body_digest=t.body_digest,
+                                status="REJECTED",
+                                response=rej.model_dump(mode="json"),
+                            )
+                            t.result = rej
+                            t.done.set()
+                            continue
+                        except (JournalError, ValueError) as exc:
+                            snap_j.close()
+                            reason = (
+                                exc.reason
+                                if isinstance(exc, JournalError) and exc.reason is not None
+                                else ReasonCode.EFFECT_UNKNOWN
+                            )
+                            rej = LedgerOpResponse(
+                                operation_id=req.operation_id,
+                                status="REJECTED",
+                                reason_codes=[reason],
+                                replayed=False,
+                            )
+                            self._store.record_operation(
+                                operation_id=req.operation_id,
+                                idempotency_key=t.idempotency_key,
+                                body_digest=t.body_digest,
+                                status="REJECTED",
+                                response=rej.model_dump(mode="json"),
+                            )
+                            t.result = rej
+                            t.done.set()
+                            continue
+
+                        # Promote staged snapshot for this op into the block.
+                        staged_journal.close()
+                        staged_journal = snap_j
+                        staged_meta = snap_m
+                        for extra_env in plan.extra_envelopes:
+                            block_envelopes.append(extra_env)
+                        block_envelopes.append(copy.deepcopy(req.envelope))
+                        block_planned_txs.extend(plan.transactions)
+                        block_wire_txs.extend(op_wire)
+                        block_journal_rows.extend(op_jrows)
+                        contract_digest = (
+                            plan.term_cid
+                            if plan.term_cid is not None
+                            else op_wire[0]["payload_digest"]
+                        )
+                        block_op_items.append(
+                            {
+                                "operation_id": req.operation_id,
+                                "idempotency_key": t.idempotency_key,
+                                "body_digest": t.body_digest,
+                                "primary_tx_id": op_wire[0]["tx_id"],
+                                "primary_tx_digest": op_jrows[0]["tx_digest"],
+                                "primary_leaf_index": op_jrows[0]["leaf_index"],
+                                "contract_digest": contract_digest,
+                            }
+                        )
+                        block_tickets.append(t)
+
+                    elif t.kind == "policy":
+                        pol_req: PolicyUpdateRequest = t.payload
+                        snap_j = clone_journal_in_memory(staged_journal)
+                        snap_m = staged_meta.clone()
+                        try:
+                            pol_plan: PolicyUpdatePlan = verify_and_plan_policy_update(
+                                record_type=pol_req.record_type,
+                                body=pol_req.body,
+                                signature=pol_req.signature,
+                                new_keyset=pol_req.new_keyset,
+                                new_keys=pol_req.new_keys,
+                                idempotency_key=t.idempotency_key,
+                                genesis=self.genesis,
+                                journal=snap_j,
+                                meta=snap_m,
+                                checkpoint_anchor=prev_digest,
+                            )
+                            res = snap_j.apply(
+                                pol_plan.tx.tx_header,
+                                pol_plan.tx.payload,
+                                pol_plan.tx.supplement,
+                            )
+                            wire = build_wire_tx(pol_plan.tx.tx_header, res)
+                            leaf_idx = snap_m.append_history_leaf(wire)
+                            apply_policy_plan_metadata(snap_m, pol_plan)
+                            tx_dig = digest_text(record_digest("ledger.transaction", wire))
+                            l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+                        except TranslationRejected as exc:
+                            snap_j.close()
+                            t.error = LedgerProblemError.from_reason(exc.reason, exc.detail)
+                            t.done.set()
+                            continue
+                        except (JournalError, ValueError) as exc:
+                            snap_j.close()
+                            reason = (
+                                exc.reason
+                                if isinstance(exc, JournalError) and exc.reason is not None
+                                else ReasonCode.POLICY_EPOCH_CAS_CONFLICT
+                            )
+                            t.error = LedgerProblemError.from_reason(reason, str(exc))
+                            t.done.set()
+                            continue
+
+                        staged_journal.close()
+                        staged_journal = snap_j
+                        staged_meta = snap_m
+                        block_envelopes.extend(pol_plan.wrapped_envelopes)
+                        block_planned_txs.append(pol_plan.tx)
+                        block_wire_txs.append(wire)
+                        block_journal_rows.append(
+                            {
+                                "tx_id": wire["tx_id"],
+                                "tx_digest": tx_dig,
+                                "leaf_hash": l_hash,
+                                "leaf_index": leaf_idx,
+                                "recorded_epoch": res.ledger_epoch,
+                                "op": wire["op"],
+                                "tx": wire,
+                            }
+                        )
+                        unresolved = digest_text(
+                            digest(
+                                "wwaa-poc/v1/ledger.transaction",
+                                dumps(
+                                    [
+                                        h.hold_id
+                                        for h in staged_journal.holds()
+                                        if h.status == "open"
+                                    ]
+                                ),
+                            )
+                        )
+                        block_policy_items.append(
+                            {
+                                "account_id": pol_plan.account_id,
+                                "idempotency_key": t.idempotency_key,
+                                "body_digest": t.body_digest,
+                                "unresolved_effects_digest": unresolved,
+                            }
+                        )
+                        block_tickets.append(t)
+
+                    elif t.kind == "clock":
+                        clk_req: ClockAdvanceRequest = t.payload
+                        snap_j = clone_journal_in_memory(staged_journal)
+                        snap_m = staged_meta.clone()
+                        prev_epoch = snap_j.clock()
+                        try:
+                            clk_planned = plan_clock_advance(
+                                snap_j,
+                                hours=clk_req.hours,
+                                idempotency_key=t.idempotency_key,
+                                principal_id=self.genesis.ledger.issuer,
+                            )
+                            clk_wire: list[dict[str, Any]] = []
+                            clk_jrows: list[dict[str, Any]] = []
+                            for ptx in clk_planned:
+                                res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
+                                wire = build_wire_tx(ptx.tx_header, res)
+                                leaf_idx = snap_m.append_history_leaf(wire)
+                                tx_dig = digest_text(record_digest("ledger.transaction", wire))
+                                l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+                                clk_wire.append(wire)
+                                clk_jrows.append(
+                                    {
+                                        "tx_id": wire["tx_id"],
+                                        "tx_digest": tx_dig,
+                                        "leaf_hash": l_hash,
+                                        "leaf_index": leaf_idx,
+                                        "recorded_epoch": res.ledger_epoch,
+                                        "op": wire["op"],
+                                        "tx": wire,
+                                    }
+                                )
+                            new_epoch = snap_j.clock()
+                        except (ClockRejected, JournalError, TranslationRejected) as exc:
+                            snap_j.close()
+                            t.error = ServiceProblemError(
+                                code="REVISION_CONFLICT",
+                                status=409,
+                                title="Clock Advance Refused",
+                                detail=str(exc),
+                            )
+                            t.done.set()
+                            continue
+
+                        staged_journal.close()
+                        staged_journal = snap_j
+                        staged_meta = snap_m
+                        block_planned_txs.extend(clk_planned)
+                        block_wire_txs.extend(clk_wire)
+                        block_journal_rows.extend(clk_jrows)
+                        block_clock_items.append(
+                            {
+                                "idempotency_key": t.idempotency_key,
+                                "body_digest": t.body_digest,
+                                "previous_epoch": format_index(prev_epoch),
+                                "new_epoch": format_index(new_epoch),
+                                "hours_advanced": clk_req.hours,
+                                "tx_id": clk_wire[-1]["tx_id"],
+                            }
+                        )
+                        block_hook_entries.append(
+                            {
+                                "hook_kind": "clock_advance",
+                                "active": True,
+                                "hours": clk_req.hours,
+                                "reason": clk_req.reason,
+                                "recorded_epoch": format_index(new_epoch),
+                            }
+                        )
+                        block_tickets.append(t)
+
+                # If only evidence registration occurred (no transactions), persist metadata and return.
+                if not block_planned_txs:
+                    if evidence_only_tickets:
+                        self._meta = staged_meta
+                        self._store.save_metadata(self._meta.to_dict())
+                        for t, resp in evidence_only_tickets:
+                            self._store.record_operation(
+                                operation_id=resp.operation_id,
+                                idempotency_key=t.idempotency_key,
+                                body_digest=t.body_digest,
+                                status="ACCEPTED",
+                                response=resp.model_dump(mode="json"),
+                            )
+                            t.result = resp
+                            t.done.set()
+                    return
+
+                # Cut ONE block over all staged transactions.
+                staged_journal.verify_conservation()
+                substates = substate_digests(staged_journal)
+                proposed = build_checkpoint(
+                    height=next_seq,
+                    previous_checkpoint_digest=prev_digest,
+                    block_transactions=block_wire_txs,
+                    substate_roots=substates,
+                    validator_set=self.genesis.validators.validator_set,
+                    epoch=staged_journal.clock(),
+                    issued_at=staged_journal.clock(),
+                    prior_events=prior_leaves,
+                    issuer=self.genesis.ledger.issuer,
+                    log_namespace=self.genesis.ledger.log_namespace,
+                    branch_id=self.genesis.ledger.branch_id,
+                    genesis_sequence=0,
+                )
+            finally:
+                staged_journal.close()
+
+            proposal_req = ValidatorProposalRequest(
+                signing_profile=self.genesis.validators.signing_profile.value,  # type: ignore[arg-type]
+                execution_domain_digest=self.genesis.ledger.execution_domain_digest,
+                body=proposed.body,
+                body_digest=proposed.body_digest,
+                tx_root=proposed.tx_root,
+                compartment_manifest=CompartmentManifestView.model_validate(
+                    proposed.compartment_manifest
+                ),
+                envelopes=block_envelopes,
+                transactions=block_wire_txs,
+            )
+            bundle = {
+                "proposal": proposal_req.model_dump(mode="json", by_alias=True),
+                "proposed": {
+                    "body": proposed.body,
+                    "body_digest": proposed.body_digest,
+                    "tx_root": proposed.tx_root,
+                    "compartment_manifest": proposed.compartment_manifest,
+                },
+                "planned_txs": [
+                    {
+                        "tx_header": p.tx_header,
+                        "payload": p.payload,
+                        "supplement": p.supplement,
+                    }
+                    for p in block_planned_txs
+                ],
+                "journal_rows": block_journal_rows,
+                "meta": staged_meta.to_dict(),
+                "op_items": block_op_items,
+                "policy_items": block_policy_items,
+                "clock_items": block_clock_items,
+                "hook_entries": block_hook_entries,
+            }
+            # Persist pending proposal BEFORE contacting validators so retries use identical bytes.
+            self._store.save_pending_proposal(next_seq, proposed.body_digest, bundle)
+            stored_pending = self._store.get_pending_proposal()
+            assert stored_pending is not None
+
+            max_wait = max(
+                (t.wait_ms for t in block_tickets),
+                default=self.config.quorum_timeout_ms,
+            )
+            finalized = self._try_finalize_pending_locked(stored_pending, wait_ms=max_wait)
+            if finalized is None:
+                # Fail closed: block is NOT final, no receipt is released, same block remains pending.
+                for t, _resp in evidence_only_tickets:
+                    t.error = LedgerProblemError(
+                        code="INDETERMINATE",
+                        status=503,
+                        title="Indeterminate",
+                        detail="validator quorum not reached; block not finalised",
+                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                        operation_id=t.payload.operation_id,
+                        retryable=True,
+                    )
+                    t.done.set()
+                for t in block_tickets:
+                    if t.kind == "clock":
+                        t.error = ServiceProblemError(
+                            code="VERIFICATION_UNAVAILABLE",
+                            status=503,
+                            title="Quorum Unavailable",
+                            detail="validator quorum not reached; clock advance not finalised",
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            retryable=True,
+                        )
+                    else:
+                        op_id = t.payload.operation_id if t.kind == "op" else None
+                        t.error = LedgerProblemError(
+                            code="INDETERMINATE",
+                            status=503,
+                            title="Indeterminate",
+                            detail="validator quorum not reached; block not finalised",
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            operation_id=op_id,
+                            retryable=True,
+                        )
+                    t.done.set()
+                return
+
+            # Block is final! Deliver responses to every waiting caller.
+            for t, resp in evidence_only_tickets:
+                self._store.record_operation(
+                    operation_id=resp.operation_id,
+                    idempotency_key=t.idempotency_key,
+                    body_digest=t.body_digest,
+                    status="ACCEPTED",
+                    response=resp.model_dump(mode="json"),
+                )
+                t.result = resp
+                t.done.set()
+
+            for t in block_tickets:
+                if t.kind == "op":
+                    stored = self._store.get_operation(t.payload.operation_id)
+                    assert stored is not None
+                    t.result = LedgerOpResponse.model_validate(stored.response)
+                elif t.kind == "policy":
+                    stored_p = self._store.get_policy_update(t.idempotency_key)
+                    assert stored_p is not None
+                    t.result = PolicyUpdateResponse.model_validate(stored_p[1])
+                elif t.kind == "clock":
+                    stored_c = self._store.get_clock_hook(t.idempotency_key)
+                    assert stored_c is not None
+                    t.result = ClockAdvanceResponse.model_validate(stored_c[1])
+                t.done.set()
+
+    def _try_resolve_idempotent_locked(self, t: _BatchTicket) -> bool:
+        if t.kind == "op":
+            req: LedgerOpRequest = t.payload
+            stored = self._store.get_operation(req.operation_id)
+            if stored is not None:
+                if stored.body_digest != t.body_digest:
+                    t.error = LedgerProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"operation_id {req.operation_id!r} reused with a different body",
+                        operation_id=req.operation_id,
+                    )
+                else:
+                    resp = LedgerOpResponse.model_validate(stored.response)
+                    t.result = resp.model_copy(update={"replayed": True})
+                t.done.set()
+                return True
+            by_idem = self._store.get_operation_by_idem(t.idempotency_key)
+            if by_idem is not None:
+                if by_idem.body_digest != t.body_digest or by_idem.operation_id != req.operation_id:
+                    t.error = LedgerProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                        operation_id=req.operation_id,
+                    )
+                else:
+                    resp = LedgerOpResponse.model_validate(by_idem.response)
+                    t.result = resp.model_copy(update={"replayed": True})
+                t.done.set()
+                return True
+            return False
+
+        if t.kind == "policy":
+            stored_p = self._store.get_policy_update(t.idempotency_key)
+            if stored_p is not None:
+                if stored_p[0] != t.body_digest:
+                    t.error = LedgerProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                    )
+                else:
+                    t.result = PolicyUpdateResponse.model_validate(stored_p[1])
+                t.done.set()
+                return True
+            return False
+
+        if t.kind == "clock":
+            stored_c = self._store.get_clock_hook(t.idempotency_key)
+            if stored_c is not None:
+                if stored_c[0] != t.body_digest:
+                    t.error = ServiceProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                    )
+                else:
+                    t.result = ClockAdvanceResponse.model_validate(stored_c[1])
+                t.done.set()
+                return True
+            return False
+
+        return False
+
+    # -- SequencerBackend write routes ---------------------------------------
+
+    def submit_ledger_op(
+        self,
+        body: LedgerOpRequest,
+        *,
+        idempotency_key: str,
+    ) -> LedgerOpResponse:
+        req_dig = _req_digest(
+            "wwap.envelope",
+            {"operation_id": body.operation_id, "envelope": body.envelope},
+        )
+        # Fast-path idempotency check before batching (replays post nothing!).
+        with self._cut_lock:
+            existing = self._store.get_operation(body.operation_id)
+            if existing is not None:
+                if existing.body_digest != req_dig:
+                    raise LedgerProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"operation_id {body.operation_id!r} reused with a different body",
+                        operation_id=body.operation_id,
+                    )
+                resp = LedgerOpResponse.model_validate(existing.response)
+                return resp.model_copy(update={"replayed": True})
+            by_idem = self._store.get_operation_by_idem(idempotency_key)
+            if by_idem is not None:
+                if by_idem.body_digest != req_dig or by_idem.operation_id != body.operation_id:
+                    raise LedgerProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
+                        operation_id=body.operation_id,
+                    )
+                resp = LedgerOpResponse.model_validate(by_idem.response)
+                return resp.model_copy(update={"replayed": True})
+
+            # Check if this operation is already inside a frozen pending proposal.
+            pending = self._store.get_pending_proposal()
+            if pending is not None:
+                for pitem in pending.bundle.get("op_items", []):
+                    if pitem["operation_id"] == body.operation_id:
+                        if pitem["body_digest"] != req_dig:
+                            raise LedgerProblemError(
+                                code="IDEMPOTENCY_KEY_REUSED",
+                                status=409,
+                                title="Idempotency Conflict",
+                                detail=f"operation_id {body.operation_id!r} reused with a different body",
+                                operation_id=body.operation_id,
+                            )
+                        fin = self._try_finalize_pending_locked(
+                            pending,
+                            wait_ms=min(body.wait_ms or self.config.quorum_timeout_ms, self.config.quorum_timeout_ms),
+                        )
+                        if fin is None:
+                            raise LedgerProblemError(
+                                code="INDETERMINATE",
+                                status=503,
+                                title="Indeterminate",
+                                detail="validator quorum not reached; pending block not finalised",
+                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                operation_id=body.operation_id,
+                                retryable=True,
+                            )
+                        now_stored = self._store.get_operation(body.operation_id)
+                        assert now_stored is not None
+                        return LedgerOpResponse.model_validate(now_stored.response)
+
+        effective_wait = (
+            self.config.quorum_timeout_ms
+            if body.wait_ms == 0
+            else min(body.wait_ms, self.config.quorum_timeout_ms)
+        )
+        ticket = _BatchTicket(
+            kind="op",
+            idempotency_key=idempotency_key,
+            body_digest=req_dig,
+            payload=body,
+            wait_ms=effective_wait,
+        )
+        if not body.await_finality and body.envelope.get("type") not in (
+            "obs.cosigned",
+            "obs.statement",
+            "royalty_policy",
+            "rights.use_receipt",
+        ):
+            with self._batch_cond:
+                self._deferred_queue.append(ticket)
+            return LedgerOpResponse(
+                operation_id=body.operation_id,
+                status="ACCEPTED",
+                reason_codes=[],
+                replayed=False,
+            )
+
+        return self._enqueue_and_wait(ticket)
+
+    def submit_policy_update(
+        self,
+        body: PolicyUpdateRequest,
+        *,
+        idempotency_key: str,
+    ) -> PolicyUpdateResponse:
+        req_dig = _req_digest(
+            "auth.policy_update",
+            {
+                "record_type": body.record_type,
+                "body": body.body,
+                "new_keyset": body.new_keyset,
+                "new_keys": body.new_keys,
+            },
+        )
+        with self._cut_lock:
+            existing = self._store.get_policy_update(idempotency_key)
+            if existing is not None:
+                if existing[0] != req_dig:
+                    raise LedgerProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
+                    )
+                return PolicyUpdateResponse.model_validate(existing[1])
+
+        effective_wait = (
+            self.config.quorum_timeout_ms
+            if body.wait_ms == 0
+            else min(body.wait_ms, self.config.quorum_timeout_ms)
+        )
+        ticket = _BatchTicket(
+            kind="policy",
+            idempotency_key=idempotency_key,
+            body_digest=req_dig,
+            payload=body,
+            wait_ms=effective_wait,
+        )
+        return self._enqueue_and_wait(ticket)
+
+    # -- SequencerHooksBackend (demo clock hook) -----------------------------
+
+    def authenticate(self, token: str) -> bool:
+        expected = self.config.hooks_token
+        if not self.config.demo_hooks or not expected:
+            return False
+        return hmac.compare_digest(token, expected)
+
+    def advance_clock(
+        self,
+        body: ClockAdvanceRequest,
+        *,
+        idempotency_key: str,
+    ) -> ClockAdvanceResponse:
+        if not self.config.demo_hooks:
+            raise ServiceProblemError(
+                code="NOT_FOUND",
+                status=404,
+                title="Not Found",
+                detail="demo hooks are disabled",
+            )
+        req_dig = _req_digest(
+            "ledger.payload.clock_advance",
+            {"hours": body.hours, "reason": body.reason},
+        )
+        with self._cut_lock:
+            existing = self._store.get_clock_hook(idempotency_key)
+            if existing is not None:
+                if existing[0] != req_dig:
+                    raise ServiceProblemError(
+                        code="IDEMPOTENCY_KEY_REUSED",
+                        status=409,
+                        title="Idempotency Conflict",
+                        detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
+                    )
+                return ClockAdvanceResponse.model_validate(existing[1])
+
+        ticket = _BatchTicket(
+            kind="clock",
+            idempotency_key=idempotency_key,
+            body_digest=req_dig,
+            payload=body,
+            wait_ms=self.config.quorum_timeout_ms,
+        )
+        return self._enqueue_and_wait(ticket)
+
+    def get_hooks_log(self) -> HooksLogResponse:
+        with self._cut_lock:
+            entries = [
+                RecordedHookEntry.model_validate(row) for row in self._store.list_hooks_log()
+            ]
+        return HooksLogResponse(service_id=self.genesis.ledger.issuer, entries=entries)
+
+    # -- SequencerBackend read routes (FINALISED STATE ONLY) -----------------
+
+    def get_healthz(self) -> SequencerHealthResponse:
+        with self._cut_lock:
+            latest = self._store.latest_checkpoint()
+            pending = self._store.get_pending_proposal()
+            epoch = self._journal.clock()
+            status = "ok" if (latest is not None and pending is None) else "degraded"
+            return SequencerHealthResponse(
+                status=status,
+                issuer=self.genesis.ledger.issuer,
+                current_epoch=format_index(epoch),
+                latest_checkpoint_seq="0" if latest is None else format_index(latest[0]),
+                latest_checkpoint_digest=None if latest is None else latest[1],
+                validator_set_digest=self.genesis.validators.validator_set_digest,
+                threshold=self.genesis.validators.threshold,
+            )
+
+    def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:
+        with self._cut_lock:
+            stored = self._store.get_operation(operation_id)
+            if stored is not None:
+                resp = LedgerOpResponse.model_validate(stored.response)
+                if resp.status == "FINAL":
+                    stage = Stage.CONFIRMED
+                elif resp.status == "REJECTED":
+                    stage = Stage.DENIED
+                else:
+                    stage = Stage.DISPATCHED
+                return LedgerOperationStatusResponse(
+                    operation_id=operation_id,
+                    original_operation_id=operation_id,
+                    status=resp.status,
+                    stage=stage,
+                    reason_codes=resp.reason_codes,
+                    tx_id=resp.tx_id,
+                    receipt=resp.receipt,
+                    checkpoint_seq=resp.checkpoint_seq,
+                    checkpoint_digest=resp.checkpoint_digest,
+                    inclusion_proof=resp.inclusion_proof,
+                )
+            pending = self._store.get_pending_proposal()
+            if pending is not None:
+                for item in pending.bundle.get("op_items", []):
+                    if item["operation_id"] == operation_id:
+                        return LedgerOperationStatusResponse(
+                            operation_id=operation_id,
+                            original_operation_id=operation_id,
+                            status="UNKNOWN",
+                            stage=Stage.UNKNOWN,
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                        )
+        raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
+
+    def get_account_status(self, account_id: str) -> AccountStatusResponse:
+        with self._cut_lock:
+            latest = self._store.latest_checkpoint()
+            if latest is None:
+                raise LedgerProblemError(
+                    code="VERIFICATION_UNAVAILABLE",
+                    status=503,
+                    title="Checkpoint Unavailable",
+                    detail="no finalised checkpoint available yet",
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    retryable=True,
+                )
+            ps = self._meta.account_policy_states.get(account_id)
+            ks = self._meta.account_keysets.get(account_id)
+            keys = self._meta.account_keys.get(account_id)
+            if ps is None or ks is None or keys is None:
+                raise LedgerProblemError.not_found(f"account {account_id!r} not found")
+            seq, cp_digest, _ = latest
+            return AccountStatusResponse(
+                account_id=account_id,
+                policy_state=copy.deepcopy(ps),
+                keyset=copy.deepcopy(ks),
+                keys=copy.deepcopy(keys),
+                delegate_bindings=copy.deepcopy(self._meta.delegate_bindings.get(account_id, {})),
+                active_writer_fence=self._meta.writer_fences.get(account_id),
+                observed_epoch=format_index(self._journal.clock()),
+                max_status_age=format_index(self.config.max_status_age),
+                checkpoint_seq=format_index(seq),
+                checkpoint_digest=cp_digest,
+                execution_domain_digest=self.genesis.ledger.execution_domain_digest,
+                validator_set_digest=self.genesis.validators.validator_set_digest,
+            )
+
+    def get_latest_checkpoint(self) -> FinalizedCheckpointView:
+        with self._cut_lock:
+            latest = self._store.latest_checkpoint()
+            if latest is None:
+                raise LedgerProblemError(
+                    code="VERIFICATION_UNAVAILABLE",
+                    status=503,
+                    title="Checkpoint Unavailable",
+                    detail="no finalised checkpoint available yet",
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    retryable=True,
+                )
+            return FinalizedCheckpointView.model_validate(latest[2])
+
+    def get_checkpoint(self, seq: str) -> FinalizedCheckpointView:
+        seq_int = parse_index(seq)
+        with self._cut_lock:
+            cp = self._store.get_checkpoint(seq_int)
+            if cp is None:
+                raise LedgerProblemError.not_found(f"checkpoint {seq} not found")
+            return FinalizedCheckpointView.model_validate(cp)
+
+    def get_inclusion_proof(self, leaf_digest: str) -> InclusionProofResponse:
+        with self._cut_lock:
+            target = self._store.find_proof_target(leaf_digest)
+            if target is None:
+                raise LedgerProblemError.not_found(f"no finalised leaf matches {leaf_digest}")
+            cp = self._store.get_checkpoint(target.checkpoint_seq)
+            if cp is None:
+                raise LedgerProblemError.not_found(f"checkpoint {target.checkpoint_seq} missing")
+            history_size = parse_index(cp["body"]["history_size"])
+            leaves_at_cp = self._meta.history_leaves()[:history_size]
+            proof = inclusion_proof(leaves_at_cp, target.leaf_index)
+            return InclusionProofResponse(
+                leaf_digest=leaf_digest,
+                checkpoint_seq=format_index(target.checkpoint_seq),
+                checkpoint_digest=str(cp["body_digest"]),
+                history_root=str(cp["body"]["history_root"]),
+                proof=MerkleProofView.model_validate(proof.to_dict()),
+            )
+
+    def get_ledger_account(self, account_id: str) -> LedgerAccountResponse:
+        with self._cut_lock:
+            latest = self._store.latest_checkpoint()
+            if latest is None:
+                raise LedgerProblemError(
+                    code="VERIFICATION_UNAVAILABLE",
+                    status=503,
+                    title="Checkpoint Unavailable",
+                    detail="no finalised checkpoint available yet",
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    retryable=True,
+                )
+            epoch = self._journal.clock()
+            seq = latest[0]
+            rows: list[LedgerAccountRow] = []
+
+            if account_id in EXEMPT_ACCOUNTS:
+                acct = self._journal.account(account_id)
+                if acct is not None:
+                    kind_name = (
+                        "commons"
+                        if account_id.startswith("commons:")
+                        else ("issuer" if account_id == "issuer" else "suspense")
+                    )
+                    rows.append(
+                        LedgerAccountRow(
+                            account_ref=acct.account_ref,
+                            kind=kind_name,  # type: ignore[arg-type]
+                            asset_id=acct.asset_id,
+                            exponent=acct.exponent,
+                            booked=format_amount(acct.booked),
+                            ref_epoch=format_index(acct.ref_epoch),
+                            live=format_amount(acct.booked),
+                        )
+                    )
+            else:
+                suffix = f":{account_id}"
+                for acct in self._journal.accounts():
+                    if acct.account_ref.endswith(suffix) or acct.account_ref == account_id:
+                        if is_exempt(acct.account_ref):
+                            live_val = acct.booked
+                            kind_name = (
+                                "commons"
+                                if acct.account_ref.startswith("commons:")
+                                else acct.account_ref
+                            )
+                        else:
+                            live_val = value_at(Account(acct.booked, acct.ref_epoch), epoch)
+                            kind_name = acct.kind
+                        rows.append(
+                            LedgerAccountRow(
+                                account_ref=acct.account_ref,
+                                kind=kind_name,  # type: ignore[arg-type]
+                                asset_id=acct.asset_id,
+                                exponent=acct.exponent,
+                                booked=format_amount(acct.booked),
+                                ref_epoch=format_index(acct.ref_epoch),
+                                live=format_amount(live_val),
+                            )
+                        )
+            if not rows and account_id not in self.genesis.accounts:
+                raise LedgerProblemError.not_found(f"ledger account {account_id!r} not found")
+            return LedgerAccountResponse(
+                account_id=account_id,
+                current_epoch=format_index(epoch),
+                checkpoint_seq=format_index(seq),
+                accounts=rows,
+            )
+
+    def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
+        with self._cut_lock:
+            row = self._journal.hold(hold_id)
+            if row is None:
+                raise LedgerProblemError.not_found(f"hold {hold_id!r} not found")
+            epoch = self._journal.clock()
+            if row.status == "open":
+                state = "FROZEN" if row.frozen_slice > 0 else "OPEN"
+                live_amt = value_at(Account(row.booked, row.ref_epoch), epoch)
+            elif row.status == "settled":
+                state = "SETTLED"
+                live_amt = 0
+            else:
+                state = "RELEASED"
+                live_amt = 0
+
+            frozen_slices: list[LedgerFrozenSlice] = []
+            if row.frozen_slice > 0 and row.slice_id is not None:
+                frozen_slices.append(
+                    LedgerFrozenSlice(
+                        slice_id=row.slice_id,
+                        hold_id=row.hold_id,
+                        asset_id=row.asset_id,
+                        amount=format_amount(row.frozen_slice),
+                    )
+                )
+            return LedgerHoldResponse(
+                hold_id=row.hold_id,
+                term_cid=row.term_cid,
+                payer_account=row.payer_account,
+                hold_account=row.hold_account,
+                asset_id=row.asset_id,
+                exponent=self.genesis.ledger.exponent,
+                principal_amount=format_amount(row.principal),
+                carry_amount=format_amount(row.carry),
+                locked_amount=format_amount(row.principal + row.carry),
+                booked=format_amount(row.booked),
+                ref_epoch=format_index(row.ref_epoch),
+                live_amount=format_amount(live_amt),
+                state=state,  # type: ignore[arg-type]
+                max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
+                frozen_slices=frozen_slices,
+            )
+
+    def get_ledger_journal(
+        self,
+        *,
+        after_seq: str | None = None,
+        limit: int = 50,
+        op: LedgerOp | None = None,
+    ) -> LedgerJournalPageResponse:
+        after_int = None if after_seq is None else parse_index(after_seq)
+        with self._cut_lock:
+            rows, has_more = self._store.list_journal(
+                after_seq=after_int,
+                limit=limit,
+                op=None if op is None else op.value,
+            )
+            try:
+                self._journal.verify_conservation()
+                sum_ok = True
+            except JournalError:
+                sum_ok = False
+        entries = [
+            JournalEntryView(
+                seq=format_index(r.seq),
+                checkpoint_seq=format_index(r.checkpoint_seq),
+                recorded_epoch=format_index(r.recorded_epoch),
+                transaction=r.transaction,
+            )
+            for r in rows
+        ]
+        next_after = format_index(rows[-1].seq) if rows else after_seq
+        return LedgerJournalPageResponse(
+            entries=entries,
+            next_after_seq=next_after,
+            has_more=has_more,
+            sum_zero_verified=sum_ok,
+        )
+
+    def get_ledger_stream(
+        self,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+    ) -> LedgerStreamResponse:
+        after_seq = 0
+        if cursor:
+            try:
+                after_seq = parse_index(cursor)
+            except ValueError as exc:
+                raise LedgerProblemError(
+                    code="SCHEMA_INVALID",
+                    status=400,
+                    title="Invalid Cursor",
+                    detail=f"invalid stream cursor {cursor!r}",
+                ) from exc
+
+        deadline = time.monotonic() + (wait_ms / 1000.0)
+        while True:
+            with self._cut_lock:
+                rows, has_more = self._store.list_stream(after_seq=after_seq, limit=limit)
+            if rows or wait_ms <= 0:
+                break
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            with self._stream_cond:
+                if self._closed:
+                    break
+                self._stream_cond.wait(timeout=min(rem, 0.25))
+
+        events = [
+            LedgerStreamEvent(
+                seq=format_index(r.seq),
+                event_id=r.event_id,
+                event_type=r.event_type,
+                tx_id=r.tx_id,
+                checkpoint_seq=None if r.checkpoint_seq is None else format_index(r.checkpoint_seq),
+                recorded_epoch=r.recorded_epoch,
+                payload=r.payload,
+            )
+            for r in rows
+        ]
+        next_cursor = format_index(rows[-1].seq) if rows else format_index(after_seq)
+        return LedgerStreamResponse(events=events, next_cursor=next_cursor, has_more=has_more)
+
+
+__all__ = ["SequencerService"]

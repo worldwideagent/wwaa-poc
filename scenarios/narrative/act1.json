@@ -1,0 +1,290 @@
+{
+  "format": "wwaa-poc/narrative-steps/v1",
+  "act": "act1",
+  "source": "PoC story sequence from PLAN.md and ACT-WALK.md; page labels describe this PoC UI.",
+  "steps": [
+    {
+      "id": "host-open-listing",
+      "persona": "alex",
+      "page": "host",
+      "action": "open",
+      "expectation": ["Listing editor"]
+    },
+    {
+      "id": "host-publish-offer",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Publish offer as unsigned draft",
+      "fields": {"Title": "{listing_title}", "Coarse region": "{region}"},
+      "expectation": ["Published ·", "{listing_title}", "{primary_principal}", "{secondary_principal}", "{locked_total}"]
+    },
+    {
+      "id": "host-check-bond",
+      "persona": "alex",
+      "page": "host",
+      "action": "click",
+      "label": "Earnings",
+      "expectation": ["Bond", "{provider_bond}"]
+    },
+    {
+      "id": "guest-open-mandate",
+      "persona": "sam",
+      "page": "guest",
+      "action": "open",
+      "expectation": ["Search"]
+    },
+    {
+      "id": "guest-mandate-page",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "Me",
+      "expectation": ["Mandate"]
+    },
+    {
+      "id": "guest-request-mandate",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Request mandate",
+      "expectation": ["Approval requested"]
+    },
+    {
+      "id": "sam-approve-mandate",
+      "persona": "sam",
+      "page": "owner",
+      "action": "approve",
+      "expectation": ["Mandate approved"]
+    },
+    {
+      "id": "guest-verify-mandate",
+      "persona": "sam",
+      "page": "guest",
+      "action": "open",
+      "expectation": ["Search"]
+    },
+    {
+      "id": "guest-read-mandate",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "Me",
+      "expectation": ["Limit {mandate_limit}", "AI training denied", "DISCOVER", "QUOTE_ACCEPT", "PAY_HOLD", "OBSERVE"]
+    },
+    {
+      "id": "control-arm-lost-ack",
+      "persona": "demo",
+      "page": "control",
+      "action": "open",
+      "expectation": ["DEMO CONTROLS: ON"]
+    },
+    {
+      "id": "control-drop-ack",
+      "persona": "demo",
+      "page": "control",
+      "action": "fill_submit",
+      "button": "Drop next acknowledgement once",
+      "fields": {"Target node": "sam-node"},
+      "expectation": ["Armed one-shot acknowledgement drop"]
+    },
+    {
+      "id": "guest-open-search",
+      "persona": "sam",
+      "page": "guest",
+      "action": "open",
+      "expectation": ["Search"]
+    },
+    {
+      "id": "guest-search-region",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Search this region",
+      "fields": {"Coarse region": "{region}"},
+      "expectation": ["{listing_title}", "Total to be locked {locked_total}"]
+    },
+    {
+      "id": "guest-open-listing",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "Open listing",
+      "within": "{listing_title}",
+      "expectation": ["{listing_title}", "from host, unverified"]
+    },
+    {
+      "id": "guest-open-quote",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "See the quote",
+      "expectation": ["Pinned quote", "Price {primary_principal}", "Refundable hold {secondary_principal}", "Total to be locked {locked_total}"]
+    },
+    {
+      "id": "guest-ask-agent-book",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Ask my agent to book",
+      "expectation": ["Unsigned draft", "UNSIGNED", "Decision ALLOW", "Stage UNKNOWN", "Signer calls 1"]
+    },
+    {
+      "id": "guest-see-lost-ack",
+      "persona": "sam",
+      "page": "guest",
+      "action": "expect",
+      "expectation": ["Status unknown: checking, not retrying", "EFFECT_UNKNOWN"]
+    },
+    {
+      "id": "guest-reconcile-booking",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Check the operation again",
+      "expectation": ["Booked once", "Stage CONFIRMED", "Signer calls 1"]
+    },
+    {
+      "id": "alex-open-stays",
+      "persona": "alex",
+      "page": "host",
+      "action": "open",
+      "expectation": ["Listing editor"]
+    },
+    {
+      "id": "alex-stay-inbox",
+      "persona": "alex",
+      "page": "host",
+      "action": "click",
+      "label": "Stays",
+      "expectation": ["Stay inbox"]
+    },
+    {
+      "id": "alex-send-access",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Send through node sealed delivery",
+      "fields": {"Access code": "{access_code}"},
+      "expectation": ["Sealed delivery acknowledged", "{access_code_label}"]
+    },
+    {
+      "id": "guest-open-trip",
+      "persona": "sam",
+      "page": "guest",
+      "action": "expect",
+      "expectation": ["{operation_id}"]
+    },
+    {
+      "id": "guest-access-page",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "Access code",
+      "expectation": ["{access_code_label}", "Open sealed delivery"]
+    },
+    {
+      "id": "guest-open-access",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Open sealed delivery",
+      "expectation": ["{access_code_label}", "Access"]
+    },
+    {
+      "id": "control-open-checkout-clock",
+      "persona": "demo",
+      "page": "control",
+      "action": "open",
+      "expectation": ["DEMO CONTROLS: ON"]
+    },
+    {
+      "id": "control-advance-72h",
+      "persona": "demo",
+      "page": "control",
+      "action": "fill_submit",
+      "button": "To check-out (epoch 72) +72 h to Act check-out",
+      "expectation": ["Demo clock advanced forward", "Epoch 72"]
+    },
+    {
+      "id": "alex-submit-observation",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Draft observation co-signature",
+      "expectation": ["End-of-stay observation co-signature recorded", "SETTLED"]
+    },
+    {
+      "id": "guest-open-trips-for-checkout",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "Trips",
+      "expectation": ["Timeline"]
+    },
+    {
+      "id": "guest-checkout-trip",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "{operation_id}",
+      "expectation": ["Booked once", "Checkout"]
+    },
+    {
+      "id": "guest-open-checkout",
+      "persona": "sam",
+      "page": "guest",
+      "action": "click",
+      "label": "Checkout",
+      "expectation": ["This checkout does not start another booking"]
+    },
+    {
+      "id": "guest-submit-observation",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Check out",
+      "expectation": ["Receipt", "counterparty proceeds {primary_payee_amount}", "refundable hold still held {secondary_locked}", "Bill of materials"]
+    },
+    {
+      "id": "alex-verify-settlement",
+      "persona": "alex",
+      "page": "host",
+      "action": "click",
+      "label": "Earnings",
+      "expectation": ["Stay settlement to Alex", "{primary_payee_amount}", "Demurrage to commons", "{primary_hold_decay}"]
+    },
+    {
+      "id": "control-open-release-clock",
+      "persona": "demo",
+      "page": "control",
+      "action": "open",
+      "expectation": ["Epoch 72"]
+    },
+    {
+      "id": "control-advance-96h",
+      "persona": "demo",
+      "page": "control",
+      "action": "fill_submit",
+      "button": "+24 hours Move to epoch 96",
+      "expectation": ["Demo clock advanced forward", "Epoch 96"]
+    },
+    {
+      "id": "guest-await-release-receipt",
+      "persona": "sam",
+      "page": "guest",
+      "action": "poll",
+      "attempts": 4,
+      "interval": 0.25,
+      "timeout": 1.0,
+      "expectation": ["refundable hold returned {secondary_payer_returned}", "Net cost {payer_net_cost}"]
+    },
+    {
+      "id": "guest-final-receipt-bom",
+      "persona": "sam",
+      "page": "guest",
+      "action": "expect",
+      "expectation": ["counterparty proceeds {primary_payee_amount}", "Bill of materials", "Terms id", "Mandate", "COMPLETE_FOR_DECLARED_CLOSURE", "Episodes", "offer", "quote"]
+    }
+  ]
+}
