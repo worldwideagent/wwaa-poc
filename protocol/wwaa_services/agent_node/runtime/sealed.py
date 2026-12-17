@@ -14,13 +14,15 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 from typing import TYPE_CHECKING
 
+import httpx
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_hex
+from wwaa_core.canonical import CanonicalError, dumps, format_index, loads_strict, parse_hex, parse_index
 from wwaa_core.dst import digest, digest_text, tag_for
-from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage
+from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
 from wwaa_core.wwap import (
     DeliveryError,
     MemoryNonceStore,
@@ -41,6 +43,7 @@ from wwaa_services.agent_node.api_contract import (
     SealedOpenRequest,
     SealedOpenResponse,
 )
+from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 
 if TYPE_CHECKING:
@@ -105,8 +108,10 @@ class SealedManager:
         # Gate check via the deterministic broker before touching the signer.
         purpose = self._resolve_sealed_purpose()
         data_scope = self._resolve_sealed_data_scope()
+        # Deterministic proposal_id derived from (idempotency_key, body_digest) for crash-safe retries (Finding #21).
+        det_hex = digest(tag_for("sealed.kdf"), dumps({"idem": idempotency_key, "body": body_digest})).hex()
         draft_req = DraftIntentRequest(
-            proposal_id=f"sealed-{secrets.token_hex(6)}",
+            proposal_id=f"sealed-{det_hex[:24]}",
             action_kind=ActionKind.DELIVER_SEALED,
             purpose=purpose,
             data_scope=data_scope,
@@ -115,10 +120,35 @@ class SealedManager:
             expires_at=body.valid_expires_at,
             source_manifest_digest=None,
         )
-        gate_eval, op_id, ledger_epoch, _mandate_chain = self._engine.gate_runner.evaluate_only(
+        gate_eval, op_id, ledger_epoch, mandate_chain = self._engine.gate_runner.evaluate_only(
             draft_req,
             zero_amount=True,
+            app_id=caller.app_id,
         )
+        sealed_id = f"sealed-{op_id[:24]}"
+
+        # Check existing operation row before signing (crash recovery / dedup).
+        existing_op = self._engine.store.get_operation(op_id)
+        if existing_op is not None and existing_op["stage"] in {
+            Stage.CONFIRMED.value,
+            Stage.SETTLED.value,
+            Stage.DENIED.value,
+            Stage.UNKNOWN.value,
+        }:
+            resp = SealedCreateResponse(
+                sealed_id=sealed_id if existing_op["stage"] in {Stage.CONFIRMED.value, Stage.SETTLED.value, Stage.UNKNOWN.value} else None,
+                operation_id=op_id,
+                decision=Decision(existing_op["decision"]),
+                sub_state=None if existing_op["sub_state"] is None else SubState(existing_op["sub_state"]),
+                reason_codes=[ReasonCode(r) for r in existing_op["reason_codes"]],
+                stage=Stage(existing_op["stage"]),
+                signer_invoked=bool(existing_op["signer_invoked"]),
+            )
+            self._engine.store.save_idempotency(
+                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+            )
+            return resp
+
         if gate_eval.decision is not Decision.ALLOW:
             self._engine.store.append_flow_log(
                 operation_id=op_id,
@@ -147,6 +177,23 @@ class SealedManager:
             )
             return resp
 
+        # Verify peer border route exists BEFORE sealing or signing (Finding #18).
+        peer_client = self._engine.peer_client_for(body.recipient_authority_id)
+        if peer_client is None:
+            resp = SealedCreateResponse(
+                sealed_id=None,
+                operation_id=op_id,
+                decision=Decision.INDETERMINATE,
+                sub_state=SubState.PENDING,
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                stage=Stage.DRAFT,
+                signer_invoked=False,
+            )
+            self._engine.store.save_idempotency(
+                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+            )
+            return resp
+
         # Look up the recipient's block-attested FrodoKEM public key from the ledger.
         try:
             recip_status = self._engine.status.get_account_status(
@@ -167,85 +214,159 @@ class SealedManager:
             )
         kem_pk_bytes = parse_hex(recip_status.keys[kem_key_id]["public_key"])
 
-        plaintext_bytes = dumps(dict(body.plaintext))
-        box = seal_to_recipient(
-            recipient_kem_public_key=kem_pk_bytes,
-            plaintext=plaintext_bytes,
-            term_cid=body.term_cid,
-            operation_id=op_id,
-            recipient_key_id=kem_key_id,
-        )
-        unsigned_env = build_sealed_envelope(
-            order_ref=body.term_cid,
-            sender_authority_id=self._engine.account_id,
-            recipient_authority_id=body.recipient_authority_id,
-            resource_ref=body.resource_ref or body.term_cid,
-            not_before=body.valid_not_before,
-            expires_at=body.valid_expires_at,
-            revocation_rule_digest=body.term_cid,
-            box=box,
-        )
-
         assert gate_eval.signed_context is not None
-        material = prepare_signed_context(
-            suite_id=gate_eval.signed_context["suite_id"],
-            execution_domain_digest=my_status.execution_domain_digest,
-            account_id=self._engine.account_id,
-            policy_epoch=my_status.policy_state["policy_epoch"],
-            authority_id=gate_eval.signed_context["authority_id"],
-            audience=body.recipient_authority_id,
-            operation_id=op_id,
-            nonce=parse_hex(gate_eval.signed_context["nonce"]),
-            not_before=body.valid_not_before,
-            expires_at=body.valid_expires_at,
-            keyset_commitment=my_status.policy_state["keyset_commitment"],
-            payload_type="access.release",
-            payload=unsigned_env["payload"],
-            writer_fence=my_status.active_writer_fence,
-        )
+        intent_digest = gate_eval.decision_record["action_intent_digest"]
 
-        self._engine.store.increment_counter("allow_count")
-        sign_res = self._engine.signer.sign_wwap_envelope(
-            account_id=self._engine.account_id,
-            m=material.canonical_bytes,
-            payload_type="access.release",
-            payload=unsigned_env["payload"],
-        )
-        if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
-            self._engine.store.increment_counter("signer_refuse_count")
-            code = sign_res.code or ReasonCode.VERIFICATION_UNAVAILABLE
-            return SealedCreateResponse(
-                sealed_id=None,
+        if existing_op is not None and existing_op["stage"] == Stage.DISPATCHED.value and existing_op.get("dispatched_envelope") is not None:
+            op_record = dict(existing_op)
+            signed_env = existing_op["dispatched_envelope"]
+        else:
+            plaintext_bytes = dumps(dict(body.plaintext))
+            box = seal_to_recipient(
+                recipient_kem_public_key=kem_pk_bytes,
+                plaintext=plaintext_bytes,
+                term_cid=body.term_cid,
                 operation_id=op_id,
-                decision=Decision.DENY,
-                sub_state=None,
-                reason_codes=[code],
-                stage=Stage.DENIED,
-                signer_invoked=True,
+                recipient_key_id=kem_key_id,
             )
-        self._engine.store.increment_counter("signer_accept_count")
-        signed_env = attach_signature(
-            unsigned_env,
-            material,
-            key_id=sign_res.key_id,
-            signature=sign_res.signature,
-        )
+            unsigned_env = build_sealed_envelope(
+                order_ref=body.term_cid,
+                sender_authority_id=self._engine.account_id,
+                recipient_authority_id=body.recipient_authority_id,
+                resource_ref=body.resource_ref or body.term_cid,
+                not_before=body.valid_not_before,
+                expires_at=body.valid_expires_at,
+                revocation_rule_digest=body.term_cid,
+                box=box,
+            )
+            # Separate envelope transport validity (active NOW at ledger_epoch) from delivery valid_interval (Finding #21).
+            mandate_exp = (
+                parse_index(mandate_chain[-1].body["expires_at"])
+                if mandate_chain
+                else parse_index(body.valid_expires_at)
+            )
+            env_expires = max(ledger_epoch + 1, min(parse_index(body.valid_expires_at), mandate_exp))
+            material = prepare_signed_context(
+                suite_id=gate_eval.signed_context["suite_id"],
+                execution_domain_digest=my_status.execution_domain_digest,
+                account_id=self._engine.account_id,
+                policy_epoch=my_status.policy_state["policy_epoch"],
+                authority_id=gate_eval.signed_context["authority_id"],
+                audience=body.recipient_authority_id,
+                operation_id=op_id,
+                nonce=parse_hex(gate_eval.signed_context["nonce"]),
+                not_before=format_index(ledger_epoch),
+                expires_at=format_index(env_expires),
+                keyset_commitment=my_status.policy_state["keyset_commitment"],
+                payload_type="access.release",
+                payload=unsigned_env["payload"],
+                writer_fence=my_status.active_writer_fence,
+            )
 
-        sealed_id = f"sealed-{op_id[:24]}"
+            # Persist RESERVED operation row BEFORE signing (plaintext is NEVER stored).
+            op_record = {
+                "operation_id": op_id,
+                "original_operation_id": op_id,
+                "proposal_id": draft_req.proposal_id,
+                "action_kind": ActionKind.DELIVER_SEALED.value,
+                "decision": Decision.ALLOW.value,
+                "sub_state": None,
+                "reason_codes": [],
+                "stage": Stage.RESERVED.value,
+                "action_intent_digest": intent_digest,
+                "term_cid": body.term_cid,
+                "exposure": [],
+                "receipts": [],
+                "approval": None,
+                "signer_invoked": False,
+                "reconciled": False,
+                "bom_revision_digest": None,
+                "budget_reservation": None,
+                "dispatched_envelope": None,
+                "target_kind": "border_spine",
+                "target_endpoint": body.recipient_authority_id,
+                "recorded_epoch": ledger_epoch,
+            }
+            if existing_op is None:
+                self._engine.store.save_operation(op_record)
+
+            sign_res = self._engine.signer.sign_wwap_envelope(
+                account_id=self._engine.account_id,
+                m=material.canonical_bytes,
+                payload_type="access.release",
+                payload=unsigned_env["payload"],
+            )
+            if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
+                self._engine.store.increment_counter("signer_refuse_count")
+                code = sign_res.code or ReasonCode.VERIFICATION_UNAVAILABLE
+                op_record["stage"] = Stage.DENIED.value
+                op_record["decision"] = Decision.DENY.value
+                op_record["reason_codes"] = [code.value]
+                op_record["signer_invoked"] = True
+                self._engine.store.save_operation(op_record)
+                resp = SealedCreateResponse(
+                    sealed_id=None,
+                    operation_id=op_id,
+                    decision=Decision.DENY,
+                    sub_state=None,
+                    reason_codes=[code],
+                    stage=Stage.DENIED,
+                    signer_invoked=True,
+                )
+                self._engine.store.save_idempotency(
+                    "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+                )
+                return resp
+
+            signed_env = attach_signature(
+                unsigned_env,
+                material,
+                key_id=sign_res.key_id,
+                signature=sign_res.signature,
+            )
+            # Persist DISPATCHED + ciphertext-only signed_env BEFORE network dispatch.
+            with self._engine.store.write_tx():
+                self._engine.store.increment_counter("allow_count")
+                self._engine.store.increment_counter("signer_accept_count")
+                op_record["stage"] = Stage.DISPATCHED.value
+                op_record["signer_invoked"] = True
+                op_record["dispatched_envelope"] = signed_env
+                self._engine.store.save_operation(op_record)
+
         # Dispatch ciphertext-only signed access.release envelope to recipient's border.
-        peer_client = self._engine.peer_client_for(body.recipient_authority_id)
-        if peer_client is not None:
-            peer_client.post_spine_episode(signed_env)
+        final_stage = Stage.CONFIRMED
+        final_decision = Decision.ALLOW
+        final_sub_state: SubState | None = None
+        final_reasons: list[ReasonCode] = []
+        try:
+            border_resp = peer_client.post_spine_episode(signed_env)
+            if not border_resp.accepted:
+                final_stage = Stage.UNKNOWN
+                final_decision = Decision.INDETERMINATE
+                final_sub_state = SubState.PENDING
+                final_reasons = [ReasonCode.EFFECT_UNKNOWN]
+        except (ServiceClientError, httpx.HTTPError, OSError, TimeoutError) as exc:
+            logging.getLogger(__name__).warning("sealed delivery dispatch failed for %s: %s", op_id, exc)
+            final_stage = Stage.UNKNOWN
+            final_decision = Decision.INDETERMINATE
+            final_sub_state = SubState.PENDING
+            final_reasons = [ReasonCode.EFFECT_UNKNOWN]
+
+        op_record["stage"] = final_stage.value
+        op_record["decision"] = final_decision.value
+        op_record["sub_state"] = None if final_sub_state is None else final_sub_state.value
+        op_record["reason_codes"] = [r.value for r in final_reasons]
+        self._engine.store.save_operation(op_record)
 
         self._engine.store.append_flow_log(
             operation_id=op_id,
             proposal_id=draft_req.proposal_id,
             action_kind=ActionKind.DELIVER_SEALED.value,
-            decision=Decision.ALLOW.value,
-            sub_state=None,
-            reason_codes=[],
-            stage=Stage.CONFIRMED.value,
-            action_intent_digest=gate_eval.decision_record["action_intent_digest"],
+            decision=final_decision.value,
+            sub_state=None if final_sub_state is None else final_sub_state.value,
+            reason_codes=[r.value for r in final_reasons],
+            stage=final_stage.value,
+            action_intent_digest=intent_digest,
             term_cid=body.term_cid,
             signer_invoked=True,
             epoch=ledger_epoch,
@@ -253,10 +374,10 @@ class SealedManager:
         resp = SealedCreateResponse(
             sealed_id=sealed_id,
             operation_id=op_id,
-            decision=Decision.ALLOW,
-            sub_state=None,
-            reason_codes=[],
-            stage=Stage.CONFIRMED,
+            decision=final_decision,
+            sub_state=final_sub_state,
+            reason_codes=final_reasons,
+            stage=final_stage,
             signer_invoked=True,
         )
         self._engine.store.save_idempotency(
@@ -323,9 +444,9 @@ class SealedManager:
                 sender_key=sender_key_rec,
             )
             if not res.ok or res.shared_secret is None:
-                self._engine.store.increment_counter("signer_refuse_count")
+                self._engine.store.increment_counter("kem_refuse_count")
                 raise DeliveryError(f"KEM decapsulation refused: {res.code}")
-            self._engine.store.increment_counter("signer_accept_count")
+            self._engine.store.increment_counter("kem_accept_count")
             return res.shared_secret
 
         try:

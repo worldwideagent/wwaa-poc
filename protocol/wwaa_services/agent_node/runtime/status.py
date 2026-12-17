@@ -9,7 +9,6 @@ governed ``pause_status_follower`` demo fault so stale-watermark checks return
 from __future__ import annotations
 
 import logging
-import secrets
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.canonical import format_index, parse_amount, parse_index
@@ -18,16 +17,14 @@ from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
 from wwaa_core.spine.model import KeySnapshot
 from wwaa_core.types import record_digest
-from wwaa_core.wwap import AccountSnapshot, attach_signature, prepare_signed_context
-from wwaa_core.wwap.messages import hold_instruction
+from wwaa_core.wwap import AccountSnapshot
 from wwaa_ledger.checkpoint import FinalizedCheckpoint
 from wwaa_ledger.quorum import SigningProfile, verify_quorum
 
+from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
-    LedgerClientError,
     LedgerHoldResponse,
-    LedgerOpRequest,
 )
 
 if TYPE_CHECKING:
@@ -101,13 +98,44 @@ class StatusTracker:
         return self.current_ledger_epoch(allow_cached=True)
 
     def _fetch_and_cache_status(self, account_id: str) -> AccountStatusResponse:
+        """Fetch account status bound to a quorum-verified, monotonically advancing checkpoint.
+
+        PoC limitation: ``AccountStatusResponse`` does not yet carry a per-account
+        Merkle inclusion proof; this method verifies the finalized checkpoint's
+        validator quorum signatures against genesis, rejects any sequence
+        regression, and refuses any status whose ``checkpoint_digest``,
+        ``checkpoint_seq``, ``execution_domain_digest``, or
+        ``validator_set_digest`` does not match the verified checkpoint.
+        """
+        verified_cp = self.verify_latest_checkpoint()
+        if verified_cp is None:
+            raise StatusUnavailableError("no quorum-verified finalized checkpoint available")
+        cp_seq = parse_index(verified_cp.body["sequence"])
+        prev_high = int(self._engine.store.get_meta("highest_checkpoint_seq", "0") or "0")
+        if cp_seq < prev_high:
+            raise StatusUnavailableError(
+                f"checkpoint sequence regressed from {prev_high} to {cp_seq}"
+            )
         try:
             resp = self._engine.ledger.get_account_status(account_id)
         except Exception as exc:
             raise StatusUnavailableError(f"ledger status for {account_id} unavailable: {exc}") from exc
+
+        if resp.execution_domain_digest != self._engine.genesis.ledger.execution_domain_digest:
+            raise StatusUnavailableError("account status execution_domain_digest mismatch")
+        if resp.validator_set_digest != verified_cp.body["validator_set_digest"]:
+            raise StatusUnavailableError("account status validator_set_digest mismatch")
+        if resp.checkpoint_digest != verified_cp.body_digest:
+            raise StatusUnavailableError("account status checkpoint_digest does not match verified checkpoint")
+        if parse_index(resp.checkpoint_seq) != cp_seq:
+            raise StatusUnavailableError("account status checkpoint_seq does not match verified checkpoint")
+
+        if cp_seq > prev_high:
+            self._engine.store.set_meta("highest_checkpoint_seq", str(cp_seq))
+
         self._cached_status[account_id] = resp
-        self._cached_checkpoint_seq = parse_index(resp.checkpoint_seq)
-        self._cached_checkpoint_digest = resp.checkpoint_digest
+        self._cached_checkpoint_seq = cp_seq
+        self._cached_checkpoint_digest = verified_cp.body_digest
         if account_id == self._engine.account_id:
             self._engine.store.set_meta("policy_epoch", str(resp.policy_state["policy_epoch"]))
             if resp.active_writer_fence is not None:
@@ -227,26 +255,34 @@ class StatusTracker:
         """Fetch and verify quorum signatures on the latest finalized checkpoint."""
         try:
             view = self._engine.ledger.get_latest_checkpoint()
-        except LedgerClientError:
-            return None
-        cp = view.to_finalized_checkpoint()
-        profile = SigningProfile.parse(cp.signing_profile)
-        result = verify_quorum(
-            cp.signatures,
-            body=cp.body,
-            validator_set=dict(self._engine.genesis.validators.validator_set),
-            key_records=self._engine.genesis.validator_keys_by_id(),
-            signing_profile=profile,
-            expected_execution_domain_digest=self._engine.genesis.ledger.execution_domain_digest,
-        )
+        except Exception as exc:
+            raise StatusUnavailableError(f"failed to fetch latest checkpoint: {exc}") from exc
+        try:
+            cp = view.to_finalized_checkpoint()
+            profile = SigningProfile.parse(cp.signing_profile)
+            result = verify_quorum(
+                cp.signatures,
+                body=cp.body,
+                validator_set=dict(self._engine.genesis.validators.validator_set),
+                key_records=self._engine.genesis.validator_keys_by_id(),
+                signing_profile=profile,
+                expected_execution_domain_digest=self._engine.genesis.ledger.execution_domain_digest,
+            )
+        except Exception as exc:
+            raise StatusUnavailableError(f"checkpoint quorum verification error: {exc}") from exc
         if not result.finalized:
             raise StatusUnavailableError(f"checkpoint quorum failed: {result.reason}")
         return cp
 
     def sync_holds_and_clock(self) -> None:
-        """Synchronize known holds against the ledger and apply Ruling 9 maturity rules.
+        """Read-only synchronization of known holds against the ledger (Ruling 15).
 
-        No-op when ``pause_status_follower`` is active.
+        Refreshes hold states from the ledger, emits ``hold.updated`` events on
+        terminal transitions, and finalizes local budget/receipts once all holds
+        for an operation are terminal. Never signs or submits ledger operations
+        (a hold is released only by a gated ``HOLD_RELEASE`` draft or by the
+        ledger itself at its time limit per Ruling 12). No-op while
+        ``pause_status_follower`` is active.
         """
         if self.is_follower_paused:
             return
@@ -261,14 +297,12 @@ class StatusTracker:
 
         # 1. Refresh each known hold from the ledger and detect SETTLED/RELEASED transitions.
         by_term: dict[str, list[dict[str, Any]]] = {}
-        refreshed: list[dict[str, Any]] = []
         for hold in holds:
             updated = dict(hold)
             try:
                 ledger_hold = self._engine.ledger.get_ledger_hold(hold["hold_id"])
             except Exception:
                 by_term.setdefault(hold["term_cid"], []).append(updated)
-                refreshed.append(updated)
                 continue
 
             new_state = ledger_hold.state
@@ -281,44 +315,8 @@ class StatusTracker:
                     updated["last_event_state"] = new_state
                 self._engine.store.upsert_known_hold(updated)
             by_term.setdefault(updated["term_cid"], []).append(updated)
-            refreshed.append(updated)
 
-        # 2. Ruling 9 (*Release*): on payer's node, if a secondary hold's claim window
-        #    (+24h after primary settlement, or hold time limit) has elapsed with no claim,
-        #    instruct HOLD_RELEASE directly (node-side rule, zero mandate budget spent).
-        for _term_cid, term_holds in by_term.items():
-            settled_epochs = [
-                h["settled_at_epoch"]
-                for h in term_holds
-                if h["state"] == "SETTLED" and h["settled_at_epoch"] is not None
-            ]
-            primary_settled_at = min(settled_epochs) if settled_epochs else None
-            for hold in term_holds:
-                if hold["state"] != "OPEN":
-                    continue
-                if hold["payer_account_id"] != self._engine.account_id:
-                    continue
-                limit_epoch = hold["opened_epoch"] + parse_index(hold["max_hold_epochs"])
-                claim_window_passed = (
-                    primary_settled_at is not None
-                    and ledger_epoch >= primary_settled_at + DEFAULT_CLAIM_WINDOW_EPOCHS
-                )
-                time_limit_reached = ledger_epoch >= limit_epoch
-                if claim_window_passed or time_limit_reached:
-                    self._instruct_node_hold_release(hold, ledger_epoch)
-                    # Re-read the released hold immediately so events and budget settle now.
-                    try:
-                        ledger_hold = self._engine.ledger.get_ledger_hold(hold["hold_id"])
-                        if ledger_hold.state == "RELEASED":
-                            hold["state"] = "RELEASED"
-                            if hold.get("last_event_state") != "RELEASED":
-                                self._emit_hold_terminal_event(hold, ledger_hold, ledger_epoch)
-                                hold["last_event_state"] = "RELEASED"
-                            self._engine.store.upsert_known_hold(hold)
-                    except Exception as exc:
-                        logging.getLogger(__name__).debug("hold refresh after release failed: %s", exc)
-
-        # 3. Check if all holds for a PAY_HOLD operation are now terminal -> finalize budget & receipt.final.
+        # 2. Check if all holds for a PAY_HOLD operation are now terminal -> finalize budget & receipt.final.
         for term_cid, term_holds in by_term.items():
             if not term_holds:
                 continue
@@ -386,68 +384,6 @@ class StatusTracker:
             payload=payload,
         )
 
-    def _instruct_node_hold_release(self, hold: dict[str, Any], ledger_epoch: int) -> None:
-        """Emit a node-side ``vouch.instruction(HOLD_RELEASE)`` without spending mandate budget."""
-        try:
-            status = self.get_account_status(self._engine.account_id, respect_pause=False)
-        except StatusUnavailableError:
-            return
-        op_id = f"node-release-{hold['hold_id']}"
-        unsigned_env = hold_instruction(
-            hold_id=hold["hold_id"],
-            op="HOLD_RELEASE",
-            amount=hold["principal_amount"],
-            basis_digest=hold["release_rule_digest"],
-            asset_id=hold["asset_id"],
-            exponent=int(hold["exponent"]),
-        )
-        keyset = status.keyset
-        delegate_key_id = keyset["delegate_key_ids"][0]
-        suite_id = status.keys[delegate_key_id]["suite_id"]
-        material = prepare_signed_context(
-            suite_id=suite_id,
-            execution_domain_digest=status.execution_domain_digest,
-            account_id=self._engine.account_id,
-            policy_epoch=status.policy_state["policy_epoch"],
-            authority_id=f"delegate-{self._engine.config.runtime_id}",
-            audience=self._engine.genesis.ledger.issuer,
-            operation_id=op_id,
-            nonce=secrets.token_bytes(32),
-            not_before=ledger_epoch,
-            expires_at=ledger_epoch + 24,
-            keyset_commitment=status.policy_state["keyset_commitment"],
-            payload_type="vouch.instruction",
-            payload=unsigned_env["payload"],
-            writer_fence=status.active_writer_fence,
-        )
-        sign_res = self._engine.signer.sign_wwap_envelope(
-            account_id=self._engine.account_id,
-            m=material.canonical_bytes,
-            payload_type="vouch.instruction",
-            payload=unsigned_env["payload"],
-        )
-        if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
-            self._engine.store.increment_counter("signer_refuse_count")
-            return
-        self._engine.store.increment_counter("signer_accept_count")
-        signed_env = attach_signature(
-            unsigned_env,
-            material,
-            key_id=sign_res.key_id,
-            signature=sign_res.signature,
-        )
-        try:
-            self._engine.ledger.submit_ledger_op(
-                LedgerOpRequest(
-                    operation_id=op_id,
-                    envelope=signed_env,
-                    await_finality=True,
-                ),
-                idempotency_key=f"idem-{op_id[:64]}",
-            )
-        except Exception:
-            return
-
     def _finalize_operation_after_holds(
         self,
         operation_id: str,
@@ -489,17 +425,18 @@ class StatusTracker:
             except BudgetError:
                 pass
 
-        # Refresh latest checkpoint info for the final receipt.
+        # Refresh latest quorum-verified checkpoint info for the final receipt.
         cp_seq = str(self._cached_checkpoint_seq)
         cp_digest = self._cached_checkpoint_digest
         try:
-            latest = self._engine.ledger.get_latest_checkpoint()
-            cp_seq = str(latest.body["sequence"])
-            cp_digest = latest.body_digest
-            self._cached_checkpoint_seq = parse_index(cp_seq)
-            self._cached_checkpoint_digest = cp_digest
+            latest = self.verify_latest_checkpoint()
+            if latest is not None:
+                cp_seq = str(latest.body["sequence"])
+                cp_digest = latest.body_digest
+                self._cached_checkpoint_seq = parse_index(cp_seq)
+                self._cached_checkpoint_digest = cp_digest
         except Exception as exc:
-            logging.getLogger(__name__).debug("latest checkpoint fetch failed: %s", exc)
+            logging.getLogger(__name__).debug("latest checkpoint verification failed: %s", exc)
 
         receipt_summary = {
             "receipt_digest": digest_text(
@@ -536,10 +473,10 @@ class StatusTracker:
             event_name="SETTLE",
             epoch=ledger_epoch,
         )
-        # Promote final receipt record into SPINE STATE through adjudicator socket.
+        # Promote final receipt record into SPINE STATE through adjudicator socket (closed list).
         self._engine.memory.promote_own_state_record(
+            fact=NodeVerifiedStateFact.FINAL_HOLD_RECEIPT,
             object_id=f"receipt-{operation_id[:24]}",
-            purpose="protocol:receipt_final",
             payload={
                 "operation_id": operation_id,
                 "term_cid": term_cid,

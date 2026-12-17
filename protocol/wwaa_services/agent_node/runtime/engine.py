@@ -8,6 +8,7 @@ HTTP server logic so every method is directly callable and testable.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 import threading
@@ -20,15 +21,17 @@ from wwaa_core.broker.budget import BudgetKey, in_flight_for, spent_for
 from wwaa_core.canonical import dumps, format_index, parse_amount
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
-from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage
+from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
 from wwaa_core.spine import Store as SpineStore
 from wwaa_core.types import validate
 
 from wwaa_services.agent_node.api_contract import (
     API_VERSION,
     AgentEvent,
+    AllocationResponse,
     ApiProblemError,
     ApprovalHandoff,
+    ApprovalStatusName,
     AppSchemaRegisterRequest,
     AppSchemaRegisterResponse,
     AssetLimitView,
@@ -39,6 +42,7 @@ from wwaa_services.agent_node.api_contract import (
     BudgetBreakdown,
     BundleExportRequest,
     BundleImportRequest,
+    BundleImportsListResponse,
     BundleResponse,
     CallerAuth,
     DraftDecisionResponse,
@@ -62,6 +66,7 @@ from wwaa_services.agent_node.api_contract import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
     SealedOpenRequest,
@@ -91,6 +96,7 @@ from wwaa_services.agent_node.hooks_contract import (
 )
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
     DemoHookLogEntry,
     InspectEffectsResponse,
     InspectFlowEntry,
@@ -190,6 +196,8 @@ class AgentNodeEngine:
         self._seed_peers_from_genesis()
 
         self._event_cond = threading.Condition()
+        self._waiter_lock = threading.Lock()
+        self._event_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
 
         self.status = StatusTracker(self)
         self.memory = MemoryManager(self, spine_store)
@@ -197,6 +205,26 @@ class AgentNodeEngine:
         self.border = BorderIntake(self)
         self.gate_runner = GateRunner(self)
         self.sealed = SealedManager(self)
+
+        # Crash recovery on startup (Finding #14): any op left in DISPATCHED becomes UNKNOWN
+        # with its signed envelope and reservation preserved so reconcile/retry never re-signs.
+        self._recover_inflight_operations()
+
+    def _recover_inflight_operations(self) -> None:
+        inflight = self.store.list_operations(stage=Stage.DISPATCHED.value, limit=200)
+        for op in inflight:
+            op["stage"] = Stage.UNKNOWN.value
+            op["decision"] = Decision.INDETERMINATE.value
+            op["sub_state"] = SubState.PENDING.value
+            op["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
+            self.store.save_operation(op)
+            self.store.append_operation_history(
+                operation_id=op["operation_id"],
+                from_stage=Stage.DISPATCHED.value,
+                to_stage=Stage.UNKNOWN.value,
+                event_name="CRASH_RECOVERY",
+                epoch=int(op["recorded_epoch"]),
+            )
 
     def _seed_peers_from_genesis(self) -> None:
         for acct in self.genesis.owner_accounts():
@@ -288,19 +316,21 @@ class AgentNodeEngine:
     # -- authentication & idempotency helpers ---------------------------------
 
     def authenticate_app(self, token: str) -> CallerAuth | None:
-        """Constant-time lookup of an application bearer token."""
+        """Constant-time lookup of an application bearer token (safe for arbitrary UTF-8 input)."""
+        token_b = token.encode("utf-8")
         for known, caller in self._app_tokens.items():
-            if secrets.compare_digest(token, known):
+            if secrets.compare_digest(token_b, known.encode("utf-8")):
                 return caller
         return None
 
     def authenticate_hooks(self, token: str) -> bool:
-        """Constant-time check of the separate demo-hooks runner token."""
+        """Constant-time check of the separate demo-hooks runner token (safe for arbitrary UTF-8 input)."""
         if not self._hooks_token:
             return False
-        if any(secrets.compare_digest(token, t) for t in self._app_tokens):
+        token_b = token.encode("utf-8")
+        if any(secrets.compare_digest(token_b, t.encode("utf-8")) for t in self._app_tokens):
             return False
-        return secrets.compare_digest(token, self._hooks_token)
+        return secrets.compare_digest(token_b, self._hooks_token.encode("utf-8"))
 
     def check_idempotency(
         self,
@@ -361,6 +391,14 @@ class AgentNodeEngine:
         )
         with self._event_cond:
             self._event_cond.notify_all()
+        with self._waiter_lock:
+            waiters = list(self._event_waiters)
+        for loop, async_ev in waiters:
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(async_ev.set)
+                except RuntimeError:
+                    pass
         return evt
 
     # -- Local Agent API reads ------------------------------------------------
@@ -659,6 +697,62 @@ class AgentNodeEngine:
             has_more=has_more,
         )
 
+    async def get_events_async(
+        self,
+        caller: CallerAuth,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+        kinds: Sequence[EventKindName] | None = None,
+    ) -> EventFeedResponse:
+        """Non-blocking async long-poll event feed for HTTP handlers (Finding #12)."""
+        del caller
+        self.status.sync_holds_and_clock()
+        after_seq = 0
+        if cursor:
+            try:
+                after_seq = int(cursor)
+            except ValueError as exc:
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.SCHEMA_INVALID,
+                    f"cursor must be an integer sequence, got {cursor!r}",
+                ) from exc
+
+        items, last_seq, has_more = self.store.list_events(
+            after_seq=after_seq, limit=limit, kinds=kinds
+        )
+        if not items and wait_ms > 0:
+            timeout_s = min(wait_ms, 30000) / 1000.0
+            loop = asyncio.get_running_loop()
+            ev = asyncio.Event()
+            entry = (loop, ev)
+            with self._waiter_lock:
+                self._event_waiters.append(entry)
+            try:
+                # Re-check after registering waiter to eliminate lost-wakeup race.
+                items, last_seq, has_more = self.store.list_events(
+                    after_seq=after_seq, limit=limit, kinds=kinds
+                )
+                if not items:
+                    try:
+                        await asyncio.wait_for(ev.wait(), timeout=timeout_s)
+                    except TimeoutError:
+                        pass
+                    items, last_seq, has_more = self.store.list_events(
+                        after_seq=after_seq, limit=limit, kinds=kinds
+                    )
+            finally:
+                with self._waiter_lock:
+                    if entry in self._event_waiters:
+                        self._event_waiters.remove(entry)
+
+        return EventFeedResponse(
+            events=[AgentEvent.model_validate(item) for item in items],
+            next_cursor=str(last_seq),
+            has_more=has_more,
+        )
+
     def ingest_episode(
         self,
         caller: CallerAuth,
@@ -784,6 +878,32 @@ class AgentNodeEngine:
                 reason_codes=list(exc.reasons),
             )
 
+    def list_bundle_imports(
+        self,
+        caller: CallerAuth,
+        *,
+        limit: int = 50,
+    ) -> BundleImportsListResponse:
+        del caller
+        rows = self.store.list_bundles(direction="IMPORT", limit=limit)
+        items = [
+            BundleResponse(
+                bundle_id=row["bundle_id"],
+                direction=row["direction"],
+                status=row["status"],
+                approval=(
+                    self.approvals.get_approval_handoff(row["approval_request_digest"])
+                    if row["approval_request_digest"]
+                    else None
+                ),
+                bundle_b64=row["bundle_b64"],
+                import_report=row["import_report"],
+                reason_codes=[ReasonCode(c) for c in row["reason_codes"]],
+            )
+            for row in rows
+        ]
+        return BundleImportsListResponse(imports=items)
+
     def get_bundle(self, caller: CallerAuth, bundle_id: str) -> BundleResponse:
         del caller
         row = self.store.get_bundle(bundle_id)
@@ -802,6 +922,28 @@ class AgentNodeEngine:
             import_report=row["import_report"],
             reason_codes=[ReasonCode(c) for c in row["reason_codes"]],
         )
+
+    def get_royalty_policy(
+        self,
+        caller: CallerAuth,
+        royalty_policy_digest: str,
+    ) -> RoyaltyPolicyResponse:
+        del caller
+        row = self.store.get_royalty_policy(royalty_policy_digest)
+        if row is None:
+            raise ApiProblemError.not_found(f"royalty policy {royalty_policy_digest} not found")
+        return RoyaltyPolicyResponse.model_validate(row)
+
+    def get_allocation(
+        self,
+        caller: CallerAuth,
+        allocation_digest: str,
+    ) -> AllocationResponse:
+        del caller
+        row = self.store.get_royalty_allocation(allocation_digest)
+        if row is None:
+            raise ApiProblemError.not_found(f"allocation {allocation_digest} not found")
+        return AllocationResponse.model_validate(row)
 
     # -- Border methods -------------------------------------------------------
 
@@ -861,6 +1003,13 @@ class AgentNodeEngine:
         return self.border.get_border_notifications(cursor=cursor, wait_ms=wait_ms, limit=limit)
 
     # -- Owner approval surface -----------------------------------------------
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        return self.approvals.list_approval_requests(status=status)
 
     def get_approval_request_card(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         return self.approvals.get_approval_request_card(approval_request_digest)
