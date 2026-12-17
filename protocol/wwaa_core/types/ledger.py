@@ -27,11 +27,12 @@ not verified here. ``finalized.checkpoint`` is a separate record.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
-from wwaa_core.canonical import format_index, parse_amount
+from wwaa_core.canonical import format_index, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, HASH_SUITE
-from wwaa_core.types.auth import SignedContext
+from wwaa_core.types.auth import PolicyUpdate, SignedContext
 from wwaa_core.types.examples import D, H, ex
 from wwaa_core.types.model import (
     Field,
@@ -53,6 +54,8 @@ from wwaa_core.types.model import (
     schema_field,
 )
 from wwaa_core.types.refs import ACCOUNT_REF_PATTERN
+
+_ACCOUNT_RE = re.compile(ACCOUNT_REF_PATTERN)
 
 LEDGER_OPS: tuple[str, ...] = (
     "ISSUE_FIXTURE",
@@ -83,8 +86,8 @@ _LEAF = (
 )
 
 
-def _acct(name: str) -> Field:
-    return Field(name, "str", pattern=ACCOUNT_REF_PATTERN)
+def _acct(name: str, **kwargs: Any) -> Field:
+    return Field(name, "str", pattern=ACCOUNT_REF_PATTERN, **kwargs)
 
 
 def _head(type_id: str, *fields: Field) -> tuple[Field, ...]:
@@ -636,9 +639,10 @@ class EquivocationEvidence(Record):
 
     Absent ``slot_type`` means a checkpoint slot, and that form is the one this
     record already published. An observation slot nulls the checkpoint
-    coordinate and names ``subject_ref``, ``role`` and ``kind``. Shape only:
-    same key id, different body digests, and each signature's payload digest
-    equals its body digest. No cryptographic verify.
+    coordinate, names ``subject_ref``, ``role`` and ``kind``, and carries
+    ``observation_slot``. Shape only: same key id, different body digests, and
+    each signature's payload digest equals its body digest. No cryptographic
+    verify.
     """
 
     type_id = "equivocation.evidence"
@@ -659,6 +663,7 @@ class EquivocationEvidence(Record):
         digest("subject_ref", optional=True),
         label("role", optional=True),
         label("kind", optional=True),
+        label("observation_slot", optional=True),
     )
     example = ex(
         type_id,
@@ -777,6 +782,217 @@ class DecisionRecord(Record):
     )
 
 
+class HoldOpenSupplement(Record):
+    """Supplement beside ``ledger.payload.hold_open``: free bond, default, optional budget.
+
+    ``bond_account`` is a ``bond_free`` account. ``default_action`` is the
+    action at the time limit. A budget is ``budget_authority_id`` and a
+    positive ``budget_cap`` together, or neither. Amounts are integer strings,
+    the form senders already build. The journal's apply-body projection parses
+    those strings to integers; this record does not.
+    """
+
+    type_id = "ledger.supplement.hold_open"
+    origin = "journal HOLD_OPEN supplement; ruling 11"
+    fields = (
+        schema_field(type_id),
+        _acct("bond_account"),
+        enum("default_action", ("release", "settle")),
+        ident("budget_authority_id", optional=True),
+        amount("budget_cap", optional=True),
+    )
+    example = ex(
+        type_id,
+        bond_account="bond_free:bond-1",
+        default_action="release",
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        if not obj["bond_account"].startswith("bond_free:"):
+            raise SchemaError("ledger.supplement.hold_open.bond_account", "bond_account must be a free bond account")
+        has_authority = "budget_authority_id" in obj
+        has_cap = "budget_cap" in obj
+        if has_authority != has_cap:
+            raise SchemaError(
+                "ledger.supplement.hold_open",
+                "a budget needs both budget_authority_id and budget_cap",
+            )
+        if has_cap and parse_amount(obj["budget_cap"]) <= 0:
+            raise SchemaError("ledger.supplement.hold_open.budget_cap", "budget_cap must be positive")
+
+
+class HoldSettleSupplement(Record):
+    """Supplement beside ``ledger.payload.hold_settle``: a fee and its weights.
+
+    Send neither, or send both. ``fee`` is an integer string and must be
+    positive when a split is present. ``weight`` is a non-negative integer.
+    An empty settlement supplement is valid here and does not grow a ``fee``
+    key; the journal's apply-body projection is the place that uses ``fee`` 0
+    for that case.
+    """
+
+    type_id = "ledger.supplement.hold_settle"
+    origin = "journal HOLD_SETTLE supplement; ruling 11"
+    fields = (
+        schema_field(type_id),
+        amount("fee", optional=True),
+        arr("weights", Field("_", "opaque"), min_items=1, optional=True),
+    )
+    example = ex(
+        type_id,
+        fee="1000000",
+        weights=[{"beneficiary": "spendable:acct-b", "weight": 1}],
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        has_fee = "fee" in obj
+        has_weights = "weights" in obj
+        if has_fee != has_weights:
+            raise SchemaError("ledger.supplement.hold_settle", "a fee split needs fee and weights")
+        if not has_fee:
+            return
+        if parse_amount(obj["fee"]) <= 0:
+            raise SchemaError("ledger.supplement.hold_settle.fee", "fee must be positive when a split is present")
+        obj["weights"] = _weight_tree(obj["weights"], "ledger.supplement.hold_settle.weights")
+
+
+class HoldDisposeSupplement(Record):
+    """Supplement beside ``ledger.payload.hold_dispose``: two awards and the payee account.
+
+    ``payee_account`` is required when ``payee_principal`` is not zero, and
+    refused when the payee award is zero. Amounts are integer strings.
+    """
+
+    type_id = "ledger.supplement.hold_dispose"
+    origin = "journal HOLD_DISPOSE supplement; ruling 11"
+    fields = (
+        schema_field(type_id),
+        amount("payer_principal"),
+        amount("payee_principal"),
+        _acct("payee_account", optional=True),
+    )
+    example = ex(
+        type_id,
+        payer_principal="300000000",
+        payee_principal="100000000",
+        payee_account="spendable:acct-b",
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        if parse_amount(obj["payee_principal"]):
+            if "payee_account" not in obj:
+                raise SchemaError(
+                    "ledger.supplement.hold_dispose.payee_account",
+                    "a non-zero payee award names payee_account",
+                )
+            return
+        if "payee_account" in obj:
+            raise SchemaError(
+                "ledger.supplement.hold_dispose.payee_account",
+                "payee_account is set but the payee award is zero",
+            )
+
+
+class PolicyUpdateSupplement(Record):
+    """Supplement beside ``ledger.payload.policy_update``: the update body and checkpoint digest.
+
+    The body is an ``auth.policy_update``. The handler compares its digest
+    with the payload digest.
+    """
+
+    type_id = "ledger.supplement.policy_update"
+    origin = "journal POLICY_UPDATE supplement; ruling 11"
+    fields = (
+        schema_field(type_id),
+        ref("policy_update", "auth.policy_update"),
+        digest("checkpoint_digest"),
+    )
+    example = ex(
+        type_id,
+        policy_update=copy.deepcopy(PolicyUpdate.example),
+        checkpoint_digest=D(25),
+    )
+
+
+class BondPostSupplement(Record):
+    """Supplement beside ``ledger.payload.bond_post``: claimant and optional schedule overrides.
+
+    ``claimant_account`` is any account reference, including a commons account
+    as the default beneficiary. ``loss_unit``, ``cap_amount`` and
+    ``response_window_epochs`` are present only when the sender overrides the
+    schedule. A response window, when present, is at least one ledger epoch.
+    """
+
+    type_id = "ledger.supplement.bond_post"
+    origin = "journal BOND_POST supplement; ruling 11"
+    fields = (
+        schema_field(type_id),
+        _acct("claimant_account"),
+        amount("loss_unit", optional=True),
+        amount("cap_amount", optional=True),
+        index("response_window_epochs", optional=True),
+    )
+    example = ex(
+        type_id,
+        claimant_account="spendable:acct-b",
+        loss_unit="100000000",
+        cap_amount="400000000",
+        response_window_epochs="4",
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        if "response_window_epochs" in obj and parse_index(obj["response_window_epochs"]) < 1:
+            raise SchemaError(
+                "ledger.supplement.bond_post.response_window_epochs",
+                "response_window_epochs must be at least 1",
+            )
+
+
+class BondSlashSupplement(Record):
+    """Supplement beside ``ledger.payload.bond_slash``: optional restitution.
+
+    Omitting ``restitution`` leaves the object with only its schema. The
+    journal reads a missing restitution as the whole forfeiture.
+    """
+
+    type_id = "ledger.supplement.bond_slash"
+    origin = "journal BOND_SLASH supplement; ruling 11"
+    fields = (
+        schema_field(type_id),
+        amount("restitution", optional=True),
+    )
+    example = ex(type_id, restitution="100000000")
+
+
+def _weight_tree(value: Any, path: str, depth: int = 0) -> list[dict[str, Any]]:
+    if depth > 32:
+        raise SchemaError(path, "max depth")
+    if type(value) is not list or not value:
+        raise SchemaError(path, "must be a non-empty list")
+    parsed: list[dict[str, Any]] = []
+    for item in value:
+        if type(item) is not dict:
+            raise SchemaError(path, "entries must be objects")
+        unknown = sorted(set(item) - {"beneficiary", "weight", "children"})
+        if unknown:
+            raise SchemaError(path, "unknown fields: " + ", ".join(unknown))
+        beneficiary = item.get("beneficiary")
+        if not isinstance(beneficiary, str) or _ACCOUNT_RE.fullmatch(beneficiary) is None:
+            raise SchemaError(path + ".beneficiary", "expected an account reference")
+        weight = item.get("weight")
+        if type(weight) is not int or weight < 0:
+            raise SchemaError(path + ".weight", "expected a non-negative integer")
+        entry: dict[str, Any] = {"beneficiary": beneficiary, "weight": weight}
+        if "children" in item:
+            entry["children"] = _weight_tree(item["children"], path + ".children", depth + 1)
+        parsed.append(entry)
+    return parsed
+
+
 def _require_checkpoint_sig(block: dict[str, Any], body_digest: str, path: str) -> None:
     if block["alg"] != "slh-dsa-shake-128s":
         raise SchemaError(path, "checkpoint signatures use slh-dsa-shake-128s")
@@ -823,6 +1039,11 @@ def _require_slot_sigs(obj: dict[str, Any]) -> None:
     for name in ("subject_ref", "role", "kind"):
         if obj.get(name) is None:
             raise SchemaError(f"equivocation.evidence.{name}", "an observation slot names subject, role and kind")
+    if "observation_slot" not in obj:
+        raise SchemaError(
+            "equivocation.evidence.observation_slot",
+            "an observation slot requires observation_slot",
+        )
     forced = {"production-128s": "slh-dsa-shake-128s", "test-128f": "slh-dsa-shake-128f"}
     alg = forced[profile] if "signing_profile" in obj else None
     seen: list[str] = []

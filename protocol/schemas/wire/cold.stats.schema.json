@@ -1,0 +1,51 @@
+{
+  "$id": "wwaa-poc/v1/cold.stats",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Counter snapshot published by the cold device.",
+  "properties": {
+    "accepted_connections": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "audit_lines": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "op_connections": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ops": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    },
+    "refused_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": "wwaa-poc/cold.stats/1"
+    },
+    "signatures_by_owner": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    },
+    "signed_count": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "accepted_connections",
+    "op_connections",
+    "signed_count",
+    "refused_count",
+    "audit_lines",
+    "ops",
+    "signatures_by_owner"
+  ],
+  "title": "cold.stats",
+  "type": "object"
+}

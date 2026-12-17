@@ -199,6 +199,10 @@
         }
       ]
     },
+    "observation_slot": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
     "role": {
       "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
       "type": "string"

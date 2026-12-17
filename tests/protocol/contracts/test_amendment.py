@@ -87,11 +87,12 @@ def test_envelope_payload_of_65536_bytes_is_not_capped() -> None:
         validate("wwap.envelope", envelope)
 
 
-def test_envelope_payload_of_65537_bytes_is_refused() -> None:
+def test_envelope_payload_of_65537_bytes_is_inside_the_amended_cap() -> None:
+    """Amendment 2 raised the cap. 65,537 bytes fail as the wrong record, not the cap."""
     envelope = example_for("wwap.envelope")
     envelope["payload"] = _pad(65537)
     assert len(dumps(envelope["payload"])) == 65537
-    with pytest.raises(SchemaError, match="byte cap"):
+    with pytest.raises(SchemaError, match="unknown fields"):
         validate("wwap.envelope", envelope)
 
 
@@ -162,6 +163,7 @@ def test_equivocation_observation_slot() -> None:
     evidence["subject_ref"] = D(70)
     evidence["role"] = "poc:observer"
     evidence["kind"] = "poc:mark"
+    evidence["observation_slot"] = "poc:alpha"
     evidence["first_signature"] = _block(
         "WWAP_ENVELOPE", "slh-dsa-shake-128f", evidence["first_body_digest"], 0x42
     )
@@ -169,6 +171,10 @@ def test_equivocation_observation_slot() -> None:
         "WWAP_ENVELOPE", "slh-dsa-shake-128f", evidence["second_body_digest"], 0x43
     )
     validate("equivocation.evidence", evidence)
+    del evidence["observation_slot"]
+    with pytest.raises(SchemaError, match="observation_slot"):
+        validate("equivocation.evidence", evidence)
+    evidence["observation_slot"] = "poc:alpha"
     evidence["second_signature"] = _block(
         "CHECKPOINT", "slh-dsa-shake-128f", evidence["second_body_digest"], 0x44
     )
