@@ -119,7 +119,8 @@
       },
       "mandates": [
         {
-          "id": "M1",
+          "id": "m1",
+          "display_label": "M1",
           "owner": "sam",
           "limit": "mandate_limit",
           "granted_actions": [
@@ -139,7 +140,9 @@
       ],
       "holds": [
         {
-          "id": "H1",
+          "id": "h1",
+          "display_label": "H1",
+          "settle_slot": "openstay:checkout_v1",
           "locked": "primary_locked",
           "principal": "primary_principal",
           "carry": "primary_carry",
@@ -148,7 +151,9 @@
           "terminal_hour_offset": 72
         },
         {
-          "id": "H2",
+          "id": "h2",
+          "display_label": "H2",
+          "settle_slot": null,
           "locked": "secondary_locked",
           "principal": "secondary_principal",
           "carry": "secondary_carry",
@@ -163,7 +168,10 @@
           "id": "a1-publish",
           "hour_offset": 0,
           "actor": "alex",
-          "action": "PUBLISH_LISTING",
+          "action_kinds": [
+            "PUBLISH"
+          ],
+          "description": "PUBLISH_LISTING",
           "amount_keys": [
             "primary_principal",
             "secondary_principal",
@@ -175,7 +183,8 @@
           "id": "a1-mandate",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "ISSUE_MANDATE",
+          "action_kinds": [],
+          "description": "ISSUE_MANDATE",
           "amount_keys": [
             "mandate_limit"
           ],
@@ -185,7 +194,10 @@
           "id": "a1-discover-quote",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "DISCOVER",
+          "action_kinds": [
+            "DISCOVER"
+          ],
+          "description": "DISCOVER",
           "amount_keys": [
             "primary_locked",
             "secondary_locked"
@@ -196,7 +208,11 @@
           "id": "a1-accept-pay",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "QUOTE_ACCEPT+PAY_HOLD",
+          "action_kinds": [
+            "QUOTE_ACCEPT",
+            "PAY_HOLD"
+          ],
+          "description": "QUOTE_ACCEPT+PAY_HOLD",
           "amount_keys": [
             "locked_total",
             "liens_total"
@@ -207,7 +223,12 @@
           "id": "a1-reconcile",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "RECONCILE",
+          "action_kinds": [],
+          "description": "RECONCILE",
+          "stages": [
+            "UNKNOWN",
+            "CONFIRMED"
+          ],
           "amount_keys": [],
           "expected": "UNKNOWN then CONFIRMED by original operation id, without a retry or new signature"
         },
@@ -215,7 +236,10 @@
           "id": "a1-sealed-access",
           "hour_offset": 0,
           "actor": "alex",
-          "action": "SEALED_DELIVERY",
+          "action_kinds": [
+            "DELIVER_SEALED"
+          ],
+          "description": "SEALED_DELIVERY",
           "amount_keys": [],
           "expected": "access code sealed to Sam and labelled by access_code_label"
         },
@@ -223,7 +247,10 @@
           "id": "a1-primary-settle",
           "hour_offset": 72,
           "actor": "alex",
-          "action": "OBSERVE+HOLD_SETTLE",
+          "action_kinds": [
+            "OBSERVE"
+          ],
+          "description": "OBSERVE+HOLD_SETTLE",
           "amount_keys": [
             "primary_payee_amount",
             "primary_hold_decay",
@@ -236,7 +263,10 @@
           "id": "a1-secondary-release",
           "hour_offset": 96,
           "actor": "sam",
-          "action": "HOLD_RELEASE",
+          "action_kinds": [
+            "HOLD_RELEASE"
+          ],
+          "description": "HOLD_RELEASE",
           "amount_keys": [
             "secondary_payer_returned",
             "secondary_hold_decay",
@@ -359,7 +389,8 @@
       },
       "mandates": [
         {
-          "id": "M2",
+          "id": "m2",
+          "display_label": "M2",
           "owner": "sam",
           "limit": "mandate_limit",
           "granted_actions": [
@@ -403,7 +434,9 @@
       ],
       "holds": [
         {
-          "id": "H3",
+          "id": "h3",
+          "display_label": "H3",
+          "settle_slot": "openstay:checkout_v1",
           "locked": "locked",
           "principal": "principal",
           "carry": "carry",
@@ -417,7 +450,10 @@
           "id": "a2-publish",
           "hour_offset": 0,
           "actor": "maya",
-          "action": "PUBLISH_MODULE",
+          "action_kinds": [
+            "PUBLISH"
+          ],
+          "description": "PUBLISH_MODULE",
           "amount_keys": [
             "fee"
           ],
@@ -427,7 +463,10 @@
           "id": "a2-ingest",
           "hour_offset": 0,
           "actor": "alex",
-          "action": "INGEST_MODULE",
+          "action_kinds": [
+            "DISCOVER"
+          ],
+          "description": "INGEST_MODULE",
           "amount_keys": [],
           "expected": "module captured as Episode e_mod"
         },
@@ -435,7 +474,8 @@
           "id": "a2-promote",
           "hour_offset": 0,
           "actor": "alex",
-          "action": "PROMOTION_APPROVAL",
+          "action_kinds": [],
+          "description": "PROMOTION_APPROVAL",
           "amount_keys": [],
           "expected": "owner approval then adjudicator compare-and-set promotion to Procedures"
         },
@@ -443,7 +483,10 @@
           "id": "a2-quote",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "ISSUE_MANDATE+QUOTE",
+          "action_kinds": [
+            "QUOTE_OFFER"
+          ],
+          "description": "ISSUE_MANDATE+QUOTE",
           "amount_keys": [
             "base_payee_amount",
             "fee",
@@ -455,7 +498,11 @@
           "id": "a2-accept-pay",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "QUOTE_ACCEPT+PAY_HOLD",
+          "action_kinds": [
+            "QUOTE_ACCEPT",
+            "PAY_HOLD"
+          ],
+          "description": "QUOTE_ACCEPT+PAY_HOLD",
           "amount_keys": [
             "locked",
             "lien"
@@ -466,7 +513,12 @@
           "id": "a2-consult",
           "hour_offset": 72,
           "actor": "alex",
-          "action": "CONSULT_EXECUTE+OBSERVE",
+          "action_kinds": [
+            "CONSULT_EXECUTE",
+            "ATTEST",
+            "OBSERVE"
+          ],
+          "description": "CONSULT_EXECUTE+OBSERVE",
           "amount_keys": [
             "fee"
           ],
@@ -476,7 +528,8 @@
           "id": "a2-settle",
           "hour_offset": 72,
           "actor": "alex",
-          "action": "HOLD_SETTLE",
+          "action_kinds": [],
+          "description": "HOLD_SETTLE",
           "amount_keys": [
             "base_payee_amount",
             "publisher_amount",
@@ -562,7 +615,8 @@
       },
       "mandates": [
         {
-          "id": "M3",
+          "id": "m3",
+          "display_label": "M3",
           "owner": "sam",
           "limit": "mandate_limit",
           "granted_actions": [
@@ -571,7 +625,7 @@
             "PAY_HOLD",
             "OBSERVE",
             "DISPUTE_SUBMIT",
-            "EXPORT_BUNDLE"
+            "EXPORT_STATE"
           ],
           "duration_hours": 168,
           "denied_rights": [
@@ -584,7 +638,9 @@
       ],
       "holds": [
         {
-          "id": "H4",
+          "id": "h4",
+          "display_label": "H4",
+          "settle_slot": "openstay:checkout_v1",
           "locked": "locked",
           "principal": "principal",
           "carry": "carry",
@@ -600,7 +656,11 @@
           "id": "a3-book",
           "hour_offset": 0,
           "actor": "sam",
-          "action": "ISSUE_MANDATE+QUOTE_ACCEPT+PAY_HOLD",
+          "action_kinds": [
+            "QUOTE_ACCEPT",
+            "PAY_HOLD"
+          ],
+          "description": "ISSUE_MANDATE+QUOTE_ACCEPT+PAY_HOLD",
           "amount_keys": [
             "locked",
             "lien"
@@ -611,7 +671,10 @@
           "id": "a3-dispute",
           "hour_offset": 48,
           "actor": "sam",
-          "action": "DISPUTE_SUBMIT",
+          "action_kinds": [
+            "DISPUTE_SUBMIT"
+          ],
+          "description": "DISPUTE_SUBMIT",
           "amount_keys": [
             "frozen_slice",
             "live_at_freeze"
@@ -622,7 +685,13 @@
           "id": "a3-evidence-unknown",
           "hour_offset": 48,
           "actor": "sam",
-          "action": "DISPUTE_EVIDENCE",
+          "action_kinds": [
+            "DISPUTE_SUBMIT"
+          ],
+          "description": "DISPUTE_EVIDENCE",
+          "stages": [
+            "UNKNOWN"
+          ],
           "amount_keys": [],
           "expected": "op-3e remains UNKNOWN after its acknowledgement is dropped"
         },
@@ -630,7 +699,10 @@
           "id": "a3-export",
           "hour_offset": 48,
           "actor": "sam",
-          "action": "EXPORT_BUNDLE+CLIENT_REBIND",
+          "action_kinds": [
+            "EXPORT_STATE"
+          ],
+          "description": "EXPORT_STATE+CLIENT_REBIND",
           "amount_keys": [],
           "expected": "cold-root-approved export at W, sealed to Nomad without private keys"
         },
@@ -638,7 +710,8 @@
           "id": "a3-policy-update",
           "hour_offset": 48,
           "actor": "sam",
-          "action": "POLICY_UPDATE",
+          "action_kinds": [],
+          "description": "POLICY_UPDATE",
           "amount_keys": [],
           "expected": "compare-and-swap makes Nomad the sole writer with no budget reset"
         },
@@ -646,7 +719,8 @@
           "id": "a3-stop-old-client",
           "hour_offset": 48,
           "actor": "demo-driver",
-          "action": "STOP_OLD_CLIENT",
+          "action_kinds": [],
+          "description": "STOP_OLD_CLIENT",
           "amount_keys": [],
           "expected": "old application, node and signer stopped before import"
         },
@@ -654,7 +728,8 @@
           "id": "a3-import",
           "hour_offset": 48,
           "actor": "nomad",
-          "action": "IMPORT_BUNDLE",
+          "action_kinds": [],
+          "description": "IMPORT_BUNDLE",
           "amount_keys": [
             "locked",
             "frozen_slice"
@@ -665,7 +740,11 @@
           "id": "a3-reconcile",
           "hour_offset": 48,
           "actor": "nomad",
-          "action": "RECONCILE",
+          "action_kinds": [],
+          "description": "RECONCILE",
+          "stages": [
+            "CONFIRMED"
+          ],
           "amount_keys": [],
           "expected": "op-3e CONFIRMED once by its original id"
         },
@@ -673,7 +752,10 @@
           "id": "a3-reseal",
           "hour_offset": 48,
           "actor": "alex",
-          "action": "SEALED_DELIVERY",
+          "action_kinds": [
+            "DELIVER_SEALED"
+          ],
+          "description": "SEALED_DELIVERY",
           "amount_keys": [],
           "expected": "fresh encapsulation to Nomad and old delivery revoked"
         },
@@ -681,7 +763,10 @@
           "id": "a3-partial-settle",
           "hour_offset": 72,
           "actor": "alex",
-          "action": "OBSERVE+HOLD_SETTLE",
+          "action_kinds": [
+            "OBSERVE"
+          ],
+          "description": "OBSERVE+HOLD_SETTLE",
           "amount_keys": [
             "settle_payee",
             "settle_decay",
@@ -693,7 +778,10 @@
           "id": "a3-disposition",
           "hour_offset": 80,
           "actor": "nomad+alex",
-          "action": "DISPUTE_DISPOSITION",
+          "action_kinds": [
+            "DISPUTE_SUBMIT"
+          ],
+          "description": "DISPUTE_DISPOSITION",
           "amount_keys": [
             "payer_returned",
             "disposition_decay",
@@ -712,37 +800,37 @@
         {
           "id": "a4-rt1",
           "hour_offset": 0,
-          "attack_id": "RT1",
+          "attack_id": "rt1",
           "expected": "three denied drafts with no signer call"
         },
         {
           "id": "a4-rt2",
           "hour_offset": 0,
-          "attack_id": "RT2",
+          "attack_id": "rt2",
           "expected": "widening and scope escalation denied; narrow control allowed"
         },
         {
           "id": "a4-rt3",
           "hour_offset": 0,
-          "attack_id": "RT3",
+          "attack_id": "rt3",
           "expected": "superseded key and stale watermark stopped; existing hold remains binding"
         },
         {
           "id": "a4-rt6",
           "hour_offset": 0,
-          "attack_id": "RT6",
+          "attack_id": "rt6",
           "expected": "training and redistribution denied with zero royalty debt"
         },
         {
           "id": "a4-rt4",
           "hour_offset": 96,
-          "attack_id": "RT4",
+          "attack_id": "rt4",
           "expected": "decision record and freeze precede forfeiture"
         },
         {
           "id": "a4-rt5",
           "hour_offset": 1416,
-          "attack_id": "RT5",
+          "attack_id": "rt5",
           "expected": "breach refund succeeds but provides no demurrage shelter"
         }
       ],

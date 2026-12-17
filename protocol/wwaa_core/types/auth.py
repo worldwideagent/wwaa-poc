@@ -18,7 +18,7 @@ import copy
 from typing import Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.dst import FIXTURE_ASSET_ID, SIGNATURE_SUITES, SUITES
+from wwaa_core.dst import FIXTURE_ASSET_ID, RECORD_TYPES, SIGNATURE_SUITES, SUITES
 from wwaa_core.errors import (
     BORDER_REASONS,
     DENY_REASONS,
@@ -74,6 +74,12 @@ class SignedContext(Record):
     Spec p.443, fourteen fields, plus a PoC ``schema`` constant. ``payload_digest``
     is an object digest (tag of the payload type plus canonical payload bytes),
     not a bare hash. ``purpose`` is a ``SignPurpose``, not an action label.
+
+    ``mandate_digest`` is optional and is not one of the fourteen. It is the
+    object digest of the ``auth.mandate`` a dispatch acts under.
+    ``authority_id`` is an identifier and cannot carry a digest. Omitting
+    ``mandate_digest`` leaves every context that predates it, including this
+    example, byte-identical.
     """
 
     type_id = "signed.context"
@@ -94,6 +100,7 @@ class SignedContext(Record):
         obj("validity_and_fence", _VALIDITY),
         digest("keyset_commitment"),
         digest("payload_digest"),
+        digest("mandate_digest", optional=True),
     )
     example = ex(
         type_id,
@@ -167,6 +174,7 @@ def _mandate_fields(type_id: str) -> tuple[Any, ...]:
         digest("status_reference", null=True),
         obj("attenuation", _ATTENUATION),
         arr("per_action_limits", obj("_", _ACTION_LIMIT), min_items=0, optional=True),
+        digest("delegate_key_id", optional=True),
     )
 
 
@@ -214,7 +222,13 @@ class Mandate(Record):
     """Root mandate. The nineteen p.555 fields plus the attenuation extension.
 
     A root has a null ``parent_mandate_digest``. A child is a separate type so
-    the two cannot share a digest tag.
+    the two cannot share a digest tag. The cold root signs this record with
+    purpose ``ROOT_MANDATE``. Registration is a ``wwap.envelope`` whose
+    ``type`` is ``auth.mandate``, whose payload is this record, and whose
+    ``att`` holds that signature block. There is no separate registration type.
+    Optional ``delegate_key_id``, when present, is the key id of the delegate
+    key this mandate is issued to. The gate and the signer bind the mandate
+    by that field. The example omits it.
     """
 
     type_id = "auth.mandate"
@@ -233,6 +247,9 @@ class ChildMandate(Record):
 
     The spec attenuates rights grants (pp.108-109), not client mandates. The
     extension is this PoC's. Subset rules are enforced by the gate, not here.
+    Optional ``delegate_key_id``, when present, is the key id of the delegate
+    key this mandate is issued to. The gate and the signer bind the mandate
+    by that field. The example omits it.
     """
 
     type_id = "auth.child_mandate"
@@ -381,6 +398,11 @@ class ActionIntent(Record):
 
     Field set from the spec's sketch on p.555 as recorded in research note 05.
     ``client_profile`` is kept as that sketch writes it.
+
+    ``effect_payload_type`` and ``effect_payload_digest`` name the outbound
+    record. Both, or neither. The type is a registered record name. When both
+    are present, the signed context's ``payload_digest`` equals
+    ``effect_payload_digest``. The example omits both keys.
     """
 
     type_id = "action_intent"
@@ -407,6 +429,8 @@ class ActionIntent(Record):
         ident("audience"),
         hexbytes("nonce", min_bytes=16, max_bytes=64),
         index("expires_at"),
+        enum("effect_payload_type", RECORD_TYPES, optional=True),
+        digest("effect_payload_digest", optional=True),
     )
     example = ex(
         type_id,
@@ -431,6 +455,16 @@ class ActionIntent(Record):
         nonce=H(0x22, 16),
         expires_at="100",
     )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        has_type = "effect_payload_type" in obj
+        has_digest = "effect_payload_digest" in obj
+        if has_type != has_digest:
+            raise SchemaError(
+                "action_intent",
+                "effect_payload_type and effect_payload_digest are supplied together",
+            )
 
 
 class Authorization(Record):

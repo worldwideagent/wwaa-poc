@@ -9,7 +9,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from wwaa_core.actions import ActionKind
-from wwaa_core.broker import PinnedTermsEntry, evaluate
+from wwaa_core.broker import PinnedTermsEntry, ProposedEffect, evaluate
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F
 from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision
@@ -24,6 +24,7 @@ from tests.protocol.gate.helpers import (
     NONCE_2,
     GateKeyRing,
     make_draft,
+    make_effect_for_draft,
     make_snapshot,
     make_terms,
     sign_context_block,
@@ -117,7 +118,10 @@ def test_narrowing_mandate_never_turns_deny_into_allow(
         term_cid=term_cid,
         expires_at=str(draft_expiry),
     )
-    pinned = {term_cid: PinnedTermsEntry(terms=terms, expires_at=550)}
+    pinned = {
+        term_cid: PinnedTermsEntry(terms=terms, expires_at=550, payee_account_id=draft_recipient)
+    }
+    effect = make_effect_for_draft(draft, terms=terms, transfer_amount=draft_price)
 
     parent_snap = make_snapshot(
         keyring,
@@ -125,6 +129,7 @@ def test_narrowing_mandate_never_turns_deny_into_allow(
         audience=target_audience,
         mandate_chain=(keyring.root_mandate_standard,),
         pinned_terms=pinned,
+        proposed_effect=effect,
     )
     parent_eval = evaluate(draft, parent_snap)
 
@@ -166,6 +171,7 @@ def test_narrowing_mandate_never_turns_deny_into_allow(
         audience=target_audience,
         mandate_chain=(keyring.root_mandate_standard, SignedMandate(body=child_body, signature=sig)),
         pinned_terms=pinned,
+        proposed_effect=effect,
     )
     child_eval = evaluate(draft, child_snap)
 
@@ -215,7 +221,10 @@ def test_same_inputs_give_byte_identical_decision_bytes(
     snap = make_snapshot(
         keyring,
         current_epoch=epoch,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=450)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=450, payee_account_id=recipient)
+        },
+        proposed_effect=make_effect_for_draft(draft, terms=terms, transfer_amount=price),
     )
     first = evaluate(copy.deepcopy(draft), snap)
     second = evaluate(copy.deepcopy(draft), snap)
@@ -290,11 +299,27 @@ def test_app_terms_mutation_changes_only_term_cid(
 
     base_snap = make_snapshot(
         keyring,
-        pinned_terms={base_cid: PinnedTermsEntry(terms=base_terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={
+            base_cid: PinnedTermsEntry(
+                terms=base_terms,
+                expires_at=200,
+                carry_amount=391_598,
+                payee_account_id="acct-provider",
+            )
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=base_terms, audience="ledger"),
     )
     mut_snap = make_snapshot(
         keyring,
-        pinned_terms={mut_cid: PinnedTermsEntry(terms=mut_terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={
+            mut_cid: PinnedTermsEntry(
+                terms=mut_terms,
+                expires_at=200,
+                carry_amount=391_598,
+                payee_account_id="acct-provider",
+            )
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=mut_terms, audience="ledger"),
     )
 
     base_ev = evaluate(base_draft, base_snap)
@@ -304,7 +329,13 @@ def test_app_terms_mutation_changes_only_term_cid(
     assert base_ev.decision is mut_ev.decision is Decision.ALLOW
     assert base_ev.sub_state is mut_ev.sub_state
     assert base_ev.reason_codes == mut_ev.reason_codes
-    assert base_ev.budget_reservation == mut_ev.budget_reservation
+    assert base_ev.budget_reservation is not None and mut_ev.budget_reservation is not None
+    assert base_ev.budget_reservation.key == mut_ev.budget_reservation.key
+    assert base_ev.budget_reservation.operation_id == mut_ev.budget_reservation.operation_id
+    assert base_ev.budget_reservation.amount == mut_ev.budget_reservation.amount
+    assert base_ev.budget_reservation.fee_amount == mut_ev.budget_reservation.fee_amount
+    assert base_ev.budget_reservation.term_cid == base_cid
+    assert mut_ev.budget_reservation.term_cid == mut_cid
     assert base_ev.decision_record["stage"] == mut_ev.decision_record["stage"]
     assert base_ev.decision_record["operation_id"] == mut_ev.decision_record["operation_id"]
 

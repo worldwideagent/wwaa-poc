@@ -15,7 +15,14 @@ from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.dst import digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import example_for, record_digest
-from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
+from wwaa_core.types.signing import (
+    PURPOSE_ALLOWLIST,
+    SIGNING_PURPOSE,
+    KeyRole,
+    SignerOp,
+    SignerResult,
+    SignPurpose,
+)
 from wwaa_services.cold_device.client import ColdDeviceClient
 from wwaa_services.isolated_signer.daemon.audit import verify_audit_log
 from wwaa_services.isolated_signer.daemon.keystore import compute_key_id
@@ -301,7 +308,83 @@ def test_cold_restart_persistence_peer_uid_and_selftest_failure(
         wait_ready=False,
     )
     _stdout, stderr = p_fail.communicate(timeout=15)
-    assert p_fail.returncode != 0
+    assert proc_fail_rc(p_fail, stderr, sock_fail, keys_fail)
+
+
+def proc_fail_rc(
+    proc: object,
+    stderr: bytes,
+    sock_fail: Path,
+    keys_fail: Path,
+) -> bool:
+    assert getattr(proc, "returncode", 0) != 0
     assert b"PQ SELF-TEST FAILED" in stderr
     assert not sock_fail.exists()
     assert not (keys_fail / f"cold_{OWNER_A}.key").exists()
+    return True
+
+
+def test_cold_device_signs_only_allowlisted_cold_purposes(
+    cold_device: ColdDeviceHandle,
+) -> None:
+    """Confirm cold device refuses every SignPurpose not in PURPOSE_ALLOWLIST[COLD_ROOT]."""
+    client = cold_device.client
+    allowed_purposes = PURPOSE_ALLOWLIST[KeyRole.COLD_ROOT]
+    assert allowed_purposes == frozenset(
+        {SignPurpose.ROOT_MANDATE, SignPurpose.POLICY_UPDATE, SignPurpose.APPROVAL}
+    )
+
+    stats_before = client.get_stats(account_id=OWNER_A)
+    assert stats_before.ok and stats_before.stats is not None
+    signed_before = stats_before.stats["signed_count"]
+    owner_a_before = stats_before.stats["signatures_by_owner"][OWNER_A]
+
+    mandate = example_for("auth.mandate")
+    mandate["principal_id"] = OWNER_A
+    mandate_digest = digest_text(record_digest("auth.mandate", mandate))
+    op_by_purpose = {purpose: op for op, purpose in SIGNING_PURPOSE.items()}
+
+    disallowed = [p for p in SignPurpose if p not in allowed_purposes]
+    assert disallowed, "expected non-cold purposes to test"
+    for idx, bad_purpose in enumerate(disallowed):
+        ctx = make_signed_context(
+            account_id=OWNER_A,
+            purpose=bad_purpose,
+            payload_digest=mandate_digest,
+            suite_id=SUITE_SLH_DSA_128S,
+            operation_id=f"op-cold-bad-purpose-{idx}",
+        )
+        # Attempt 1: disallowed purpose smuggled under SIGN_ROOT_MANDATE
+        req_smuggled = {
+            "schema": "wwaa-poc/signer.request/1",
+            "v": 1,
+            "req_id": f"req-cold-smuggle-{idx}",
+            "type": SignerOp.SIGN_ROOT_MANDATE.value,
+            "account_id": OWNER_A,
+            "m": ctx,
+            "kem_ciphertext": None,
+            "evidence": {"mandate_chain": [], "approval_digest": None, "policy_head_digest": None},
+            "approval_code": f"CODE-BAD-SMUG-{idx:02d}",
+            "payload_type": "auth.mandate",
+            "payload": mandate,
+        }
+        res_smuggled = client.call_raw_frame(encode_frame(req_smuggled))
+        assert res_smuggled.result is SignerResult.REFUSED
+        assert res_smuggled.code is ReasonCode.GRANT_RESTRICTED
+        assert res_smuggled.signature is None
+
+        # Attempt 2: non-cold SignerOp directly on cold.sock (when one exists for this purpose)
+        non_cold_op = op_by_purpose.get(bad_purpose)
+        if non_cold_op is not None:
+            req_op = dict(req_smuggled, req_id=f"req-cold-op-{idx}", type=non_cold_op.value)
+            res_op = client.call_raw_frame(encode_frame(req_op))
+            assert res_op.result is SignerResult.REFUSED
+            assert res_op.code is ReasonCode.GRANT_RESTRICTED
+            assert res_op.signature is None
+
+    stats_after = client.get_stats(account_id=OWNER_A)
+    assert stats_after.ok and stats_after.stats is not None
+    assert stats_after.stats["signed_count"] == signed_before
+    assert stats_after.stats["signatures_by_owner"][OWNER_A] == owner_a_before
+    assert verify_audit_log(cold_device.audit_log)
+

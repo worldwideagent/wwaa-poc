@@ -15,6 +15,8 @@ from wwaa_core.wwap import (
     EffectConflict,
     EffectTable,
     IllegalTransition,
+    LookupAnswer,
+    LookupVerdict,
     OpEvent,
     ReconcileOutcome,
     apply_event,
@@ -65,7 +67,7 @@ def test_table_covers_exactly_the_declared_stages_and_terminals_have_no_exit() -
     assert TERMINAL_STAGES.isdisjoint(sources)
     assert Stage.CONFIRMED in sources
     assert Stage.UNKNOWN in sources
-    assert len(TRANSITIONS) == 14
+    assert len(TRANSITIONS) == 16
 
 
 def test_explicit_path_reaches_every_stage() -> None:
@@ -100,7 +102,6 @@ def test_expire_after_dispatch_is_illegal_and_leaves_the_operation() -> None:
     for operation, event in (
         (dispatched, OpEvent.EXPIRE),
         (unknown, OpEvent.EXPIRE),
-        (dispatched, OpEvent.DENY),
         (unknown, OpEvent.SETTLE),
     ):
         before = operation.stage
@@ -140,15 +141,25 @@ def test_no_sequence_leaves_an_undeclared_stage(events: list[OpEvent]) -> None:
     assert operation.stage in Stage
 
 
+def _tagged(table: EffectTable):
+    def lookup(operation_id: str) -> LookupAnswer:
+        row = table.lookup(operation_id)
+        if row is None:
+            return LookupAnswer(LookupVerdict.UNRESOLVED)
+        return LookupAnswer(LookupVerdict.FINAL, row)
+
+    return lookup
+
+
 def test_lost_acknowledgement_confirms_the_one_existing_effect() -> None:
     operation = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH))
     operation_id = operation.operation_id
     table = EffectTable()
-    effect = {"hold_id": "hold-1", "status": "ACCEPTED"}
+    effect = {"hold_id": "hold-1", "status": "FINAL"}
     assert table.admit(operation_id, effect) == effect
     lost = apply_event(operation, OpEvent.LOSE_ACK)
     assert lost.stage is Stage.UNKNOWN
-    found = reconcile(lost, table.lookup)
+    found = reconcile(lost, _tagged(table))
     assert found.outcome is ReconcileOutcome.CONFIRMED
     assert found.operation.stage is Stage.CONFIRMED
     assert found.operation.operation_id == operation_id
@@ -159,7 +170,7 @@ def test_lost_acknowledgement_confirms_the_one_existing_effect() -> None:
         table.admit(operation_id, {"hold_id": "hold-2", "status": "ACCEPTED"})
     assert caught.value.operation_id == operation_id
     assert len(table) == 1
-    again = reconcile(lost, table.lookup)
+    again = reconcile(lost, _tagged(table))
     assert again.operation.operation_id == operation_id
     assert again.operation.stage is Stage.CONFIRMED
 
@@ -168,16 +179,15 @@ def test_lost_acknowledgement_without_an_effect_resends_the_same_id() -> None:
     operation = _walk(_EVENTS[:4])
     operation_id = operation.operation_id
     table = EffectTable()
-    missing = reconcile(operation, table.lookup)
+    missing = reconcile(operation, _tagged(table))
     assert missing.outcome is ReconcileOutcome.REDISPATCH
     assert missing.effect is None
-    assert missing.operation.stage is Stage.DISPATCHED
+    assert missing.operation.stage is Stage.UNKNOWN
     assert missing.operation.operation_id == operation_id
     assert len(table) == 0
     assert begin(_draft()).operation_id == operation_id
-    table.admit(operation_id, {"hold_id": "hold-1", "status": "ACCEPTED"})
-    lost_again = apply_event(missing.operation, OpEvent.LOSE_ACK)
-    found = reconcile(lost_again, table.lookup)
+    table.admit(operation_id, {"hold_id": "hold-1", "status": "FINAL"})
+    found = reconcile(missing.operation, _tagged(table))
     assert found.operation.stage is Stage.CONFIRMED
     assert found.operation.operation_id == operation_id
     assert len(table) == 1
@@ -187,3 +197,43 @@ def test_reconcile_requires_unknown() -> None:
     operation = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH))
     with pytest.raises(IllegalTransition):
         reconcile(operation, lambda _operation_id: None)
+
+
+def test_finding_7_non_none_lookup_is_not_a_final_effect_and_deny_reaches_denied() -> None:
+    """A bare record is not final, and DISPATCHED and UNKNOWN can be denied."""
+    unknown = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH, OpEvent.LOSE_ACK))
+    accepted = reconcile(unknown, lambda _operation_id: {"status": "ACCEPTED"})
+    assert accepted.operation.stage is Stage.UNKNOWN
+    assert accepted.outcome is ReconcileOutcome.REDISPATCH
+    assert accepted.operation.operation_id == unknown.operation_id
+    empty = reconcile(unknown, lambda _operation_id: {})
+    assert empty.operation.stage is Stage.UNKNOWN
+    assert empty.outcome is ReconcileOutcome.REDISPATCH
+    unresolved = reconcile(
+        unknown,
+        lambda _operation_id: LookupAnswer(LookupVerdict.UNRESOLVED, {"status": "ACCEPTED"}),
+    )
+    assert unresolved.operation.stage is Stage.UNKNOWN
+    assert unresolved.outcome is ReconcileOutcome.REDISPATCH
+    absent = reconcile(unknown, lambda _operation_id: LookupAnswer(LookupVerdict.UNRESOLVED))
+    assert absent.operation.stage is Stage.UNKNOWN
+    rejected = reconcile(
+        unknown,
+        lambda _operation_id: LookupAnswer(LookupVerdict.REJECTION, {"status": "REJECTED"}),
+    )
+    assert rejected.outcome is ReconcileOutcome.DENIED
+    assert rejected.operation.stage is Stage.DENIED
+    assert dict(rejected.effect) == {"status": "REJECTED"}
+    final = reconcile(
+        unknown,
+        lambda _operation_id: LookupAnswer(LookupVerdict.FINAL, {"status": "FINAL"}),
+    )
+    assert final.outcome is ReconcileOutcome.CONFIRMED
+    assert final.operation.stage is Stage.CONFIRMED
+    assert final.operation.operation_id == unknown.operation_id
+    dispatched = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH))
+    denied_dispatched = apply_event(dispatched, OpEvent.DENY)
+    denied_unknown = apply_event(unknown, OpEvent.DENY)
+    assert denied_dispatched.stage is Stage.DENIED
+    assert denied_unknown.stage is Stage.DENIED
+    assert denied_dispatched.operation_id == denied_unknown.operation_id == unknown.operation_id

@@ -1,4 +1,4 @@
-"""Deterministic broker gate, pure budget helpers, and stateless signer recheck."""
+"""Deterministic broker gate, closed effects table, pure budget helpers, and stateless signer rechecks."""
 
 from __future__ import annotations
 
@@ -7,6 +7,9 @@ from wwaa_core.broker._pending_contract import (
     RightsGrant,
     SignerKeyRecord,
     StatelessSignRequest,
+    action_intent_digest_with_effect,
+    validate_action_intent_with_effect,
+    validate_signed_context_with_mandate,
 )
 from wwaa_core.broker.budget import (
     BudgetError,
@@ -16,11 +19,26 @@ from wwaa_core.broker.budget import (
     BudgetSummary,
     confirm,
     in_flight_for,
+    is_term_funded,
     release,
     remaining_for,
     reserve,
     spent_for,
     summary_for,
+)
+from wwaa_core.broker.effects import (
+    ALLOWED_OPTIONAL_PARAMS_BY_ACTION,
+    EFFECT_SPECS,
+    OPTIONAL_PROPOSED_PARAM_KEYS,
+    AudienceRule,
+    EffectSpec,
+    EffectValue,
+    ProposedEffect,
+    build_deterministic_effect,
+    effect_spec_for,
+    expected_audience_rule,
+    extract_effect_value,
+    verify_proposed_effect,
 )
 from wwaa_core.broker.gate import (
     CHECK_ORDER,
@@ -30,30 +48,47 @@ from wwaa_core.broker.gate import (
     evaluate,
     protocol_terms_amounts,
 )
-from wwaa_core.broker.stateless import recheck_stateless
+from wwaa_core.broker.stateless import recheck_gated_send, recheck_stateless
 
 __all__ = [
+    "ALLOWED_OPTIONAL_PARAMS_BY_ACTION",
     "CHECK_ORDER",
+    "EFFECT_SPECS",
+    "OPTIONAL_PROPOSED_PARAM_KEYS",
     "TERMS_REQUIRED_ACTIONS",
+    "AudienceRule",
     "BudgetError",
     "BudgetKey",
     "BudgetLedger",
     "BudgetReservation",
     "BudgetSummary",
+    "EffectSpec",
+    "EffectValue",
     "GateEvaluation",
     "GateSnapshot",
     "PinnedTermsEntry",
+    "ProposedEffect",
     "RightsGrant",
     "SignerKeyRecord",
     "StatelessSignRequest",
+    "action_intent_digest_with_effect",
+    "build_deterministic_effect",
     "confirm",
+    "effect_spec_for",
     "evaluate",
+    "expected_audience_rule",
+    "extract_effect_value",
     "in_flight_for",
+    "is_term_funded",
     "protocol_terms_amounts",
+    "recheck_gated_send",
     "recheck_stateless",
     "release",
     "remaining_for",
     "reserve",
     "spent_for",
     "summary_for",
+    "validate_action_intent_with_effect",
+    "validate_signed_context_with_mandate",
+    "verify_proposed_effect",
 ]

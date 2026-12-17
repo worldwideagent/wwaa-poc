@@ -2,7 +2,7 @@
   "$id": "wwaa-poc/v1/commerce.acceptance",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Acceptance of one quote. The three authority objects are bound by digest.",
+  "description": "Acceptance of one quote. The signed context binds it to its authorisation.",
   "properties": {
     "action_intent_digest": {
       "pattern": "^s512:[0-9a-f]{128}$",
@@ -41,9 +41,6 @@
     "schema",
     "asset_id",
     "exponent",
-    "action_intent_digest",
-    "authorization_digest",
-    "dispatch_envelope_digest",
     "quote_digest",
     "max_total"
   ],

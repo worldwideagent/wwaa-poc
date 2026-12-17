@@ -4,13 +4,16 @@ Stage names are the plan's frozen list. The arrows are a PoC reading of the
 workflow summarised from spec p.431 (research note 05 §9):
 
     DRAFT → ELIGIBLE → RESERVED → DISPATCHED → CONFIRMED → SETTLED
+                                    ↓            ↓
+                                 UNKNOWN    DENIED
                                     ↓
-                                 UNKNOWN → CONFIRMED
-                                         → DISPATCHED   (same id, re-send)
+                                 DENIED
 
-DENIED and EXPIRED are reachable only before dispatch. SETTLED, DENIED and
-EXPIRED have no outgoing edge. UNKNOWN has no expire edge: a lost
-acknowledgement is not released on a local timeout (spec p.38 CORE-09, p.274).
+SETTLED, DENIED and EXPIRED have no outgoing edge. UNKNOWN has no expire
+edge: a lost acknowledgement is not released on a local timeout (spec p.38
+CORE-09, p.274). An authenticated final rejection is the DENY edge out of
+DISPATCHED and out of UNKNOWN. Anything short of a final effect leaves
+UNKNOWN, and the caller re-sends the stored bytes.
 
 Appendix B.6's order and payment machines are a different vocabulary and are
 not this table.
@@ -54,7 +57,41 @@ class ReconcileOutcome(Enum):
     """What ``reconcile`` found for an operation sitting in UNKNOWN."""
 
     CONFIRMED = "CONFIRMED"
+    DENIED = "DENIED"
     REDISPATCH = "REDISPATCH"
+
+
+class LookupVerdict(Enum):
+    """How the caller classified one lookup answer. A bare value is not a verdict.
+
+    ``FINAL`` is a final ledger effect, or a peer's signed record of one.
+    ``REJECTION`` is an authenticated final rejection. ``UNRESOLVED`` is
+    everything else: accepted but not final, no answer, or an answer that
+    did not verify.
+    """
+
+    FINAL = "FINAL"
+    REJECTION = "REJECTION"
+    UNRESOLVED = "UNRESOLVED"
+
+
+@dataclass(frozen=True, slots=True)
+class LookupAnswer:
+    """One tagged lookup result. ``record`` is the authenticated body, or None.
+
+    Authenticated, for a ledger answer, means the caller took it from the
+    ledger as that ledger's own final effect or final rejection. A body that
+    merely arrived, including an accepted-but-not-final status, is not
+    authenticated. Authenticated, for a peer's answer, means the caller
+    verified that peer's signature over the record. An answer that does not
+    verify is ``UNRESOLVED``.
+
+    ``reconcile`` does not authenticate. It trusts the tag the caller passes
+    and treats any other return value as ``UNRESOLVED``.
+    """
+
+    verdict: LookupVerdict
+    record: Mapping[str, Any] | None = None
 
 
 # (source, event, destination). One row per legal edge. Destinations are only
@@ -70,8 +107,10 @@ _ROWS: tuple[tuple[Stage, OpEvent, Stage], ...] = (
     (Stage.RESERVED, OpEvent.DENY, Stage.DENIED),
     (Stage.RESERVED, OpEvent.EXPIRE, Stage.EXPIRED),
     (Stage.DISPATCHED, OpEvent.CONFIRM, Stage.CONFIRMED),
+    (Stage.DISPATCHED, OpEvent.DENY, Stage.DENIED),
     (Stage.DISPATCHED, OpEvent.LOSE_ACK, Stage.UNKNOWN),
     (Stage.UNKNOWN, OpEvent.CONFIRM, Stage.CONFIRMED),
+    (Stage.UNKNOWN, OpEvent.DENY, Stage.DENIED),
     (Stage.UNKNOWN, OpEvent.REDISPATCH, Stage.DISPATCHED),
     (Stage.CONFIRMED, OpEvent.SETTLE, Stage.SETTLED),
 )
@@ -127,8 +166,9 @@ class Operation:
 class ReconcileResult:
     """The operation after a lost-acknowledgement lookup. The id is unchanged.
 
-    ``effect`` is the stored effect when the outcome is CONFIRMED, and None
-    when the caller must re-send this same id.
+    ``effect`` is the authenticated record when the outcome is CONFIRMED or
+    DENIED, and None when the caller must re-send the stored bytes. On
+    REDISPATCH the operation remains UNKNOWN.
     """
 
     operation: Operation
@@ -195,26 +235,34 @@ def apply_event(operation: Operation, event: OpEvent) -> Operation:
 
 def reconcile(
     operation: Operation,
-    lookup: Callable[[str], Mapping[str, Any] | None],
+    lookup: Callable[[str], LookupAnswer],
 ) -> ReconcileResult:
-    """Resolve UNKNOWN by the original id. Never allocates an id or an effect.
+    """Resolve UNKNOWN by the original id. Never allocates an id or a signature.
 
-    If ``lookup`` finds an effect, the stage becomes CONFIRMED and that effect
-    is returned. If it finds nothing, the stage goes back to DISPATCHED so the
-    caller can re-send the same operation id. A second hold is not created
-    here: this function does not write.
+    ``lookup`` returns a :class:`LookupAnswer`. Only ``FINAL`` confirms. Only
+    ``REJECTION`` denies; the caller then releases the reservation exactly
+    once. ``UNRESOLVED``, and any return value that is not a ``LookupAnswer``,
+    leaves the stage UNKNOWN. The caller re-sends the same stored bytes and
+    does not ask for a new signature. This function does not write.
     """
     if operation.stage is not Stage.UNKNOWN:
         raise IllegalTransition(operation.stage, OpEvent.CONFIRM)
     found = lookup(operation.operation_id)
-    if found is not None:
+    if isinstance(found, LookupAnswer) and found.verdict is LookupVerdict.FINAL and found.record is not None:
         return ReconcileResult(
             operation=apply_event(operation, OpEvent.CONFIRM),
             outcome=ReconcileOutcome.CONFIRMED,
-            effect=dict(found),
+            effect=dict(found.record),
+        )
+    if isinstance(found, LookupAnswer) and found.verdict is LookupVerdict.REJECTION:
+        record = None if found.record is None else dict(found.record)
+        return ReconcileResult(
+            operation=apply_event(operation, OpEvent.DENY),
+            outcome=ReconcileOutcome.DENIED,
+            effect=record,
         )
     return ReconcileResult(
-        operation=apply_event(operation, OpEvent.REDISPATCH),
+        operation=operation,
         outcome=ReconcileOutcome.REDISPATCH,
         effect=None,
     )

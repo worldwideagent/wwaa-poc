@@ -26,7 +26,14 @@ from wwaa_core.errors import (
 )
 from wwaa_core.types.ledger import LEDGER_OPS
 from wwaa_core.types.model import REGISTRY, json_schema
-from wwaa_core.types.signing import KeyRole, SignerOp, SignerResult, SignPurpose
+from wwaa_core.types.signing import (
+    NOT_PRODUCED,
+    SIGNING_USE_NOTE,
+    KeyRole,
+    SignerOp,
+    SignerResult,
+    SignPurpose,
+)
 
 
 def serialize(document: Any) -> bytes:
@@ -53,6 +60,11 @@ def registry_documents() -> dict[str, Any]:
         "reason_codes.v1.json": [code.value for code in ReasonCode],
         "sign_purposes.v1.json": [item.value for item in SignPurpose],
         "signer_ops.v1.json": [item.value for item in SignerOp],
+        "signing_use.v1.json": {
+            "note": SIGNING_USE_NOTE,
+            "sign_purposes": list(NOT_PRODUCED["sign_purposes"]),
+            "signer_ops": list(NOT_PRODUCED["signer_ops"]),
+        },
         "signer_results.v1.json": [item.value for item in SignerResult],
         "stages.v1.json": [item.value for item in Stage],
         "sub_states.v1.json": [item.value for item in SubState],

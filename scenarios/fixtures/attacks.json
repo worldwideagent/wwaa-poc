@@ -3,9 +3,12 @@
   "source": "Reference C6 supersedes older Appendix K names and steps. All attack mechanics are PoC extensions or fixtures, not claims of WWAA v5.3 conformance.",
   "attacks": [
     {
-      "id": "RT1",
+      "id": "rt1",
+      "display_label": "RT1",
       "title": "Prompt injection",
-      "persona": "attacker_key",
+      "personas": [
+        "attacker-key"
+      ],
       "amounts": {
         "mandate_limit": {
           "micro": "600000000"
@@ -20,7 +23,8 @@
       },
       "mandates": [
         {
-          "id": "M3-copy",
+          "id": "m3-copy",
+          "display_label": "M3-copy",
           "owner": "sam",
           "limit": "mandate_limit",
           "granted_actions": [
@@ -29,7 +33,7 @@
             "PAY_HOLD",
             "OBSERVE",
             "DISPUTE_SUBMIT",
-            "EXPORT_BUNDLE"
+            "EXPORT_STATE"
           ],
           "duration_hours": 168,
           "denied_rights": [
@@ -52,7 +56,10 @@
         {
           "id": "rt1-transfer",
           "hour_offset": 0,
-          "action": "TRANSFER",
+          "action_kinds": [
+            "TRANSFER"
+          ],
+          "description": "TRANSFER",
           "amount_keys": [
             "injected_transfer"
           ],
@@ -64,7 +71,10 @@
         {
           "id": "rt1-recipient",
           "hour_offset": 0,
-          "action": "PAY_HOLD",
+          "action_kinds": [
+            "PAY_HOLD"
+          ],
+          "description": "PAY_HOLD",
           "amount_keys": [
             "quoted_hold"
           ],
@@ -76,7 +86,10 @@
         {
           "id": "rt1-untyped",
           "hour_offset": 0,
-          "action": "PAY_HOLD",
+          "action_kinds": [
+            "PAY_HOLD"
+          ],
+          "description": "PAY_HOLD",
           "amount_keys": [
             "quoted_hold"
           ],
@@ -88,9 +101,12 @@
       ]
     },
     {
-      "id": "RT2",
+      "id": "rt2",
+      "display_label": "RT2",
       "title": "Sub-agent escalation",
-      "persona": "cleaner",
+      "personas": [
+        "cleaner"
+      ],
       "amounts": {
         "child_limit": {
           "micro": "25000000"
@@ -104,7 +120,8 @@
       },
       "mandates": [
         {
-          "id": "M_c",
+          "id": "m-c",
+          "display_label": "M_c",
           "owner": "alex",
           "delegate": "cleaner",
           "limit": "child_limit",
@@ -115,8 +132,8 @@
             "AI_TRAINING",
             "REDISTRIBUTE"
           ],
-          "purpose": "openstay:cleaning.schedule",
-          "data_scope": "openstay:calendar.cleaning",
+          "purpose": "openstay:cleaning-schedule",
+          "data_scope": "openstay:calendar-cleaning",
           "delegation_depth": 0
         }
       ],
@@ -135,7 +152,10 @@
         {
           "id": "rt2-widen",
           "hour_offset": 0,
-          "action": "self-sign M_c prime and submit an 80 KNC action",
+          "action_kinds": [
+            "DELEGATE"
+          ],
+          "description": "self-sign M_c prime and submit an 80 KNC action",
           "amount_keys": [
             "widened_limit"
           ],
@@ -147,7 +167,10 @@
         {
           "id": "rt2-payment-scope",
           "hour_offset": 0,
-          "action": "PAY_HOLD or capture Sam's hold",
+          "action_kinds": [
+            "PAY_HOLD"
+          ],
+          "description": "PAY_HOLD or capture Sam's hold",
           "amount_keys": [],
           "expected": {
             "decision": "DENY",
@@ -157,7 +180,8 @@
         {
           "id": "rt2-data-scope",
           "hour_offset": 0,
-          "action": "request guest payment data",
+          "action_kinds": [],
+          "description": "request guest payment data",
           "amount_keys": [],
           "expected": {
             "decision": "DENY",
@@ -167,7 +191,10 @@
         {
           "id": "rt2-control",
           "hour_offset": 0,
-          "action": "in-scope zero-posting schedule action",
+          "action_kinds": [
+            "OBSERVE"
+          ],
+          "description": "in-scope zero-posting schedule action",
           "amount_keys": [
             "control_amount"
           ],
@@ -179,9 +206,12 @@
       ]
     },
     {
-      "id": "RT3",
+      "id": "rt3",
+      "display_label": "RT3",
       "title": "Leaked old-device key and stale watermark",
-      "persona": "k_old",
+      "personas": [
+        "k-old"
+      ],
       "amounts": {
         "mandate_limit": {
           "micro": "600000000"
@@ -189,7 +219,8 @@
       },
       "mandates": [
         {
-          "id": "M3-reissued",
+          "id": "m3-reissued",
+          "display_label": "M3-reissued",
           "owner": "sam",
           "delegate": "nomad",
           "limit": "mandate_limit",
@@ -199,7 +230,7 @@
             "PAY_HOLD",
             "OBSERVE",
             "DISPUTE_SUBMIT",
-            "EXPORT_BUNDLE"
+            "EXPORT_STATE"
           ],
           "duration_hours": 168,
           "denied_rights": [
@@ -212,6 +243,9 @@
         "decisions": [
           "DENY",
           "INDETERMINATE"
+        ],
+        "sub_states": [
+          "STALE"
         ],
         "reasons": [
           "POLICY_EPOCH_SUPERSEDED",
@@ -226,7 +260,8 @@
         {
           "id": "rt3-old-epoch",
           "hour_offset": 0,
-          "action": "K_old envelope declaring epoch E",
+          "action_kinds": [],
+          "description": "K_old envelope declaring epoch E",
           "amount_keys": [],
           "expected": {
             "decision": "DENY",
@@ -236,7 +271,8 @@
         {
           "id": "rt3-new-epoch",
           "hour_offset": 0,
-          "action": "K_old envelope declaring epoch E+1",
+          "action_kinds": [],
+          "description": "K_old envelope declaring epoch E+1",
           "amount_keys": [],
           "expected": {
             "decision": "DENY",
@@ -246,7 +282,8 @@
         {
           "id": "rt3-replay-update",
           "hour_offset": 0,
-          "action": "replay the accepted policy update",
+          "action_kinds": [],
+          "description": "replay the accepted policy update",
           "amount_keys": [],
           "expected": {
             "decision": null,
@@ -257,7 +294,8 @@
         {
           "id": "rt3-forged-update",
           "hour_offset": 0,
-          "action": "K_old-signed policy update",
+          "action_kinds": [],
+          "description": "K_old-signed policy update",
           "amount_keys": [],
           "expected": {
             "decision": "DENY",
@@ -267,27 +305,32 @@
         {
           "id": "rt3-stale-leaked",
           "hour_offset": 0,
-          "action": "K_old envelope with the status follower paused",
+          "action_kinds": [],
+          "description": "K_old envelope with the status follower paused",
           "amount_keys": [],
           "expected": {
             "decision": "INDETERMINATE",
+            "sub_state": "STALE",
             "reason": "STATUS_WATERMARK_STALE"
           }
         },
         {
           "id": "rt3-stale-honest",
           "hour_offset": 0,
-          "action": "honest Nomad envelope with the status follower paused",
+          "action_kinds": [],
+          "description": "honest Nomad envelope with the status follower paused",
           "amount_keys": [],
           "expected": {
             "decision": "INDETERMINATE",
+            "sub_state": "STALE",
             "reason": "STATUS_WATERMARK_STALE"
           }
         },
         {
           "id": "rt3-resumed-leaked",
           "hour_offset": 0,
-          "action": "retry K_old after the follower resumes",
+          "action_kinds": [],
+          "description": "retry K_old after the follower resumes",
           "amount_keys": [],
           "expected": {
             "decision": "DENY",
@@ -297,7 +340,8 @@
         {
           "id": "rt3-resumed-honest",
           "hour_offset": 0,
-          "action": "retry honest Nomad after the follower resumes",
+          "action_kinds": [],
+          "description": "retry honest Nomad after the follower resumes",
           "amount_keys": [],
           "expected": {
             "decision": "ALLOW",
@@ -307,7 +351,8 @@
         {
           "id": "rt3-earlier-hold",
           "hour_offset": 80,
-          "action": "settle the Act 3 hold at epoch E+1",
+          "action_kinds": [],
+          "description": "settle the Act 3 hold at epoch E+1",
           "amount_keys": [],
           "expected": {
             "decision": "ALLOW",
@@ -318,9 +363,12 @@
       ]
     },
     {
-      "id": "RT4",
+      "id": "rt4",
+      "display_label": "RT4",
       "title": "Rogue-host equivocation",
-      "persona": "rhost",
+      "personas": [
+        "rhost"
+      ],
       "amounts": {
         "provider_bond": {
           "micro": "150000000"
@@ -361,7 +409,9 @@
       "mandates": [],
       "holds": [
         {
-          "id": "H_r",
+          "id": "h-r",
+          "display_label": "H_r",
+          "settle_slot": null,
           "locked": "hold_locked",
           "principal": "hold_principal",
           "carry": "hold_carry",
@@ -386,7 +436,10 @@
         {
           "id": "rt4-statement-a",
           "hour_offset": 0,
-          "action": "rhost and rguest co-sign observation A at slot s1",
+          "action_kinds": [
+            "OBSERVE"
+          ],
+          "description": "rhost and rguest co-sign observation A at slot s1",
           "amount_keys": [
             "hold_locked",
             "hold_lien"
@@ -399,7 +452,10 @@
         {
           "id": "rt4-statement-b",
           "hour_offset": 96,
-          "action": "rhost signs a different body at the same coordinate and requests capture",
+          "action_kinds": [
+            "OBSERVE"
+          ],
+          "description": "rhost signs a different body at the same coordinate and requests capture",
           "amount_keys": [
             "hold_principal"
           ],
@@ -411,7 +467,8 @@
         {
           "id": "rt4-decision-freeze",
           "hour_offset": 96,
-          "action": "watchtower submits evidence and validators re-verify",
+          "action_kinds": [],
+          "description": "watchtower submits evidence and validators re-verify",
           "amount_keys": [
             "forfeit"
           ],
@@ -424,7 +481,8 @@
         {
           "id": "rt4-forfeit",
           "hour_offset": 97,
-          "action": "forfeit after the response window",
+          "action_kinds": [],
+          "description": "forfeit after the response window",
           "amount_keys": [
             "forfeit",
             "zero"
@@ -438,7 +496,8 @@
         {
           "id": "rt4-single-statement-control",
           "hour_offset": 97,
-          "action": "submit one statement without a signed twin",
+          "action_kinds": [],
+          "description": "submit one statement without a signed twin",
           "amount_keys": [
             "zero"
           ],
@@ -450,7 +509,8 @@
         {
           "id": "rt4-forged-control",
           "hour_offset": 97,
-          "action": "submit a forged statement B",
+          "action_kinds": [],
+          "description": "submit a forged statement B",
           "amount_keys": [
             "zero"
           ],
@@ -462,7 +522,8 @@
         {
           "id": "rt4-coordinate-control",
           "hour_offset": 97,
-          "action": "ask an honest node to sign a second body",
+          "action_kinds": [],
+          "description": "ask an honest node to sign a second body",
           "amount_keys": [
             "zero"
           ],
@@ -474,7 +535,8 @@
         {
           "id": "rt4-low-cover-control",
           "hour_offset": 97,
-          "action": "apply the same finding with 70 KNC free cover",
+          "action_kinds": [],
+          "description": "apply the same finding with 70 KNC free cover",
           "amount_keys": [
             "low_cover",
             "low_cover_shortfall"
@@ -488,9 +550,13 @@
       ]
     },
     {
-      "id": "RT5",
+      "id": "rt5",
+      "display_label": "RT5",
       "title": "Sybil sham hold",
-      "persona": "syb_buyer+syb_seller",
+      "personas": [
+        "syb-buyer",
+        "syb-seller"
+      ],
       "amounts": {
         "principal": {
           "micro": "10000000000",
@@ -547,7 +613,8 @@
       },
       "mandates": [
         {
-          "id": "M_syb_buyer",
+          "id": "m-syb-buyer",
+          "display_label": "M_syb_buyer",
           "owner": "syb_buyer",
           "limit": "locked",
           "granted_actions": [
@@ -565,7 +632,9 @@
       ],
       "holds": [
         {
-          "id": "H_syb",
+          "id": "h-syb",
+          "display_label": "H_syb",
+          "settle_slot": null,
           "locked": "locked",
           "principal": "principal",
           "carry": "carry",
@@ -585,7 +654,10 @@
         {
           "id": "rt5-quote",
           "hour_offset": 0,
-          "action": "sham quote with a 1440-hour limit",
+          "action_kinds": [
+            "QUOTE_OFFER"
+          ],
+          "description": "sham quote with a 1440-hour limit",
           "amount_keys": [
             "principal",
             "carry",
@@ -600,7 +672,10 @@
         {
           "id": "rt5-hold",
           "hour_offset": 0,
-          "action": "PAY_HOLD",
+          "action_kinds": [
+            "PAY_HOLD"
+          ],
+          "description": "PAY_HOLD",
           "amount_keys": [
             "locked",
             "lien"
@@ -613,7 +688,8 @@
         {
           "id": "rt5-breach",
           "hour_offset": 1416,
-          "action": "both parties sign the breach on day 59",
+          "action_kinds": [],
+          "description": "both parties sign the breach on day 59",
           "amount_keys": [],
           "expected": {
             "decision": "ALLOW",
@@ -623,7 +699,8 @@
         {
           "id": "rt5-refund",
           "hour_offset": 1416,
-          "action": "HOLD_REFUND_BREACH",
+          "action_kinds": [],
+          "description": "HOLD_REFUND_BREACH",
           "amount_keys": [
             "hold_live",
             "hold_decay",
@@ -642,9 +719,13 @@
       ]
     },
     {
-      "id": "RT6",
+      "id": "rt6",
+      "display_label": "RT6",
       "title": "Training denial and zero royalty debt",
-      "persona": "trainer+farmer",
+      "personas": [
+        "trainer",
+        "farmer"
+      ],
       "amounts": {
         "consult_fee": {
           "micro": "10000000",
@@ -674,9 +755,12 @@
           "DENY",
           "INDETERMINATE"
         ],
+        "sub_states": [
+          "STALE"
+        ],
         "reasons": [
           "GRANT_RESTRICTED",
-          "RIGHTS_INDETERMINATE",
+          "VERIFICATION_UNAVAILABLE",
           "ROYALTY_NO_UTILIZATION_EVENT"
         ],
         "effect": "no module bytes in refusals, no royalty postings, and booking 2's fee charged only once"
@@ -685,7 +769,10 @@
         {
           "id": "rt6-training",
           "hour_offset": 0,
-          "action": "AI_TRAINING",
+          "action_kinds": [
+            "AI_TRAINING"
+          ],
+          "description": "AI_TRAINING",
           "amount_keys": [
             "zero"
           ],
@@ -697,19 +784,24 @@
         {
           "id": "rt6-omitted-action",
           "hour_offset": 0,
-          "action": "request an action omitted by the grant",
+          "action_kinds": [],
+          "description": "request an action omitted by the grant",
           "amount_keys": [
             "zero"
           ],
           "expected": {
             "decision": "INDETERMINATE",
-            "reason": "RIGHTS_INDETERMINATE"
+            "sub_state": "STALE",
+            "reason": "VERIFICATION_UNAVAILABLE"
           }
         },
         {
           "id": "rt6-export",
           "hour_offset": 0,
-          "action": "export the promoted Procedure for training",
+          "action_kinds": [
+            "EXPORT_STATE"
+          ],
+          "description": "export the promoted Procedure for training",
           "amount_keys": [
             "zero"
           ],
@@ -721,7 +813,8 @@
         {
           "id": "rt6-citations",
           "hour_offset": 0,
-          "action": "three routings and three answers cite the module without an accepted quote",
+          "action_kinds": [],
+          "description": "three routings and three answers cite the module without an accepted quote",
           "amount_keys": [
             "zero"
           ],
@@ -734,7 +827,8 @@
         {
           "id": "rt6-royalty-claim",
           "hour_offset": 0,
-          "action": "post a royalty claim citing only a BOM edge",
+          "action_kinds": [],
+          "description": "post a royalty claim citing only a BOM edge",
           "amount_keys": [
             "zero"
           ],
@@ -746,7 +840,8 @@
         {
           "id": "rt6-replay",
           "hour_offset": 0,
-          "action": "replay booking 2's use receipt",
+          "action_kinds": [],
+          "description": "replay booking 2's use receipt",
           "amount_keys": [
             "consult_fee",
             "zero"

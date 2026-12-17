@@ -29,6 +29,7 @@ from wwaa_services.owner_console import (
 )
 
 from .conftest import (
+    NODE_PRIMARY,
     OWNER_PRIMARY,
     PUBLIC_ORIGIN,
     ConsoleHarness,
@@ -110,24 +111,32 @@ def test_digest_mismatch_and_noncanonical_bytes_refused(console_harness: Console
     )
     console_harness.node1_backend.add_card(bad_bytes_resp)
 
-    # 2. Non-canonical pretty-printed JSON bytes.
-    pretty_bytes = json.dumps(canonical_mandate, indent=2).encode("utf-8")
-    noncanon_digest = "s512:" + ("bb" * 64)
-    noncanon_resp = good_resp.model_copy(
+    # 2. Non-canonical pretty-printed JSON bytes (distinct mandate digest).
+    noncanon_base, noncanon_mandate = make_mandate_card_response(
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        mandate_id="mandate-noncanon-2",
+        request_seed="tamper-2",
+    )
+    pretty_bytes = json.dumps(noncanon_mandate, indent=2).encode("utf-8")
+    noncanon_digest = noncanon_base.approval_request_digest
+    noncanon_resp = noncanon_base.model_copy(
         update={
-            "approval_request_digest": noncanon_digest,
             "canonical_payload_b64": base64.b64encode(pretty_bytes).decode("ascii"),
         }
     )
     console_harness.node1_backend.add_card(noncanon_resp)
 
     # 3. Valid canonical bytes & digest, but lying mandate_card summary.
-    lying_digest = "s512:" + ("bc" * 64)
-    assert good_resp.mandate_card is not None
-    lying_card = good_resp.mandate_card.model_copy(update={"mandate_id": "mandate-other"})
-    lying_resp = good_resp.model_copy(
+    lying_base, _lying_mandate = make_mandate_card_response(
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        mandate_id="mandate-lying-3",
+        request_seed="tamper-3",
+    )
+    lying_digest = lying_base.approval_request_digest
+    assert lying_base.mandate_card is not None
+    lying_card = lying_base.mandate_card.model_copy(update={"mandate_id": "mandate-other"})
+    lying_resp = lying_base.model_copy(
         update={
-            "approval_request_digest": lying_digest,
             "mandate_card": lying_card,
         }
     )
@@ -350,6 +359,7 @@ def test_hostile_text_fixture_leaves_card_structure_byte_identical_and_excludes_
         directory=console_harness.directory,
         current_epoch=10,
         cold_root_key_id=console_harness.cold_device.owner1_key_id,
+        answering_node_id=NODE_PRIMARY,
     )
     raw_hostile = '<script>alert(1)</script><div onclick="x=1">\u202eEVIL\u2066</div>' + ("X" * 400)
     sanitized_hostile, had_escaped = sanitize_display_text(raw_hostile)
@@ -474,7 +484,10 @@ def test_no_scripts_no_event_handlers_no_external_urls_and_all_headers_everywher
             record_digest(
                 "auth.mandate",
                 copy.deepcopy(
-                    make_mandate_card_response(cold_key_id=console_harness.cold_device.owner1_key_id)[1]
+                    make_mandate_card_response(
+                        cold_key_id=console_harness.cold_device.owner1_key_id,
+                        mandate_id="mandate-unknown-404",
+                    )[1]
                 ),
             )
         )

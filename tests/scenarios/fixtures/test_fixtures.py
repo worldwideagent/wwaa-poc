@@ -30,16 +30,16 @@ def test_key_story_offsets() -> None:
     assert [step["hour_offset"] for step in acts["act1"]["steps"][-2:]] == [72, 96]
     assert acts["act2"]["steps"][-1]["hour_offset"] == 72
     assert [step["hour_offset"] for step in acts["act3"]["steps"] if step["id"] in {"a3-dispute", "a3-partial-settle", "a3-disposition"}] == [48, 72, 80]
-    assert attacks["RT4"]["steps"][2]["hour_offset"] == 96
-    assert attacks["RT4"]["steps"][3]["hour_offset"] == 97
-    assert attacks["RT5"]["steps"][-1]["hour_offset"] == 1416
+    assert attacks["rt4"]["steps"][2]["hour_offset"] == 96
+    assert attacks["rt4"]["steps"][3]["hour_offset"] == 97
+    assert attacks["rt5"]["steps"][-1]["hour_offset"] == 1416
 
 
 def test_all_stable_ids_are_unique() -> None:
     cast = load_fixture("cast")["cast"]
     cast_ids = [person["id"] for person in cast]
     assert len(cast_ids) == len(set(cast_ids))
-    assert {"sam", "alex", "maya", "acoustic-lab", "hvac-coop", "nomad", "attacker_key", "cleaner", "k_old", "rhost", "rguest", "syb_buyer", "syb_seller", "trainer", "farmer"} == set(cast_ids)
+    assert {"sam", "alex", "maya", "acoustic-lab", "hvac-coop", "nomad", "attacker-key", "cleaner", "k-old", "rhost", "rguest", "syb-buyer", "syb-seller", "trainer", "farmer"} == set(cast_ids)
     for fixture_name, collection_name in (("acts", "acts"), ("attacks", "attacks")):
         containers = load_fixture(fixture_name)[collection_name]
         container_ids = [container["id"] for container in containers]
@@ -147,10 +147,10 @@ def test_act3_partial_settlement_and_disposition_conservation() -> None:
 
 def test_rt4_and_rt5_attack_arithmetic() -> None:
     attacks = {attack["id"]: attack for attack in load_fixture("attacks")["attacks"]}
-    rt4 = attacks["RT4"]
+    rt4 = attacks["rt4"]
     assert micro(rt4, "hold_locked") == micro(rt4, "hold_principal") + micro(rt4, "hold_carry")
     assert micro(rt4, "forfeit") == micro(rt4, "low_cover") + micro(rt4, "low_cover_shortfall")
-    rt5 = attacks["RT5"]
+    rt5 = attacks["rt5"]
     assert micro(rt5, "locked") == micro(rt5, "principal") + micro(rt5, "carry")
     assert micro(rt5, "hold_live") + micro(rt5, "hold_decay") == micro(rt5, "locked")
     assert micro(rt5, "payer_recovered") == micro(rt5, "hold_live") + micro(rt5, "hold_decay")

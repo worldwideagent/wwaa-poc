@@ -15,9 +15,11 @@ from wwaa_core.broker import (
     BudgetReservation,
     GateSnapshot,
     PinnedTermsEntry,
+    ProposedEffect,
     RightsGrant,
     evaluate,
     reserve,
+    validate_signed_context_with_mandate,
 )
 from wwaa_core.canonical import dumps, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F
@@ -48,6 +50,7 @@ from tests.protocol.gate.helpers import (
     WRITER_FENCE_2,
     GateKeyRing,
     make_draft,
+    make_effect_for_draft,
     make_snapshot,
     make_terms,
     sign_context_block,
@@ -63,7 +66,15 @@ def _valid_allow_case(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
     snap = make_snapshot(
         kr,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(
+                terms=terms,
+                expires_at=200,
+                carry_amount=391_598,
+                payee_account_id="acct-provider",
+            )
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -98,7 +109,10 @@ def _watermark_missing(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
         kr,
         use_default_watermark=False,
         watermark=None,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -110,7 +124,10 @@ def _watermark_lagging(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
         kr,
         current_epoch=50,
         watermark=PolicyWatermark(observed_epoch=40, max_status_age=5, checkpoint_digest=CHECKPOINT_E1),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -121,7 +138,10 @@ def _watermark_checkpoint_mismatch(kr: GateKeyRing) -> tuple[dict[str, Any], Gat
     snap = make_snapshot(
         kr,
         watermark=PolicyWatermark(observed_epoch=10, max_status_age=5, checkpoint_digest=CHECKPOINT_E2),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -133,7 +153,10 @@ def _missing_account_state(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapsho
         kr,
         use_default_account_state=False,
         account_state=None,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -144,7 +167,10 @@ def _empty_mandate_chain(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]
     snap = make_snapshot(
         kr,
         mandate_chain=(),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -154,7 +180,10 @@ def _procedure_not_current(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapsho
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
     snap = make_snapshot(
         kr,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
         procedure_current=False,
     )
     return draft, snap
@@ -166,7 +195,10 @@ def _writer_fenced(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
     snap = make_snapshot(
         kr,
         node_writer_fence=WRITER_FENCE_2,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     return draft, snap
 
@@ -176,7 +208,10 @@ def _reservation_pending(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
     snap = make_snapshot(
         kr,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
         reservation_pending=True,
     )
     return draft, snap
@@ -187,7 +222,10 @@ def _effect_unknown(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
     snap = make_snapshot(
         kr,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
         effect_unknown=True,
     )
     return draft, snap
@@ -510,6 +548,7 @@ def _grant_omitted_action_indeterminate(kr: GateKeyRing) -> tuple[dict[str, Any]
     snap = make_snapshot(
         kr,
         mandate_chain=(kr.root_mandate_rights,),
+        proposed_effect=make_effect_for_draft(draft),
         rights_grants=(
             RightsGrant(
                 resource_digest=MODULE_BOM_DIGEST,
@@ -559,8 +598,10 @@ def _consult_with_consented_quote_allowed(kr: GateKeyRing) -> tuple[dict[str, An
                 expires_at=200,
                 carry_amount=321_110,
                 consented_quote_digests=frozenset({CONSENTED_QUOTE_DIGEST}),
+                payee_account_id="acct-publisher",
             )
         },
+        proposed_effect=make_effect_for_draft(draft, terms=terms, carry_amount=321_110),
         rights_grants=(
             RightsGrant(
                 resource_digest=MODULE_BOM_DIGEST,
@@ -641,10 +682,16 @@ def test_gate_decision_matrix(
 
     if expected_decision is Decision.ALLOW:
         assert result.reason_codes == ()
+        assert result.dispatch_envelope is None
         assert result.signed_context is not None
         assert result.signed_context_bytes is not None
+        assert result.signed_context["purpose"] == "WWAP_ENVELOPE"
         assert loads_strict(result.signed_context_bytes, reject_noncanonical=True) == result.signed_context
-        assert validate("signed.context", result.signed_context) == result.signed_context
+        assert (
+            validate_signed_context_with_mandate(result.signed_context, require_mandate_digest=True)
+            == result.signed_context
+        )
+        assert result.effect_payload_bytes is not None
         assert result.budget_reservation is not None
     else:
         assert expected_reason is not None
@@ -655,7 +702,7 @@ def test_gate_decision_matrix(
 
 
 def test_multiple_failures_all_contribute_in_fixed_order(keyring: GateKeyRing) -> None:
-    # Wrong action, wrong purpose, wrong recipient, missing terms, and expired draft
+    # Wrong action, wrong purpose, wrong recipient, over budget, and expired draft
     draft = make_draft(
         action_kind=ActionKind.TRANSFER.value,
         purpose="poc:unknown",
@@ -664,7 +711,12 @@ def test_multiple_failures_all_contribute_in_fixed_order(keyring: GateKeyRing) -
         term_cid=None,
         expires_at="5",
     )
-    snap = make_snapshot(keyring, current_epoch=10, proposed_amount=900_000_000)
+    snap = make_snapshot(
+        keyring,
+        current_epoch=10,
+        proposed_amount=900_000_000,
+        proposed_effect=make_effect_for_draft(draft, transfer_amount=900_000_000),
+    )
     res = evaluate(draft, snap)
 
     assert res.decision is Decision.DENY

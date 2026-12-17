@@ -46,7 +46,9 @@
             "COSIGN_SAME_KEY",
             "SLOT_MISMATCH",
             "EQUIVOCATION_PROVEN",
-            "EXTENSION_MISSING"
+            "EXTENSION_MISSING",
+            "OPERATION_ID_MISMATCH",
+            "APPROVAL_CONSUMED"
           ],
           "type": "string"
         },

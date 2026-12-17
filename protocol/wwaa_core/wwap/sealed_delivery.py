@@ -42,7 +42,7 @@ from wwaa_core.crypto_pq.sealed import (
     seal,
 )
 from wwaa_core.dst import AEAD_SUITE, digest, tag_for
-from wwaa_core.errors import Decision
+from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.wwap._codec import as_index, schema
 from wwaa_core.wwap.envelope import (
     AccountSnapshot,
@@ -127,10 +127,18 @@ class _StagingNonceStore:
         self._staged.append(pair)
         return True
 
-    def commit(self) -> None:
+    def commit(self) -> bool:
+        """Write staged pairs. False when the inner store already held one.
+
+        ``remember`` on the inner store is the admission. A false result means
+        another opener won that pair, and the caller must not open.
+        """
+        admitted = True
         for signer_key_id, nonce in self._staged:
-            self._inner.remember(signer_key_id, nonce)
+            if not self._inner.remember(signer_key_id, nonce):
+                admitted = False
         self._staged.clear()
+        return admitted
 
 
 def open_sealed(
@@ -149,9 +157,11 @@ def open_sealed(
 
     ``decapsulate`` is called only after the signature verifies, the payload is
     an ``access.release``, the signed operation id matches ``operation_id``,
-    and the AEAD nonce is the frozen single-use nonce. The caller's nonce is
-    stored at that point, before decapsulation. A wrong operation id is
-    refused with no decapsulation request and no stored nonce. ``term_cid`` and
+    the AEAD nonce is the frozen single-use nonce, and this call recorded that
+    nonce. Recording is the inner store's ``remember``: of two concurrent
+    copies, the one whose ``remember`` returns false is ``NONCE_REPLAY`` and
+    does not decapsulate. A wrong operation id is refused with no
+    decapsulation request and no stored nonce. ``term_cid`` and
     ``recipient_key_id`` are checked only by opening the box, so a mismatch
     there consumes the nonce. ``decapsulate`` is what the node sends to the
     signer; this function does not import a secret key.
@@ -176,7 +186,17 @@ def open_sealed(
     payload = body["payload"]
     if parse_hex(payload["aead_nonce"]) != SEALED_NONCE:
         raise DeliveryError("sealed box nonce is not the single-use nonce", result)
-    staged.commit()
+    if not staged.commit():
+        raise DeliveryError(
+            ReasonCode.NONCE_REPLAY.value,
+            BorderResult(
+                decision=Decision.DENY,
+                reason_code=ReasonCode.NONCE_REPLAY,
+                sub_state=None,
+                operation_id=result.operation_id,
+                envelope=None,
+            ),
+        )
     box = SealedBox(
         suite=payload["kem_suite"],
         kem_ciphertext=parse_hex(payload["kem_ciphertext"]),

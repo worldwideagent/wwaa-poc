@@ -70,6 +70,38 @@ def asset_limits_map(rows: Sequence[Mapping[str, Any]]) -> dict[str, int] | None
     return out
 
 
+def mandate_per_action_limits(body: Mapping[str, Any]) -> dict[tuple[str, str], int] | None:
+    """Extract ``per_action_limits`` from a mandate body as ``{(action_kind, asset_id): int}``.
+
+    Returns ``{}`` when the optional key is absent. Returns ``None`` if a
+    duplicate ``(action_kind, asset_id)`` pair is encountered.
+    """
+    rows = body.get("per_action_limits")
+    if rows is None:
+        return {}
+    out: dict[tuple[str, str], int] = {}
+    for row in rows:
+        key = (str(row["action_kind"]), str(row["asset_id"]))
+        if key in out:
+            return None
+        out[key] = parse_amount(row["max_amount"])
+    return out
+
+
+def _merge_per_action_caps(
+    body_caps: Mapping[tuple[str, str], int],
+    side_caps: Mapping[tuple[str, str], int],
+) -> dict[tuple[str, str], int]:
+    """Merge body and optional side-map caps conservatively (min cap wins)."""
+    merged = dict(body_caps)
+    for key, val in side_caps.items():
+        if key in merged:
+            merged[key] = min(merged[key], val)
+        else:
+            merged[key] = val
+    return merged
+
+
 def check_attenuation(
     parent: Mapping[str, Any],
     child: Mapping[str, Any],
@@ -155,14 +187,20 @@ def check_attenuation(
             if asset_id not in parent_fees or child_fee_cap > parent_fees[asset_id]:
                 _append_unique(reasons, ReasonCode.DELEGATION_WIDENING)
 
-    if parent_per_action_limits or child_per_action_limits:
+    parent_body_act = mandate_per_action_limits(validated_parent)
+    child_body_act = mandate_per_action_limits(validated_child)
+    if parent_body_act is None or child_body_act is None:
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+    else:
         try:
-            p_act = normalize_per_action_limits(parent_per_action_limits)
-            c_act = normalize_per_action_limits(child_per_action_limits)
+            p_side = normalize_per_action_limits(parent_per_action_limits)
+            c_side = normalize_per_action_limits(child_per_action_limits)
         except (ValueError, CanonicalError):
             _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
         else:
-            if parent_assets is not None and child_assets is not None:
+            p_act = _merge_per_action_caps(parent_body_act, p_side)
+            c_act = _merge_per_action_caps(child_body_act, c_side)
+            if (p_act or c_act) and parent_assets is not None and child_assets is not None:
                 _check_per_action_attenuation(
                     reasons,
                     validated_parent=validated_parent,
@@ -292,6 +330,27 @@ def _key_matches_binding(binding: str | frozenset[str], key_id: str) -> bool:
     return key_id in binding
 
 
+def resolve_delegate_binding(
+    delegate_id: str,
+    delegate_bindings: Mapping[str, str | frozenset[str]],
+    known_keys: Mapping[str, Mapping[str, Any]],
+) -> str | frozenset[str] | None:
+    """Resolve ``delegate_id`` to bound key id(s).
+
+    Checks ``delegate_bindings[delegate_id]`` first, then accepts a direct
+    128-hex digest ``delegate_id`` when ``s512:<delegate_id>`` is in
+    ``known_keys``. Returns ``None`` for any unbound label (Finding 20).
+    """
+    binding = delegate_bindings.get(delegate_id)
+    if binding is not None:
+        return binding
+    if len(delegate_id) == 128:
+        candidate = f"s512:{delegate_id}"
+        if candidate in known_keys:
+            return candidate
+    return None
+
+
 def _resolve_ledger_epoch(
     ledger_epoch: int | None,
     current_epoch: int | None,
@@ -399,6 +458,7 @@ def verify_mandate_chain(
         if (
             asset_limits_map(body["per_asset_limits"]) is None
             or asset_limits_map(body["fee_limits"]) is None
+            or mandate_per_action_limits(body) is None
         ):
             _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
 
@@ -454,18 +514,24 @@ def verify_mandate_chain(
 
     leaf = validated_bodies[-1]
     leaf_delegate_key_id: str | None = None
-    leaf_binding = snapshot.delegate_bindings.get(leaf["delegate_id"])
-    if leaf_binding is not None:
-        if isinstance(leaf_binding, str):
-            leaf_delegate_key_id = leaf_binding
-            if check_policy_freshness and leaf_binding not in keyset["delegate_key_ids"]:
-                _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
-        else:
-            active_bound = [k for k in leaf_binding if k in keyset["delegate_key_ids"]]
-            if active_bound:
-                leaf_delegate_key_id = active_bound[0]
-            elif check_policy_freshness:
-                _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
+    leaf_binding = resolve_delegate_binding(
+        leaf["delegate_id"], snapshot.delegate_bindings, snapshot.keys
+    )
+    if leaf_binding is None:
+        _append_unique(
+            reasons,
+            ReasonCode.KEY_NOT_IN_KEYSET if check_policy_freshness else ReasonCode.VERIFICATION_UNAVAILABLE,
+        )
+    elif isinstance(leaf_binding, str):
+        leaf_delegate_key_id = leaf_binding
+        if check_policy_freshness and leaf_binding not in keyset["delegate_key_ids"]:
+            _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
+    else:
+        active_bound = [k for k in leaf_binding if k in keyset["delegate_key_ids"]]
+        if active_bound:
+            leaf_delegate_key_id = active_bound[0]
+        elif check_policy_freshness:
+            _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
 
     return MandateVerificationResult(
         valid=len(reasons) == 0,
@@ -558,8 +624,15 @@ def _verify_child_link(
     if ctx["authority_id"] != parent_body["delegate_id"]:
         _append_unique(reasons, ReasonCode.PRINCIPAL_MISMATCH)
 
-    parent_binding = snapshot.delegate_bindings.get(parent_body["delegate_id"])
-    if parent_binding is not None and not _key_matches_binding(parent_binding, sig_key_id):
+    parent_binding = resolve_delegate_binding(
+        parent_body["delegate_id"], snapshot.delegate_bindings, snapshot.keys
+    )
+    if parent_binding is None:
+        _append_unique(
+            reasons,
+            ReasonCode.KEY_NOT_IN_KEYSET if check_policy_freshness else ReasonCode.VERIFICATION_UNAVAILABLE,
+        )
+    elif not _key_matches_binding(parent_binding, sig_key_id):
         _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
 
     if check_policy_freshness:

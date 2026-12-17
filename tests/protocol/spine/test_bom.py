@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from conftest import sign_decision
+from conftest import owner_approval, sign_console_approval, sign_decision
 from wwaa_core.crypto_pq.secret import KeyPair
 from wwaa_core.spine import KeySnapshot, MemoryClass, Store
 from wwaa_core.spine_bom import BomError, BomVerificationError, build, verify
@@ -22,8 +22,32 @@ def _populated(adjudicator: KeyPair, snapshot: KeySnapshot) -> tuple[Store, str,
         artifact.revision_id, MemoryClass.STATE, "request-1", capabilities={"ingest"}
     )
     decision, signature = sign_decision(request, adjudicator, snapshot)
-    result = store.commit_promotion(decision, signature, snapshot)
-    return store, result.revision_id, [source.revision_id, result.revision_id]
+    result = store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
+    return store, artifact.revision_id, [source.revision_id, result.revision_id]
+
+
+def _procedure_artifact(
+    store: Store,
+    adjudicator: KeyPair,
+    cold_root: KeyPair,
+    snapshot: KeySnapshot,
+) -> str:
+    episode = store.capture("module-1", {"steps": ["check"]}, capabilities={"ingest"})
+    request = store.request_promotion(
+        episode.revision_id, MemoryClass.PROCEDURES, "request-procedure", capabilities={"ingest"}
+    )
+    approval = owner_approval(request, snapshot)
+    approval_signature = sign_console_approval(approval, cold_root, snapshot, ledger_epoch=10)
+    decision, signature = sign_decision(request, adjudicator, snapshot, approval=approval)
+    result = store.commit_promotion(
+        decision,
+        signature,
+        snapshot,
+        ledger_epoch=10,
+        owner_approval=approval,
+        owner_signature=approval_signature,
+    )
+    return result.revision_id
 
 
 def _manifest(store: Store, artifact: str, dependencies: list[str]):
@@ -94,11 +118,11 @@ def test_verification_uses_status_at_declared_position(
         MemoryClass.STATE,
         "request-2",
         capabilities={"ingest"},
-        expected_head=artifact,
+        expected_head=dependencies[1],
     )
     decision, signature = sign_decision(request, adjudicator, snapshot)
-    store.commit_promotion(decision, signature, snapshot)
-    assert store.revision(artifact).status.value == "SUPERSEDED"
+    store.commit_promotion(decision, signature, snapshot, ledger_epoch=10)
+    assert store.revision(dependencies[1]).status.value == "SUPERSEDED"
     assert verify(manifest, store).manifest_digest == manifest.digest
 
 
@@ -116,15 +140,17 @@ def test_unknown_dependency_cannot_be_complete(adjudicator: KeyPair, snapshot: K
         )
 
 
+@pytest.mark.slow
 def test_published_procedure_has_integer_contributor_weights(
-    adjudicator: KeyPair, snapshot: KeySnapshot
+    adjudicator: KeyPair, cold_root: KeyPair, snapshot: KeySnapshot
 ) -> None:
     store, artifact, dependencies = _populated(adjudicator, snapshot)
+    procedure = _procedure_artifact(store, adjudicator, cold_root, snapshot)
     contributors = [{"contributor_id": "source-a", "weight": 60}, {"contributor_id": "source-b", "weight": 40}]
     manifest = build(
         store,
         bom_id="module-bom",
-        artifact={"kind": "PROCEDURE", "revision_id": artifact},
+        artifact={"kind": "PROCEDURE", "revision_id": procedure},
         observer_policy_digest=D(800),
         evidence_graph_root=D(801),
         limits=LIMITS,
@@ -139,7 +165,7 @@ def test_published_procedure_has_integer_contributor_weights(
         build(
             store,
             bom_id="module-bom",
-            artifact={"kind": "PROCEDURE", "revision_id": artifact},
+            artifact={"kind": "PROCEDURE", "revision_id": procedure},
             observer_policy_digest=D(800),
             evidence_graph_root=D(801),
             limits=LIMITS,

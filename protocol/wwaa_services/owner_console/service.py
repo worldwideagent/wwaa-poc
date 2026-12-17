@@ -49,6 +49,7 @@ from wwaa_services.ledger_node.contract import (
 )
 from wwaa_services.owner_console.audit import OutcomeAuditLog, OutcomeEntry
 from wwaa_services.owner_console.cards import (
+    CLOCK_UNAVAILABLE,
     CardVerificationError,
     VerifiedApprovalCard,
     verify_and_build_card,
@@ -113,12 +114,19 @@ class InboxItemView:
     is_expired: bool
 
 
-def _build_signed_context(
+def build_signed_context(
     *,
     card: VerifiedApprovalCard,
     acct_ctx: AccountSigningContext,
 ) -> dict[str, Any]:
-    """Construct the canonical 14-field ``signed.context`` for cold-root signing."""
+    """Construct the canonical 14-field ``signed.context`` for cold-root signing.
+
+    Pinned by Ruling 14 ("Memory"): ``authority_id == card.account_id`` for
+    every approval kind, ``audience == card.node_id`` for
+    ``PROMOTION_APPROVAL`` / ``ACTION_APPROVAL``, ``audience == "ledger-sequencer"``
+    for ``EPOCH_BUMP`` / ``CLIENT_REBIND``, and ``audience == mandate["audience"]``
+    for ``MANDATE_ISSUE``.
+    """
     nonce = secrets.token_hex(16)
     op_id = f"approval-{card.approval_request_digest[5:21]}"
     not_before = format_index(acct_ctx.current_epoch)
@@ -173,6 +181,9 @@ def _build_signed_context(
             "payload_digest": payload_digest,
         },
     )
+
+
+_build_signed_context = build_signed_context
 
 
 class OwnerConsoleService:
@@ -337,11 +348,89 @@ class OwnerConsoleService:
             active_writer_fence=None,
         )
 
+    def _is_node_authorized_for_account(
+        self,
+        node_id: str,
+        account_id: str,
+        *,
+        account_status: AccountStatusResponse | None = None,
+    ) -> bool:
+        """Check whether ``node_id`` is authorized to serve requests for ``account_id``.
+
+        Enforces Finding 5: when attested ledger state is configured, authorization
+        follows the account's active delegate keyset (reflecting any post-genesis
+        ``client.rebind``); otherwise it follows the height-zero genesis directory
+        binding. Fails closed on unknown nodes, unknown accounts, or missing status.
+        """
+        node_entry = self.directory.node_for(node_id)
+        if node_entry is None:
+            return False
+        if self.directory.owners and self.directory.owner_for(account_id) is None:
+            return False
+
+        if self.sequencer_client is not None:
+            status = (
+                account_status
+                if account_status is not None
+                else self._fetch_account_status(account_id)
+            )
+            if status is None:
+                return False
+            active_delegates = {str(k) for k in status.keyset.get("delegate_key_ids", ())}
+            if not active_delegates:
+                return False
+            if self.directory.genesis is not None:
+                try:
+                    rt = self.directory.genesis.runtime_for_node(node_id)
+                except KeyError:
+                    return False
+                if rt.delegate_key.key_id in active_delegates:
+                    return True
+                for label in (node_id, rt.runtime_id, f"delegate-{rt.runtime_id}"):
+                    if set(status.delegate_bindings.get(label, ())) & active_delegates:
+                        return True
+                return False
+            if set(node_entry.delegate_key_ids) & active_delegates:
+                return True
+            if set(status.delegate_bindings.get(node_id, ())) & active_delegates:
+                return True
+            return False
+
+        return node_entry.account_id == account_id
+
+    def _candidate_nodes_for_owner(
+        self,
+        account_id: str,
+        *,
+        account_status: AccountStatusResponse | None = None,
+    ) -> list[str]:
+        """Return sorted configured node ids currently authorized for ``account_id``."""
+        if self.sequencer_client is not None:
+            status = (
+                account_status
+                if account_status is not None
+                else self._fetch_account_status(account_id)
+            )
+            if status is None:
+                return []
+            return [
+                nid
+                for nid in sorted(self._owner_clients)
+                if self._is_node_authorized_for_account(nid, account_id, account_status=status)
+            ]
+        return [
+            nid
+            for nid in sorted(self._owner_clients)
+            if self._is_node_authorized_for_account(nid, account_id)
+        ]
+
     def _fetch_from_nodes(
         self,
         approval_request_digest: str,
-    ) -> tuple[str, ApprovalRequestCardResponse]:
-        """Fetch an approval request by digest from the matching owner node."""
+        *,
+        expected_owner: str | None = None,
+    ) -> tuple[str, ApprovalRequestCardResponse, AccountStatusResponse | None]:
+        """Fetch an approval request only from an authorized owner node (Finding 5)."""
         if not self._owner_clients:
             raise ConsoleProblemError(
                 status=503,
@@ -352,21 +441,52 @@ class OwnerConsoleService:
                 retryable=True,
             )
 
-        ordered_nodes: list[str] = []
-        hinted = self._known_digests.get(approval_request_digest)
-        if hinted and hinted in self._owner_clients:
-            ordered_nodes.append(hinted)
-        for nid in sorted(self._owner_clients):
-            if nid not in ordered_nodes:
-                ordered_nodes.append(nid)
+        expected_status: AccountStatusResponse | None = None
+        if expected_owner is not None:
+            if self.sequencer_client is not None:
+                expected_status = self._fetch_account_status(expected_owner)
+                if expected_status is None:
+                    if self.directory.owner_for(expected_owner) is not None:
+                        raise ConsoleProblemError(
+                            status=503,
+                            code="VERIFICATION_UNAVAILABLE",
+                            title="Account Status Unavailable",
+                            detail=f"Unable to fetch attested policy status for {expected_owner}.",
+                            reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                            retryable=True,
+                        )
+                    raise ConsoleProblemError(
+                        status=404,
+                        code="NOT_FOUND",
+                        title="Approval Request Not Found",
+                        detail="No authorized owner node holds an approval request with that digest.",
+                    )
+            candidate_nodes = self._candidate_nodes_for_owner(
+                expected_owner,
+                account_status=expected_status,
+            )
+            ordered_nodes: list[str] = []
+            hinted = self._known_digests.get(approval_request_digest)
+            if hinted and hinted in candidate_nodes:
+                ordered_nodes.append(hinted)
+            for nid in candidate_nodes:
+                if nid not in ordered_nodes:
+                    ordered_nodes.append(nid)
+        else:
+            ordered_nodes = []
+            hinted = self._known_digests.get(approval_request_digest)
+            if hinted and hinted in self._owner_clients:
+                ordered_nodes.append(hinted)
+            for nid in sorted(self._owner_clients):
+                if nid not in ordered_nodes:
+                    ordered_nodes.append(nid)
 
         saw_transport_error = False
+        saw_unauthorized = False
         for node_id in ordered_nodes:
             client = self._owner_clients[node_id]
             try:
                 resp = client.get_approval_request(approval_request_digest)
-                self._known_digests[approval_request_digest] = node_id
-                return node_id, resp
             except ServiceClientError as exc:
                 if exc.status_code == 404:
                     continue
@@ -379,9 +499,75 @@ class OwnerConsoleService:
                         reason_codes=exc.reason_codes,
                     ) from exc
                 saw_transport_error = True
+                continue
             except httpx.HTTPError:
                 saw_transport_error = True
+                continue
 
+            if resp.node_id != node_id or (
+                expected_owner is not None and resp.account_id != expected_owner
+            ):
+                self.audit_log.append(
+                    approval_request_digest=approval_request_digest,
+                    kind=resp.kind,
+                    account_id=resp.account_id,
+                    node_id=node_id,
+                    outcome="REFUSED",
+                    canonical_payload_digest=resp.canonical_payload_digest,
+                    reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
+                )
+                saw_unauthorized = True
+                continue
+
+            status = (
+                expected_status
+                if expected_owner is not None and resp.account_id == expected_owner
+                else self._fetch_account_status(resp.account_id)
+            )
+            if self.sequencer_client is not None and status is None:
+                if self.directory.owner_for(resp.account_id) is None:
+                    self.audit_log.append(
+                        approval_request_digest=approval_request_digest,
+                        kind=resp.kind,
+                        account_id=resp.account_id,
+                        node_id=node_id,
+                        outcome="REFUSED",
+                        canonical_payload_digest=resp.canonical_payload_digest,
+                        reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
+                    )
+                    saw_unauthorized = True
+                else:
+                    saw_transport_error = True
+                continue
+
+            if not self._is_node_authorized_for_account(
+                node_id,
+                resp.account_id,
+                account_status=status,
+            ):
+                self.audit_log.append(
+                    approval_request_digest=approval_request_digest,
+                    kind=resp.kind,
+                    account_id=resp.account_id,
+                    node_id=node_id,
+                    outcome="REFUSED",
+                    canonical_payload_digest=resp.canonical_payload_digest,
+                    reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
+                )
+                saw_unauthorized = True
+                continue
+
+            self._known_digests[approval_request_digest] = node_id
+            return node_id, resp, status
+
+        if saw_unauthorized:
+            raise ConsoleProblemError(
+                status=403,
+                code="DENIED",
+                title="Unauthorized Node Response",
+                detail="Answering node is not authorized for the named owner account.",
+                reason_codes=(ReasonCode.PRINCIPAL_MISMATCH,),
+            )
         if saw_transport_error:
             raise ConsoleProblemError(
                 status=503,
@@ -410,16 +596,50 @@ class OwnerConsoleService:
             pass
         return None
 
-    def fetch_verified_card(self, approval_request_digest: str) -> VerifiedApprovalCard:
-        """Fetch an approval request from its owner node and verify all canonical bytes."""
-        node_id, resp = self._fetch_from_nodes(approval_request_digest)
+    def fetch_verified_card(
+        self,
+        approval_request_digest: str,
+        *,
+        expected_owner: str | None = None,
+    ) -> VerifiedApprovalCard:
+        """Fetch an approval request from its authorized owner node and verify all canonical bytes.
+
+        Owner-scoped path (``expected_owner="<account_id>"``): used by console pages
+        whenever the owner is known (filtered inbox, inbox card links, and POST
+        decisions bound to the session challenge); only that owner's candidate
+        nodes are contacted.
+
+        Unscoped path (``expected_owner=None``): used by direct digest deep links
+        (``GET /approve/{digest}`` with no ``?owner=``) and programmatic digest
+        lookups. Although every directory node may be queried to locate the digest,
+        the unscoped path is still protected by Finding 5 enforcement:
+        1. The answering node MUST equal ``resp.node_id`` (checked in both
+           ``_fetch_from_nodes`` and ``verify_and_build_card``).
+        2. The answering node MUST be bound to ``resp.account_id`` in attested
+           ledger state (active delegate keyset/bindings) or height-zero genesis.
+        3. Any unauthorized response is logged as ``REFUSED`` (``PRINCIPAL_MISMATCH``)
+           and skipped rather than shadowing a later authorized node; if no
+           authorized node answers, the request fails closed with HTTP 403.
+        """
+        node_id, resp, status = self._fetch_from_nodes(
+            approval_request_digest,
+            expected_owner=expected_owner,
+        )
         current_epoch = self.current_logical_epoch()
-        status = self._fetch_account_status(resp.account_id)
         cold_kid = (
             str(status.keyset["cold_root_key_id"])
             if status is not None
             else self._cold_root_key_id_hint(resp.account_id)
         )
+        if cold_kid is None:
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Cold Root Key Unavailable",
+                detail=f"Cannot verify approval card for {resp.account_id} without a pinned cold_root_key_id.",
+                reason_codes=(ReasonCode.KEY_NOT_IN_KEYSET,),
+                retryable=True,
+            )
         delegates = (
             tuple(str(k) for k in status.keyset["delegate_key_ids"])
             if status is not None
@@ -433,8 +653,9 @@ class OwnerConsoleService:
                 resp,
                 expected_request_digest=approval_request_digest,
                 directory=self.directory,
-                current_epoch=current_epoch,
+                current_epoch=current_epoch if current_epoch is not None else CLOCK_UNAVAILABLE,
                 cold_root_key_id=cold_kid,
+                answering_node_id=node_id,
                 active_delegate_key_ids=delegates,
                 resolved_status=resolved_status,
             )
@@ -477,10 +698,18 @@ class OwnerConsoleService:
                 seen.add(dig)
                 candidates.append((dig, nid))
 
+        allowed_nodes = (
+            set(self._candidate_nodes_for_owner(owner_filter))
+            if owner_filter is not None
+            else None
+        )
+
         items: list[InboxItemView] = []
-        for dig, _nid in candidates:
+        for dig, nid in candidates:
+            if allowed_nodes is not None and nid not in allowed_nodes:
+                continue
             try:
-                card = self.fetch_verified_card(dig)
+                card = self.fetch_verified_card(dig, expected_owner=owner_filter)
             except ConsoleProblemError:
                 continue
             if owner_filter is not None and card.account_id != owner_filter:
@@ -507,9 +736,30 @@ class OwnerConsoleService:
         *,
         approval_request_digest: str,
         approval_code: str,
+        verified_card: VerifiedApprovalCard,
     ) -> ApprovalOutcomeResult:
-        """Verify, cold-sign, self-verify, deliver to node, and log an owner approval."""
-        card = self.fetch_verified_card(approval_request_digest)
+        """Cold-sign, self-verify, deliver to node, and log an owner approval.
+
+        Finding 1 / Ruling 14: ``verified_card`` is required and this method
+        never fetches from a node. The cold root signs ONLY the exact verified
+        card the caller holds and checked the approval code against.
+
+        Finding 11: once the cold device signs, every outcome (``APPROVED``,
+        ``SIGNATURE_VERIFY_FAILED``, ``SUBMISSION_FAILED``, ``DELIVERY_FAILED``)
+        is recorded in the append-only outcome log without secrets or signature bytes.
+        """
+        if not isinstance(verified_card, VerifiedApprovalCard):
+            raise TypeError("approve_request requires a VerifiedApprovalCard instance")
+        if verified_card.approval_request_digest != approval_request_digest:
+            raise ConsoleProblemError(
+                status=422,
+                code="SCHEMA_INVALID",
+                title="Approval Card Digest Mismatch",
+                detail="Verified card digest does not match the approval request digest.",
+                reason_codes=(ReasonCode.PAYLOAD_DIGEST_MISMATCH,),
+            )
+        card = verified_card
+
         if self.audit_log.resolved_entry(approval_request_digest) is not None or card.status in {
             "APPROVED",
             "REJECTED",
@@ -554,7 +804,7 @@ class OwnerConsoleService:
             node_id=card.node_id,
             current_epoch=current_epoch,
         )
-        signed_ctx = _build_signed_context(card=card, acct_ctx=acct_ctx)
+        signed_ctx = build_signed_context(card=card, acct_ctx=acct_ctx)
 
         cold_res = self._call_cold_device(
             card=card,
@@ -583,13 +833,40 @@ class OwnerConsoleService:
                 reason_codes=(reason,),
             )
 
-        self._verify_cold_signature(
-            account_id=card.account_id,
-            acct_ctx=acct_ctx,
-            cold_key_id=cold_res.key_id,
-            signed_ctx=signed_ctx,
-            signature=cold_res.signature,
-        )
+        sig_len = len(cold_res.signature)
+        owner_sig_count, total_sig_count = self._read_cold_counters(card.account_id)
+
+        def _log_post_sign_failure(outcome_label: str, reason_code: str) -> None:
+            self.audit_log.append(
+                approval_request_digest=card.approval_request_digest,
+                kind=card.kind,
+                account_id=card.account_id,
+                node_id=card.node_id,
+                outcome=outcome_label,
+                canonical_payload_digest=card.canonical_payload_digest,
+                signed_record_type=card.signed_record_type,
+                cold_root_key_id=cold_res.key_id,
+                signature_len=sig_len,
+                cold_audit_seq=cold_res.audit_seq,
+                cold_owner_sig_count=owner_sig_count,
+                reason_code=reason_code,
+                logical_epoch=card.current_epoch,
+            )
+
+        try:
+            self._verify_cold_signature(
+                account_id=card.account_id,
+                acct_ctx=acct_ctx,
+                cold_key_id=cold_res.key_id,
+                signed_ctx=signed_ctx,
+                signature=cold_res.signature,
+            )
+        except ConsoleProblemError as exc:
+            _log_post_sign_failure(
+                "SIGNATURE_VERIFY_FAILED",
+                exc.reason_codes[0].value if exc.reason_codes else exc.code,
+            )
+            raise
 
         sig_block = validate(
             "signature.block",
@@ -601,8 +878,6 @@ class OwnerConsoleService:
                 "ctx": signed_ctx,
             },
         )
-
-        owner_sig_count, total_sig_count = self._read_cold_counters(card.account_id)
 
         idempotency_key = f"console-approve-{card.approval_request_digest[5:29]}"
         ledger_policy_status: str | None = None
@@ -621,6 +896,12 @@ class OwnerConsoleService:
                 )
                 ledger_policy_status = pu_resp.status
                 if pu_resp.status == "REJECTED":
+                    reason = (
+                        pu_resp.reason_codes[0].value
+                        if pu_resp.reason_codes
+                        else ReasonCode.POLICY_EPOCH_CAS_CONFLICT.value
+                    )
+                    _log_post_sign_failure("SUBMISSION_FAILED", reason)
                     raise ConsoleProblemError(
                         status=409,
                         code="POLICY_EPOCH_CAS_CONFLICT",
@@ -629,6 +910,8 @@ class OwnerConsoleService:
                         reason_codes=tuple(pu_resp.reason_codes),
                     )
             except LedgerClientError as exc:
+                reason = exc.reason_codes[0].value if exc.reason_codes else exc.code
+                _log_post_sign_failure("SUBMISSION_FAILED", reason)
                 raise ConsoleProblemError(
                     status=exc.status_code if exc.status_code in {403, 409, 503} else 503,
                     code=exc.code if exc.code in {"POLICY_EPOCH_CAS_CONFLICT", "DENIED"} else "VERIFICATION_UNAVAILABLE",
@@ -638,6 +921,10 @@ class OwnerConsoleService:
                     retryable=exc.retryable,
                 ) from exc
             except httpx.HTTPError as exc:
+                _log_post_sign_failure(
+                    "SUBMISSION_FAILED",
+                    ReasonCode.VERIFICATION_UNAVAILABLE.value,
+                )
                 raise ConsoleProblemError(
                     status=503,
                     code="VERIFICATION_UNAVAILABLE",
@@ -655,21 +942,18 @@ class OwnerConsoleService:
             signed_record=card.signed_record,
             signature=sig_block,
         )
-        ack = self._deliver_to_node(card.node_id, submission, idempotency_key=idempotency_key)
+        try:
+            ack = self._deliver_to_node(card.node_id, submission, idempotency_key=idempotency_key)
+        except ConsoleProblemError as exc:
+            _log_post_sign_failure(
+                "DELIVERY_FAILED",
+                exc.reason_codes[0].value if exc.reason_codes else exc.code,
+            )
+            raise
         if not ack.accepted:
-            self.audit_log.append(
-                approval_request_digest=card.approval_request_digest,
-                kind=card.kind,
-                account_id=card.account_id,
-                node_id=card.node_id,
-                outcome="REFUSED",
-                canonical_payload_digest=card.canonical_payload_digest,
-                cold_root_key_id=cold_res.key_id,
-                signature_len=len(cold_res.signature),
-                cold_audit_seq=cold_res.audit_seq,
-                cold_owner_sig_count=owner_sig_count,
-                reason_code=ack.reason_codes[0].value if ack.reason_codes else "NODE_REJECTED",
-                logical_epoch=card.current_epoch,
+            _log_post_sign_failure(
+                "DELIVERY_FAILED",
+                ack.reason_codes[0].value if ack.reason_codes else "NODE_REJECTED",
             )
             raise ConsoleProblemError(
                 status=409,
@@ -686,8 +970,9 @@ class OwnerConsoleService:
             node_id=card.node_id,
             outcome="APPROVED",
             canonical_payload_digest=card.canonical_payload_digest,
+            signed_record_type=card.signed_record_type,
             cold_root_key_id=cold_res.key_id,
-            signature_len=len(cold_res.signature),
+            signature_len=sig_len,
             cold_audit_seq=cold_res.audit_seq,
             cold_owner_sig_count=owner_sig_count,
             logical_epoch=card.current_epoch,
@@ -703,7 +988,7 @@ class OwnerConsoleService:
             signed_record_type=card.signed_record_type,
             cold_root_key_id=cold_res.key_id,
             signature_suite=SUITE_SLH_DSA_128S,
-            signature_len=len(cold_res.signature),
+            signature_len=sig_len,
             cold_audit_seq=cold_res.audit_seq,
             cold_owner_sig_count=owner_sig_count,
             cold_total_sig_count=total_sig_count,
@@ -713,9 +998,25 @@ class OwnerConsoleService:
             ledger_policy_status=ledger_policy_status,
         )
 
-    def decline_request(self, *, approval_request_digest: str) -> ApprovalOutcomeResult:
+    def decline_request(
+        self,
+        *,
+        approval_request_digest: str,
+        verified_card: VerifiedApprovalCard | None = None,
+    ) -> ApprovalOutcomeResult:
         """Decline a pending approval request without invoking the cold device."""
-        card = self.fetch_verified_card(approval_request_digest)
+        if verified_card is not None:
+            if verified_card.approval_request_digest != approval_request_digest:
+                raise ConsoleProblemError(
+                    status=422,
+                    code="SCHEMA_INVALID",
+                    title="Approval Card Digest Mismatch",
+                    detail="Verified card digest does not match the approval request digest.",
+                    reason_codes=(ReasonCode.PAYLOAD_DIGEST_MISMATCH,),
+                )
+            card = verified_card
+        else:
+            card = self.fetch_verified_card(approval_request_digest)
         if self.audit_log.resolved_entry(approval_request_digest) is not None or card.status in {
             "APPROVED",
             "REJECTED",
@@ -950,4 +1251,5 @@ __all__ = [
     "ApprovalOutcomeResult",
     "InboxItemView",
     "OwnerConsoleService",
+    "build_signed_context",
 ]

@@ -43,7 +43,8 @@
   },
   "mandates": [
     {
-      "id": "PRINT-M1",
+      "id": "print-m1",
+      "display_label": "PRINT-M1",
       "owner": "sam",
       "limit": "mandate_limit",
       "granted_actions": [
@@ -63,7 +64,10 @@
       "id": "print-quote",
       "hour_offset": 0,
       "actor": "print-provider",
-      "action": "QUOTE",
+      "action_kinds": [
+        "QUOTE_OFFER"
+      ],
+      "description": "QUOTE",
       "amount_keys": [
         "principal",
         "carry",
@@ -79,7 +83,10 @@
       "id": "print-hold",
       "hour_offset": 0,
       "actor": "sam",
-      "action": "PAY_HOLD",
+      "action_kinds": [
+        "PAY_HOLD"
+      ],
+      "description": "PAY_HOLD",
       "amount_keys": [
         "locked"
       ],
@@ -89,7 +96,10 @@
       "id": "print-key-sealed",
       "hour_offset": 1,
       "actor": "print-provider",
-      "action": "SEALED_DELIVERY",
+      "action_kinds": [
+        "DELIVER_SEALED"
+      ],
+      "description": "SEALED_DELIVERY",
       "amount_keys": [],
       "expected": "sealed_file_label delivered only to the payer's node"
     },
@@ -97,7 +107,10 @@
       "id": "print-delivery-observed",
       "hour_offset": 12,
       "actor": "sam",
-      "action": "OBSERVE",
+      "action_kinds": [
+        "OBSERVE"
+      ],
+      "description": "OBSERVE",
       "amount_keys": [],
       "expected": "delivery_receipt_label recorded"
     },
@@ -105,7 +118,8 @@
       "id": "print-settled",
       "hour_offset": 24,
       "actor": "print-provider",
-      "action": "HOLD_SETTLE",
+      "action_kinds": [],
+      "description": "HOLD_SETTLE",
       "amount_keys": [
         "payee_amount",
         "hold_decay",
