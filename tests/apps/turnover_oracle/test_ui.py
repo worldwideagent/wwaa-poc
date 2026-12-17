@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 import pytest
 from fastapi.testclient import TestClient
 from turnover_oracle.app import CSRF_COOKIE_NAME, HTMX_INTEGRITY, create_app
+from turnover_oracle.config import DEFAULT_PUBLIC_ORIGIN
 from turnover_oracle.fixtures import (
     BRIEF_INJECTION_SENTENCE,
     FixtureStateName,
@@ -231,6 +232,79 @@ def test_csrf_and_origin_protection_on_post_actions() -> None:
     assert port.submitted_drafts == []
     assert client.cookies.get(CSRF_COOKIE_NAME) == csrf
 
+
+@pytest.mark.apps
+@pytest.mark.parametrize("action", ("publish", "poll-once"))
+@pytest.mark.parametrize(
+    ("origin", "expected_status"),
+    (
+        (DEFAULT_PUBLIC_ORIGIN, 303),
+        ("null", 403),
+        ("http://testserver", 403),
+        ("http://evil.localhost:9999", 403),
+    ),
+)
+def test_post_actions_require_configured_public_origin(
+    action: str,
+    origin: str,
+    expected_status: int,
+) -> None:
+    fixture_state: FixtureStateName = "pending_consultation" if action == "poll-once" else "unpublished"
+    port = InMemoryPublisherPort.for_fixture_state(fixture_state)
+    client = TestClient(create_app(port))
+    initial = client.get("/")
+    csrf = _extract_csrf(initial.text)
+    pending_before = port.get_module_snapshot().pending_request_count
+
+    response = client.post(
+        f"/actions/{action}",
+        data={"_csrf": csrf, "operation_key": f"origin-{action}-{expected_status}"},
+        headers={"Origin": origin},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == expected_status
+    if expected_status == 303:
+        assert len(port.submitted_drafts) == 1
+    else:
+        assert port.submitted_drafts == []
+        assert port.submitted_bom_drafts == []
+        assert port.submitted_terms_drafts == []
+        assert port.get_module_snapshot().pending_request_count == pending_before
+
+
+@pytest.mark.apps
+def test_html_error_and_static_responses_use_same_origin_referrer_policy() -> None:
+    port = InMemoryPublisherPort.for_fixture_state("unpublished")
+    client = TestClient(create_app(port))
+    page = client.get("/")
+    csrf = _extract_csrf(page.text)
+    valid_action_headers = {
+        "Origin": DEFAULT_PUBLIC_ORIGIN,
+        "HX-Request": "true",
+    }
+    responses = (
+        page,
+        client.get("/partials/live"),
+        client.post(
+            "/actions/publish",
+            data={"_csrf": csrf, "operation_key": "header-publish"},
+            headers=valid_action_headers,
+        ),
+        client.post(
+            "/actions/poll-once",
+            data={"_csrf": csrf},
+            headers=valid_action_headers,
+        ),
+        client.post("/actions/publish", data={}),
+        client.get("/does-not-exist"),
+        client.get("/static/app.css"),
+        client.get("/static/manifest.webmanifest"),
+        client.get("/static/vendor/htmx.min.js"),
+    )
+
+    for response in responses:
+        assert response.headers["Referrer-Policy"] == "same-origin"
 
 @pytest.mark.apps
 def test_live_partial_returns_204_when_cursor_unchanged() -> None:

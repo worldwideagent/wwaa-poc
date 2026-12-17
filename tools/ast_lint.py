@@ -5,8 +5,8 @@ The amount check is deliberately conservative and name based: amount-like variab
 mapping keys, assignments and call results are tainted, and arithmetic or numeric conversion of a
 tainted value is rejected. Amount-like names contain one of the tokens in AMOUNT_TOKENS. It does
 not infer API schemas, follow functions, or recognise a generically named value; rule 15 is the
-runtime backstop. Jinja checks are stronger: every arithmetic operator and listed numeric filter
-in a template expression is rejected, regardless of variable names.
+runtime backstop. Jinja rejects arithmetic operators and computing numeric filters regardless of
+variable names; length/count are accepted for collections but rejected for amount-like inputs.
 
 This is a PoC tripwire, not a proof that arbitrary obfuscated Python cannot perform arithmetic.
 """
@@ -21,9 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
-FORBIDDEN_IMPORTS = frozenset(
-    {"hashlib", "hmac", "secrets", "oqs", "cryptography", "nacl", "rfc8785"}
-)
+FORBIDDEN_IMPORTS = frozenset({"hashlib", "hmac", "oqs", "cryptography", "nacl", "rfc8785"})
+SECRETS_ALLOWED_NAMES = frozenset({"token_urlsafe", "token_hex", "token_bytes", "compare_digest"})
 DYNAMIC_IMPORT_ROOTS = frozenset({"importlib"})
 AMOUNT_TOKENS = frozenset(
     {
@@ -50,8 +49,10 @@ AMOUNT_TOKENS = frozenset(
     }
 )
 NUMERIC_CALLS = frozenset({"abs", "Decimal", "float", "int", "max", "min", "round", "sum"})
-NUMERIC_FILTERS = frozenset(
-    {"abs", "ceil", "count", "float", "floor", "int", "length", "max", "min", "round", "sum"}
+NUMERIC_FILTERS = frozenset({"abs", "ceil", "float", "floor", "int", "max", "min", "round", "sum"})
+COUNT_FILTERS = frozenset({"count", "length"})
+COUNT_COLLECTION_TOKENS = frozenset(
+    {"contributors", "entries", "items", "legs", "records", "results", "rows"}
 )
 CRYPTO_CALLS = frozenset(
     {
@@ -208,6 +209,30 @@ class _AppVisitor(ast.NodeVisitor):
                 for alias in node.names:
                     self.aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
         self.findings: List[Finding] = []
+        self.annotation_nodes: Set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AnnAssign):
+                self.annotation_nodes.add(id(node.annotation))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.returns is not None:
+                    self.annotation_nodes.add(id(node.returns))
+                arguments = [
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                    node.args.vararg,
+                    node.args.kwarg,
+                ]
+                self.annotation_nodes.update(
+                    id(argument.annotation)
+                    for argument in arguments
+                    if argument is not None and argument.annotation is not None
+                )
+
+    def visit(self, node: ast.AST):
+        if id(node) in self.annotation_nodes:
+            return None
+        return super().visit(node)
 
     def add(self, node: ast.AST, rule: str, message: str) -> None:
         self.findings.append(Finding(self.path, getattr(node, "lineno", 1), rule, message))
@@ -217,6 +242,8 @@ class _AppVisitor(ast.NodeVisitor):
             root = alias.name.split(".")[0]
             if root in FORBIDDEN_IMPORTS:
                 self.add(node, "R4-CRYPTO", f"forbidden application-side import {alias.name}")
+            if root == "secrets" and alias.name != "secrets":
+                self.add(node, "R4-CRYPTO", f"secrets exposes no importable submodule {alias.name}")
             if root in DYNAMIC_IMPORT_ROOTS:
                 self.add(node, "R4-DYNAMIC", f"dynamic import machinery {alias.name}")
         self.generic_visit(node)
@@ -230,6 +257,10 @@ class _AppVisitor(ast.NodeVisitor):
             self.add(node, "R4-DYNAMIC", f"dynamic import machinery {module}")
         for alias in node.names:
             imported = f"{module}.{alias.name}"
+            if root == "secrets" and (
+                alias.name == "*" or alias.name not in SECRETS_ALLOWED_NAMES
+            ):
+                self.add(node, "R4-CRYPTO", f"secrets name {alias.name} is not allowlisted")
             if imported == "zlib.crc32":
                 self.add(node, "R4-CRC32", "CRC32 is a protocol-side digest operation here")
             if imported in {"uuid.uuid3", "uuid.uuid5"}:
@@ -249,6 +280,8 @@ class _AppVisitor(ast.NodeVisitor):
             self.add(node, "R4-UUID", f"deterministic UUID {node.attr} is forbidden")
         if qualified == "socket.AF_UNIX":
             self.add(node, "R4-AF_UNIX", "applications must use the HTTP Local Agent API")
+        if owner == "secrets" and node.attr not in SECRETS_ALLOWED_NAMES:
+            self.add(node, "R4-CRYPTO", f"secrets attribute {node.attr} is not allowlisted")
         if node.attr in {"private_key", "secret_key"}:
             self.add(node, "R4-CRYPTO", "secret key material cannot cross the application boundary")
         self.generic_visit(node)
@@ -300,6 +333,13 @@ class _AppVisitor(ast.NodeVisitor):
             _amount_expression(arg, self.tainted) for arg in node.args
         ):
             self.add(node, "R4-AMOUNT", f"numeric conversion or aggregation {dotted} on an amount")
+        if dotted == "getattr" and len(node.args) >= 2:
+            owner_name = _dotted_name(node.args[0])
+            owner = self.aliases.get(owner_name, owner_name)
+            attribute = node.args[1]
+            attribute_name = attribute.value if isinstance(attribute, ast.Constant) else None
+            if owner == "secrets" and attribute_name not in SECRETS_ALLOWED_NAMES:
+                self.add(node, "R4-CRYPTO", "dynamic access to a non-allowlisted secrets name")
         self.generic_visit(node)
 
 
@@ -344,6 +384,14 @@ def _without_strings(expression: str) -> str:
     return "".join(result)
 
 
+def _amount_count_input(expression: str) -> bool:
+    base = expression.split("|", 1)[0].strip()
+    terminal = re.search(r"([A-Za-z_]\w*)\s*$", base)
+    if terminal and _split_name(terminal.group(1)) & COUNT_COLLECTION_TOKENS:
+        return False
+    return _amount_name(expression)
+
+
 def lint_jinja_source(source: str, path: str = "<memory>") -> List[Finding]:
     """Reject arithmetic and numeric filters in Jinja interpolation and statement expressions."""
     findings: List[Finding] = []
@@ -361,9 +409,13 @@ def lint_jinja_source(source: str, path: str = "<memory>") -> List[Finding]:
                 Finding(path, line, "R4-TEMPLATE-ARITH", f"template operator {operator.group(0)}")
             )
         for match in re.finditer(r"\|\s*([A-Za-z_]\w*)", cleaned):
-            if match.group(1) in NUMERIC_FILTERS:
+            filter_name = match.group(1)
+            amount_count = filter_name in COUNT_FILTERS and _amount_count_input(
+                cleaned[: match.start()]
+            )
+            if filter_name in NUMERIC_FILTERS or amount_count:
                 findings.append(
-                    Finding(path, line, "R4-TEMPLATE-FILTER", f"numeric filter {match.group(1)}")
+                    Finding(path, line, "R4-TEMPLATE-FILTER", f"numeric filter {filter_name}")
                 )
     return findings
 
@@ -398,14 +450,55 @@ def lint_ast(root: Path) -> List[Finding]:
     return findings
 
 
+STDLIB_EXTENSION_NAMES = frozenset(
+    {
+        "_csv",
+        "_ctypes",
+        "_decimal",
+        "_elementtree",
+        "_hashlib",
+        "_json",
+        "_multiprocessing",
+        "_socket",
+        "_ssl",
+        "array",
+        "binascii",
+        "fcntl",
+        "grp",
+        "math",
+        "mmap",
+        "pwd",
+        "pyexpat",
+        "resource",
+        "select",
+        "struct",
+        "termios",
+        "time",
+        "unicodedata",
+        "zlib",
+    }
+)
+
+
 def _stdlib_roots() -> Set[str]:
+    roots = set(sys.builtin_module_names) | STDLIB_EXTENSION_NAMES | {"tomllib", "__future__"}
     names = getattr(sys, "stdlib_module_names", None)
     if names is not None:
-        return set(names) | {"tomllib"}
+        return roots | set(names)
     stdlib = Path(sysconfig.get_paths()["stdlib"])
-    roots = {path.stem for path in stdlib.glob("*.py")}
-    roots |= {path.name for path in stdlib.iterdir() if path.is_dir() and path.name != "site-packages"}
-    roots |= {"tomllib", "__future__"}
+    roots |= {path.stem for path in stdlib.glob("*.py")}
+    roots |= {
+        path.name
+        for path in stdlib.iterdir()
+        if path.is_dir() and path.name not in {"site-packages", "dist-packages"}
+    }
+    for directory in (stdlib, stdlib / "lib-dynload"):
+        if directory.is_dir():
+            roots |= {
+                path.name.split(".", 1)[0]
+                for path in directory.iterdir()
+                if path.suffix in {".so", ".dylib", ".pyd", ".dll", ".sl"}
+            }
     return roots
 
 

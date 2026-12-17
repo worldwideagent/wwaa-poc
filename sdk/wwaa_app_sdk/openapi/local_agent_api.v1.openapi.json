@@ -1,0 +1,6469 @@
+{
+  "components": {
+    "schemas": {
+      "ActionKind": {
+        "description": "Closed action vocabulary. See the module docstring for why each name exists.",
+        "enum": [
+          "DISCOVER",
+          "QUOTE_ACCEPT",
+          "PAY_HOLD",
+          "CONSULT_EXECUTE",
+          "DISPUTE_SUBMIT",
+          "AI_TRAINING",
+          "REDISTRIBUTE",
+          "OBSERVE",
+          "TRANSFER",
+          "QUOTE_OFFER",
+          "DELIVER_SEALED",
+          "HOLD_RELEASE",
+          "ATTEST",
+          "PUBLISH",
+          "EXPORT_STATE",
+          "DELEGATE"
+        ],
+        "title": "ActionKind",
+        "type": "string"
+      },
+      "AgentEvent": {
+        "additionalProperties": false,
+        "description": "One durable-cursor event delivered by long-polling GET /agent/v1/events.",
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "event_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "request.quote",
+              "request.sealed_delivery",
+              "request.observation",
+              "request.evaluation",
+              "notice.acceptance",
+              "notice.dispute",
+              "operation.updated",
+              "approval.resolved",
+              "hold.updated",
+              "receipt.final",
+              "sealed.received",
+              "episode.captured",
+              "spine.status_changed",
+              "policy.epoch_changed",
+              "writer.fenced",
+              "bundle.updated"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "sealed_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed Id"
+          },
+          "seq": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Seq",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/EventVerification"
+          }
+        },
+        "required": [
+          "seq",
+          "event_id",
+          "kind",
+          "verification"
+        ],
+        "title": "AgentEvent",
+        "type": "object"
+      },
+      "AppSchemaRegisterRequest": {
+        "additionalProperties": false,
+        "description": "Register an application JSON Schema document; node computes app_schema_cid.",
+        "properties": {
+          "schema_document": {
+            "additionalProperties": true,
+            "title": "Schema Document",
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema_document"
+        ],
+        "title": "AppSchemaRegisterRequest",
+        "type": "object"
+      },
+      "AppSchemaRegisterResponse": {
+        "additionalProperties": false,
+        "description": "Canonical digest of a registered application schema.",
+        "properties": {
+          "app_schema_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "App Schema Cid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app_schema_cid"
+        ],
+        "title": "AppSchemaRegisterResponse",
+        "type": "object"
+      },
+      "AppTermsObject": {
+        "additionalProperties": false,
+        "description": "Opaque application terms container; protocol hashes and never interprets body.",
+        "properties": {
+          "app_schema_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "App Schema Cid",
+            "type": "string"
+          },
+          "body": {
+            "additionalProperties": true,
+            "title": "Body",
+            "type": "object"
+          }
+        },
+        "required": [
+          "app_schema_cid",
+          "body"
+        ],
+        "title": "AppTermsObject",
+        "type": "object"
+      },
+      "ApprovalHandoff": {
+        "additionalProperties": false,
+        "description": "Hand-off link to the owner console for owner-only actions (spec p.368).",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "approval_request_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Approval Request Digest",
+            "type": "string"
+          },
+          "expires_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "MANDATE_ISSUE",
+              "PROMOTION_APPROVAL",
+              "CLIENT_REBIND",
+              "EPOCH_BUMP",
+              "ACTION_APPROVAL"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "status": {
+            "default": "PENDING",
+            "enum": [
+              "PENDING",
+              "APPROVED",
+              "REJECTED",
+              "EXPIRED"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_request_digest",
+          "kind",
+          "url",
+          "account_id",
+          "node_id",
+          "expires_at"
+        ],
+        "title": "ApprovalHandoff",
+        "type": "object"
+      },
+      "AssetLimitView": {
+        "additionalProperties": false,
+        "description": "Per-asset spending or fee cap in a mandate.",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "max_amount"
+        ],
+        "title": "AssetLimitView",
+        "type": "object"
+      },
+      "BalanceEntry": {
+        "additionalProperties": false,
+        "description": "One balance row as reported by the node (rule 15).",
+        "properties": {
+          "account_ref": {
+            "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+            "title": "Account Ref",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "booked": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Booked",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "spendable",
+              "hold",
+              "lien",
+              "bond_free",
+              "bond_frozen",
+              "commons",
+              "issuer",
+              "suspense"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "live": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Live",
+            "type": "string"
+          },
+          "ref_epoch": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Ref Epoch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_ref",
+          "kind",
+          "asset_id",
+          "exponent",
+          "booked",
+          "ref_epoch",
+          "live"
+        ],
+        "title": "BalanceEntry",
+        "type": "object"
+      },
+      "BalancesResponse": {
+        "additionalProperties": false,
+        "description": "Account balances at the node's current watermark.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "balances": {
+            "items": {
+              "$ref": "#/components/schemas/BalanceEntry"
+            },
+            "title": "Balances",
+            "type": "array"
+          },
+          "watermark": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Watermark",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "watermark",
+          "balances"
+        ],
+        "title": "BalancesResponse",
+        "type": "object"
+      },
+      "BomArtifact": {
+        "additionalProperties": false,
+        "description": "Artifact described by a SPINE-BOM manifest.",
+        "properties": {
+          "digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ANSWER",
+              "PROCEDURE"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "object_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "revision_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "object_id",
+          "revision_id",
+          "digest"
+        ],
+        "title": "BomArtifact",
+        "type": "object"
+      },
+      "BomDependency": {
+        "additionalProperties": false,
+        "description": "One declared dependency edge in a SPINE-BOM manifest.",
+        "properties": {
+          "edge_type": {
+            "enum": [
+              "DERIVED_FROM",
+              "SUPPORTS",
+              "CONTRADICTS",
+              "SUPERSEDES",
+              "INVALIDATES"
+            ],
+            "title": "Edge Type",
+            "type": "string"
+          },
+          "materiality": {
+            "enum": [
+              "ESSENTIAL",
+              "CORROBORATING",
+              "BACKGROUND",
+              "EXECUTION_ONLY"
+            ],
+            "title": "Materiality",
+            "type": "string"
+          },
+          "ordinal": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Ordinal",
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/BomRevisionRef"
+          },
+          "rights": {
+            "$ref": "#/components/schemas/BomRights"
+          },
+          "royalty": {
+            "$ref": "#/components/schemas/BomRoyalty"
+          }
+        },
+        "required": [
+          "ordinal",
+          "ref",
+          "edge_type",
+          "materiality",
+          "rights",
+          "royalty"
+        ],
+        "title": "BomDependency",
+        "type": "object"
+      },
+      "BomDraftRequest": {
+        "additionalProperties": false,
+        "description": "Unsigned SPINE-BOM draft submitted by an app for node sealing/digesting.",
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/BomArtifact"
+          },
+          "bom_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Bom Id",
+            "type": "string"
+          },
+          "bom_revision": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Bom Revision",
+            "type": "string"
+          },
+          "completeness_label": {
+            "enum": [
+              "COMPLETE_FOR_DECLARED_CLOSURE",
+              "TRUNCATED",
+              "MISSING_WITNESS",
+              "UNKNOWN_SOURCE"
+            ],
+            "title": "Completeness Label",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/BomDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/BomLimits"
+          },
+          "observer_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Observer Policy Digest",
+            "type": "string"
+          },
+          "revoked_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/BomRevokedDependency"
+            },
+            "title": "Revoked Dependencies",
+            "type": "array"
+          },
+          "supersedes_manifest_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes Manifest Digest"
+          },
+          "unknown_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/BomUnknownDependency"
+            },
+            "title": "Unknown Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bom_id",
+          "bom_revision",
+          "artifact",
+          "observer_policy_digest",
+          "limits",
+          "completeness_label"
+        ],
+        "title": "BomDraftRequest",
+        "type": "object"
+      },
+      "BomLimits": {
+        "additionalProperties": false,
+        "description": "Closure bounds declared on a SPINE-BOM manifest.",
+        "properties": {
+          "cycle_rule": {
+            "const": "REJECT",
+            "default": "REJECT",
+            "title": "Cycle Rule",
+            "type": "string"
+          },
+          "max_depth": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Depth",
+            "type": "string"
+          },
+          "max_edges": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Edges",
+            "type": "string"
+          },
+          "max_nodes": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Nodes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "max_depth",
+          "max_nodes",
+          "max_edges"
+        ],
+        "title": "BomLimits",
+        "type": "object"
+      },
+      "BomResponse": {
+        "additionalProperties": false,
+        "description": "Immutable SPINE-BOM read model (spec pp.224, 416).",
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/BomArtifact"
+          },
+          "bom_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Bom Id",
+            "type": "string"
+          },
+          "bom_revision": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Bom Revision",
+            "type": "string"
+          },
+          "bom_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Bom Revision Digest",
+            "type": "string"
+          },
+          "completeness_label": {
+            "enum": [
+              "COMPLETE_FOR_DECLARED_CLOSURE",
+              "TRUNCATED",
+              "MISSING_WITNESS",
+              "UNKNOWN_SOURCE"
+            ],
+            "title": "Completeness Label",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/BomDependency"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "evidence_as_of_position": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Evidence As Of Position",
+            "type": "string"
+          },
+          "evidence_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Evidence At",
+            "type": "string"
+          },
+          "evidence_graph_root": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Evidence Graph Root",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/BomLimits"
+          },
+          "observer_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Observer Policy Digest",
+            "type": "string"
+          },
+          "revoked_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/BomRevokedDependency"
+            },
+            "title": "Revoked Dependencies",
+            "type": "array"
+          },
+          "royalty_policy_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Royalty Policy Digest"
+          },
+          "supersedes_manifest_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes Manifest Digest"
+          },
+          "tenant": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Tenant",
+            "type": "string"
+          },
+          "unknown_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/BomUnknownDependency"
+            },
+            "title": "Unknown Dependencies",
+            "type": "array"
+          },
+          "use_receipt_digests": {
+            "items": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "title": "Use Receipt Digests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bom_revision_digest",
+          "tenant",
+          "bom_id",
+          "bom_revision",
+          "artifact",
+          "observer_policy_digest",
+          "evidence_graph_root",
+          "evidence_as_of_position",
+          "evidence_at",
+          "limits",
+          "dependencies",
+          "unknown_dependencies",
+          "revoked_dependencies",
+          "completeness_label"
+        ],
+        "title": "BomResponse",
+        "type": "object"
+      },
+      "BomRevisionRef": {
+        "additionalProperties": false,
+        "description": "Reference to one upstream revision in a SPINE-BOM dependency list.",
+        "properties": {
+          "digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "issuer": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Issuer",
+            "type": "string"
+          },
+          "revision_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Revision Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issuer",
+          "revision_id",
+          "digest"
+        ],
+        "title": "BomRevisionRef",
+        "type": "object"
+      },
+      "BomRevokedDependency": {
+        "additionalProperties": false,
+        "description": "Revoked dependency entry recorded in a SPINE-BOM manifest.",
+        "properties": {
+          "ref": {
+            "$ref": "#/components/schemas/BomRevisionRef"
+          },
+          "withdrawal_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Withdrawal Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "withdrawal_digest"
+        ],
+        "title": "BomRevokedDependency",
+        "type": "object"
+      },
+      "BomRights": {
+        "additionalProperties": false,
+        "description": "Rights metadata attached to one BOM dependency edge.",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionKind"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "grant_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Digest"
+          },
+          "license_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License Digest"
+          }
+        },
+        "title": "BomRights",
+        "type": "object"
+      },
+      "BomRoyalty": {
+        "additionalProperties": false,
+        "description": "Royalty policy reference attached to one BOM dependency edge.",
+        "properties": {
+          "obligation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Obligation Id"
+          },
+          "royalty_policy_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Royalty Policy Digest"
+          }
+        },
+        "title": "BomRoyalty",
+        "type": "object"
+      },
+      "BomUnknownDependency": {
+        "additionalProperties": false,
+        "description": "Unresolved dependency entry recorded in a SPINE-BOM manifest.",
+        "properties": {
+          "hint_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Hint Digest",
+            "type": "string"
+          },
+          "reason": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hint_digest",
+          "reason"
+        ],
+        "title": "BomUnknownDependency",
+        "type": "object"
+      },
+      "BudgetBreakdown": {
+        "additionalProperties": false,
+        "description": "Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367).",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "budget_authority_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Budget Authority Id",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "held_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Held Amount",
+            "type": "string"
+          },
+          "limit_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Limit Amount",
+            "type": "string"
+          },
+          "remaining_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Remaining Amount",
+            "type": "string"
+          },
+          "spent_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Spent Amount",
+            "type": "string"
+          },
+          "unknown_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Unknown Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "budget_authority_id",
+          "asset_id",
+          "exponent",
+          "limit_amount",
+          "spent_amount",
+          "held_amount",
+          "unknown_amount",
+          "remaining_amount"
+        ],
+        "title": "BudgetBreakdown",
+        "type": "object"
+      },
+      "BundleExportRequest": {
+        "additionalProperties": false,
+        "description": "Request active-state bundle export; always requires owner approval (spec p.370).",
+        "properties": {
+          "target_delegate_key_id": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Target Delegate Key Id",
+            "type": "string"
+          },
+          "target_node_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Target Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_delegate_key_id",
+          "target_node_id"
+        ],
+        "title": "BundleExportRequest",
+        "type": "object"
+      },
+      "BundleImportReport": {
+        "additionalProperties": false,
+        "description": "Verification report comparing the node and independent verifier outputs.",
+        "properties": {
+          "items_verified": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Items Verified",
+            "type": "string"
+          },
+          "manifest_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Manifest Digest",
+            "type": "string"
+          },
+          "verify2_equal": {
+            "title": "Verify2 Equal",
+            "type": "boolean"
+          },
+          "writer_fence": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writer Fence"
+          }
+        },
+        "required": [
+          "verify2_equal",
+          "manifest_digest",
+          "items_verified"
+        ],
+        "title": "BundleImportReport",
+        "type": "object"
+      },
+      "BundleImportRequest": {
+        "additionalProperties": false,
+        "description": "Request active-state bundle import from opaque base64 bundle bytes.",
+        "properties": {
+          "bundle_b64": {
+            "minLength": 1,
+            "title": "Bundle B64",
+            "type": "string"
+          },
+          "expected_manifest_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Manifest Digest"
+          }
+        },
+        "required": [
+          "bundle_b64"
+        ],
+        "title": "BundleImportRequest",
+        "type": "object"
+      },
+      "BundleResponse": {
+        "additionalProperties": false,
+        "description": "Status and opaque payload/report of an active-state bundle operation.",
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bundle_b64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle B64"
+          },
+          "bundle_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Bundle Id",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "EXPORT",
+              "IMPORT"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "import_report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BundleImportReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "NEEDS_APPROVAL",
+              "PENDING",
+              "READY",
+              "IMPORTED",
+              "REJECTED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "direction",
+          "status"
+        ],
+        "title": "BundleResponse",
+        "type": "object"
+      },
+      "Decision": {
+        "description": "Three-way result. Anything but ALLOW stops the operation (spec RGT-012, p.110).",
+        "enum": [
+          "ALLOW",
+          "DENY",
+          "INDETERMINATE"
+        ],
+        "title": "Decision",
+        "type": "string"
+      },
+      "DraftDecisionResponse": {
+        "additionalProperties": false,
+        "description": "Evaluated gate outcome for a submitted DraftIntent (spec pp.110-111, 555).",
+        "properties": {
+          "action_intent_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Intent Digest"
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bom_revision_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bom Revision Digest"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "next_poll_ms": {
+            "anyOf": [
+              {
+                "maximum": 60000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Poll Ms"
+          },
+          "operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "original_operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Original Operation Id",
+            "type": "string"
+          },
+          "proposal_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "signer_invoked": {
+            "title": "Signer Invoked",
+            "type": "boolean"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/Stage"
+          },
+          "sub_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          }
+        },
+        "required": [
+          "operation_id",
+          "original_operation_id",
+          "proposal_id",
+          "decision",
+          "reason_codes",
+          "stage",
+          "signer_invoked"
+        ],
+        "title": "DraftDecisionResponse",
+        "type": "object"
+      },
+      "DraftIntentRequest": {
+        "additionalProperties": false,
+        "description": "Unsigned DraftIntent submitted by an app (spec p.555; node overwrites source digest).",
+        "properties": {
+          "action_kind": {
+            "$ref": "#/components/schemas/ActionKind"
+          },
+          "data_scope": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Data Scope",
+            "type": "array"
+          },
+          "expires_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "proposal_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "proposed_params": {
+            "$ref": "#/components/schemas/DraftProposedParams"
+          },
+          "purpose": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "recipient_authority_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Recipient Authority Id",
+            "type": "string"
+          },
+          "source_manifest_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Manifest Digest"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "action_kind",
+          "purpose",
+          "data_scope",
+          "recipient_authority_id",
+          "proposed_params",
+          "expires_at"
+        ],
+        "title": "DraftIntentRequest",
+        "type": "object"
+      },
+      "DraftProposedParams": {
+        "additionalProperties": false,
+        "description": "Parameters attached to an unsigned DraftIntent.",
+        "properties": {
+          "app_terms": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppTermsObject"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "in_reply_to": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Reply To"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          }
+        },
+        "title": "DraftProposedParams",
+        "type": "object"
+      },
+      "EpisodeIngestRequest": {
+        "additionalProperties": false,
+        "description": "Ingest external material as a captured, unpromoted Episode (spec p.101).\n\nApps never supply source or taint labels: the node assigns them.",
+        "properties": {
+          "app_schema_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "App Schema Cid",
+            "type": "string"
+          },
+          "object_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "purpose": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
+          }
+        },
+        "required": [
+          "object_id",
+          "purpose",
+          "app_schema_cid",
+          "payload"
+        ],
+        "title": "EpisodeIngestRequest",
+        "type": "object"
+      },
+      "EpisodeIngestResponse": {
+        "additionalProperties": false,
+        "description": "Captured Episode confirmation with node-assigned source label.",
+        "properties": {
+          "object_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Revision Digest",
+            "type": "string"
+          },
+          "source_label": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Label",
+            "type": "string"
+          },
+          "spine_class": {
+            "const": "EPISODES",
+            "default": "EPISODES",
+            "title": "Spine Class",
+            "type": "string"
+          },
+          "status": {
+            "const": "CAPTURED",
+            "default": "CAPTURED",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision_digest",
+          "object_id",
+          "source_label"
+        ],
+        "title": "EpisodeIngestResponse",
+        "type": "object"
+      },
+      "EventFeedResponse": {
+        "additionalProperties": false,
+        "description": "Page of ordered events plus durable cursor for the next long-poll.",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/AgentEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "title": "Next Cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor",
+          "has_more"
+        ],
+        "title": "EventFeedResponse",
+        "type": "object"
+      },
+      "EventVerification": {
+        "additionalProperties": false,
+        "description": "Border verification metadata attached to each feed event.",
+        "properties": {
+          "checkpoint_seq": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Seq"
+          },
+          "policy_epoch": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Epoch"
+          },
+          "sender_authority_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender Authority Id"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "verified"
+        ],
+        "title": "EventVerification",
+        "type": "object"
+      },
+      "FrozenSliceView": {
+        "additionalProperties": false,
+        "description": "One provisionally frozen slice on an open hold.",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "slice_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Slice Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slice_id",
+          "hold_id",
+          "asset_id",
+          "amount"
+        ],
+        "title": "FrozenSliceView",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "additionalProperties": false,
+        "description": "Node liveness and current watermark summary.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "policy_epoch": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Policy Epoch",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "degraded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "watermark": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Watermark",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "node_id",
+          "account_id",
+          "policy_epoch",
+          "watermark"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "HoldEntry": {
+        "additionalProperties": false,
+        "description": "One hold row as seen by the owner's node (rule 15).",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "carry_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Carry Amount",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "frozen_slices": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenSliceView"
+            },
+            "title": "Frozen Slices",
+            "type": "array"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "live_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Live Amount",
+            "type": "string"
+          },
+          "locked_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Locked Amount",
+            "type": "string"
+          },
+          "max_hold_epochs": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Hold Epochs",
+            "type": "string"
+          },
+          "principal_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Principal Amount",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "FROZEN",
+              "SETTLED",
+              "RELEASED"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "term_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Term Cid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "term_cid",
+          "asset_id",
+          "exponent",
+          "principal_amount",
+          "carry_amount",
+          "locked_amount",
+          "live_amount",
+          "state",
+          "max_hold_epochs"
+        ],
+        "title": "HoldEntry",
+        "type": "object"
+      },
+      "HoldsResponse": {
+        "additionalProperties": false,
+        "description": "Holds visible to the owner's node at the current watermark.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/HoldEntry"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "watermark": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Watermark",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "watermark",
+          "holds"
+        ],
+        "title": "HoldsResponse",
+        "type": "object"
+      },
+      "MandateRequestInput": {
+        "additionalProperties": false,
+        "description": "Unsigned request asking the owner to issue a mandate on the owner console.",
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionKind"
+            },
+            "minItems": 1,
+            "title": "Allowed Actions",
+            "type": "array"
+          },
+          "budget_authority_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Authority Id"
+          },
+          "data_scope": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Data Scope",
+            "type": "array"
+          },
+          "expires_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "fee_limits": {
+            "items": {
+              "$ref": "#/components/schemas/AssetLimitView"
+            },
+            "title": "Fee Limits",
+            "type": "array"
+          },
+          "per_asset_limits": {
+            "items": {
+              "$ref": "#/components/schemas/AssetLimitView"
+            },
+            "title": "Per Asset Limits",
+            "type": "array"
+          },
+          "purpose_rules": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Purpose Rules",
+            "type": "array"
+          },
+          "recipient_rules": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "title": "Recipient Rules",
+            "type": "array"
+          },
+          "window_epochs": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Window Epochs",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_actions",
+          "recipient_rules",
+          "purpose_rules",
+          "data_scope",
+          "per_asset_limits",
+          "window_epochs",
+          "expires_at"
+        ],
+        "title": "MandateRequestInput",
+        "type": "object"
+      },
+      "MandateRequestResponse": {
+        "additionalProperties": false,
+        "description": "Always returns INDETERMINATE/NEEDS_APPROVAL with an owner-console hand-off link.",
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ApprovalHandoff"
+          },
+          "decision": {
+            "const": "INDETERMINATE",
+            "default": "INDETERMINATE",
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "sub_state": {
+            "const": "NEEDS_APPROVAL",
+            "default": "NEEDS_APPROVAL",
+            "title": "Sub State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_codes",
+          "approval"
+        ],
+        "title": "MandateRequestResponse",
+        "type": "object"
+      },
+      "MandateSummary": {
+        "additionalProperties": false,
+        "description": "Read view of an active mandate as seen by the owner's node.",
+        "properties": {
+          "allowed_actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionKind"
+            },
+            "title": "Allowed Actions",
+            "type": "array"
+          },
+          "budget_authority_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Budget Authority Id",
+            "type": "string"
+          },
+          "data_scope": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Data Scope",
+            "type": "array"
+          },
+          "delegate_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Delegate Id",
+            "type": "string"
+          },
+          "depth_remaining": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Depth Remaining",
+            "type": "string"
+          },
+          "expires_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "fee_limits": {
+            "items": {
+              "$ref": "#/components/schemas/AssetLimitView"
+            },
+            "title": "Fee Limits",
+            "type": "array"
+          },
+          "mandate_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Mandate Id",
+            "type": "string"
+          },
+          "parent_mandate_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Mandate Digest"
+          },
+          "per_asset_limits": {
+            "items": {
+              "$ref": "#/components/schemas/AssetLimitView"
+            },
+            "title": "Per Asset Limits",
+            "type": "array"
+          },
+          "policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "principal_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "purpose_rules": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Purpose Rules",
+            "type": "array"
+          },
+          "recipient_rules": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "title": "Recipient Rules",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mandate_id",
+          "principal_id",
+          "delegate_id",
+          "policy_digest",
+          "allowed_actions",
+          "recipient_rules",
+          "purpose_rules",
+          "data_scope",
+          "per_asset_limits",
+          "fee_limits",
+          "budget_authority_id",
+          "expires_at",
+          "depth_remaining"
+        ],
+        "title": "MandateSummary",
+        "type": "object"
+      },
+      "MetaResponse": {
+        "additionalProperties": false,
+        "description": "API version, snapshot digest, closed action kinds and caller capabilities.",
+        "properties": {
+          "action_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/ActionKind"
+            },
+            "title": "Action Kinds",
+            "type": "array"
+          },
+          "api_version": {
+            "const": "v1",
+            "default": "v1",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "capabilities": {
+            "items": {
+              "enum": [
+                "read",
+                "draft",
+                "ingest",
+                "sealed.open"
+              ],
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "openapi_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Openapi Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "openapi_digest",
+          "action_kinds",
+          "capabilities"
+        ],
+        "title": "MetaResponse",
+        "type": "object"
+      },
+      "MoneyAmount": {
+        "additionalProperties": false,
+        "description": "Typed value with base-10 integer amount string (spec p.463, rule 15).",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "asset_id",
+          "exponent",
+          "amount"
+        ],
+        "title": "MoneyAmount",
+        "type": "object"
+      },
+      "OperationResponse": {
+        "additionalProperties": false,
+        "description": "Full read view of an operation, its stage, exposure and receipts (spec p.431).",
+        "properties": {
+          "action_intent_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Intent Digest"
+          },
+          "action_kind": {
+            "$ref": "#/components/schemas/ActionKind"
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bom_revision_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bom Revision Digest"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "exposure": {
+            "items": {
+              "$ref": "#/components/schemas/MoneyAmount"
+            },
+            "title": "Exposure",
+            "type": "array"
+          },
+          "next_poll_ms": {
+            "anyOf": [
+              {
+                "maximum": 60000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Poll Ms"
+          },
+          "operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "original_operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Original Operation Id",
+            "type": "string"
+          },
+          "proposal_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "receipts": {
+            "items": {
+              "$ref": "#/components/schemas/ReceiptSummary"
+            },
+            "title": "Receipts",
+            "type": "array"
+          },
+          "reconciled": {
+            "default": false,
+            "title": "Reconciled",
+            "type": "boolean"
+          },
+          "signer_invoked": {
+            "title": "Signer Invoked",
+            "type": "boolean"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/Stage"
+          },
+          "sub_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          }
+        },
+        "required": [
+          "operation_id",
+          "original_operation_id",
+          "proposal_id",
+          "action_kind",
+          "decision",
+          "reason_codes",
+          "stage",
+          "signer_invoked"
+        ],
+        "title": "OperationResponse",
+        "type": "object"
+      },
+      "OperationsListResponse": {
+        "additionalProperties": false,
+        "description": "List of operations known to the node.",
+        "properties": {
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/OperationResponse"
+            },
+            "title": "Operations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "operations"
+        ],
+        "title": "OperationsListResponse",
+        "type": "object"
+      },
+      "PinnedTermsResponse": {
+        "additionalProperties": false,
+        "description": "Canonical pinned terms returned by the node with its term_cid and totals.",
+        "properties": {
+          "all_in_total": {
+            "$ref": "#/components/schemas/MoneyAmount"
+          },
+          "app_terms": {
+            "$ref": "#/components/schemas/AppTermsObject"
+          },
+          "hash_suite": {
+            "const": "shake256-512",
+            "default": "shake256-512",
+            "title": "Hash Suite",
+            "type": "string"
+          },
+          "hold_previews": {
+            "items": {
+              "$ref": "#/components/schemas/TermsHoldPreview"
+            },
+            "title": "Hold Previews",
+            "type": "array"
+          },
+          "protocol_terms": {
+            "$ref": "#/components/schemas/ProtocolTermsInput"
+          },
+          "signed": {
+            "default": true,
+            "title": "Signed",
+            "type": "boolean"
+          },
+          "term_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Term Cid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "term_cid",
+          "protocol_terms",
+          "app_terms",
+          "all_in_total"
+        ],
+        "title": "PinnedTermsResponse",
+        "type": "object"
+      },
+      "PrincipalResponse": {
+        "additionalProperties": false,
+        "description": "Account policy epoch, watermark, active mandates and budget breakdowns.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "budgets": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetBreakdown"
+            },
+            "title": "Budgets",
+            "type": "array"
+          },
+          "mandates": {
+            "items": {
+              "$ref": "#/components/schemas/MandateSummary"
+            },
+            "title": "Mandates",
+            "type": "array"
+          },
+          "node_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "policy_epoch": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Policy Epoch",
+            "type": "string"
+          },
+          "watermark": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Watermark",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "node_id",
+          "policy_epoch",
+          "watermark",
+          "mandates",
+          "budgets"
+        ],
+        "title": "PrincipalResponse",
+        "type": "object"
+      },
+      "ProblemDetail": {
+        "additionalProperties": false,
+        "description": "RFC 9457 problem+json error body carrying closed error codes (spec p.470).",
+        "properties": {
+          "code": {
+            "enum": [
+              "SCHEMA_INVALID",
+              "TOKEN_INVALID",
+              "CAPABILITY_MISSING",
+              "IDEMPOTENCY_KEY_REUSED",
+              "REVISION_CONFLICT",
+              "PROPOSAL_TOO_LARGE",
+              "UNSUPPORTED_APP_SCHEMA",
+              "QUOTA_LIMIT",
+              "VERIFICATION_UNAVAILABLE",
+              "NOT_FOUND",
+              "NOT_IMPLEMENTED"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "evidence_ref": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Ref"
+          },
+          "instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Instance"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Operation Id"
+          },
+          "retryable": {
+            "default": false,
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "status": {
+            "maximum": 599,
+            "minimum": 400,
+            "title": "Status",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "code"
+        ],
+        "title": "ProblemDetail",
+        "type": "object"
+      },
+      "PromotionProposalRequest": {
+        "additionalProperties": false,
+        "description": "Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).",
+        "properties": {
+          "bom_revision_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bom Revision Digest"
+          },
+          "expected_head_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Head Digest"
+          },
+          "source_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Source Revision Digest",
+            "type": "string"
+          },
+          "target_object_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Target Object Id",
+            "type": "string"
+          },
+          "target_spine_class": {
+            "enum": [
+              "STATE",
+              "PROCEDURES",
+              "INVARIANTS",
+              "NOTES"
+            ],
+            "title": "Target Spine Class",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_revision_digest",
+          "target_object_id",
+          "target_spine_class"
+        ],
+        "title": "PromotionProposalRequest",
+        "type": "object"
+      },
+      "PromotionProposalResponse": {
+        "additionalProperties": false,
+        "description": "Status of a promotion proposal and optional owner-console hand-off.",
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalHandoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "source_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Source Revision Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "NEEDS_APPROVAL",
+              "COMMITTED",
+              "REJECTED",
+              "CONFLICT"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_object_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Target Object Id",
+            "type": "string"
+          },
+          "target_spine_class": {
+            "enum": [
+              "STATE",
+              "PROCEDURES",
+              "INVARIANTS",
+              "NOTES"
+            ],
+            "title": "Target Spine Class",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "source_revision_digest",
+          "target_object_id",
+          "target_spine_class",
+          "status"
+        ],
+        "title": "PromotionProposalResponse",
+        "type": "object"
+      },
+      "ProtocolTermsInput": {
+        "additionalProperties": false,
+        "description": "Closed economic terms evaluated by the gate and ledger (spec p.369).",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "bond_ref": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Ref"
+          },
+          "completion_predicate_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Completion Predicate Digest",
+            "type": "string"
+          },
+          "dispute_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Dispute Policy Digest",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "fees": {
+            "items": {
+              "$ref": "#/components/schemas/TermsFeeLine"
+            },
+            "title": "Fees",
+            "type": "array"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/TermsHoldLine"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "observation_slots": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Observation Slots",
+            "type": "array"
+          },
+          "price": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Price",
+            "type": "string"
+          },
+          "rights_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/TermsRightsDependency"
+            },
+            "title": "Rights Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "asset_id",
+          "exponent",
+          "price",
+          "completion_predicate_digest",
+          "dispute_policy_digest"
+        ],
+        "title": "ProtocolTermsInput",
+        "type": "object"
+      },
+      "ReasonCode": {
+        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, including the finding\n``EQUIVOCATION_PROVEN``. ``EXTENSION_MISSING`` is a PoC addition.",
+        "enum": [
+          "UNTYPED_PROPOSAL",
+          "ACTION_NOT_IN_MANDATE",
+          "RECIPIENT_NOT_ALLOWED",
+          "DATA_SCOPE_EXCEEDED",
+          "BUDGET_EXCEEDED",
+          "FEE_LIMIT_EXCEEDED",
+          "MANDATE_EXPIRED",
+          "POLICY_EPOCH_SUPERSEDED",
+          "KEY_NOT_IN_KEYSET",
+          "TERMS_NOT_PINNED",
+          "TERM_CID_MISMATCH",
+          "UNKNOWN_CRITICAL_EXTENSION",
+          "GRANT_RESTRICTED",
+          "DELEGATION_WIDENING",
+          "WRITER_FENCED",
+          "APPROVAL_REQUIRED",
+          "RESERVATION_PENDING",
+          "EFFECT_UNKNOWN",
+          "STATUS_WATERMARK_STALE",
+          "VERIFICATION_UNAVAILABLE",
+          "PROCEDURE_NOT_CURRENT",
+          "MANDATE_ISSUER_NOT_COLD_ROOT",
+          "PRINCIPAL_MISMATCH",
+          "POLICY_UPDATE_NOT_COLD_ROOT",
+          "POLICY_EPOCH_CAS_CONFLICT",
+          "ROYALTY_NO_UTILIZATION_EVENT",
+          "EVIDENCE_SIGNATURE_INVALID",
+          "NOT_MECHANICAL",
+          "COORDINATE_ALREADY_SIGNED",
+          "EVIDENCE_EQUIVOCATED",
+          "EQUIVOCATION_PROVEN",
+          "EXTENSION_MISSING"
+        ],
+        "title": "ReasonCode",
+        "type": "string"
+      },
+      "ReceiptSummary": {
+        "additionalProperties": false,
+        "description": "Finalised ledger receipt summary attached to an operation (spec p.463).",
+        "properties": {
+          "accepted_contract_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Accepted Contract Digest",
+            "type": "string"
+          },
+          "allocation_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Allocation Digest",
+            "type": "string"
+          },
+          "checkpoint_seq": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Seq"
+          },
+          "finality_basis": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Finality Basis",
+            "type": "string"
+          },
+          "receipt_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Receipt Digest",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ACCEPTED",
+              "REJECTED",
+              "UNKNOWN"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_digest",
+          "accepted_contract_digest",
+          "allocation_digest",
+          "status",
+          "finality_basis"
+        ],
+        "title": "ReceiptSummary",
+        "type": "object"
+      },
+      "ReconcileRequest": {
+        "additionalProperties": false,
+        "description": "Optional note when requesting reconciliation of an UNKNOWN operation.",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "title": "ReconcileRequest",
+        "type": "object"
+      },
+      "SealedCreateRequest": {
+        "additionalProperties": false,
+        "description": "Request sealing opaque plaintext to a recipient; crypto runs inside node/signer.",
+        "properties": {
+          "in_reply_to": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Reply To"
+          },
+          "plaintext": {
+            "additionalProperties": true,
+            "title": "Plaintext",
+            "type": "object"
+          },
+          "recipient_authority_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Recipient Authority Id",
+            "type": "string"
+          },
+          "resource_ref": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Ref"
+          },
+          "term_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Term Cid",
+            "type": "string"
+          },
+          "valid_expires_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Valid Expires At",
+            "type": "string"
+          },
+          "valid_not_before": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Valid Not Before",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient_authority_id",
+          "term_cid",
+          "valid_not_before",
+          "valid_expires_at",
+          "plaintext"
+        ],
+        "title": "SealedCreateRequest",
+        "type": "object"
+      },
+      "SealedCreateResponse": {
+        "additionalProperties": false,
+        "description": "Outcome of a broker-checked sealed delivery request.",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "sealed_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed Id"
+          },
+          "signer_invoked": {
+            "title": "Signer Invoked",
+            "type": "boolean"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/Stage"
+          },
+          "sub_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "operation_id",
+          "decision",
+          "reason_codes",
+          "stage",
+          "signer_invoked"
+        ],
+        "title": "SealedCreateResponse",
+        "type": "object"
+      },
+      "SealedOpenRequest": {
+        "additionalProperties": false,
+        "description": "Request to open a sealed delivery addressed to this owner.",
+        "properties": {
+          "purpose": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "title": "SealedOpenRequest",
+        "type": "object"
+      },
+      "SealedOpenResponse": {
+        "additionalProperties": false,
+        "description": "Decrypted opaque payload for the owner; served with Cache-Control: no-store.",
+        "properties": {
+          "episode_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Episode Digest",
+            "type": "string"
+          },
+          "plaintext": {
+            "additionalProperties": true,
+            "title": "Plaintext",
+            "type": "object"
+          },
+          "sealed_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Sealed Id",
+            "type": "string"
+          },
+          "sender_authority_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Sender Authority Id",
+            "type": "string"
+          },
+          "term_cid": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Term Cid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sealed_id",
+          "term_cid",
+          "sender_authority_id",
+          "episode_digest",
+          "plaintext"
+        ],
+        "title": "SealedOpenResponse",
+        "type": "object"
+      },
+      "SpineQueryResponse": {
+        "additionalProperties": false,
+        "description": "Matching SPINE revisions at the node's watermark.",
+        "properties": {
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/SpineRevisionView"
+            },
+            "title": "Revisions",
+            "type": "array"
+          },
+          "watermark": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Watermark",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revisions",
+          "watermark"
+        ],
+        "title": "SpineQueryResponse",
+        "type": "object"
+      },
+      "SpineRevisionView": {
+        "additionalProperties": false,
+        "description": "Read view of one immutable SPINE revision and its derived status (spec pp.85-86).",
+        "properties": {
+          "author_principal": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Author Principal",
+            "type": "string"
+          },
+          "compartment": {
+            "enum": [
+              "PRIVATE",
+              "MESH",
+              "PUBLIC_ADVISORY"
+            ],
+            "title": "Compartment",
+            "type": "string"
+          },
+          "license_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "License Digest"
+          },
+          "object_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Object Id",
+            "type": "string"
+          },
+          "observed_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "payload_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Payload Digest",
+            "type": "string"
+          },
+          "purpose": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "recorded_at": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Revision Digest",
+            "type": "string"
+          },
+          "source_label": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Label",
+            "type": "string"
+          },
+          "spine_class": {
+            "enum": [
+              "STATE",
+              "PROCEDURES",
+              "INVARIANTS",
+              "NOTES",
+              "EPISODES"
+            ],
+            "title": "Spine Class",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "CAPTURED",
+              "EVALUATED",
+              "PROMOTED",
+              "REJECTED",
+              "WITHDRAWN",
+              "STALE"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes"
+          },
+          "valid_from": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
+          }
+        },
+        "required": [
+          "revision_digest",
+          "object_id",
+          "spine_class",
+          "compartment",
+          "purpose",
+          "author_principal",
+          "status",
+          "source_label",
+          "valid_from",
+          "observed_at",
+          "recorded_at",
+          "payload_digest"
+        ],
+        "title": "SpineRevisionView",
+        "type": "object"
+      },
+      "Stage": {
+        "description": "Operation lifecycle stage. One spelling each (plan frozen names, C1 \u00a79).",
+        "enum": [
+          "DRAFT",
+          "ELIGIBLE",
+          "RESERVED",
+          "DISPATCHED",
+          "UNKNOWN",
+          "CONFIRMED",
+          "SETTLED",
+          "DENIED",
+          "EXPIRED"
+        ],
+        "title": "Stage",
+        "type": "string"
+      },
+      "SubState": {
+        "description": "Sub-state of INDETERMINATE only.\n\nC1 also lists DISPATCHED and CONFIRMED under ALLOW. Those are operation\nstages, and the plan's frozen names keep this set to three.",
+        "enum": [
+          "NEEDS_APPROVAL",
+          "PENDING",
+          "STALE"
+        ],
+        "title": "SubState",
+        "type": "string"
+      },
+      "TermsDraftRequest": {
+        "additionalProperties": false,
+        "description": "Unsigned terms draft submitted by an app; the node canonicalises and hashes.",
+        "properties": {
+          "app_terms": {
+            "$ref": "#/components/schemas/AppTermsObject"
+          },
+          "protocol_terms": {
+            "$ref": "#/components/schemas/ProtocolTermsInput"
+          }
+        },
+        "required": [
+          "protocol_terms",
+          "app_terms"
+        ],
+        "title": "TermsDraftRequest",
+        "type": "object"
+      },
+      "TermsFeeLine": {
+        "additionalProperties": false,
+        "description": "One typed fee line in protocol terms.",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "fee_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Fee Id",
+            "type": "string"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payee Account Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fee_id",
+          "payee_account_id",
+          "amount"
+        ],
+        "title": "TermsFeeLine",
+        "type": "object"
+      },
+      "TermsHoldLine": {
+        "additionalProperties": false,
+        "description": "One typed hold line in protocol terms (flat list per frozen contract).",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "max_hold_epochs": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Hold Epochs",
+            "type": "string"
+          },
+          "release_rule_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Release Rule Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "amount",
+          "release_rule_digest",
+          "max_hold_epochs"
+        ],
+        "title": "TermsHoldLine",
+        "type": "object"
+      },
+      "TermsHoldPreview": {
+        "additionalProperties": false,
+        "description": "Node-computed hold lock preview including carry buffer (rule 15).",
+        "properties": {
+          "carry_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Carry Amount",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "locked_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Locked Amount",
+            "type": "string"
+          },
+          "max_hold_epochs": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Hold Epochs",
+            "type": "string"
+          },
+          "principal_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Principal Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "principal_amount",
+          "carry_amount",
+          "locked_amount",
+          "max_hold_epochs"
+        ],
+        "title": "TermsHoldPreview",
+        "type": "object"
+      },
+      "TermsRightsDependency": {
+        "additionalProperties": false,
+        "description": "One rights/royalty dependency pinned inside protocol terms.",
+        "properties": {
+          "bom_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Bom Revision Digest",
+            "type": "string"
+          },
+          "fee": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Fee",
+            "type": "string"
+          },
+          "license_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "License Digest",
+            "type": "string"
+          },
+          "payer_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payer Account Id",
+            "type": "string"
+          },
+          "royalty_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Royalty Policy Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "license_digest",
+          "royalty_policy_digest",
+          "bom_revision_digest",
+          "fee",
+          "payer_account_id"
+        ],
+        "title": "TermsRightsDependency",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "description": "Per-app bearer token scoped to a subset of read, draft, ingest, sealed.open.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Domain-agnostic Local Agent API v1: the sole bridge between untrusted application code and an owner's protocol node.",
+    "title": "WWAA PoC Local Agent API",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/agent/v1/app-schemas": {
+      "post": {
+        "operationId": "register_app_schema",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppSchemaRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSchemaRegisterResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Register App Schema",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/approvals/{approval_request_digest}": {
+      "get": {
+        "operationId": "get_approval",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "approval_request_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Approval Request Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Approval",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/balances": {
+      "get": {
+        "operationId": "get_balances",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BalancesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Balances",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/bundles/export-requests": {
+      "post": {
+        "operationId": "request_bundle_export",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Bundle Export",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/bundles/import-requests": {
+      "post": {
+        "operationId": "request_bundle_import",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Bundle Import",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/bundles/{bundle_id}": {
+      "get": {
+        "operationId": "get_bundle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bundle_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "title": "Bundle Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Bundle",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/drafts": {
+      "post": {
+        "operationId": "submit_draft",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftIntentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftDecisionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftDecisionResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Submit Draft",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/events": {
+      "get": {
+        "operationId": "get_events",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait_ms",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 30000,
+              "minimum": 0,
+              "title": "Wait Ms",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kinds",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "request.quote",
+                      "request.sealed_delivery",
+                      "request.observation",
+                      "request.evaluation",
+                      "notice.acceptance",
+                      "notice.dispute",
+                      "operation.updated",
+                      "approval.resolved",
+                      "hold.updated",
+                      "receipt.final",
+                      "sealed.received",
+                      "episode.captured",
+                      "spine.status_changed",
+                      "policy.epoch_changed",
+                      "writer.fenced",
+                      "bundle.updated"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kinds"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventFeedResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Events",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/health": {
+      "get": {
+        "operationId": "get_health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Health",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/holds": {
+      "get": {
+        "operationId": "list_holds",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HoldsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Holds",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/mandate-requests": {
+      "post": {
+        "operationId": "request_mandate",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MandateRequestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MandateRequestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Mandate",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/meta": {
+      "get": {
+        "operationId": "get_meta",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Meta",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/operations": {
+      "get": {
+        "operationId": "list_operations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "stage",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Stage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stage"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Operations",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/operations/{operation_id}": {
+      "get": {
+        "operationId": "get_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Operation",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/operations/{operation_id}/reconcile": {
+      "post": {
+        "operationId": "reconcile_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Reconcile Operation",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/principal": {
+      "get": {
+        "operationId": "get_principal",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrincipalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Principal",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/sealed": {
+      "post": {
+        "operationId": "create_sealed",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SealedCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SealedCreateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Sealed",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/sealed/{sealed_id}/open": {
+      "post": {
+        "operationId": "open_sealed",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sealed_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "title": "Sealed Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SealedOpenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SealedOpenResponse"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Cache-Control": {
+                "description": "Always no-store for opened sealed payloads.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Open Sealed",
+        "x-wwaa-capability": "sealed.open"
+      }
+    },
+    "/agent/v1/spine/bom-drafts": {
+      "post": {
+        "operationId": "submit_bom_draft",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BomDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BomResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Submit Bom Draft",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/spine/boms/{bom_revision_digest}": {
+      "get": {
+        "operationId": "get_bom",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bom_revision_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Bom Revision Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BomResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Bom",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/spine/episodes": {
+      "post": {
+        "operationId": "ingest_episode",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EpisodeIngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeIngestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Ingest Episode",
+        "x-wwaa-capability": "ingest"
+      }
+    },
+    "/agent/v1/spine/promotion-proposals": {
+      "post": {
+        "operationId": "request_promotion",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionProposalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Promotion",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/spine/promotion-proposals/{proposal_id}": {
+      "get": {
+        "operationId": "get_promotion_proposal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromotionProposalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Promotion Proposal",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/spine/query": {
+      "get": {
+        "operationId": "query_spine",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "spine_class",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "STATE",
+                    "PROCEDURES",
+                    "INVARIANTS",
+                    "NOTES",
+                    "EPISODES"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Spine Class"
+            }
+          },
+          {
+            "in": "query",
+            "name": "object_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Object Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "CAPTURED",
+                    "EVALUATED",
+                    "PROMOTED",
+                    "REJECTED",
+                    "WITHDRAWN",
+                    "STALE"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of_valid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Of Valid"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of_observed",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Of Observed"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of_recorded",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Of Recorded"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpineQueryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Query Spine",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/spine/revisions/{revision_digest}": {
+      "get": {
+        "operationId": "get_spine_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Revision Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpineRevisionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Spine Revision",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/terms-drafts": {
+      "post": {
+        "operationId": "submit_terms_draft",
+        "parameters": [
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TermsDraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinnedTermsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Submit Terms Draft",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/terms/{term_cid}": {
+      "get": {
+        "operationId": "get_terms",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "term_cid",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Term Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinnedTermsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Terms",
+        "x-wwaa-capability": "read"
+      }
+    }
+  },
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "x-wwaa-capabilities": [
+    "read",
+    "draft",
+    "ingest",
+    "sealed.open"
+  ]
+}

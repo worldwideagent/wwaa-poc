@@ -1,6 +1,6 @@
 # Contracts frozen by package 0B
 
-Python in `wwaa_core` is the authority. JSON Schema under `protocol/schemas/` is a mirror and is weaker for opaque bodies and for a WWAP envelope payload. `wwaa_core` and `wwaa_ledger` import only the standard library and `rfc8785`, so they do not import each other. Names that must match on both sides are locked by `tests/protocol/contracts/test_ledger.py`.
+Python in `wwaa_core` is the authority. JSON Schema under `protocol/schemas/` is a mirror and is weaker for opaque bodies and for a WWAP envelope payload. `wwaa_core` imports only the standard library and `rfc8785`, and does not import `wwaa_ledger`. `wwaa_ledger` may import `wwaa_core`. Names that must match on both sides are locked by `tests/protocol/contracts/test_ledger.py`.
 
 ## Index
 
@@ -49,6 +49,8 @@ A signer signs a canonical signed-context object whose `purpose` is allow-listed
 - `DraftIntent` has nine fields. No note lists them; the set is a PoC reading of reference C3 and appendix Q.
 - Merkle (leaf `0x00`, node `0x01`, root tag `wwaa-poc/v1/merkle.root`) is described in `dst.py` and is not executed. There is no Merkle module in this package.
 - `rfc8785` 0.1.4 does not escape U+2028 or U+2029. This PoC follows that library and does not rewrite the bytes.
+- Strings are not normalised and are not rejected for failing Unicode normalisation form C. They pass through untouched (RFC 8785 section 3.1). Review U-08's NFC rejection lost. The RFC 8785 section 3.2.3 sorting example, which contains U+FB33, is valid.
+- A lenient parse (`reject_noncanonical=False`) accepts `-0` and yields the integer 0, so `dumps` writes `0`. A strict parse (`reject_noncanonical=True`) rejects `-0` as a non-canonical byte string.
 - `signature.block` does not enforce the SLH-DSA signature lengths. Those lengths are `dst.SUITES` for the crypto package. The sealed box does enforce the FrodoKEM ciphertext length (9752) and the 12-byte AEAD nonce.
 
 ## Open questions

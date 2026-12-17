@@ -1,0 +1,1210 @@
+"""Isolated signer Unix-socket daemon (delegate, adjudicator, KEM).
+
+Serves three AF_UNIX stream sockets (``delegate.sock``, ``adjudicator.sock``,
+``kem.sock``) with mode ``0660`` and ``SO_PEERCRED`` peer-uid enforcement on
+every accepted connection.
+
+Before listening, the daemon runs ``wwaa_core.crypto_pq.selftest.run_selftest()``
+and exits non-zero on failure. It signs ONLY canonical ``signed.context`` bytes
+whose purpose is allow-listed for the socket's key role and whose
+``payload_digest`` matches the canonical digest of the attached payload record.
+Before ``SIGN_DISPATCH`` and ``SIGN_CHILD_MANDATE`` it invokes the configured
+stateless re-check hook and fails closed if the hook is missing, raises, or
+refuses. ``KEM_DECAPSULATE`` verifies the enclosing signed ``access.release``
+envelope before calling ``kem_decapsulate``. ``APPLY_POLICY_UPDATE`` verifies
+a signature from the pinned cold root, advances the durable policy epoch, and
+subsequent signing requests under older epochs are refused even after a restart.
+
+Single-threaded ``selectors`` loop on the main thread ensures full OS thread
+stack availability for liboqs SLH-DSA (review U-04) and eliminates concurrent
+state mutation races.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import selectors
+import signal
+import socket
+import struct
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from wwaa_core.canonical import (
+    MAX_FRAME_BODY,
+    CanonicalError,
+    dumps,
+    parse_index,
+)
+from wwaa_core.crypto_pq import SUITE_FRODOKEM_640_SHAKE, SUITE_SLH_DSA_128F
+from wwaa_core.crypto_pq.public import verify as pq_verify
+from wwaa_core.crypto_pq.secret import kem_decapsulate
+from wwaa_core.crypto_pq.secret import sign as pq_sign
+from wwaa_core.crypto_pq.selftest import run_selftest
+from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text, object_digest
+from wwaa_core.errors import DecisionError, ReasonCode
+from wwaa_core.mandates.verify import check_attenuation
+from wwaa_core.types import SchemaError, record_digest
+from wwaa_core.types.model import ID_PATTERN
+from wwaa_core.types.signing import KeyRole, SignerOp, SignerResult, SignPurpose
+
+from wwaa_services.isolated_signer.daemon._pending_contract import (
+    encode_response_ext,
+    loads_canonical_object,
+    split_request,
+)
+from wwaa_services.isolated_signer.daemon.audit import AuditLog
+from wwaa_services.isolated_signer.daemon.keystore import SignerKeyStore, StoredKey
+from wwaa_services.isolated_signer.daemon.recheck import (
+    DEFAULT_RECHECK_HOOK,
+    deserialize_mandate_chain,
+    deserialize_per_action_limits,
+    run_recheck_hook,
+)
+from wwaa_services.isolated_signer.protocol import (
+    ADJUDICATOR_OPS,
+    DELEGATE_OPS,
+    KEM_OPS,
+    admit_adjudicator,
+    admit_delegate,
+    admit_kem,
+)
+
+_ID_RE = re.compile(ID_PATTERN)
+_SOCKET_ROLES: dict[str, tuple[str, KeyRole]] = {
+    "delegate": ("delegate.sock", KeyRole.DELEGATE),
+    "adjudicator": ("adjudicator.sock", KeyRole.ADJUDICATOR),
+    "kem": ("kem.sock", KeyRole.KEM),
+}
+_SOCKET_OPS = {
+    "delegate": DELEGATE_OPS,
+    "adjudicator": ADJUDICATOR_OPS,
+    "kem": KEM_OPS,
+}
+_ADMITTERS = {
+    "delegate": admit_delegate,
+    "adjudicator": admit_adjudicator,
+    "kem": admit_kem,
+}
+
+
+@dataclass(frozen=True)
+class IsolatedSignerConfig:
+    """Configuration for ``IsolatedSignerDaemon``."""
+
+    socket_dir: Path = Path("/run/wwaa")
+    keys_dir: Path = Path("/var/lib/wwaa/keys")
+    pub_dir: Path | None = None
+    audit_log: Path | None = None
+    allowed_uids: frozenset[int] = field(default_factory=lambda: frozenset({10002}))
+    recheck_hook: str = DEFAULT_RECHECK_HOOK
+    account_id: str | None = None
+    pinned_cold_root: dict[str, Any] | None = None
+    initial_epoch: int = 1
+    conn_timeout: float = 5.0
+    ready_file: Path | None = None
+
+
+def _get_peer_uid(conn: socket.socket) -> int | None:
+    """Return the peer's kernel-attested UID via ``SO_PEERCRED``, or ``None``.
+
+    Ignores peer PID (arrives as 0 across container PID namespaces; review T-2).
+    Callers fail closed when ``None`` is returned.
+    """
+    if not hasattr(socket, "SO_PEERCRED"):
+        return None
+    try:
+        creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _pid, uid, _gid = struct.unpack("3i", creds)
+        return int(uid)
+    except OSError:
+        return None
+
+
+def _recv_exact(conn: socket.socket, nbytes: int) -> bytes | None:
+    chunks: list[bytes] = []
+    remaining = nbytes
+    while remaining > 0:
+        chunk = conn.recv(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _safe_req_id(candidate: Any, fallback: str = "req-invalid") -> str:
+    if isinstance(candidate, str) and _ID_RE.fullmatch(candidate) is not None:
+        return candidate
+    return fallback
+
+
+class IsolatedSignerDaemon:
+    """Unix-socket isolated signer holding delegate, adjudicator, and KEM keys."""
+
+    def __init__(self, config: IsolatedSignerConfig) -> None:
+        self.config = config
+        self.keystore: SignerKeyStore | None = None
+        self.audit: AuditLog | None = None
+        self._selector: selectors.BaseSelector | None = None
+        self._listeners: dict[str, tuple[socket.socket, Path]] = {}
+        self._running: bool = False
+
+    def start(self) -> None:
+        """Run the PQ self-test, initialize keystore and audit log, and bind sockets."""
+        run_selftest()
+
+        self.keystore = SignerKeyStore(
+            self.config.keys_dir,
+            pub_dir=self.config.pub_dir,
+            initial_epoch=self.config.initial_epoch,
+            pinned_cold_root=self.config.pinned_cold_root,
+        )
+        audit_path = self.config.audit_log or (self.config.keys_dir / "audit.jsonl")
+        self.audit = AuditLog(audit_path)
+
+        self.config.socket_dir.mkdir(parents=True, exist_ok=True)
+        selector = selectors.DefaultSelector()
+        try:
+            for name, (filename, _role) in _SOCKET_ROLES.items():
+                sock_path = self.config.socket_dir / filename
+                self._unlink_stale_socket(sock_path)
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                old_umask = os.umask(0o117)
+                try:
+                    srv.bind(str(sock_path))
+                finally:
+                    os.umask(old_umask)
+                os.chmod(sock_path, 0o660)
+                srv.listen(16)
+                srv.setblocking(False)
+                self._listeners[name] = (srv, sock_path)
+                selector.register(srv, selectors.EVENT_READ, data=name)
+        except BaseException:
+            selector.close()
+            self._close_listeners()
+            raise
+
+        self._selector = selector
+        self._running = True
+        if self.config.ready_file is not None:
+            self.config.ready_file.parent.mkdir(parents=True, exist_ok=True)
+            self.config.ready_file.write_text("ready\n", encoding="utf-8")
+
+    @staticmethod
+    def _unlink_stale_socket(sock_path: Path) -> None:
+        if sock_path.exists() or sock_path.is_symlink():
+            sock_path.unlink()
+
+    def _close_listeners(self) -> None:
+        for _name, (srv, sock_path) in list(self._listeners.items()):
+            try:
+                srv.close()
+            except OSError:
+                pass
+            try:
+                if sock_path.exists():
+                    sock_path.unlink()
+            except OSError:
+                pass
+        self._listeners.clear()
+
+    def stop(self) -> None:
+        """Stop the accept loop and clean up listening sockets."""
+        self._running = False
+        if self._selector is not None:
+            self._selector.close()
+            self._selector = None
+        self._close_listeners()
+
+    def serve_forever(self, *, install_signals: bool = True) -> None:
+        """Run the main accept loop until stopped or signalled."""
+        if self._selector is None:
+            raise RuntimeError("daemon.start() must be called before serve_forever()")
+        if install_signals:
+            def _handle_signal(_signum: int, _frame: Any) -> None:
+                self._running = False
+
+            signal.signal(signal.SIGTERM, _handle_signal)
+            signal.signal(signal.SIGINT, _handle_signal)
+
+        try:
+            while self._running:
+                events = self._selector.select(timeout=0.2)
+                for key, _mask in events:
+                    socket_name: str = key.data
+                    srv: socket.socket = key.fileobj  # type: ignore[assignment]
+                    try:
+                        conn, _addr = srv.accept()
+                    except OSError:
+                        continue
+                    self._handle_connection(socket_name, conn)
+        finally:
+            self.stop()
+
+    def _handle_connection(self, socket_name: str, conn: socket.socket) -> None:
+        assert self.keystore is not None
+        assert self.audit is not None
+        counters = self.keystore.state.counters
+        counters.accepted_connections += 1
+        counters.sockets[socket_name] = counters.sockets.get(socket_name, 0) + 1
+
+        try:
+            conn.settimeout(self.config.conn_timeout)
+            peer_uid = _get_peer_uid(conn)
+            if peer_uid is None or peer_uid not in self.config.allowed_uids:
+                response = self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id="req-peer-uid",
+                    op="PEER_UID_REJECTED",
+                    account_id=None,
+                    key_id=None,
+                    purpose=None,
+                    payload_digest=None,
+                    code=ReasonCode.GRANT_RESTRICTED,
+                )
+                self._send_response(conn, response)
+                return
+
+            raw_len = _recv_exact(conn, 4)
+            if raw_len is None:
+                response = self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id="req-invalid",
+                    op="MALFORMED_FRAME",
+                    account_id=None,
+                    key_id=None,
+                    purpose=None,
+                    payload_digest=None,
+                    code=ReasonCode.UNTYPED_PROPOSAL,
+                )
+                self._send_response(conn, response)
+                return
+
+            declared = int.from_bytes(raw_len, "big")
+            if declared == 0 or declared > MAX_FRAME_BODY:
+                response = self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id="req-invalid",
+                    op="MALFORMED_FRAME",
+                    account_id=None,
+                    key_id=None,
+                    purpose=None,
+                    payload_digest=None,
+                    code=ReasonCode.UNTYPED_PROPOSAL,
+                )
+                self._send_response(conn, response)
+                return
+
+            raw_body = _recv_exact(conn, declared)
+            if raw_body is None:
+                response = self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id="req-invalid",
+                    op="MALFORMED_FRAME",
+                    account_id=None,
+                    key_id=None,
+                    purpose=None,
+                    payload_digest=None,
+                    code=ReasonCode.UNTYPED_PROPOSAL,
+                )
+                self._send_response(conn, response)
+                return
+
+            try:
+                parsed = loads_canonical_object(raw_body)
+            except CanonicalError:
+                response = self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id="req-invalid",
+                    op="MALFORMED_FRAME",
+                    account_id=None,
+                    key_id=None,
+                    purpose=None,
+                    payload_digest=None,
+                    code=ReasonCode.UNTYPED_PROPOSAL,
+                )
+                self._send_response(conn, response)
+                return
+
+            response = self._dispatch(socket_name, peer_uid, parsed)
+            self._send_response(conn, response)
+        except OSError:
+            self.keystore.save_state()
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _send_response(conn: socket.socket, response: Mapping[str, Any]) -> None:
+        frame = encode_response_ext(response)
+        try:
+            conn.sendall(frame)
+        except OSError:
+            pass
+
+    def _record_outcome(
+        self,
+        *,
+        socket_name: str,
+        peer_uid: int | None,
+        req_id: str,
+        op: str,
+        account_id: str | None,
+        key_id: str | None,
+        purpose: str | None,
+        payload_digest: str | None,
+        result: SignerResult,
+        code: ReasonCode | None,
+        count_op_connection: bool = True,
+    ) -> int:
+        assert self.keystore is not None
+        assert self.audit is not None
+        counters = self.keystore.state.counters
+        if count_op_connection:
+            counters.op_connections += 1
+        counters.ops[op] = counters.ops.get(op, 0) + 1
+        if result is SignerResult.REFUSED:
+            counters.refused_count += 1
+        elif result is SignerResult.INDETERMINATE:
+            counters.indeterminate_count += 1
+
+        entry = self.audit.append(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=req_id,
+            op=op,
+            account_id=account_id,
+            key_id=key_id,
+            purpose=purpose,
+            payload_digest=payload_digest,
+            result=result.value,
+            code=code.value if code is not None else None,
+            policy_epoch=str(self.keystore.state.policy_epoch),
+        )
+        self.keystore.save_state()
+        return int(entry["seq"])
+
+    def _refuse(
+        self,
+        *,
+        socket_name: str,
+        peer_uid: int | None,
+        req_id: str,
+        op: str,
+        account_id: str | None,
+        key_id: str | None,
+        purpose: str | None,
+        payload_digest: str | None,
+        code: ReasonCode,
+        result: SignerResult = SignerResult.REFUSED,
+    ) -> dict[str, Any]:
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=req_id,
+            op=op,
+            account_id=account_id,
+            key_id=key_id,
+            purpose=purpose,
+            payload_digest=payload_digest,
+            result=result,
+            code=code,
+        )
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": req_id,
+            "result": result.value,
+            "code": code.value,
+            "key_id": key_id,
+            "signature": None,
+            "audit_seq": str(seq),
+            "shared_secret": None,
+            "public_key": None,
+        }
+
+    def _dispatch(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        parsed: dict[str, Any],
+    ) -> dict[str, Any]:
+        assert self.keystore is not None
+        assert self.audit is not None
+
+        req_id = _safe_req_id(parsed.get("req_id"))
+        raw_op = parsed.get("type") if isinstance(parsed.get("type"), str) else "UNKNOWN"
+        raw_account = parsed.get("account_id") if isinstance(parsed.get("account_id"), str) else None
+        raw_m = parsed.get("m") if isinstance(parsed.get("m"), dict) else None
+        raw_purpose = raw_m.get("purpose") if raw_m and isinstance(raw_m.get("purpose"), str) else None
+        raw_pdigest = (
+            raw_m.get("payload_digest")
+            if raw_m and isinstance(raw_m.get("payload_digest"), str)
+            else None
+        )
+
+        # First run the frozen socket admission check on the core fields so wrong
+        # socket / wrong purpose refusals return GRANT_RESTRICTED before extension checks.
+        role = _SOCKET_ROLES[socket_name][1]
+        active_key = self.keystore.get_key(role)
+
+        try:
+            core_only = {k: v for k, v in parsed.items() if k in {
+                "schema", "v", "req_id", "type", "account_id", "m", "kem_ciphertext", "evidence"
+            }}
+            admitted_core = _ADMITTERS[socket_name](core_only)
+        except DecisionError as exc:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=req_id,
+                op=raw_op,
+                account_id=raw_account,
+                key_id=active_key.key_id,
+                purpose=raw_purpose,
+                payload_digest=raw_pdigest,
+                code=exc.reason_codes[0],
+            )
+        except SchemaError:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=req_id,
+                op=raw_op,
+                account_id=raw_account,
+                key_id=active_key.key_id,
+                purpose=raw_purpose,
+                payload_digest=raw_pdigest,
+                code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+        try:
+            _core, ext = split_request(parsed)
+        except SchemaError:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=admitted_core["req_id"],
+                op=admitted_core["type"],
+                account_id=admitted_core["account_id"],
+                key_id=active_key.key_id,
+                purpose=raw_purpose,
+                payload_digest=raw_pdigest,
+                code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+        op = SignerOp(admitted_core["type"])
+        if op is SignerOp.GET_PUBLIC:
+            return self._op_get_public(socket_name, peer_uid, admitted_core, active_key)
+        if op is SignerOp.GET_STATS:
+            return self._op_get_stats(socket_name, peer_uid, admitted_core, active_key)
+        if op is SignerOp.PREPARE_ROTATION:
+            return self._op_prepare_rotation(socket_name, peer_uid, admitted_core)
+        if op is SignerOp.APPLY_POLICY_UPDATE:
+            return self._op_apply_policy_update(socket_name, peer_uid, admitted_core, ext, active_key)
+        if op is SignerOp.KEM_DECAPSULATE:
+            return self._op_kem_decapsulate(socket_name, peer_uid, admitted_core, ext, active_key)
+        return self._op_sign(socket_name, peer_uid, op, admitted_core, ext, active_key)
+
+    def _op_get_public(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        core: dict[str, Any],
+        key: StoredKey,
+    ) -> dict[str, Any]:
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=core["req_id"],
+            op=SignerOp.GET_PUBLIC.value,
+            account_id=core["account_id"],
+            key_id=key.key_id,
+            purpose=None,
+            payload_digest=None,
+            result=SignerResult.SIGNED,
+            code=None,
+        )
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": core["req_id"],
+            "result": SignerResult.SIGNED.value,
+            "code": None,
+            "key_id": key.key_id,
+            "signature": None,
+            "audit_seq": str(seq),
+            "shared_secret": None,
+            "public_key": key.public_key.hex(),
+        }
+
+    def _op_get_stats(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        core: dict[str, Any],
+        key: StoredKey,
+    ) -> dict[str, Any]:
+        assert self.keystore is not None
+        assert self.audit is not None
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=core["req_id"],
+            op=SignerOp.GET_STATS.value,
+            account_id=core["account_id"],
+            key_id=key.key_id,
+            purpose=None,
+            payload_digest=None,
+            result=SignerResult.SIGNED,
+            code=None,
+            count_op_connection=False,
+        )
+        counters = self.keystore.state.counters
+        stats = {
+            "accepted_connections": counters.accepted_connections,
+            "op_connections": counters.op_connections,
+            "signed_count": counters.signed_count,
+            "decapsulated_count": counters.decapsulated_count,
+            "refused_count": counters.refused_count,
+            "indeterminate_count": counters.indeterminate_count,
+            "audit_lines": self.audit.seq,
+            "policy_epoch": str(self.keystore.state.policy_epoch),
+            "ops": dict(counters.ops),
+            "sockets": dict(counters.sockets),
+        }
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": core["req_id"],
+            "result": SignerResult.SIGNED.value,
+            "code": None,
+            "key_id": key.key_id,
+            "signature": None,
+            "audit_seq": str(seq),
+            "shared_secret": None,
+            "public_key": key.public_key.hex(),
+            "stats": stats,
+        }
+
+    def _op_prepare_rotation(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        core: dict[str, Any],
+    ) -> dict[str, Any]:
+        assert self.keystore is not None
+        new_key = self.keystore.prepare_rotation()
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=core["req_id"],
+            op=SignerOp.PREPARE_ROTATION.value,
+            account_id=core["account_id"],
+            key_id=new_key.key_id,
+            purpose=None,
+            payload_digest=None,
+            result=SignerResult.SIGNED,
+            code=None,
+        )
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": core["req_id"],
+            "result": SignerResult.SIGNED.value,
+            "code": None,
+            "key_id": new_key.key_id,
+            "signature": None,
+            "audit_seq": str(seq),
+            "shared_secret": None,
+            "public_key": new_key.public_key.hex(),
+        }
+
+    def _check_account_binding(self, core: dict[str, Any], m: dict[str, Any]) -> bool:
+        if core["account_id"] != m["account_id"]:
+            return False
+        if self.config.account_id is not None and core["account_id"] != self.config.account_id:
+            return False
+        return True
+
+    def _op_sign(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        op: SignerOp,
+        core: dict[str, Any],
+        ext: dict[str, Any],
+        key: StoredKey,
+    ) -> dict[str, Any]:
+        assert self.keystore is not None
+        m = core["m"]
+        purpose = m["purpose"]
+        pdigest = m["payload_digest"]
+
+        if not self._check_account_binding(core, m):
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+
+        if m["suite_id"] != key.suite_id:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.GRANT_RESTRICTED,
+            )
+
+        req_epoch = parse_index(m["policy_epoch"])
+        current_epoch = self.keystore.state.policy_epoch
+        if req_epoch < current_epoch:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.POLICY_EPOCH_SUPERSEDED,
+            )
+        if req_epoch > current_epoch:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.STATUS_WATERMARK_STALE,
+                result=SignerResult.INDETERMINATE,
+            )
+
+        payload_type: str = ext["payload_type"]
+        payload: dict[str, Any] = ext["payload"]
+
+        if op in (SignerOp.SIGN_DISPATCH, SignerOp.SIGN_CHILD_MANDATE):
+            recheck_ctx = ext.get("recheck_context") or {}
+            mandate_chain = deserialize_mandate_chain(recheck_ctx.get("mandate_chain"))
+            merged_public_keys: dict[str, dict[str, Any]] = dict(
+                recheck_ctx.get("public_keys") or {}
+            )
+            merged_public_keys[key.key_id] = key.public_record()
+            if (
+                self.keystore.state.pinned_cold_root is not None
+                and self.keystore.state.pinned_cold_root_key_id is not None
+            ):
+                merged_public_keys[self.keystore.state.pinned_cold_root_key_id] = dict(
+                    self.keystore.state.pinned_cold_root
+                )
+            logical_epoch = (
+                recheck_ctx["current_epoch"]
+                if "current_epoch" in recheck_ctx
+                else current_epoch
+            )
+            hook_result, hook_code = run_recheck_hook(
+                self.config.recheck_hook,
+                core,
+                key.public_record(),
+                key_role=key.role,
+                allowed_ops=_SOCKET_OPS[socket_name],
+                current_epoch=logical_epoch,
+                payload_type=payload_type,
+                payload_body=payload,
+                mandate_chain=mandate_chain,
+                public_keys=merged_public_keys,
+                cold_root_key_id=self.keystore.state.pinned_cold_root_key_id,
+                amount=recheck_ctx.get("amount"),
+                fee_amount=recheck_ctx.get("fee_amount"),
+                asset_id=recheck_ctx.get("asset_id", FIXTURE_ASSET_ID),
+                action_kind=recheck_ctx.get("action_kind"),
+                per_action_limits=deserialize_per_action_limits(
+                    recheck_ctx.get("per_action_limits")
+                ),
+            )
+            if hook_result is not SignerResult.SIGNED:
+                return self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id=core["req_id"],
+                    op=op.value,
+                    account_id=core["account_id"],
+                    key_id=key.key_id,
+                    purpose=purpose,
+                    payload_digest=pdigest,
+                    code=hook_code or ReasonCode.VERIFICATION_UNAVAILABLE,
+                    result=hook_result,
+                )
+
+            # Enforce child mandate attenuation against the verified parent leaf.
+            # wwaa_core.broker.stateless:recheck_stateless verifies already-signed
+            # links in mandate_chain but does not yet attenuate the unsigned
+            # SIGN_CHILD_MANDATE payload_body against the leaf parent (CR-GATE-01).
+            if op is SignerOp.SIGN_CHILD_MANDATE:
+                if mandate_chain:
+                    attenuation_reasons = check_attenuation(mandate_chain[-1].body, payload)
+                    if attenuation_reasons:
+                        return self._refuse(
+                            socket_name=socket_name,
+                            peer_uid=peer_uid,
+                            req_id=core["req_id"],
+                            op=op.value,
+                            account_id=core["account_id"],
+                            key_id=key.key_id,
+                            purpose=purpose,
+                            payload_digest=pdigest,
+                            code=attenuation_reasons[0],
+                        )
+                elif self.config.recheck_hook == DEFAULT_RECHECK_HOOK:
+                    return self._refuse(
+                        socket_name=socket_name,
+                        peer_uid=peer_uid,
+                        req_id=core["req_id"],
+                        op=op.value,
+                        account_id=core["account_id"],
+                        key_id=key.key_id,
+                        purpose=purpose,
+                        payload_digest=pdigest,
+                        code=ReasonCode.VERIFICATION_UNAVAILABLE,
+                    )
+
+        expected_digest = digest_text(record_digest(payload_type, payload))
+        if pdigest != expected_digest:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+        if op is SignerOp.SIGN_SPINE_DECISION:
+            refusal = self._check_spine_decision_approval(core, ext, payload)
+            if refusal is not None:
+                return self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id=core["req_id"],
+                    op=op.value,
+                    account_id=core["account_id"],
+                    key_id=key.key_id,
+                    purpose=purpose,
+                    payload_digest=pdigest,
+                    code=refusal,
+                )
+
+        preimage = dumps(m)
+        signature = pq_sign(key.suite_id, key.secret_key, preimage)
+        self.keystore.state.counters.signed_count += 1
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=core["req_id"],
+            op=op.value,
+            account_id=core["account_id"],
+            key_id=key.key_id,
+            purpose=purpose,
+            payload_digest=pdigest,
+            result=SignerResult.SIGNED,
+            code=None,
+        )
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": core["req_id"],
+            "result": SignerResult.SIGNED.value,
+            "code": None,
+            "key_id": key.key_id,
+            "signature": signature.hex(),
+            "audit_seq": str(seq),
+            "shared_secret": None,
+            "public_key": None,
+        }
+
+    def _check_spine_decision_approval(
+        self,
+        core: dict[str, Any],
+        ext: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> ReasonCode | None:
+        assert self.keystore is not None
+        approval_digest = payload.get("owner_approval_digest")
+        if approval_digest is not None:
+            if core["evidence"].get("approval_digest") != approval_digest:
+                return ReasonCode.APPROVAL_REQUIRED
+        approval_sig = ext.get("owner_approval_signature")
+        if approval_sig is not None:
+            pinned = self.keystore.state.pinned_cold_root
+            pinned_kid = self.keystore.state.pinned_cold_root_key_id
+            if pinned is None or pinned_kid is None:
+                return ReasonCode.EVIDENCE_SIGNATURE_INVALID
+            if (
+                approval_sig["key_id"] != pinned_kid
+                or approval_sig["alg"] != pinned["suite_id"]
+                or approval_sig["ctx"]["suite_id"] != pinned["suite_id"]
+                or approval_sig["ctx"]["purpose"] != SignPurpose.APPROVAL.value
+                or (
+                    approval_digest is not None
+                    and approval_sig["ctx"]["payload_digest"] != approval_digest
+                )
+            ):
+                return ReasonCode.EVIDENCE_SIGNATURE_INVALID
+            ok = pq_verify(
+                pinned["suite_id"],
+                bytes.fromhex(pinned["public_key"]),
+                dumps(approval_sig["ctx"]),
+                bytes.fromhex(approval_sig["sig"]),
+            )
+            if not ok:
+                return ReasonCode.EVIDENCE_SIGNATURE_INVALID
+        return None
+
+    def _op_apply_policy_update(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        core: dict[str, Any],
+        ext: dict[str, Any],
+        key: StoredKey,
+    ) -> dict[str, Any]:
+        assert self.keystore is not None
+        m = core["m"]
+        purpose = m["purpose"]
+        pdigest = m["payload_digest"]
+        update_type: str = ext["policy_update_type"]
+        policy_update: dict[str, Any] = ext["policy_update"]
+        cold_sig: dict[str, Any] = ext["cold_root_signature"]
+
+        pinned = self.keystore.state.pinned_cold_root
+        pinned_kid = self.keystore.state.pinned_cold_root_key_id
+        if pinned is None or pinned_kid is None:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+            )
+
+        if not self._check_account_binding(core, m) or policy_update["account_id"] != core["account_id"]:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+
+        update_digest = digest_text(record_digest(update_type, policy_update))
+        cold_ctx = cold_sig["ctx"]
+        if (
+            cold_sig["key_id"] != pinned_kid
+            or cold_sig["alg"] != pinned["suite_id"]
+            or cold_ctx["suite_id"] != pinned["suite_id"]
+            or cold_ctx["purpose"] != SignPurpose.POLICY_UPDATE.value
+            or cold_ctx["account_id"] != policy_update["account_id"]
+            or cold_ctx["payload_digest"] != update_digest
+        ):
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+            )
+
+        cold_ok = pq_verify(
+            pinned["suite_id"],
+            bytes.fromhex(pinned["public_key"]),
+            dumps(cold_ctx),
+            bytes.fromhex(cold_sig["sig"]),
+        )
+        if not cold_ok:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+            )
+
+        if pdigest != update_digest:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+        expected_epoch = parse_index(policy_update["expected_policy_epoch"])
+        new_epoch = parse_index(policy_update["policy_epoch"])
+        ack_epoch = parse_index(m["policy_epoch"])
+        if expected_epoch != self.keystore.state.policy_epoch or ack_epoch != new_epoch:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
+            )
+
+        if m["suite_id"] != SUITE_SLH_DSA_128F:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.GRANT_RESTRICTED,
+            )
+
+        should_rotate = bool(ext.get("activate_pending_key", False))
+        if (
+            update_type == "client.rebind"
+            and self.keystore.pending_delegate is not None
+            and policy_update["new_delegate_key_id"] == self.keystore.pending_delegate.key_id
+        ):
+            should_rotate = True
+
+        active_key = key
+        if should_rotate:
+            if self.keystore.pending_delegate is None:
+                return self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id=core["req_id"],
+                    op=SignerOp.APPLY_POLICY_UPDATE.value,
+                    account_id=core["account_id"],
+                    key_id=key.key_id,
+                    purpose=purpose,
+                    payload_digest=pdigest,
+                    code=ReasonCode.KEY_NOT_IN_KEYSET,
+                )
+            active_key = self.keystore.activate_pending_delegate()
+
+        self.keystore.state.policy_epoch = new_epoch
+        self.keystore.state.last_policy_update_digest = update_digest
+        if "active_policy_root" in policy_update:
+            self.keystore.state.active_policy_root = policy_update["active_policy_root"]
+        self.keystore.save_state()
+
+        signature = pq_sign(active_key.suite_id, active_key.secret_key, dumps(m))
+        self.keystore.state.counters.signed_count += 1
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=core["req_id"],
+            op=SignerOp.APPLY_POLICY_UPDATE.value,
+            account_id=core["account_id"],
+            key_id=active_key.key_id,
+            purpose=purpose,
+            payload_digest=pdigest,
+            result=SignerResult.SIGNED,
+            code=None,
+        )
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": core["req_id"],
+            "result": SignerResult.SIGNED.value,
+            "code": None,
+            "key_id": active_key.key_id,
+            "signature": signature.hex(),
+            "audit_seq": str(seq),
+            "shared_secret": None,
+            "public_key": None,
+        }
+
+    def _op_kem_decapsulate(
+        self,
+        socket_name: str,
+        peer_uid: int,
+        core: dict[str, Any],
+        ext: dict[str, Any],
+        kem_key: StoredKey,
+    ) -> dict[str, Any]:
+        assert self.keystore is not None
+        envelope: dict[str, Any] = ext["envelope"]
+        access_release: dict[str, Any] = ext["access_release"]
+        sender_key: dict[str, Any] = ext["sender_key"]
+        ct_hex: str = core["kem_ciphertext"]
+
+        if self.config.account_id is not None and core["account_id"] != self.config.account_id:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.KEM_DECAPSULATE.value,
+                account_id=core["account_id"],
+                key_id=kem_key.key_id,
+                purpose=None,
+                payload_digest=None,
+                code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+
+        if access_release["kem_ciphertext"] != ct_hex:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.KEM_DECAPSULATE.value,
+                account_id=core["account_id"],
+                key_id=kem_key.key_id,
+                purpose=None,
+                payload_digest=None,
+                code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+        if access_release["recipient_authority_id"] != core["account_id"]:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.KEM_DECAPSULATE.value,
+                account_id=core["account_id"],
+                key_id=kem_key.key_id,
+                purpose=None,
+                payload_digest=None,
+                code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+
+        sig_block = envelope["att"][0]
+        sig_ctx = sig_block["ctx"]
+        sender_key_id = digest_text(record_digest("key", sender_key))
+
+        access_digest = digest_text(record_digest("access.release", access_release))
+        env_body_digest = digest_text(
+            object_digest(
+                "wwap.envelope",
+                {
+                    "schema": envelope["schema"],
+                    "v": envelope["v"],
+                    "type": envelope["type"],
+                    "payload": access_release,
+                },
+            )
+        )
+
+        if (
+            sig_block["key_id"] != sender_key_id
+            or sig_block["alg"] != sender_key["suite_id"]
+            or sig_ctx["suite_id"] != sender_key["suite_id"]
+            or sig_ctx["purpose"] != SignPurpose.WWAP_ENVELOPE.value
+            or sig_ctx["audience"] != core["account_id"]
+            or sig_ctx["payload_digest"] not in (access_digest, env_body_digest)
+        ):
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.KEM_DECAPSULATE.value,
+                account_id=core["account_id"],
+                key_id=kem_key.key_id,
+                purpose=sig_ctx.get("purpose"),
+                payload_digest=sig_ctx.get("payload_digest"),
+                code=ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            )
+
+        verified = pq_verify(
+            sender_key["suite_id"],
+            bytes.fromhex(sender_key["public_key"]),
+            dumps(sig_ctx),
+            bytes.fromhex(sig_block["sig"]),
+        )
+        if not verified:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.KEM_DECAPSULATE.value,
+                account_id=core["account_id"],
+                key_id=kem_key.key_id,
+                purpose=sig_ctx["purpose"],
+                payload_digest=sig_ctx["payload_digest"],
+                code=ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            )
+
+        shared_secret = kem_decapsulate(
+            SUITE_FRODOKEM_640_SHAKE,
+            kem_key.secret_key,
+            bytes.fromhex(ct_hex),
+        )
+        self.keystore.state.counters.decapsulated_count += 1
+        seq = self._record_outcome(
+            socket_name=socket_name,
+            peer_uid=peer_uid,
+            req_id=core["req_id"],
+            op=SignerOp.KEM_DECAPSULATE.value,
+            account_id=core["account_id"],
+            key_id=kem_key.key_id,
+            purpose=None,
+            payload_digest=access_digest,
+            result=SignerResult.SIGNED,
+            code=None,
+        )
+        return {
+            "schema": "wwaa-poc/signer.response/1",
+            "req_id": core["req_id"],
+            "result": SignerResult.SIGNED.value,
+            "code": None,
+            "key_id": kem_key.key_id,
+            "signature": None,
+            "audit_seq": str(seq),
+            "shared_secret": shared_secret.hex(),
+            "public_key": None,
+        }
+
+
+__all__ = ["IsolatedSignerConfig", "IsolatedSignerDaemon"]

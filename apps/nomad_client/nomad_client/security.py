@@ -84,30 +84,27 @@ class NomadSecurityMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.allowed_origins = {_normalize_origin(public_origin)}
 
-    def _is_origin_allowed(self, request: Request, origin_header: str) -> bool:
+    def _is_origin_allowed(self, origin_header: str) -> bool:
         normalized = _normalize_origin(origin_header)
-        if not normalized:
-            return False
-        if normalized in self.allowed_origins:
-            return True
-        req_origin = f"{request.url.scheme.lower()}://{request.url.netloc.lower()}"
-        return normalized == req_origin
+        return normalized in self.allowed_origins
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
         if request.method.upper() in UNSAFE_METHODS:
             origin = request.headers.get("origin")
-            if origin is not None and not self._is_origin_allowed(request, origin):
-                return Response(
+            if origin is not None and not self._is_origin_allowed(origin):
+                response = Response(
                     content="Cross-origin request rejected",
                     status_code=403,
                     media_type="text/plain",
                 )
+                response.headers["Referrer-Policy"] = "same-origin"
+                return response
 
         response = await call_next(request)
         response.headers.setdefault("Content-Security-Policy", STRICT_CSP)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault("X-Frame-Options", "DENY")
         return response
