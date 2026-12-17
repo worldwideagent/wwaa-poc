@@ -425,3 +425,78 @@ These were decided by the integrator when a merged package or a cross-check rais
     - **Fix rounds that depend on each other build on the integration branch.** While
       `integ/*` exists, a work package whose callers or callees changed merges that branch,
       not `main`; the package check measures the package's own changes against it.
+17. **Decisions on questions the runtime probes raised** (package PROBE, round 1).
+    - **An app shows the amount its node supplied, as the node wrote it.** Every amount-bearing
+      response of the Local Agent API carries, next to each integer amount, a display string
+      the node formats (`<field>_display`, for example `"500.391598 KNC"`: six decimals, the
+      asset's display label, no rounding). An app renders that string verbatim and never
+      formats, adds, subtracts or compares amounts itself (boundary rule 4). Each displayed
+      amount is wrapped in one element carrying `data-wwaa-amount` (the exact display string),
+      `data-wwaa-node-route` (the API route it came from, as in the committed snapshot) and
+      `data-wwaa-node-pointer` (a JSON pointer into that route's response). The rule 15 probe
+      compares those strings with the node's own response, fetched with the app's token from
+      inside the app's container.
+    - **Script on trusted pages.** The approval surface (the owner console) carries no script
+      at all: content security policy `script-src 'none'`. The inspector is read-only, not an
+      approval surface: it may load the one vendored same-origin htmx file and nothing else
+      (`script-src 'self'`, no inline script, no event-handler attributes, no `javascript:`
+      URLs, no other origin). Both forbid framing. This corrects the runtime-probe brief,
+      which asked for no script on the inspector too.
+    - **An unknown demo hook name answers 404**, not a request-validation error: the hooks
+      route accepts any identifier and the handler refuses names outside the closed list.
+    - **The optional `ollama` profile is outside every gate**, as the plan says. Its outbound
+      network is the one named exception to "only the edge network is non-internal"; the
+      probes report it as that exception when the profile is running and expect it absent
+      otherwise. No default target starts it.
+18. **Rules that follow from the re-review of the ledger's fix round**
+    (`docs/design/reviews/LEDGER-RECHECK-1.md`; finding numbers R1 to R15 in brackets). They
+    refine ruling 12; where they differ, this ruling wins.
+    - **Every replica applies one list, in its order** [R3, R9]. A block's entries are one
+      ordered list; validators execute exactly that list in exactly that order. The sequencer
+      lists entries in arrival order; a clock advance and the transactions it derives (time-limit
+      defaults) sit at the position where the clock request arrived. Wherever a decision picks
+      one item from a set (a registered mandate, an unused use receipt, holds reaching a limit),
+      it orders the set by a canonical key (the item's digest, then its id) on every replica,
+      never by dictionary or SQL insertion order. A test builds two replicas from the same
+      history with different insertion orders and requires identical block bytes.
+    - **Ledger-derived ids cannot be taken** [R2]. Transactions the ledger derives (defaults,
+      findings, forfeits) get ids in a namespace no caller can use: the id grammar for caller
+      operation ids refuses the ledger's prefix, and derived ids are digests of what they derive
+      from. A caller whose operation id collides with a derived id is refused at the border.
+    - **No hold and no slice stops the clock** [R1, R7]. When a hold with a frozen slice reaches
+      its limit, the undisputed remainder executes the line's pinned default at once, settled
+      around the slice. The slice stays frozen until a disposition both parties signed closes
+      it, or until the hold's limit plus the line's `claim_window_epochs` (zero when absent),
+      when it executes the line's `default_action`. A default that cannot execute is a bug in
+      terms validation, not a reason to stop time: at `HOLD_OPEN` the ledger refuses terms
+      whose pinned fee splits on a line exceed that line's amount, so every default can execute.
+      (Limitation, to be recorded: a party the default favours has no reason to sign a
+      disposition; the pinned terms decide, as in ruling 7.)
+    - **A disposition touches only the slice** [R8]. A disposition applies to the frozen slice
+      and nothing else; it is refused while the slice is not frozen, and the undisputed
+      remainder moves only by its own settle, release or default.
+    - **A rights-dependent default never settles without its split** [R10]. At a line's limit, a
+      `settle` default whose pinned rights dependencies have no unused use receipt executes as
+      `release` (back to the payer). It never pays the payee without the fee split it pinned.
+    - **The settle slot is the one the parties signed** [R11]. The ledger reads
+      `terms.holds[].settle_slot` (frozen in contract amendment 4); a line without one cannot be
+      settled by an observation. The stand-in that inferred it is deleted.
+    - **Mandates belong to accounts** [R4, R5]. The ledger stores a registered mandate under its
+      record digest, scoped to the account whose cold root signed it; budget rows are keyed by
+      that account and that digest. A dispatch names its mandate by `signed.context.mandate_digest`
+      (amendment 4). A dispatch that opens holds and names no registered mandate of its own
+      account is refused; the ledger never opens an uncapped hold. The agent node registers a
+      mandate with the ledger when the owner's approval of it arrives, before any dispatch under it.
+    - **A refused block stops the sequencer** [R6]. This replaces "a block rejected by two
+      validators is abandoned" in ruling 12. With deterministic re-execution, two refusals mean a
+      sequencer defect or tampering. The sequencer never proposes different bytes at a height
+      for which it has sent a proposal: it stops proposing, answers the operations in that block
+      `UNKNOWN` (never `REJECTED`, never `FINAL`), and reports degraded health naming the height
+      and the validators' reason codes. A restart re-offers the same bytes. Recovery is an
+      operator reset, recorded as a limitation. An unanswered block is still retried byte for byte.
+    - **Health tells the truth about storage** [R12, R13]. A storage error on any write path of a
+      validator or the sequencer is caught, answered as unavailable, and makes health degraded
+      until a restart recovers; the journal's schema is installed in one transaction, and reopen
+      checks the whole schema, not one table.
+    - **Tests prove nothing moved** [R15]. A test of a refused operation asserts that balances,
+      holds, bonds, registrations and the journal's row count are unchanged, not only the status.

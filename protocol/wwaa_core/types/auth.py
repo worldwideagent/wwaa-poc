@@ -174,6 +174,7 @@ def _mandate_fields(type_id: str) -> tuple[Any, ...]:
         digest("status_reference", null=True),
         obj("attenuation", _ATTENUATION),
         arr("per_action_limits", obj("_", _ACTION_LIMIT), min_items=0, optional=True),
+        digest("delegate_key_id", optional=True),
     )
 
 
@@ -225,6 +226,9 @@ class Mandate(Record):
     purpose ``ROOT_MANDATE``. Registration is a ``wwap.envelope`` whose
     ``type`` is ``auth.mandate``, whose payload is this record, and whose
     ``att`` holds that signature block. There is no separate registration type.
+    Optional ``delegate_key_id``, when present, is the key id of the delegate
+    key this mandate is issued to. The gate and the signer bind the mandate
+    by that field. The example omits it.
     """
 
     type_id = "auth.mandate"
@@ -243,6 +247,9 @@ class ChildMandate(Record):
 
     The spec attenuates rights grants (pp.108-109), not client mandates. The
     extension is this PoC's. Subset rules are enforced by the gate, not here.
+    Optional ``delegate_key_id``, when present, is the key id of the delegate
+    key this mandate is issued to. The gate and the signer bind the mandate
+    by that field. The example omits it.
     """
 
     type_id = "auth.child_mandate"
