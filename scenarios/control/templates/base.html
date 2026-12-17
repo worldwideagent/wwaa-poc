@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'>
+  <title>{% block title %}WWAA-PoC Demo Control{% endblock %}</title>
+  <link rel="stylesheet" href="/static/control.css">
+  <script src="/static/vendor/htmx.min.js" integrity="{{ htmx_integrity }}" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div>
+        <p class="eyebrow">WWAA-PoC · Harness Plane</p>
+        <h1>Demo Control Surface</h1>
+      </div>
+      <p class="header-note">
+        Harness-only controls so the protocol inspector stays strictly read-only.
+        Holds no application token and never contacts any application.
+      </p>
+    </div>
+  </header>
+
+  <main class="container main-content" id="main">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <p>
+        <strong>Independent, unofficial proof of concept</strong> of ideas from the public draft
+        WWAA v5.3 specification. Not reviewed or endorsed by the spec's publisher; no affiliation
+        with Airbnb, Mozilla, or NIST.
+      </p>
+      <p class="footer-sub">
+        Demo controls (logical clock, one-shot fault hook, exit drill, and red-team triggers)
+        are PoC harness tools governed by Boundary Rule 14, never part of the protocol or apps.
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

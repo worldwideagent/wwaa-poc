@@ -1,0 +1,328 @@
+<div
+  id="control-board"
+  class="control-board"
+  data-controls-state="{{ 'on' if snapshot.controls_enabled else 'off' }}"
+  hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+>
+  {% if snapshot.controls_enabled %}
+  <section class="status-banner banner-on" role="status" aria-label="Demo controls status">
+    <div class="banner-head">
+      <span class="pill pill-on">DEMO CONTROLS: ON</span>
+      <span class="mode-tag"><bdi hx-disable>{{ snapshot.mode_label }}</bdi></span>
+    </div>
+    <p class="banner-copy">
+      Demo controls are active on this harness page. Every action below sends an authenticated
+      POST, updates the session journal, and is also recorded in the ledger's journal.
+    </p>
+  </section>
+  {% else %}
+  <section class="status-banner banner-off" role="status" aria-label="Demo controls status">
+    <div class="banner-head">
+      <span class="pill pill-off">DEMO CONTROLS: OFF</span>
+      <span class="mode-tag"><bdi hx-disable>{{ snapshot.mode_label }}</bdi></span>
+    </div>
+    <p class="banner-copy">
+      Demo control hooks are disabled. All buttons on this page are disabled and state-changing
+      control endpoints return HTTP 404 until demo hooks are enabled.
+    </p>
+  </section>
+  {% endif %}
+
+  {% if notice_text %}
+  <div
+    class="notice {{ 'notice-error' if notice_kind == 'error' else 'notice-ok' }}"
+    role="status"
+    aria-live="polite"
+  >
+    <bdi hx-disable>{{ notice_text }}</bdi>
+  </div>
+  {% endif %}
+
+  <div class="deck-grid">
+    <section class="panel panel-clock" aria-labelledby="clock-heading">
+      <div class="panel-header">
+        <h2 id="clock-heading">Demo Clock</h2>
+        <span class="pill pill-neutral">Forward only</span>
+      </div>
+      <div class="clock-readout" aria-live="polite">
+        <span class="clock-label">Current ledger epoch</span>
+        <strong class="clock-value" data-testid="clock-epoch">Epoch {{ snapshot.clock.epoch }}</strong>
+        <span class="clock-sub">
+          +{{ snapshot.clock.epoch }} <bdi hx-disable>{{ snapshot.clock.epoch_unit }}</bdi>(s) ·
+          Check-out: epoch {{ snapshot.clock.checkout_epoch }} ·
+          Hold limit: epoch {{ snapshot.clock.hold_limit_epoch }}
+        </span>
+      </div>
+      <p class="rule-callout">
+        <strong>Forward only:</strong> there is no way to move the demo clock backwards.
+        Every step records a zero-posting <code>CLOCK_ADVANCE</code> entry in the ledger's journal.
+      </p>
+      <div class="clock-actions">
+        {% for preset in clock_presets %}
+        <form
+          method="post"
+          action="/v1/clock/advance"
+          hx-post="/v1/clock/advance"
+          hx-target="#control-board"
+          hx-swap="outerHTML"
+          class="inline-form"
+        >
+          <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+          <input type="hidden" name="step" value="{{ preset.key }}">
+          <button
+            type="submit"
+            class="btn btn-primary btn-block"
+            data-testid="clock-step-{{ preset.key }}"
+            {% if preset.disabled %}disabled aria-disabled="true" title="{{ preset.disabled_reason }}"{% endif %}
+          >
+            <span class="btn-title">{{ preset.label }}</span>
+            <span class="btn-sub">{{ preset.detail }}</span>
+          </button>
+        </form>
+        {% endfor %}
+      </div>
+    </section>
+
+    <div class="deck-stack">
+      <section class="panel panel-fault" aria-labelledby="fault-heading">
+        <div class="panel-header">
+          <h2 id="fault-heading">Fault Injection</h2>
+          <span class="pill {{ 'pill-warn' if snapshot.faults.drop_ack_armed else 'pill-neutral' }}">
+            {{ 'ARMED' if snapshot.faults.drop_ack_armed else 'IDLE' }}
+          </span>
+        </div>
+        <p class="panel-copy">
+          Drop the next ledger acknowledgement once so the operation enters
+          <code>UNKNOWN</code> and proves safe reconciliation without double-booking or extra
+          signer calls.
+        </p>
+        <dl class="kv-list">
+          <dt>Target node</dt>
+          <dd><bdi hx-disable>{{ snapshot.faults.drop_ack_target }}</bdi></dd>
+          <dt>Injections armed</dt>
+          <dd>{{ snapshot.faults.drop_ack_count }}</dd>
+          <dt>Status note</dt>
+          <dd><bdi hx-disable>{{ snapshot.faults.last_note }}</bdi></dd>
+        </dl>
+        <form
+          method="post"
+          action="/v1/faults"
+          hx-post="/v1/faults"
+          hx-target="#control-board"
+          hx-swap="outerHTML"
+          class="stack-form"
+        >
+          <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+          <input type="hidden" name="fault" value="drop_ack_once">
+          <label class="field-label" for="fault-target-node">Target node</label>
+          <select
+            id="fault-target-node"
+            name="target_node"
+            class="field-select"
+            {% if not snapshot.controls_enabled %}disabled{% endif %}
+          >
+            <option value="sam-node" {% if snapshot.faults.drop_ack_target == 'sam-node' %}selected{% endif %}>sam-node (Act 1 lost ack)</option>
+            <option value="alex-node" {% if snapshot.faults.drop_ack_target == 'alex-node' %}selected{% endif %}>alex-node</option>
+          </select>
+          <button
+            type="submit"
+            class="btn btn-warn btn-block"
+            data-testid="fault-drop-ack-btn"
+            {% if not snapshot.controls_enabled %}disabled aria-disabled="true"{% endif %}
+          >
+            Drop next acknowledgement once
+          </button>
+        </form>
+      </section>
+
+      <section class="panel panel-drill" aria-labelledby="drill-heading" data-drill-status="{{ snapshot.exit_drill.status }}">
+        <div class="panel-header">
+          <h2 id="drill-heading">Exit Drill (Act 3)</h2>
+          <span class="pill {{ 'pill-pass' if snapshot.exit_drill.status == 'fenced_exported' else 'pill-neutral' }}">
+            {{ 'FENCED & EXPORTED' if snapshot.exit_drill.status == 'fenced_exported' else 'READY' }}
+          </span>
+        </div>
+        <p class="panel-copy">
+          Fence the first client and export its active-state bundle for Nomad.
+          Once fenced, the fenced node exits by itself (no container holds
+          <code>docker.sock</code>; host-side <code>make demo</code> stops the rest).
+        </p>
+        <dl class="kv-list">
+          <dt>Transition</dt>
+          <dd>
+            <bdi hx-disable>{{ snapshot.exit_drill.fenced_client }}</bdi>
+            &rarr;
+            <bdi hx-disable>{{ snapshot.exit_drill.target_client }}</bdi>
+          </dd>
+          <dt>Policy epoch</dt>
+          <dd>{{ snapshot.exit_drill.policy_epoch }}</dd>
+          {% if snapshot.exit_drill.watermark_block is not none %}
+          <dt>Watermark block</dt>
+          <dd>B{{ snapshot.exit_drill.watermark_block }}</dd>
+          {% endif %}
+          {% if snapshot.exit_drill.bundle_digest %}
+          <dt>Bundle digest</dt>
+          <dd class="mono-wrap"><bdi hx-disable>{{ snapshot.exit_drill.bundle_digest }}</bdi></dd>
+          {% endif %}
+          <dt>Fenced node exited</dt>
+          <dd>{{ 'Yes (exited by itself)' if snapshot.exit_drill.node_self_exited else 'No (still running)' }}</dd>
+          <dt>Summary</dt>
+          <dd><bdi hx-disable>{{ snapshot.exit_drill.summary }}</bdi></dd>
+        </dl>
+        <form
+          method="post"
+          action="/v1/drills/exit"
+          hx-post="/v1/drills/exit"
+          hx-target="#control-board"
+          hx-swap="outerHTML"
+          class="stack-form"
+        >
+          <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+          <button
+            type="submit"
+            class="btn btn-primary btn-block"
+            data-testid="exit-drill-btn"
+            {% if not snapshot.controls_enabled %}disabled aria-disabled="true"{% endif %}
+          >
+            {{ 'Re-run fence & export' if snapshot.exit_drill.status == 'fenced_exported' else 'Fence first client & export' }}
+          </button>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <section class="section-attacks" aria-labelledby="attacks-heading">
+    <div class="section-head">
+      <h2 id="attacks-heading">Red-Team Attacks (Act 4)</h2>
+      <p class="section-copy">
+        Six adversarial scenarios run by the harness. Each card compares the observed outcome
+        next to the expected invariant with an explicit PASS or FAIL mark.
+      </p>
+    </div>
+    <div class="attacks-grid">
+      {% for card in attack_cards %}
+      {% set spec = card.spec %}
+      {% set res = card.result %}
+      <article
+        class="attack-card status-{{ res.status }}"
+        data-attack-id="{{ spec.attack_id }}"
+        data-attack-status="{{ res.status }}"
+      >
+        <div class="attack-head">
+          <div>
+            <span class="attack-code">{{ spec.code }}</span>
+            <h3>{{ spec.title }}</h3>
+          </div>
+          {% if res.status == 'passed' %}
+          <span class="pill pill-pass" aria-label="Result: PASS">PASS</span>
+          {% elif res.status == 'failed' %}
+          <span class="pill pill-fail" aria-label="Result: FAIL">FAIL</span>
+          {% else %}
+          <span class="pill pill-neutral" aria-label="Result: NOT RUN">NOT RUN</span>
+          {% endif %}
+        </div>
+
+        <p class="attack-desc">{{ spec.plain_description }}</p>
+
+        <div class="outcome-compare">
+          <div class="outcome-box outcome-expected">
+            <span class="outcome-label">Expected outcome</span>
+            <p><bdi hx-disable>{{ res.expected_outcome }}</bdi></p>
+          </div>
+          <div class="outcome-box outcome-observed">
+            <span class="outcome-label">Observed outcome</span>
+            <p><bdi hx-disable>{{ res.observed_outcome }}</bdi></p>
+          </div>
+        </div>
+
+        {% if res.status != 'not_run' %}
+        <dl class="kv-list kv-compact">
+          <dt>Verdict</dt>
+          <dd><bdi hx-disable>{{ res.verdict }}</bdi></dd>
+          {% if res.rejecting_component %}
+          <dt>Component</dt>
+          <dd><bdi hx-disable>{{ res.rejecting_component }}</bdi></dd>
+          {% endif %}
+          {% if res.reason_codes %}
+          <dt>Reason codes</dt>
+          <dd class="code-chips">
+            {% for code in res.reason_codes %}
+            <code class="code-chip"><bdi hx-disable>{{ code }}</bdi></code>
+            {% endfor %}
+          </dd>
+          {% endif %}
+          {% if res.signer_calls_before is not none and res.signer_calls_after is not none %}
+          <dt>Signer calls</dt>
+          <dd>{{ res.signer_calls_before }} &rarr; {{ res.signer_calls_after }}</dd>
+          {% endif %}
+          {% if res.block_height is not none %}
+          <dt>Block height</dt>
+          <dd>#{{ res.block_height }}</dd>
+          {% endif %}
+          {% if res.ran_at %}
+          <dt>Ran at</dt>
+          <dd><bdi hx-disable>{{ res.ran_at }}</bdi></dd>
+          {% endif %}
+        </dl>
+        {% endif %}
+
+        <p class="honesty-note">{{ spec.honesty_note }}</p>
+
+        <form
+          method="post"
+          action="/v1/redteam/{{ spec.attack_id }}"
+          hx-post="/v1/redteam/{{ spec.attack_id }}"
+          hx-target="#control-board"
+          hx-swap="outerHTML"
+          class="attack-form"
+        >
+          <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+          <button
+            type="submit"
+            class="btn btn-secondary btn-block"
+            data-testid="run-{{ spec.attack_id }}-btn"
+            {% if not snapshot.controls_enabled %}disabled aria-disabled="true"{% endif %}
+          >
+            Run {{ spec.code }}
+          </button>
+        </form>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="panel panel-journal" aria-labelledby="journal-heading">
+    <div class="panel-header">
+      <h2 id="journal-heading">Session Control Journal</h2>
+      <span class="pill pill-neutral">{{ snapshot.journal|length }} entry(ies)</span>
+    </div>
+    <p class="panel-copy">
+      Every control used in this session is listed below with its time and result.
+      <strong>Each use is also recorded in the ledger's journal</strong> (Boundary Rule 14).
+    </p>
+    {% if snapshot.journal %}
+    <div class="journal-list" role="region" aria-label="Control session journal">
+      {% for entry in snapshot.journal %}
+      <div class="journal-row {{ 'journal-ok' if entry.ok else 'journal-err' }}">
+        <div class="journal-meta">
+          <span class="journal-seq">#{{ entry.seq }}</span>
+          <span class="pill {{ 'pill-pass' if entry.ok else 'pill-fail' }}">
+            {{ 'OK' if entry.ok else 'FAIL' }}
+          </span>
+          <span class="journal-time"><bdi hx-disable>{{ entry.recorded_at }}</bdi></span>
+          <code class="journal-ref"><bdi hx-disable>{{ entry.ledger_journal_ref }}</bdi></code>
+        </div>
+        <div class="journal-body">
+          <strong class="journal-action"><bdi hx-disable>{{ entry.action }}</bdi></strong>
+          <span class="journal-target">on <bdi hx-disable>{{ entry.target }}</bdi></span>
+          <span class="journal-params">(<bdi hx-disable>{{ entry.parameters }}</bdi>)</span>
+          <p class="journal-result"><bdi hx-disable>{{ entry.result }}</bdi></p>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="empty-state">No demo controls have been run yet in this session.</p>
+    {% endif %}
+  </section>
+</div>
