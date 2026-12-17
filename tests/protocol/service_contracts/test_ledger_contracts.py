@@ -80,6 +80,7 @@ def _sample_finalized_checkpoint(profile: str = "production-128s") -> FinalizedC
     vote = example_for("validator.signature")
     if profile == "test-128f":
         vote = copy.deepcopy(vote)
+        vote["signing_profile"] = "test-128f"
         vote["signature"]["alg"] = "slh-dsa-shake-128f"
         vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128f"
     else:
@@ -386,6 +387,7 @@ class _MockValidatorBackend:
     ) -> ValidatorProposalResponse:
         vote = copy.deepcopy(example_for("validator.signature"))
         if body.signing_profile == "test-128f":
+            vote["signing_profile"] = "test-128f"
             vote["signature"]["alg"] = "slh-dsa-shake-128f"
             vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128f"
         else:
@@ -495,3 +497,57 @@ def test_sequencer_and_validator_roundtrips_and_core_conversions() -> None:
                 idempotency_key=f"vf-{profile}",
             )
             assert fin.applied is True
+
+
+@pytest.mark.unit
+def test_unmarked_128f_validator_vote_is_refused_by_contract_models() -> None:
+    """Amendment 1: an unmarked 128f vote (missing signing_profile='test-128f') must be rejected."""
+    from pydantic import ValidationError
+
+    unmarked_vote = copy.deepcopy(example_for("validator.signature"))
+    unmarked_vote["signature"]["alg"] = "slh-dsa-shake-128f"
+    unmarked_vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128f"
+    unmarked_vote.pop("signing_profile", None)
+
+    for declared_profile in ("production-128s", "test-128f"):
+        with pytest.raises(ValidationError):
+            FinalizedCheckpointView(
+                signing_profile=declared_profile,  # type: ignore[arg-type]
+                body_digest=unmarked_vote["body_digest"],
+                tx_root=D2,
+                compartment_manifest=_sample_manifest(),
+                body=example_for("ledger.checkpoint"),
+                signatures=[unmarked_vote],
+            )
+        with pytest.raises(ValidationError):
+            ValidatorProposalResponse(
+                validator_id="validator-1",
+                sequence="1",
+                body_digest=unmarked_vote["body_digest"],
+                signing_profile=declared_profile,  # type: ignore[arg-type]
+                accepted=True,
+                vote=unmarked_vote,
+            )
+
+    # Also rejected over HTTP POST /validator/v1/finals with 400 SCHEMA_INVALID.
+    val_app = create_validator_app(UnimplementedValidatorBackend())
+    bad_final_payload = {
+        "finalized_checkpoint": {
+            "schema": "wwaa-poc/finalized.checkpoint/1",
+            "status": "ISSUED_FINAL",
+            "signing_profile": "test-128f",
+            "body_digest": unmarked_vote["body_digest"],
+            "tx_root": D2,
+            "compartment_manifest": _sample_manifest().model_dump(mode="json", by_alias=True),
+            "body": example_for("ledger.checkpoint"),
+            "signatures": [unmarked_vote],
+        }
+    }
+    with httpx.Client(base_url="http://validator-1:7300", transport=SyncASGITransport(val_app)) as raw:
+        resp = raw.post(
+            "/validator/v1/finals",
+            headers={"Idempotency-Key": "vf-unmarked-128f"},
+            json=bad_final_payload,
+        )
+        assert resp.status_code == 400
+        assert resp.json()["code"] == "SCHEMA_INVALID"

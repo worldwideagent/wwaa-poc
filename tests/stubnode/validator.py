@@ -56,7 +56,12 @@ class OpenApiValidator:
         self.doc = openapi_doc
         self.schemas: dict[str, dict[str, Any]] = openapi_doc.get("components", {}).get("schemas", {})
         self._routes: list[tuple[str, str, re.Pattern[str], tuple[str, ...], dict[str, Any]]] = []
-        for path_template, path_item in sorted(openapi_doc.get("paths", {}).items()):
+        # Match static/literal paths before parameterized templates (e.g. /bundles/imports before /bundles/{bundle_id}).
+        ordered_paths = sorted(
+            openapi_doc.get("paths", {}).items(),
+            key=lambda kv: (kv[0].count("{"), kv[0]),
+        )
+        for path_template, path_item in ordered_paths:
             regex, param_names = _compile_template(path_template)
             for method in ("get", "post", "put", "patch", "delete"):
                 if method in path_item:

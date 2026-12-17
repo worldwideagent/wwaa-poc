@@ -10,7 +10,7 @@ from __future__ import annotations
 import httpx
 from pydantic import ValidationError
 
-from wwaa_app_sdk.models import ProblemDetail
+from wwaa_app_sdk.models import ProblemDetail, ReasonCode
 
 
 class AgentApiError(Exception):
@@ -23,6 +23,7 @@ class AgentApiError(Exception):
         code: str,
         title: str,
         detail: str,
+        reason_codes: tuple[ReasonCode, ...] = (),
         operation_id: str | None = None,
         retryable: bool = False,
         evidence_ref: str | None = None,
@@ -33,6 +34,7 @@ class AgentApiError(Exception):
         self.code = code
         self.title = title
         self.detail = detail
+        self.reason_codes = reason_codes
         self.operation_id = operation_id
         self.retryable = retryable
         self.evidence_ref = evidence_ref
@@ -121,6 +123,7 @@ def error_from_response(response: httpx.Response) -> AgentApiError:
             code=problem.code,
             title=problem.title,
             detail=problem.detail,
+            reason_codes=tuple(problem.reason_codes),
             operation_id=problem.operation_id,
             retryable=problem.retryable,
             evidence_ref=problem.evidence_ref,
