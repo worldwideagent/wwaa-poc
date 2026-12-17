@@ -170,7 +170,8 @@
         "tests/boundary/topology/",
         "mk/0D.mk",
         "docs/design/TOPOLOGY-FINDINGS.md",
-        "tools/gen_compose.py"
+        "tools/gen_compose.py",
+        "tools/image_check.py"
       ],
       "checks": [
         {
