@@ -26,8 +26,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from wwaa_core.dst import DigestError, parse_digest_text
 from wwaa_core.errors import ReasonCode
-from wwaa_core.wwap._pending_contract import PendingReason
 
+from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
 from wwaa_services.owner_console.security import (
     CSRF_FIELD_NAME,
     CSRF_HEADER_NAME,
@@ -219,6 +219,10 @@ def create_app(
             ) from exc
         return RedirectResponse(url=f"/approve/{candidate}", status_code=303)
 
+    def _prefers_json(request: Request) -> bool:
+        accept = (request.headers.get("accept") or "").lower()
+        return ("application/json" in accept or PROBLEM_MEDIA_TYPE in accept) and "text/html" not in accept
+
     @app.get("/approve/{approval_request_digest}", include_in_schema=False)
     async def get_approve_page(request: Request, approval_request_digest: str) -> Response:
         try:
@@ -231,7 +235,21 @@ def create_app(
                 detail="Approval request digest must have s512:<128 lower-case hex> format.",
             ) from exc
 
-        card = service.fetch_verified_card(approval_request_digest)
+        try:
+            card = service.fetch_verified_card(approval_request_digest)
+        except ConsoleProblemError as exc:
+            if exc.status == 404 and exc.code == "NOT_FOUND":
+                if _prefers_json(request):
+                    return problem_response(
+                        status=404,
+                        code="NOT_FOUND",
+                        title="Approval Request Not Found",
+                        detail="No owner node holds an approval request with that reference.",
+                        instance=None,
+                    )
+                return _render(request, "not_found.html", {}, status_code=404)
+            raise
+
         approval_code: str | None = None
         if card.can_approve:
             approval_code = store.issue_challenge(
@@ -302,7 +320,7 @@ def create_app(
                     node_id=card.node_id,
                     outcome="REFUSED",
                     canonical_payload_digest=card.canonical_payload_digest,
-                    reason_code=PendingReason.VALIDITY_EXPIRED.value,
+                    reason_code=ReasonCode.VALIDITY_EXPIRED.value,
                     logical_epoch=card.current_epoch,
                 )
                 raise ConsoleProblemError(
@@ -310,7 +328,7 @@ def create_app(
                     code="DENIED",
                     title="Approval Request Expired",
                     detail="Expired approval requests cannot be approved.",
-                    reason_codes=(PendingReason.VALIDITY_EXPIRED,),
+                    reason_codes=(ReasonCode.VALIDITY_EXPIRED,),
                 )
             raise ConsoleProblemError(
                 status=409,

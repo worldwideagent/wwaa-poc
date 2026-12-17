@@ -9,14 +9,11 @@ from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import ReasonCode
-from wwaa_core.wwap._pending_contract import PendingReason
 from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
 from wwaa_services.agent_node.border_contract import SyncASGITransport
 from wwaa_services.owner_console import verify_outcome_log
 
 from .conftest import (
-    DELEGATE_KEY_ID_1,
-    DELEGATE_KEY_ID_2,
     NODE_PRIMARY,
     OWNER_PRIMARY,
     PUBLIC_ORIGIN,
@@ -54,8 +51,16 @@ def test_mandate_issue_end_to_end_verifies_with_crypto_pq_public(
     """Full mandate-issue flow: render card -> type code -> cold 128s sign -> node delivery -> verify."""
     card_resp, canonical_mandate = make_mandate_card_response(
         cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
         max_amount="600000000",
         fee_amount="1000000",
+        per_action_limits=[
+            {
+                "action_kind": "PAY_HOLD",
+                "asset_id": FIXTURE_ASSET_ID,
+                "max_amount": "500391598",
+            }
+        ],
         expires_at="168",
         window_epochs="168",
         request_seed="e2e-mandate-1",
@@ -85,6 +90,8 @@ def test_mandate_issue_end_to_end_verifies_with_crypto_pq_public(
         assert "AI_TRAINING" in html and "REDISTRIBUTE" in html
         assert "600.000000" in html
         assert "600000000" in html
+        assert "500.391598" in html
+        assert "Per-action cap (PAY_HOLD)" in html
         assert FIXTURE_ASSET_ID in html
         assert "exponent=<bdi>6</bdi>" in html
         assert "Epoch <code><bdi>168</bdi></code>" in html
@@ -186,7 +193,10 @@ def test_promotion_and_epoch_bump_flows_verify_signatures(
 ) -> None:
     """PROMOTION_APPROVAL and EPOCH_BUMP render typed fields, sign with cold root, and verify."""
     promo_resp, promo_payload = make_promotion_card_response(request_seed="e2e-promo-1")
-    bump_resp, bump_payload = make_epoch_bump_card_response(request_seed="e2e-bump-1")
+    bump_resp, bump_payload = make_epoch_bump_card_response(
+        new_delegate_key_id=console_harness.standby_delegate_key_id,
+        request_seed="e2e-bump-1",
+    )
     console_harness.node1_backend.add_card(promo_resp)
     console_harness.node1_backend.add_card(bump_resp)
 
@@ -213,8 +223,8 @@ def test_promotion_and_epoch_bump_flows_verify_signatures(
         assert "EPOCH_BUMP" in b_page.text
         assert "Old policy epoch" in b_page.text
         assert "New policy epoch" in b_page.text
-        assert DELEGATE_KEY_ID_1 in b_page.text
-        assert DELEGATE_KEY_ID_2 in b_page.text
+        assert console_harness.primary_delegate_key_id in b_page.text
+        assert console_harness.standby_delegate_key_id in b_page.text
         b_csrf, b_code = extract_csrf_and_code(b_page.text)
 
         b_res = client.post(
@@ -257,7 +267,10 @@ def test_decline_client_rebind_never_invokes_cold_device_and_logs_rejection(
     console_harness: ConsoleHarness,
 ) -> None:
     """Declining is prominent, never touches the cold device, notifies the node, and records outcome."""
-    rebind_resp, _rebind = make_rebind_card_response(request_seed="decline-rebind-1")
+    rebind_resp, _rebind = make_rebind_card_response(
+        new_delegate_key_id=console_harness.standby_delegate_key_id,
+        request_seed="decline-rebind-1",
+    )
     console_harness.node1_backend.add_card(rebind_resp)
     before_count = _cold_owner_count(console_harness, OWNER_PRIMARY)
 
@@ -266,7 +279,7 @@ def test_decline_client_rebind_never_invokes_cold_device_and_logs_rejection(
         assert page.status_code == 200
         assert "CLIENT_REBIND" in page.text
         assert WRITER_FENCE_DIGEST in page.text
-        assert DELEGATE_KEY_ID_2 in page.text
+        assert console_harness.standby_delegate_key_id in page.text
         csrf_token, _code = extract_csrf_and_code(page.text)
 
         res = client.post(
@@ -340,7 +353,7 @@ def test_expired_request_cannot_be_approved(console_harness: ConsoleHarness) -> 
         assert post_res.status_code == 409
         assert post_res.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
         body = post_res.json()
-        assert PendingReason.VALIDITY_EXPIRED.value in body["reason_codes"]
+        assert ReasonCode.VALIDITY_EXPIRED.value in body["reason_codes"]
 
     assert _cold_owner_count(console_harness, OWNER_PRIMARY) == before_count
     assert not console_harness.node1_backend.submissions

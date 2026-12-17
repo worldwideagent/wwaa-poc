@@ -29,16 +29,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
-from wwaa_core.dst import digest, digest_text
+from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode
-from wwaa_core.wwap._pending_contract import PendingReason
 
 from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
 from wwaa_services.owner_console.config import normalize_origin
 
-# Registered domain tag from RULINGS.md Ruling 7 (also used by cold_device.daemon.server;
-# defined locally so key-free owner_console never imports cold_device.daemon.server or secret crypto).
-APPROVAL_CODE_DOMAIN_TAG = "wwaa-poc/v1/cold.approval_code"
+APPROVAL_CODE_DOMAIN_TAG = tag_for("cold.approval_code")
 
 SESSION_COOKIE_NAME = "wwaa_owner_session"
 CSRF_FIELD_NAME = "csrf_token"
@@ -190,7 +187,7 @@ class ConsoleProblemError(Exception):
         code: str,
         title: str,
         detail: str,
-        reason_codes: Sequence[ReasonCode | PendingReason] = (),
+        reason_codes: Sequence[ReasonCode] = (),
         retryable: bool = False,
     ) -> None:
         self.status = status
@@ -209,7 +206,7 @@ def problem_response(
     title: str,
     detail: str,
     instance: str | None = None,
-    reason_codes: Sequence[ReasonCode | PendingReason] = (),
+    reason_codes: Sequence[ReasonCode] = (),
     retryable: bool = False,
 ) -> JSONResponse:
     """Build an RFC 9457 ``application/problem+json`` response with security headers."""
