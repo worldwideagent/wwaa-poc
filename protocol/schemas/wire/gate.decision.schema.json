@@ -1,0 +1,113 @@
+{
+  "$id": "wwaa-poc/v1/gate.decision",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The gate's recorded result. ALLOW carries no reason code and no sub-state.",
+  "properties": {
+    "action_intent_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "decision": {
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "INDETERMINATE"
+      ],
+      "type": "string"
+    },
+    "operation_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "reason_codes": {
+      "items": {
+        "enum": [
+          "UNTYPED_PROPOSAL",
+          "ACTION_NOT_IN_MANDATE",
+          "RECIPIENT_NOT_ALLOWED",
+          "DATA_SCOPE_EXCEEDED",
+          "BUDGET_EXCEEDED",
+          "FEE_LIMIT_EXCEEDED",
+          "MANDATE_EXPIRED",
+          "POLICY_EPOCH_SUPERSEDED",
+          "KEY_NOT_IN_KEYSET",
+          "TERMS_NOT_PINNED",
+          "TERM_CID_MISMATCH",
+          "UNKNOWN_CRITICAL_EXTENSION",
+          "GRANT_RESTRICTED",
+          "DELEGATION_WIDENING",
+          "WRITER_FENCED",
+          "APPROVAL_REQUIRED",
+          "RESERVATION_PENDING",
+          "EFFECT_UNKNOWN",
+          "STATUS_WATERMARK_STALE",
+          "VERIFICATION_UNAVAILABLE",
+          "PROCEDURE_NOT_CURRENT",
+          "MANDATE_ISSUER_NOT_COLD_ROOT",
+          "PRINCIPAL_MISMATCH",
+          "POLICY_UPDATE_NOT_COLD_ROOT",
+          "POLICY_EPOCH_CAS_CONFLICT",
+          "ROYALTY_NO_UTILIZATION_EVENT",
+          "EVIDENCE_SIGNATURE_INVALID",
+          "NOT_MECHANICAL",
+          "COORDINATE_ALREADY_SIGNED",
+          "EVIDENCE_EQUIVOCATED",
+          "EQUIVOCATION_PROVEN",
+          "EXTENSION_MISSING"
+        ],
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "schema": {
+      "const": "wwaa-poc/gate.decision/1"
+    },
+    "signer_invoked": {
+      "type": "boolean"
+    },
+    "stage": {
+      "enum": [
+        "DRAFT",
+        "ELIGIBLE",
+        "RESERVED",
+        "DISPATCHED",
+        "UNKNOWN",
+        "CONFIRMED",
+        "SETTLED",
+        "DENIED",
+        "EXPIRED"
+      ],
+      "type": "string"
+    },
+    "sub_state": {
+      "anyOf": [
+        {
+          "enum": [
+            "NEEDS_APPROVAL",
+            "PENDING",
+            "STALE"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "operation_id",
+    "decision",
+    "sub_state",
+    "reason_codes",
+    "stage",
+    "action_intent_digest",
+    "signer_invoked"
+  ],
+  "title": "gate.decision",
+  "type": "object"
+}

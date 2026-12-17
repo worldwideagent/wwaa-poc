@@ -1,0 +1,53 @@
+{
+  "$id": "wwaa-poc/v1/obs.statement",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One observation statement (spec p.497). ``observed_at`` is a logical index.",
+  "properties": {
+    "kind": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "measurements_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "observed_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "previous_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "role": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/obs.statement/1"
+    },
+    "subject_ref": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "subject_ref",
+    "role",
+    "kind",
+    "observed_at",
+    "measurements_digest",
+    "previous_digest"
+  ],
+  "title": "obs.statement",
+  "type": "object"
+}

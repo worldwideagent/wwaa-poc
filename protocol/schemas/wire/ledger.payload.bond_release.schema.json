@@ -1,0 +1,51 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.bond_release",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Return free bond units to a spendable account.",
+  "properties": {
+    "amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "bond_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "bond_terms_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "payee_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.bond_release/1"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "bond_terms_digest",
+    "bond_account",
+    "payee_account",
+    "amount"
+  ],
+  "title": "ledger.payload.bond_release",
+  "type": "object"
+}

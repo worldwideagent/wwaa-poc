@@ -1,0 +1,67 @@
+{
+  "$id": "wwaa-poc/v1/spine.memory_event",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One link in the memory chain. Position 1 is the only event with a null predecessor.",
+  "properties": {
+    "decision_id": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event_type": {
+      "enum": [
+        "REVISION_APPENDED",
+        "EVALUATED",
+        "PROMOTED",
+        "REJECTED",
+        "PROMOTION_CONFLICT",
+        "WITHDRAWN",
+        "STALE_MARKED",
+        "REVALIDATED",
+        "BOM_DECLARED",
+        "CHECKPOINT_ISSUED",
+        "IMPORTED"
+      ],
+      "type": "string"
+    },
+    "position": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "prev_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": "wwaa-poc/spine.memory_event/1"
+    },
+    "subject_rev": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "position",
+    "event_type",
+    "subject_rev",
+    "decision_id",
+    "prev_digest"
+  ],
+  "title": "spine.memory_event",
+  "type": "object"
+}

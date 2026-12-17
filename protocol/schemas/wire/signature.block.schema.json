@@ -1,0 +1,154 @@
+{
+  "$id": "wwaa-poc/v1/signature.block",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Detached signature over one signed context (spec p.496). ``sig`` is outside every digest.",
+  "properties": {
+    "alg": {
+      "enum": [
+        "slh-dsa-shake-128s",
+        "slh-dsa-shake-128f"
+      ],
+      "type": "string"
+    },
+    "ctx": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "audience": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "authority_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "execution_domain_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "keyset_commitment": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "nonce": {
+          "pattern": "^(?:[0-9a-f]{2}){16,64}$",
+          "type": "string"
+        },
+        "operation_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "payload_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "policy_epoch": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "profile_version": {
+          "const": "1"
+        },
+        "protocol_id": {
+          "const": "wwaa-poc"
+        },
+        "purpose": {
+          "enum": [
+            "DISPATCH",
+            "WWAP_ENVELOPE",
+            "CHILD_MANDATE",
+            "POLICY_ACK",
+            "SPINE_DECISION",
+            "ROOT_MANDATE",
+            "POLICY_UPDATE",
+            "APPROVAL",
+            "CHECKPOINT"
+          ],
+          "type": "string"
+        },
+        "schema": {
+          "const": "wwaa-poc/signed.context/1"
+        },
+        "suite_id": {
+          "enum": [
+            "slh-dsa-shake-128s",
+            "slh-dsa-shake-128f"
+          ],
+          "type": "string"
+        },
+        "validity_and_fence": {
+          "additionalProperties": false,
+          "properties": {
+            "expires_at": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "not_before": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "writer_fence": {
+              "anyOf": [
+                {
+                  "pattern": "^s512:[0-9a-f]{128}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "not_before",
+            "expires_at",
+            "writer_fence"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema",
+        "protocol_id",
+        "profile_version",
+        "suite_id",
+        "execution_domain_digest",
+        "account_id",
+        "policy_epoch",
+        "authority_id",
+        "purpose",
+        "audience",
+        "operation_id",
+        "nonce",
+        "validity_and_fence",
+        "keyset_commitment",
+        "payload_digest"
+      ],
+      "type": "object"
+    },
+    "key_id": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/signature.block/1"
+    },
+    "sig": {
+      "pattern": "^(?:[0-9a-f]{2}){1,20000}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "alg",
+    "key_id",
+    "sig",
+    "ctx"
+  ],
+  "title": "signature.block",
+  "type": "object"
+}

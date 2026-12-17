@@ -1,0 +1,40 @@
+{
+  "$id": "wwaa-poc/v1/vouch.receipt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Ledger receipt for a hold movement. Spec p.463 names the four bindings.",
+  "properties": {
+    "accepted_contract_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "allocation_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "finality_basis": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/vouch.receipt/1"
+    },
+    "status": {
+      "enum": [
+        "ACCEPTED",
+        "REJECTED",
+        "UNKNOWN"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "accepted_contract_digest",
+    "allocation_digest",
+    "status",
+    "finality_basis"
+  ],
+  "title": "vouch.receipt",
+  "type": "object"
+}

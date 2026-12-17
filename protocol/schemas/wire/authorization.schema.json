@@ -1,0 +1,34 @@
+{
+  "$id": "wwaa-poc/v1/authorization",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Binds a frozen action intent to a mandate or an owner approval. Spec p.555.",
+  "properties": {
+    "action_intent_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "binding_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "binding_kind": {
+      "enum": [
+        "MANDATE",
+        "APPROVAL"
+      ],
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/authorization/1"
+    }
+  },
+  "required": [
+    "schema",
+    "action_intent_digest",
+    "binding_kind",
+    "binding_digest"
+  ],
+  "title": "authorization",
+  "type": "object"
+}

@@ -1,0 +1,56 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.hold_refund_breach",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Refund a hold because a pinned rule failed. Appendix B's REFUND is this opcode.",
+  "properties": {
+    "amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "basis_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hold_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "hold_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "payer_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.hold_refund_breach/1"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "hold_id",
+    "hold_account",
+    "payer_account",
+    "amount",
+    "basis_digest"
+  ],
+  "title": "ledger.payload.hold_refund_breach",
+  "type": "object"
+}

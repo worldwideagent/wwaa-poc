@@ -1,0 +1,102 @@
+{
+  "$id": "wwaa-poc/v1/ledger.checkpoint",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Proposed checkpoint body. Spec p.464 names, plus validator set, threshold, roots.",
+  "properties": {
+    "branch_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "compartment_manifest_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "covered_stream_position": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "epoch": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "hash_suite": {
+      "const": "shake256-512"
+    },
+    "history_root": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "history_size": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "issued_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "issuer": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "log_namespace": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "omniroot": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "previous_checkpoint_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.checkpoint/1"
+    },
+    "sequence": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "status": {
+      "const": "PROPOSED"
+    },
+    "threshold": {
+      "maximum": 64,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "validator_set_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "issuer",
+    "log_namespace",
+    "branch_id",
+    "epoch",
+    "sequence",
+    "previous_checkpoint_digest",
+    "hash_suite",
+    "omniroot",
+    "history_root",
+    "history_size",
+    "compartment_manifest_digest",
+    "covered_stream_position",
+    "status",
+    "issued_at",
+    "validator_set_digest",
+    "threshold"
+  ],
+  "title": "ledger.checkpoint",
+  "type": "object"
+}
