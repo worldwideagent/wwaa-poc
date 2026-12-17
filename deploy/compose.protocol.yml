@@ -1,0 +1,1872 @@
+{
+  "services": {
+    "sam-signer": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10020",
+        "wwaa.intended-image": "wwaa-poc/signer:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10001"
+      },
+      "user": "10001:10020",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_PEER_UID": "10002",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_RUNTIME": "sam",
+        "WWAA_SERVICE": "sam-signer",
+        "WWAA_UID": "10001"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "sam-signer-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "sam-signer-sock",
+          "target": "/run/wwaa"
+        },
+        {
+          "type": "volume",
+          "source": "sam-signer-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "nomad-signer": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10020",
+        "wwaa.intended-image": "wwaa-poc/signer:local",
+        "wwaa.milestone": "M3",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10001"
+      },
+      "user": "10001:10020",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_PEER_UID": "10002",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_RUNTIME": "nomad",
+        "WWAA_SERVICE": "nomad-signer",
+        "WWAA_UID": "10001"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "nomad-signer-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-signer-sock",
+          "target": "/run/wwaa"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-signer-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "alex-signer": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10020",
+        "wwaa.intended-image": "wwaa-poc/signer:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10001"
+      },
+      "user": "10001:10020",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_PEER_UID": "10002",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_RUNTIME": "alex",
+        "WWAA_SERVICE": "alex-signer",
+        "WWAA_UID": "10001"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "alex-signer-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "alex-signer-sock",
+          "target": "/run/wwaa"
+        },
+        {
+          "type": "volume",
+          "source": "alex-signer-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "maya-signer": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10020",
+        "wwaa.intended-image": "wwaa-poc/signer:local",
+        "wwaa.milestone": "M2",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10001"
+      },
+      "user": "10001:10020",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LISTEN": "unix:/run/wwaa/delegate.sock,unix:/run/wwaa/adjudicator.sock,unix:/run/wwaa/kem.sock",
+        "WWAA_PEER_UID": "10002",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_RUNTIME": "maya",
+        "WWAA_SERVICE": "maya-signer",
+        "WWAA_UID": "10001"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "maya-signer-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "maya-signer-sock",
+          "target": "/run/wwaa"
+        },
+        {
+          "type": "volume",
+          "source": "maya-signer-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "cold-device": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10021",
+        "wwaa.intended-image": "wwaa-poc/signer:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10006"
+      },
+      "user": "10006:10021",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "unix:/run/wwaa/cold.sock",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LISTEN": "unix:/run/wwaa/cold.sock",
+        "WWAA_PEER_UID": "10004",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_SERVICE": "cold-device",
+        "WWAA_UID": "10006"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "cold-device-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "cold-device-sock",
+          "target": "/run/wwaa"
+        },
+        {
+          "type": "volume",
+          "source": "cold-device-pub",
+          "target": "/var/lib/wwaa/pub"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "validator-1": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10003",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10003"
+      },
+      "user": "10003:10003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "ledger": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.35"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.35:7300/healthz",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.35:7300",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_SERVICE": "validator-1",
+        "WWAA_UID": "10003",
+        "WWAA_VALIDATOR_ID": "validator-1"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "validator-1-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "validator-1-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "validator-1-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "validator-2": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10003",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10003"
+      },
+      "user": "10003:10003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "ledger": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.36"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.36:7300/healthz",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.36:7300",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_SERVICE": "validator-2",
+        "WWAA_UID": "10003",
+        "WWAA_VALIDATOR_ID": "validator-2"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "validator-2-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "validator-2-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "validator-2-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "validator-3": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10003",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10003"
+      },
+      "user": "10003:10003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "ledger": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.37"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.37:7300/healthz",
+        "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.37:7300",
+        "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
+        "WWAA_SERVICE": "validator-3",
+        "WWAA_UID": "10003",
+        "WWAA_VALIDATOR_ID": "validator-3"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "validator-3-keys",
+          "target": "/var/lib/wwaa/keys"
+        },
+        {
+          "type": "volume",
+          "source": "validator-3-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "validator-3-pub",
+          "target": "/var/lib/wwaa/pub"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "nomad-verify2": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10022",
+        "wwaa.intended-image": "wwaa-poc/verify2:local",
+        "wwaa.milestone": "M3",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10007"
+      },
+      "user": "10007:10022",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "unix:/run/wwaa-verify2/verify2.sock",
+        "WWAA_LISTEN": "unix:/run/wwaa-verify2/verify2.sock",
+        "WWAA_PEER_UID": "10002",
+        "WWAA_SERVICE": "nomad-verify2",
+        "WWAA_UID": "10007"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "nomad-verify2-sock",
+          "target": "/run/wwaa-verify2"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "vol-init": {
+          "condition": "service_completed_successfully"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "bootstrap": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10009",
+        "wwaa.intended-image": "wwaa-poc/signer:local",
+        "wwaa.milestone": "M0",
+        "wwaa.oneshot": "true",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10009"
+      },
+      "user": "10009:10009",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "64m",
+      "pids_limit": 32,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "network_mode": "none",
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_GENESIS_DIR": "/etc/wwaa/genesis",
+        "WWAA_PUB_DIRS": "/pub/alex-signer,/pub/cold-device,/pub/maya-signer,/pub/nomad-signer,/pub/redteam-actor,/pub/sam-signer,/pub/validator-1,/pub/validator-2,/pub/validator-3",
+        "WWAA_SERVICE": "bootstrap",
+        "WWAA_UID": "10009"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "alex-signer-pub",
+          "target": "/pub/alex-signer",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "cold-device-pub",
+          "target": "/pub/cold-device",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "maya-signer-pub",
+          "target": "/pub/maya-signer",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "nomad-signer-pub",
+          "target": "/pub/nomad-signer",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "redteam-actor-pub",
+          "target": "/pub/redteam-actor",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "sam-signer-pub",
+          "target": "/pub/sam-signer",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "validator-1-pub",
+          "target": "/pub/validator-1",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "validator-2-pub",
+          "target": "/pub/validator-2",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "validator-3-pub",
+          "target": "/pub/validator-3",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "bootstrap"
+      ],
+      "depends_on": {
+        "alex-signer": {
+          "condition": "service_healthy"
+        },
+        "cold-device": {
+          "condition": "service_healthy"
+        },
+        "maya-signer": {
+          "condition": "service_healthy"
+        },
+        "nomad-signer": {
+          "condition": "service_healthy"
+        },
+        "redteam-actor": {
+          "condition": "service_healthy"
+        },
+        "sam-signer": {
+          "condition": "service_healthy"
+        },
+        "validator-1": {
+          "condition": "service_healthy"
+        },
+        "validator-2": {
+          "condition": "service_healthy"
+        },
+        "validator-3": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "ledger-sequencer": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10003",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10003"
+      },
+      "user": "10003:10003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.6"
+        },
+        "ledger": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.34"
+        },
+        "hooks": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.19"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900/healthz",
+        "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
+        "WWAA_SERVICE": "ledger-sequencer",
+        "WWAA_UID": "10003"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "ledger-sequencer-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "bootstrap": {
+          "condition": "service_completed_successfully"
+        },
+        "validator-1": {
+          "condition": "service_healthy"
+        },
+        "validator-2": {
+          "condition": "service_healthy"
+        },
+        "validator-3": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "sam-node": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10002",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10002"
+      },
+      "user": "10002:10002",
+      "group_add": [
+        "10020"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.2"
+        },
+        "app-sam": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.42"
+        },
+        "hooks": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.20"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100",
+        "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000",
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900/healthz",
+        "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
+        "WWAA_RUNTIME": "sam",
+        "WWAA_SERVICE": "sam-node",
+        "WWAA_UID": "10002"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "sam-node-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "sam-signer-sock",
+          "target": "/run/wwaa",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "sam-signer": {
+          "condition": "service_healthy"
+        },
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "nomad-node": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10002",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M3",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10002"
+      },
+      "user": "10002:10002",
+      "group_add": [
+        "10020",
+        "10022"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.3"
+        },
+        "app-nomad": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.50"
+        },
+        "hooks": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.21"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100",
+        "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000",
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900/healthz",
+        "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900",
+        "WWAA_RUNTIME": "nomad",
+        "WWAA_SERVICE": "nomad-node",
+        "WWAA_UID": "10002"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "nomad-node-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-signer-sock",
+          "target": "/run/wwaa",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "nomad-verify2-sock",
+          "target": "/run/wwaa-verify2",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "nomad-signer": {
+          "condition": "service_healthy"
+        },
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        },
+        "nomad-verify2": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "alex-node": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10002",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10002"
+      },
+      "user": "10002:10002",
+      "group_add": [
+        "10020"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.4"
+        },
+        "app-alex": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.58"
+        },
+        "hooks": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.22"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100",
+        "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000",
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900/healthz",
+        "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
+        "WWAA_RUNTIME": "alex",
+        "WWAA_SERVICE": "alex-node",
+        "WWAA_UID": "10002"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "alex-node-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "alex-signer-sock",
+          "target": "/run/wwaa",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "alex-signer": {
+          "condition": "service_healthy"
+        },
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "maya-node": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10002",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M2",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10002"
+      },
+      "user": "10002:10002",
+      "group_add": [
+        "10020"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "256m",
+      "pids_limit": 128,
+      "cpus": "1.0",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.5"
+        },
+        "app-maya": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.66"
+        },
+        "hooks": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.23"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100",
+        "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000",
+        "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900/healthz",
+        "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900",
+        "WWAA_RUNTIME": "maya",
+        "WWAA_SERVICE": "maya-node",
+        "WWAA_UID": "10002"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "maya-node-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "maya-signer-sock",
+          "target": "/run/wwaa",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "maya-signer": {
+          "condition": "service_healthy"
+        },
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "watchtower": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10003",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M4",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10003"
+      },
+      "user": "10003:10003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "128m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.7"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.7:7310/healthz",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.7:7310",
+        "WWAA_SERVICE": "watchtower",
+        "WWAA_UID": "10003"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "watchtower-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "owner-console": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10004",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10004"
+      },
+      "user": "10004:10004",
+      "group_add": [
+        "10021"
+      ],
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.8"
+        },
+        "ui-owner": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.115",
+          "aliases": [
+            "owner.localhost"
+          ]
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088}/healthz",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_PUBLIC_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
+        "WWAA_SERVICE": "owner-console",
+        "WWAA_UID": "10004",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088}"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "owner-console-data",
+          "target": "/var/lib/wwaa/data"
+        },
+        {
+          "type": "volume",
+          "source": "cold-device-sock",
+          "target": "/run/wwaa",
+          "read_only": true
+        },
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "cold-device": {
+          "condition": "service_healthy"
+        },
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "inspector": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "10005",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "protocol",
+        "wwaa.uid": "10005"
+      },
+      "user": "10005:10005",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "mesh": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.9"
+        },
+        "ui-inspector": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.75",
+          "aliases": [
+            "inspector.localhost"
+          ]
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080}/healthz",
+        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080}",
+        "WWAA_PUBLIC_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}",
+        "WWAA_SERVICE": "inspector",
+        "WWAA_UID": "10005",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080}"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "genesis",
+          "target": "/etc/wwaa/genesis",
+          "read_only": true
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "ledger-sequencer": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,364 @@
+{
+  "services": {
+    "wwaaa-client-app": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "20001",
+        "wwaa.intended-image": "wwaa-poc/app-wwaaa-client:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "application",
+        "wwaa.uid": "20001"
+      },
+      "user": "20001:20001",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "app-sam": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.43"
+        },
+        "ui-wwaaa": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.83",
+          "aliases": [
+            "guest.localhost"
+          ]
+        },
+        "llm": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.130"
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081}/healthz",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081}",
+        "WWAA_NODE_URL": "http://sam-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://guest.localhost:${WWAA_PORT_GUEST:-8081}",
+        "WWAA_SERVICE": "wwaaa-client-app",
+        "WWAA_UID": "20001",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081}"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "wwaaa-client-app-data",
+          "target": "/var/lib/app"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "sam-node": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "openstay-host-app": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "20002",
+        "wwaa.intended-image": "wwaa-poc/app-openstay-host:local",
+        "wwaa.milestone": "M1",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "application",
+        "wwaa.uid": "20002"
+      },
+      "user": "20002:20002",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "app-alex": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.59"
+        },
+        "ui-openstay": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.91",
+          "aliases": [
+            "host.localhost"
+          ]
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082}/healthz",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082}",
+        "WWAA_NODE_URL": "http://alex-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://host.localhost:${WWAA_PORT_HOST:-8082}",
+        "WWAA_SERVICE": "openstay-host-app",
+        "WWAA_UID": "20002",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.91:${WWAA_PORT_HOST:-8082}"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "openstay-host-app-data",
+          "target": "/var/lib/app"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "alex-node": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "nomad-client-app": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "20003",
+        "wwaa.intended-image": "wwaa-poc/app-nomad-client:local",
+        "wwaa.milestone": "M3",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "application",
+        "wwaa.uid": "20003"
+      },
+      "user": "20003:20003",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "app-nomad": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.51"
+        },
+        "ui-nomad": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.99",
+          "aliases": [
+            "nomad.localhost"
+          ]
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083}/healthz",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083}",
+        "WWAA_NODE_URL": "http://nomad-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://nomad.localhost:${WWAA_PORT_NOMAD:-8083}",
+        "WWAA_SERVICE": "nomad-client-app",
+        "WWAA_UID": "20003",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.99:${WWAA_PORT_NOMAD:-8083}"
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "nomad-client-app-data",
+          "target": "/var/lib/app"
+        }
+      ],
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "nomad-node": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    },
+    "turnover-oracle-app": {
+      "image": "wwaa-poc/stub:local",
+      "labels": {
+        "wwaa.gid": "20004",
+        "wwaa.intended-image": "wwaa-poc/app-turnover-oracle:local",
+        "wwaa.milestone": "M2",
+        "wwaa.oneshot": "false",
+        "wwaa.plane": "application",
+        "wwaa.uid": "20004"
+      },
+      "user": "20004:20004",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "init": true,
+      "pull_policy": "never",
+      "restart": "no",
+      "mem_limit": "192m",
+      "pids_limit": 64,
+      "cpus": "0.5",
+      "stop_grace_period": "2s",
+      "networks": {
+        "app-maya": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.67"
+        },
+        "ui-publisher": {
+          "ipv4_address": "${WWAA_SUBNET_PREFIX:-10.213.77}.155",
+          "aliases": [
+            "publisher.localhost"
+          ]
+        }
+      },
+      "tmpfs": [
+        "/tmp:mode=1777"
+      ],
+      "environment": {
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SQLITE_TMPDIR": "/tmp",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085}/healthz",
+        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085}",
+        "WWAA_NODE_URL": "http://maya-node:7100/agent/v1",
+        "WWAA_PUBLIC_ORIGIN": "http://publisher.localhost:${WWAA_PORT_PUBLISHER:-8085}",
+        "WWAA_SERVICE": "turnover-oracle-app",
+        "WWAA_UID": "20004",
+        "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.155:${WWAA_PORT_PUBLISHER:-8085}"
+      },
+      "command": [
+        "python",
+        "-S",
+        "/opt/wwaa-stub/stub.py",
+        "serve"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-S",
+          "/opt/wwaa-probe/probe.py",
+          "health"
+        ],
+        "interval": "15s",
+        "timeout": "3s",
+        "retries": 4,
+        "start_period": "30s",
+        "start_interval": "1s"
+      },
+      "depends_on": {
+        "maya-node": {
+          "condition": "service_healthy"
+        }
+      },
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-file": "2",
+          "max-size": "5m"
+        }
+      }
+    }
+  }
+}
