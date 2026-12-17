@@ -115,6 +115,10 @@
           "release_rule_digest": {
             "pattern": "^s512:[0-9a-f]{128}$",
             "type": "string"
+          },
+          "settle_slot": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "type": "string"
           }
         },
         "required": [

@@ -2,7 +2,7 @@
   "$id": "wwaa-poc/v1/ledger.supplement.hold_open",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Supplement beside ``ledger.payload.hold_open``: free bond, default, optional budget.",
+  "description": "Supplement beside ``ledger.payload.hold_open``: free bond, default, optional mandate.",
   "properties": {
     "bond_account": {
       "maxLength": 256,
@@ -11,11 +11,7 @@
       "type": "string"
     },
     "budget_authority_id": {
-      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
-      "type": "string"
-    },
-    "budget_cap": {
-      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
     "default_action": {

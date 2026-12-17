@@ -31,7 +31,7 @@ import re
 from typing import Any
 
 from wwaa_core.canonical import format_index, parse_amount, parse_index
-from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, HASH_SUITE
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, HASH_SUITE, digest_text, object_digest
 from wwaa_core.types.auth import PolicyUpdate, SignedContext
 from wwaa_core.types.examples import D, H, ex
 from wwaa_core.types.model import (
@@ -43,6 +43,7 @@ from wwaa_core.types.model import (
     asset,
     const,
     digest,
+    digest_body,
     enum,
     hexbytes,
     ident,
@@ -76,6 +77,10 @@ LEDGER_OPS: tuple[str, ...] = (
     "POLICY_UPDATE",
 )
 ZERO_POSTING: frozenset[str] = frozenset({"CLOCK_ADVANCE", "DECISION_RECORD", "POLICY_UPDATE"})
+# Principal of a transaction the ledger builds itself. Sequencer and validators use this exact value.
+LEDGER_PRINCIPAL = "ledger-sequencer"
+_TIME_LIMIT_OPS = frozenset({"HOLD_SETTLE", "HOLD_RELEASE"})
+_DECISION_FOLLOWUP = frozenset({"DECISION_RECORD", "BOND_FREEZE", "BOND_SLASH", "BOND_UNFREEZE"})
 _SIGNING_PROFILES = ("production-128s", "test-128f")
 _SLOT_TYPES = ("checkpoint", "observation")
 _LEAF = (
@@ -499,6 +504,13 @@ class LedgerTransaction(Record):
     ... in position order. An empty freeze list does not move value. The
     payload still names the slice: ``asset_id``, ``exponent``, ``hold_id``,
     ``slice_id``, ``hold_account``, ``frozen_account`` and ``amount``.
+
+    A transaction with no account signer uses ``principal_id``
+    ``ledger-sequencer``. A time-limit default is ``HOLD_SETTLE`` or
+    ``HOLD_RELEASE`` with ``decision_ref`` null. A decision follow-up is
+    ``DECISION_RECORD``, ``BOND_FREEZE``, ``BOND_SLASH`` or ``BOND_UNFREEZE``:
+    the principal is ``ledger-sequencer`` and ``decision_ref`` is the
+    ``decision.record`` digest. The example keeps principal ``acct-a``.
     """
 
     type_id = "ledger.transaction"
@@ -547,6 +559,7 @@ class LedgerTransaction(Record):
 
     @staticmethod
     def check(obj: dict[str, Any]) -> None:
+        _require_ledger_principal(obj)
         postings = obj["postings"]
         for position, posting in enumerate(postings):
             if posting["ordinal"] != format_index(position):
@@ -673,10 +686,18 @@ class EquivocationEvidence(Record):
     Absent ``slot_type`` means a checkpoint slot, and that form is the one this
     record already published. An observation slot nulls the checkpoint
     coordinate, names ``subject_ref``, ``role`` and ``kind``, and carries
-    ``observation_slot``. ``term_cid`` is optional on an observation slot and
-    refused on a checkpoint slot. Shape only: same key id, different body
-    digests, and each signature's payload digest equals its body digest. No
-    cryptographic verify.
+    ``observation_slot``. ``term_cid`` is optional on an observation slot and,
+    when present, equals ``subject_ref``. A checkpoint slot refuses
+    ``subject_ref``, ``role``, ``kind``, ``observation_slot`` and ``term_cid``.
+    The record may carry the two signed bodies. A checkpoint slot uses
+    ``first_checkpoint`` and ``second_checkpoint`` (``ledger.checkpoint``).
+    An observation slot uses ``first_statement`` and ``second_statement``
+    (``obs.statement``). Each body's object digest equals the matching body
+    digest. Send both of a pair, or neither. The example sends neither. An
+    example checkpoint is 918 canonical bytes and an example observation
+    statement is 458, so two of either fit the 131072-byte envelope payload.
+    Shape only: same key id, different body digests, and each signature's
+    payload digest equals its body digest. No cryptographic verify.
     """
 
     type_id = "equivocation.evidence"
@@ -699,6 +720,10 @@ class EquivocationEvidence(Record):
         label("kind", optional=True),
         label("observation_slot", optional=True),
         digest("term_cid", optional=True),
+        ref("first_checkpoint", "ledger.checkpoint", optional=True),
+        ref("second_checkpoint", "ledger.checkpoint", optional=True),
+        ref("first_statement", "obs.statement", optional=True),
+        ref("second_statement", "obs.statement", optional=True),
     )
     example = ex(
         type_id,
@@ -718,6 +743,10 @@ class EquivocationEvidence(Record):
         if obj["first_body_digest"] == obj["second_body_digest"]:
             raise SchemaError("equivocation.evidence", "the two body digests must differ")
         _require_slot_sigs(obj)
+        if obj.get("slot_type", "checkpoint") != "checkpoint" and "term_cid" in obj:
+            if obj["term_cid"] != obj.get("subject_ref"):
+                raise SchemaError("equivocation.evidence.term_cid", "term_cid must equal subject_ref")
+        _require_evidence_bodies(obj)
         if obj["first_signature"]["key_id"] != obj["key_id"] or obj["second_signature"]["key_id"] != obj["key_id"]:
             raise SchemaError("equivocation.evidence.key_id", "both signatures must use the named key")
 
@@ -825,23 +854,23 @@ class DecisionRecord(Record):
 
 
 class HoldOpenSupplement(Record):
-    """Supplement beside ``ledger.payload.hold_open``: free bond, default, optional budget.
+    """Supplement beside ``ledger.payload.hold_open``: free bond, default, optional mandate.
 
     ``bond_account`` is a ``bond_free`` account. ``default_action`` is the
-    action at the time limit. A budget is ``budget_authority_id`` and a
-    positive ``budget_cap`` together, or neither. Amounts are integer strings,
-    the form senders already build. The journal's apply-body projection parses
-    those strings to integers; this record does not.
+    action at the time limit. ``budget_authority_id``, when present, is the
+    object digest of the registered ``auth.mandate`` named by the dispatch's
+    ``signed.context.mandate_digest``. The cap and the asset come from that
+    mandate's ``per_asset_limits``. This record does not carry them. The
+    example omits the digest.
     """
 
     type_id = "ledger.supplement.hold_open"
-    origin = "journal HOLD_OPEN supplement; ruling 11"
+    origin = "journal HOLD_OPEN supplement; ruling 11; ruling 12 budget"
     fields = (
         schema_field(type_id),
         _acct("bond_account"),
         enum("default_action", ("release", "settle")),
-        ident("budget_authority_id", optional=True),
-        amount("budget_cap", optional=True),
+        digest("budget_authority_id", optional=True),
     )
     example = ex(
         type_id,
@@ -853,15 +882,6 @@ class HoldOpenSupplement(Record):
     def check(obj: dict[str, Any]) -> None:
         if not obj["bond_account"].startswith("bond_free:"):
             raise SchemaError("ledger.supplement.hold_open.bond_account", "bond_account must be a free bond account")
-        has_authority = "budget_authority_id" in obj
-        has_cap = "budget_cap" in obj
-        if has_authority != has_cap:
-            raise SchemaError(
-                "ledger.supplement.hold_open",
-                "a budget needs both budget_authority_id and budget_cap",
-            )
-        if has_cap and parse_amount(obj["budget_cap"]) <= 0:
-            raise SchemaError("ledger.supplement.hold_open.budget_cap", "budget_cap must be positive")
 
 
 class HoldSettleSupplement(Record):
@@ -1071,6 +1091,55 @@ def _require_profile_sig(block: dict[str, Any], body_digest: str, path: str, pro
         raise SchemaError(path, "payload digest does not match the body digest")
 
 
+def _require_ledger_principal(obj: dict[str, Any]) -> None:
+    if obj["op"] in _DECISION_FOLLOWUP:
+        if obj["principal_id"] != LEDGER_PRINCIPAL:
+            raise SchemaError(
+                "ledger.transaction.principal_id",
+                "a decision follow-up is ledger-derived",
+            )
+        if obj["decision_ref"] is None:
+            raise SchemaError(
+                "ledger.transaction.decision_ref",
+                "a decision follow-up names the decision digest",
+            )
+        return
+    if obj["principal_id"] == LEDGER_PRINCIPAL and obj["op"] in _TIME_LIMIT_OPS and obj["decision_ref"] is not None:
+        raise SchemaError(
+            "ledger.transaction.decision_ref",
+            "a time-limit default names no decision",
+        )
+
+
+def _body_digest(type_id: str, body: dict[str, Any]) -> str:
+    return digest_text(object_digest(type_id, digest_body(type_id, body)))
+
+
+def _require_body_pair(obj: dict[str, Any], first: str, second: str, type_id: str) -> None:
+    has_first = first in obj
+    has_second = second in obj
+    if has_first != has_second:
+        raise SchemaError("equivocation.evidence", f"name both {first} and {second}")
+    if not has_first:
+        return
+    if _body_digest(type_id, obj[first]) != obj["first_body_digest"]:
+        raise SchemaError(f"equivocation.evidence.{first}", "body digest does not match")
+    if _body_digest(type_id, obj[second]) != obj["second_body_digest"]:
+        raise SchemaError(f"equivocation.evidence.{second}", "body digest does not match")
+
+
+def _require_evidence_bodies(obj: dict[str, Any]) -> None:
+    checkpoint = obj.get("slot_type", "checkpoint") == "checkpoint"
+    if checkpoint:
+        if "first_statement" in obj or "second_statement" in obj:
+            raise SchemaError("equivocation.evidence", "observation bodies belong on an observation slot")
+        _require_body_pair(obj, "first_checkpoint", "second_checkpoint", "ledger.checkpoint")
+        return
+    if "first_checkpoint" in obj or "second_checkpoint" in obj:
+        raise SchemaError("equivocation.evidence", "checkpoint bodies belong on a checkpoint slot")
+    _require_body_pair(obj, "first_statement", "second_statement", "obs.statement")
+
+
 def _require_slot_sigs(obj: dict[str, Any]) -> None:
     slot = obj.get("slot_type", "checkpoint")
     profile = obj.get("signing_profile", "production-128s")
@@ -1082,7 +1151,7 @@ def _require_slot_sigs(obj: dict[str, Any]) -> None:
         for name in ("issuer", "log_namespace", "branch_id", "sequence"):
             if obj[name] is None:
                 raise SchemaError(f"equivocation.evidence.{name}", "a checkpoint slot names its coordinate")
-        for name in ("subject_ref", "role", "kind", "term_cid"):
+        for name in ("subject_ref", "role", "kind", "observation_slot", "term_cid"):
             if obj.get(name) is not None:
                 raise SchemaError("equivocation.evidence", "observation coordinates belong on an observation slot")
         for path, block, body_digest in pairs:
