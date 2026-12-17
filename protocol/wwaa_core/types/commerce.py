@@ -321,20 +321,24 @@ class Quote(Record):
 
 
 class QuoteAcceptance(Record):
-    """Acceptance of one quote. The three authority objects are bound by digest.
+    """Acceptance of one quote. The signed context binds it to its authorisation.
 
-    Appendix B names ``action_intent``, ``authorization`` and
-    ``dispatch_envelope`` as fields. This PoC stores their object digests so a
-    randomised signature cannot become an identifier (review U-06).
+    The acceptance is fixed before the gate builds the intent that names it,
+    so the acceptance cannot carry the digest of that intent.
+    ``signed.context.payload_digest`` is this record's object digest and
+    ``signed.context.mandate_digest`` names the mandate.
+    ``action_intent_digest``, ``authorization_digest`` and
+    ``dispatch_envelope_digest`` are optional and are no longer produced.
+    An acceptance that still carries them validates unchanged.
     """
 
     type_id = "commerce.acceptance"
     origin = "spec p.555 via appendix B; embedded objects simplified to digests"
     fields = _asset_head(
         "commerce.acceptance",
-        digest("action_intent_digest"),
-        digest("authorization_digest"),
-        digest("dispatch_envelope_digest"),
+        digest("action_intent_digest", optional=True),
+        digest("authorization_digest", optional=True),
+        digest("dispatch_envelope_digest", optional=True),
         digest("quote_digest"),
         amount("max_total"),
     )
@@ -343,6 +347,19 @@ class QuoteAcceptance(Record):
         action_intent_digest=D(35),
         authorization_digest=D(37),
         dispatch_envelope_digest=D(62),
+        quote_digest=D(63),
+        max_total="500000000",
+    )
+
+
+def acceptance_without_authorisation_example() -> dict[str, Any]:
+    """Acceptance that omits the three authority digests.
+
+    ``quote_digest`` and ``max_total`` are still required. The signed context
+    binds this record to its authorisation.
+    """
+    return _money(
+        "commerce.acceptance",
         quote_digest=D(63),
         max_total="500000000",
     )
