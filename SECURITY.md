@@ -4,9 +4,9 @@ This is a local demonstration that must not be used to protect anything of value
 
 ## Scope today
 
-The current branch contains cryptographic primitives, independent verification primitives, and integer money arithmetic. Its meaningful attacker cases are malformed keys and signatures, modified messages or ciphertext, wrong binding context, unsupported suites, non-canonical verification inputs, and arithmetic conservation or rounding errors. Package tests exercise these cases locally without network access.
+The current branch contains cryptographic primitives, independent verification primitives, integer money arithmetic, core contracts, static boundary checks, and three standalone applications plus a demo control page. Its meaningful protocol attacker cases are malformed keys and signatures, modified messages or ciphertext, wrong binding context, unsupported suites, non-canonical verification inputs, and arithmetic conservation or rounding errors. Package tests exercise these cases locally without network access.
 
-There is no running node, signer service, ledger service, application, browser surface, or container stack on this branch. Threats to those components are design inputs for later milestones, not current test results.
+There is no node-connected application, signer service, ledger service, or container stack on this branch. The applications and demo control page run on built-in sample data and are not yet connected to a node. Their fixture outcomes are not protocol attack results, and threats to node-connected components remain design inputs for later milestones.
 
 ## Assets and planned trust boundaries
 

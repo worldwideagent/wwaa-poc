@@ -6,7 +6,7 @@ This is an independent, unofficial demonstration of selected ideas, not a refere
 
 KNC here is a non-redeemable fixture credit with no value. The lock, sensors, physical access, organisational boundaries, and multi-party setting are planned simulations. No real payment rail, identity system, external model, or multi-machine deployment is included. The draft itself reports no supplied implementation or deployment benchmark (v5.3 p.28).
 
-Only the primitive crypto, independent verify-only primitives, integer money arithmetic, and their tests exist on this branch. The end-to-end workflows are planned. A passing package test is evidence about that package, not a statement of protocol conformance.
+Primitive crypto, independent verify-only primitives, integer money arithmetic, core contracts, static boundary checks, story fixtures, and three standalone applications plus a demo control page exist on this branch. The applications and control page use built-in sample data and are not connected to a node; node-connected end-to-end workflows are planned. A passing package test is evidence about that package, not a statement of protocol conformance.
 
 ## Departures from the brief and the specification
 
@@ -30,7 +30,7 @@ The approved plan's departure table is preserved below, with page citations and 
 | One relative signer socket, mode 0600 | CLI-001 proposes process, credential, and IPC separation (p.366) | Three typed sockets, mode 0660, distinct user IDs, and peer-user checks are planned | POC-DEC-25 |
 | Pure-Python slhdsa fallback | Explicit dependencies and incomplete-work disclosure are required (pp.439-444, 460) | No fallback exists; the pinned liboqs self-test fails closed | POC-DEC-26 |
 | Independent rival client | CLI-020 and CLI-024 require independent implementation evidence (pp.370-371) | Nomad will share the protocol runtime; only verify-only primitives exist, so CLI-020 and CLI-024 remain unmet | POC-DEC-18 |
-| Access code delivered to the booked guest | A shared static code cannot support person-bound access (p.279) | The sealed-box primitive exists; the planned simulated code is static and not person-bound | POC-DEC-30 |
+| Access code delivered to the booked guest | A shared static code cannot support person-bound access (p.279) | The sealed-box primitive exists; the planned simulated code carries the exact label “static, not person-bound” | POC-DEC-30 |
 | Prompt injection is blocked | Harmful in-scope actions remain possible (DEC-110, p.62) | Only out-of-mandate effects are planned to stop before signing; harmful permitted choices remain | POC-DEC-16 |
 | KNC | KNC is a working name with no established issuance or value (pp.25, 586) | Qualified, exponent-six, non-redeemable test credit exists in the arithmetic | POC-DEC-20 |
 | Fast tests and demo each under sixty seconds | No implementation benchmark is supplied (p.28) | The target covers only the fast tier and a narrative on a running stack; builds and startup are separate and unmeasured | POC-DEC-27 |

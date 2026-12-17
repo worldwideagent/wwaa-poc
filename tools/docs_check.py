@@ -58,9 +58,12 @@ MAKE_TARGET_RE = re.compile(
 )
 POC_DEC_RE = re.compile(r"\bPOC-DEC-\d{2,}\b")
 PLANNED_RE = re.compile(r"\(planned(?:\s*[;,:]|\s*\))", re.IGNORECASE)
+NOT_IN_REPOSITORY_RE = re.compile(r"\(not in repository\)", re.IGNORECASE)
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 URL_RE = re.compile(r"\bhttps?://[^\s<>]+", re.IGNORECASE)
-POSIX_LOCAL_RE = re.compile(r"(?<![\w:])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
+POSIX_LOCAL_RE = re.compile(
+    r"(?<![\w:])/(?:Users|home|private|tmp|var)(?:/[A-Za-z0-9._-]+)*(?![A-Za-z0-9._-])"
+)
 WINDOWS_LOCAL_RE = re.compile(r"\b[A-Za-z]:[\\/](?:[^/\s\\]+[\\/])*[^/\s\\]+")
 QUOTED_RE = re.compile(r'"[^"\n]*"|“[^”\n]*”')
 NEGATION_RE = re.compile(
@@ -78,14 +81,60 @@ PATH_EXTENSIONS = (
     ".lock",
     ".txt",
 )
+KNOWN_TOP_LEVEL_DIRECTORIES = frozenset(
+    {
+        ".claude",
+        ".import_linter_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        ".worktrees",
+        "apps",
+        "build",
+        "deploy",
+        "dist",
+        "docs",
+        "mk",
+        "protocol",
+        "run",
+        "scenarios",
+        "scripts",
+        "sdk",
+        "tests",
+        "third_party",
+        "tools",
+    }
+)
+KNOWN_ROOT_FILES = frozenset(
+    {
+        ".DS_Store",
+        ".dockerignore",
+        ".env",
+        ".env.example",
+        ".gitignore",
+        ".importlinter",
+        "ARCHITECTURE.md",
+        "BOUNDARIES.md",
+        "LICENSE",
+        "LIMITATIONS_AND_RECONCILIATION.md",
+        "Makefile",
+        "OWNERS.json",
+        "README.md",
+        "SECURITY.md",
+        "docker-compose.override.yml",
+        "docker-compose.yml",
+        "pyproject.toml",
+    }
+)
 
 
 @dataclass(frozen=True)
 class CheckReport:
-    """All documentation violations and the number of explicit planned exemptions."""
+    """All documentation violations and separate counts for each exemption marker."""
 
     errors: Tuple[str, ...]
     planned_exemptions: int
+    not_in_repository_exemptions: int
 
     @property
     def ok(self) -> bool:
@@ -161,34 +210,40 @@ def _documents(root: Path, errors: List[str]) -> Dict[str, str]:
     return documents
 
 
-def _is_repository_path(value: str) -> bool:
+def _is_repository_path(value: str, root: Path, planned: bool) -> bool:
     if not value or any(character.isspace() for character in value):
+        return False
+    if "<" in value or ">" in value:
         return False
     if value.startswith(("/", "./", "../")) or "://" in value or ":" in value:
         return False
-    if value in {"Makefile", "LICENSE"}:
-        return True
     if "/" in value:
+        return value.split("/", 1)[0] in KNOWN_TOP_LEVEL_DIRECTORIES
+    if value in KNOWN_ROOT_FILES or (root / value).is_file():
         return True
-    return value.endswith(PATH_EXTENSIONS)
+    return planned and value.endswith(PATH_EXTENSIONS)
 
 
-def _check_paths(documents: Mapping[str, str], root: Path, errors: List[str]) -> int:
-    exemptions = 0
+def _check_paths(documents: Mapping[str, str], root: Path, errors: List[str]) -> Tuple[int, int]:
+    planned_exemptions = 0
+    not_in_repository_exemptions = 0
     for name, text in documents.items():
         for line_number, line in enumerate(text.splitlines(), 1):
             planned = bool(PLANNED_RE.search(line))
+            not_in_repository = bool(NOT_IN_REPOSITORY_RE.search(line))
             for match in INLINE_CODE_RE.finditer(line):
                 value = match.group(1).strip()
-                if not _is_repository_path(value):
+                if not _is_repository_path(value, root, planned):
                     continue
                 if (root / value).exists():
                     continue
                 if planned:
-                    exemptions += 1
+                    planned_exemptions += 1
+                elif not_in_repository:
+                    not_in_repository_exemptions += 1
                 else:
                     errors.append("%s:%d: repository path does not exist: %s" % (name, line_number, value))
-    return exemptions
+    return planned_exemptions, not_in_repository_exemptions
 
 
 def _make_targets(root: Path) -> set[str]:
@@ -336,12 +391,12 @@ def check_repository(root: Path) -> CheckReport:
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         errors.append("cannot load or render register: %s" % exc)
 
-    exemptions = _check_paths(documents, root, errors)
-    exemptions += _check_make_targets(documents, root, errors)
+    planned_exemptions, not_in_repository_exemptions = _check_paths(documents, root, errors)
+    planned_exemptions += _check_make_targets(documents, root, errors)
     _check_overclaiming(documents, errors)
     _check_affiliation(documents, errors)
     _check_addresses_and_paths(documents, errors)
-    return CheckReport(tuple(errors), exemptions)
+    return CheckReport(tuple(errors), planned_exemptions, not_in_repository_exemptions)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -363,11 +418,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for error in report.errors:
         print("docs-check: %s" % error, file=sys.stderr)
     if not report.ok:
-        print("docs-check: FAILED (%d problems)" % len(report.errors), file=sys.stderr)
+        print(
+            "docs-check: FAILED (%d problems, %d planned exemptions, %d not-in-repository exemptions)"
+            % (len(report.errors), report.planned_exemptions, report.not_in_repository_exemptions),
+            file=sys.stderr,
+        )
         return 1
     print(
-        "docs-check: OK (%d documents, %d planned exemptions)"
-        % (len(DOCUMENT_PATHS), report.planned_exemptions)
+        "docs-check: OK (%d documents, %d planned exemptions, %d not-in-repository exemptions)"
+        % (len(DOCUMENT_PATHS), report.planned_exemptions, report.not_in_repository_exemptions)
     )
     return 0
 

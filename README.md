@@ -4,7 +4,7 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 
 ## Status
 
-“Exists” means the named files and tests are on this branch. “Planned” describes later work, not a feature available in a container today. Milestones are those in `docs/design/PLAN.md`.
+“Exists” means the named files and tests are on this branch. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
 
 | Milestone | State | Scope |
 |---|---|---|
@@ -12,12 +12,19 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 | M0 | Exists | SLH-DSA and FrodoKEM primitives, sealed-box primitive, benchmark, and crypto tests |
 | M0 | Exists | Independent verify-only JCS, digest, Merkle, report, and SLH-DSA verification primitives with NIST known-answer vectors |
 | M0 | Exists | Integer demurrage, hold, dispute, bond, and royalty arithmetic with golden numbers and property tests |
+| M0 | Exists | Core record types, canonical JSON, digest tags, closed registries, wire schemas, and signer and ledger contracts described in `docs/design/CONTRACTS.md` |
+| M0 | Exists | Static plane-map, dependency, import, AST, vocabulary, and htmx checks with canaries and `BOUNDARIES.md` |
+| M0 | Exists | Immutable story fixtures and the exact scenario-string checker |
+| M1 | Exists, standalone | OpenStay Host server-rendered screens on built-in sample data; no node connection |
+| M2 | Exists, standalone | Turnover Oracle predicate and publisher screens on built-in sample data; no node connection |
+| M3 | Exists, standalone | Nomad application screens on built-in sample data; no node connection or real bundle import |
+| M1 | Exists, standalone | Demo control page with an in-memory control port and fixture outcomes |
 | M5 | Exists | Reviewer documents, generated reconciliation register, and documentation checker |
-| M0 | Planned | Frozen service contracts, static boundary suite, compose topology, and executable Act 1 acceptance fixture |
-| M1 | Planned | Act 1: apps, owner approval, gate, signer, memory, sealed delivery, journal, checkpoint blocks, and lost-acknowledgement recovery |
-| M2 | Planned | Act 2: module publication, governed promotion, SPINE-BOM rights binding, and illustrative fee split |
-| M3 | Planned | Act 3: dispute, active-state export, writer fence, rebind, and import with two verification reports |
-| M4 | Planned | Act 4: six attack scenarios, epoch change, evidence record, and bond recovery |
+| M0 | Planned | Compose topology and executable Act 1 acceptance fixture |
+| M1 | Planned | Node-connected Act 1: guest app, owner approval, gate, signer, memory, sealed delivery, journal, checkpoint blocks, and lost-acknowledgement recovery |
+| M2 | Planned | Node-connected Act 2: module publication, governed promotion, SPINE-BOM rights binding, and illustrative fee settlement |
+| M3 | Planned | Node-connected Act 3: active-state export, writer fence, rebind, and import with two real verification reports |
+| M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery |
 | M5 | Planned | Whole-story timing, mobile and honesty audits, and optional LAN and Ollama profiles |
 
 ## Run what exists today
@@ -30,11 +37,15 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make wp WP=Y1` checks the independent verifier and its known-answer vectors.
 - `make wp WP=MONEY` checks the money arithmetic and frozen golden numbers.
 - `make wp WP=DOCS` checks this package's ownership, lint, and fixture tests.
+- `make wp WP=0B`, `make wp WP=0C`, `make wp WP=A1`, `make wp WP=A3`, `make wp WP=A4`, `make wp WP=CTRL`, and `make wp WP=FIX` check the other newly merged packages.
 - `make vectors-check` checks the vendored vector subset with the host-side standard-library tool.
 - `make golden-check` regenerates and compares the money fixtures on the host.
+- `make contracts-check` checks generated schema mirrors for drift.
+- `make boundaries-static` runs the static boundary checks and planted canaries.
+- `make strings-check` checks the exact scenario strings.
 - `make docs-check` checks the real documents and generated register on the host. This host-side command is separate from the DOCS container tests.
 
-There is no application or ledger stack on this branch to open in a browser.
+There is no node-connected application or ledger stack to open in a browser. The three applications and demo control page currently run on built-in sample data and are not yet connected to a node.
 
 ## Measured primitive numbers
 
@@ -53,7 +64,7 @@ No whole-test, startup, or four-act timing has been measured on this branch. The
 
 ## Code planes and the one bridge
 
-The domain-agnostic `protocol/` plane owns keys, canonical forms, envelopes, memory, and clearing arithmetic. Server-rendered applications under `apps/` (planned) will own only their domain and UI; the demo harness under `scenarios/` (planned) will drive the story and attacks. Applications will reach the owner's node only through its Local Agent API, using `sdk/wwaa_app_sdk` (planned). They will not import protocol code or perform key, digest, signature, or money operations. See `ARCHITECTURE.md` for the control flow and custody model.
+The domain-agnostic `protocol/` plane owns keys, canonical forms, envelopes, memory, and clearing arithmetic. Three server-rendered applications under `apps/` and the demo control under `scenarios/` currently use in-memory sample data; the story fixtures also live under `scenarios/`. Node-connected applications will reach the owner's node only through its Local Agent API, using `sdk/wwaa_app_sdk` (planned). They will not import protocol code or perform key, digest, signature, or money operations. See `ARCHITECTURE.md` for the control flow and custody model.
 
 ## How this project is built
 
@@ -68,4 +79,4 @@ Project code is Apache-2.0; see `LICENSE`. The draft specification states no lic
 - `SECURITY.md`: threat model, current test evidence, and planned checks.
 - `docs/register/POC-DEC.md`: generated decision register; edit `docs/register/poc-dec.v1.json` instead.
 - `docs/design/PLAN.md` and `docs/design/RULINGS.md`: approved design and binding conventions.
-- [BOUNDARIES.md](BOUNDARIES.md) (planned; M0): executable plane and distribution boundaries.
+- `BOUNDARIES.md`: existing static plane checks and the planned runtime boundary gates.

@@ -74,19 +74,80 @@ def test_clean_fixture_passes(document_repo: Path) -> None:
     assert report.ok
     assert report.errors == ()
     assert report.planned_exemptions == 0
+    assert report.not_in_repository_exemptions == 0
 
 
 def test_missing_backtick_path_is_caught(document_repo: Path) -> None:
-    append(document_repo / "README.md", "See `missing/module.py`.\n")
+    append(document_repo / "README.md", "See `apps/missing/module.py`.\n")
 
     report = docs_check.check_repository(document_repo)
 
     assert not report.ok
-    assert any("repository path does not exist: missing/module.py" in error for error in report.errors)
+    assert any("repository path does not exist: apps/missing/module.py" in error for error in report.errors)
 
 
 def test_planned_missing_path_is_a_counted_exemption(document_repo: Path) -> None:
-    append(document_repo / "README.md", "See `missing/module.py` (planned).\n")
+    append(document_repo / "README.md", "See `apps/missing/module.py` (planned).\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 1
+
+
+def test_angle_placeholder_pattern_is_ignored(document_repo: Path) -> None:
+    append(document_repo / "ARCHITECTURE.md", "Pattern: `apps/<app>/pyproject.toml`.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert not any("absolute local path" in error for error in report.errors)
+
+
+def test_real_missing_path_beside_placeholder_is_caught(document_repo: Path) -> None:
+    append(
+        document_repo / "ARCHITECTURE.md",
+        "Compare `apps/<app>/pyproject.toml` with `apps/missing/pyproject.toml`.\n",
+    )
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("apps/missing/pyproject.toml" in error for error in report.errors)
+    assert not any("apps/<app>/pyproject.toml" in error for error in report.errors)
+
+
+def test_dotted_python_names_and_calls_are_not_paths(document_repo: Path) -> None:
+    append(
+        document_repo / "ARCHITECTURE.md",
+        "Forbidden calls: `uuid.uuid3/uuid5`, `hashlib.sha256`, and `hashlib.sha256()`.\n",
+    )
+
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_not_in_repository_paths_are_counted(document_repo: Path) -> None:
+    append(
+        document_repo / "ARCHITECTURE.md",
+        "Ignored: `.venv/`, `dist/`, `docker-compose.override.yml` (not in repository).\n",
+    )
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 0
+    assert report.not_in_repository_exemptions == 3
+
+
+def test_unmarked_not_in_repository_path_is_caught(document_repo: Path) -> None:
+    append(document_repo / "ARCHITECTURE.md", "Optional environment: `.venv/`.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("repository path does not exist: .venv/" in error for error in report.errors)
+
+
+def test_planned_root_level_file_is_a_counted_exemption(document_repo: Path) -> None:
+    append(document_repo / "README.md", "Future document: `FUTURE.md` (planned).\n")
 
     report = docs_check.check_repository(document_repo)
 
@@ -189,6 +250,12 @@ def test_absolute_local_path_is_caught(document_repo: Path, local_path: str) -> 
 
 def test_external_url_is_not_a_local_path(document_repo: Path) -> None:
     append(document_repo / "README.md", "Source: https://example.com/a/b\n")
+
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_tmpfs_name_is_not_a_tmp_local_path(document_repo: Path) -> None:
+    append(document_repo / "ARCHITECTURE.md", "The mount name /tmpfs is not a host checkout.\n")
 
     assert docs_check.check_repository(document_repo).ok
 
