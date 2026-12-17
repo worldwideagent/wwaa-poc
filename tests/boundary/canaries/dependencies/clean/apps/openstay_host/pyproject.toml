@@ -1,0 +1,5 @@
+[project]
+name = "openstay-host-app"
+dependencies = ["wwaa-app-sdk", "fastapi", "jinja2"]
+[project.optional-dependencies]
+dev = ["httpx"]

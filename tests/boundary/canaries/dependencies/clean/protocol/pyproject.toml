@@ -1,0 +1,6 @@
+[project]
+name = "wwaa-protocol"
+dependencies = [
+  "rfc8785==0.1.4",
+  "cryptography==51.0.1",
+]

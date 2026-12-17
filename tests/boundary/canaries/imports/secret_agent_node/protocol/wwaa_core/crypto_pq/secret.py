@@ -1,0 +1,1 @@
+"""Secret operation fixture."""

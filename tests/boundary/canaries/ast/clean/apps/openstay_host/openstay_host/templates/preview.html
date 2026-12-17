@@ -1,0 +1,4 @@
+<!doctype html>
+<p>{{ amount }} {{ asset }}</p>
+<p>{{ note | default("unavailable") }}</p>
+{% if amount %}<span>provided</span>{% endif %}

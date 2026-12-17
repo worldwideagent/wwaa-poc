@@ -1,0 +1,3 @@
+[project]
+name = "openstay-host-app"
+dependencies = ["wwaa-app-sdk", "wwaa-protocol"]

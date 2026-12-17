@@ -1,0 +1,13 @@
+# fixture-directory contract-id
+app_to_protocol rule2-app-openstay_host
+app_to_app rule2-app-openstay_host
+sdk_to_protocol rule2-sdk-isolation
+protocol_to_app rule2-protocol-isolation
+verify2_to_project rule2-verify2-project-isolation
+verify2_third_party rule2-verify2-standard-library
+oqs_outside_crypto rule2-oqs-crypto-pq-only
+secret_agent_node rule2-no-secret-agent_node
+secret_inspector rule2-no-secret-inspector
+core_web rule2-core-no-web-stack
+narrative_protocol rule2-harness-narrative
+control_protocol rule2-harness-control

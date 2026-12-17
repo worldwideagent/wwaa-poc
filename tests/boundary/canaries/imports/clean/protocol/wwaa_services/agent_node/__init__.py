@@ -1,0 +1,1 @@
+"""Clean agent node fixture."""
