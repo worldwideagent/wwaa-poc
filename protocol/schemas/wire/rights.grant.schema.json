@@ -1,0 +1,97 @@
+{
+  "$id": "wwaa-poc/v1/rights.grant",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Rights grant for one resource (WWAA v5.3 RGT-004, RGT-007, RGT-012).",
+  "properties": {
+    "allowed_actions": {
+      "items": {
+        "enum": [
+          "DISCOVER",
+          "QUOTE_ACCEPT",
+          "PAY_HOLD",
+          "CONSULT_EXECUTE",
+          "DISPUTE_SUBMIT",
+          "AI_TRAINING",
+          "REDISTRIBUTE",
+          "OBSERVE",
+          "TRANSFER",
+          "QUOTE_OFFER",
+          "DELIVER_SEALED",
+          "HOLD_RELEASE",
+          "ATTEST",
+          "PUBLISH",
+          "EXPORT_STATE",
+          "DELEGATE"
+        ],
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "consented_quote_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "consult_only": {
+      "type": "boolean"
+    },
+    "denied_actions": {
+      "items": {
+        "enum": [
+          "DISCOVER",
+          "QUOTE_ACCEPT",
+          "PAY_HOLD",
+          "CONSULT_EXECUTE",
+          "DISPUTE_SUBMIT",
+          "AI_TRAINING",
+          "REDISTRIBUTE",
+          "OBSERVE",
+          "TRANSFER",
+          "QUOTE_OFFER",
+          "DELIVER_SEALED",
+          "HOLD_RELEASE",
+          "ATTEST",
+          "PUBLISH",
+          "EXPORT_STATE",
+          "DELEGATE"
+        ],
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "requires_consented_quote": {
+      "type": "boolean"
+    },
+    "resource_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/rights.grant/1"
+    }
+  },
+  "required": [
+    "schema",
+    "resource_digest",
+    "allowed_actions",
+    "denied_actions",
+    "consult_only",
+    "requires_consented_quote",
+    "consented_quote_digest"
+  ],
+  "title": "rights.grant",
+  "type": "object"
+}
