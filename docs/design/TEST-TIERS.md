@@ -1,0 +1,129 @@
+# Test tiers
+
+The cryptography, signer subprocesses, and assertions are identical in both tiers. The fast tier
+runs a measured subset; the full tier runs every test. Both use the existing network-less,
+read-only package containers. There is no timeout inside a test or test tool: the 60-second limit
+is enforced only by the `test-fast` Makefile recipe around the whole run.
+
+## Tiers and commands
+
+- `make test-fast` runs `python3 tools/test_all.py --tier fast --slots 4`. It deselects the node
+  IDs in `tests/tiers.json`, prints each package's selected/deselected counts and elapsed time,
+  and fails if the whole run exceeds 60 seconds. `TIER_NO_TIMEBOX=1` disables only that final
+  wall-clock failure on a loaded machine; the measured time is still printed.
+- `make test-full` runs `python3 tools/test_all.py --tier full --slots 3`, with no tier
+  deselection. `SLOTS=1` through `SLOTS=4` overrides either default. `tools/test_all.py` defaults
+  to `--tier full`, preserving its command-line behavior until the root targets are switched.
+- The integrator connects `make test` to `test-fast` and `make test-all` to `test-full`.
+
+The fast runner first invokes each package with quiet `--collect-only`, then invokes its tests in
+a second container run. It overrides pytest's configured `addopts` during collection so the
+command-line `-q` yields exactly one quiet level (`-qq` would print file counts instead of IDs).
+This costs one extra collection/import pass per package check and no test
+execution; it is included in the reported wall clock. Collection catches listed node IDs that no
+longer exist. It also fails if the collected count changed by more than the number of slow IDs,
+which is the cheap drift check. A changed package set is rejected before any tests run.
+
+## Measuring and refreshing the slow list
+
+```sh
+make tier-measure
+# Note the printed /tmp/wwaa-tier-measurement-*.json path.
+make tier-plan DATE=YYYY-MM-DD TARGET=40 MEASUREMENT=/tmp/wwaa-tier-measurement-....json
+make test-fast
+make test-full
+```
+
+`MEASUREMENT` is optional for `tier-plan`; by default it uses the newest measurement in the system
+temp directory. `PACKAGES=P1,GATE` restricts a measurement during diagnosis, but a partial file
+cannot produce the committed all-package plan. Measurement is deliberately serial and sets
+`WP_TEST_SLOTS=1`. Each package goes through `tools/wp_check.py` with
+`WP_PYTEST_ARGS="--durations=0 --durations-min=0 -q"`. The parser reads setup, call, and teardown
+lines from stdout, sums them per exact pytest node ID, records failures, and continues. Re-measure
+a failed package to confirm the failure. If it persists, planning retains the package and test
+failure status in `measurement_failures`; the test runners still fail if that test is selected.
+Three empty constrained container runs measure median startup cost. No result file is written
+inside a container.
+
+The planner uses longest-processing-time packing on four slots, including measured startup cost
+per package container. It considers the slowest remaining test first and demotes its whole
+parametrized family. It avoids removing the final fast test from a file while another candidate
+exists. IDs matched by `always_fast_patterns` are never candidates. The default target is 40
+seconds, leaving 20 seconds of margin for collection, imports, and machine noise. If the target is
+unreachable, planning stops and reports each overloaded slot, its packages, and the overage; it
+does not emit a plan that sacrifices required coverage.
+
+Re-measure after substantial test or implementation changes and on a quiet machine. Re-run the
+planner after changing the target or always-fast policy. The measurement date, measured package
+totals, collected counts, always-fast patterns, predicted slot loads, and exact slow IDs are all
+committed in `tests/tiers.json` for review.
+
+## Property -> fast-tier test that proves it
+
+A suffix `*` below means every collected parameter of that test family. The literal patterns are
+in `tests/tiers.json`; brackets and spaces in node IDs are passed through `shlex` without changing
+their meaning.
+
+| Property | Fast-tier node ID or family |
+|---|---|
+| Static boundary lints and all planted violations | `tests/boundary/static/*` |
+| FIPS 205 known answers in the real crypto package | `tests/protocol/crypto/test_kat_fips205.py::*` |
+| Independent FIPS 205 known answers | `tests/verify2/test_slhdsa.py::test_acvp_fips205_sigver_vectors` |
+| Independent signature tamper known answers | `tests/verify2/test_slhdsa.py::test_tampered_signature_wrong_context_wrong_length_and_truncated_rejected*` |
+| SHAKE256 and tagged-digest known answers | `tests/verify2/test_digest.py::test_shake256_fips202_vectors`; `test_tagged_digest_vectors`; `test_invalid_s512_text_vectors` |
+| Canonical JSON known answers | `tests/verify2/test_jcs.py::test_jcs_valid_vectors`; `test_jcs_invalid_vectors` |
+| Independent Merkle known answers | `tests/verify2/test_merkle.py::test_merkle_vectors` |
+| Core Merkle known answers | `tests/protocol/chain/test_merkle.py::test_independent_merkle_vectors_reproduced_exactly*`; `test_odd_node_promotion_never_duplicates_last_leaf` |
+| SLH-DSA-128s real sign/verify | `tests/protocol/crypto/test_signatures.py::test_roundtrip_128s` |
+| SLH-DSA-128s tamper refusal | `tests/protocol/crypto/test_signatures.py::test_tamper_all_paths_128s` |
+| SLH-DSA-128f real sign/verify | `tests/protocol/crypto/test_signatures.py::test_roundtrip_128f` |
+| SLH-DSA-128f tamper refusal | `tests/protocol/crypto/test_signatures.py::test_tamper_all_paths_128f` |
+| FrodoKEM real encapsulate/decapsulate | `tests/protocol/crypto/test_sealed.py::test_frodokem_roundtrip_and_exact_sizes` |
+| KEM/sealed-box tamper refusal | `tests/protocol/crypto/test_sealed.py::test_sealed_box_tamper_all_paths` |
+| Gate ALLOW | `tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[allow_standard_pay_hold]` |
+| Gate DENY | `tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[deny_untyped_extra_field]` |
+| Gate INDETERMINATE | `tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[indet_watermark_missing]` |
+| Real signer subprocess reached from gate ALLOW | `tests/protocol/signer/test_isolated_signer.py::test_real_gate_to_signer_chain_and_real_hook_refusals` |
+| Act 1 money golden numbers | `tests/protocol/money/test_golden_numbers.py::test_act_one` |
+| Chain verifies real validator signatures and roots | `tests/protocol/chain/test_checkpoint.py::test_chain_verifies_from_genesis_and_rechecks_roots` |
+| Tampered chain block fails | `tests/protocol/chain/test_checkpoint.py::test_flipping_every_field_of_every_block_breaks_at_that_block` |
+| Envelope replay refusal | `tests/protocol/wwap/test_envelope.py::test_replay_is_rejected_and_keeps_the_first_admission` |
+| Envelope expiry refusal | `tests/protocol/wwap/test_envelope.py::test_expired_and_early_do_not_consume_the_nonce` |
+| Envelope wrong-epoch refusal | `tests/protocol/wwap/test_envelope.py::test_fresh_snapshot_with_a_newer_epoch_is_superseded` |
+| OpenStay hostile text / Origin | `tests/apps/openstay_host/test_screens.py::test_hostile_counterparty_text_is_escaped_and_inert`; `tests/apps/openstay_host/test_forms.py::test_listing_post_accepts_public_origin_and_refuses_null_or_other_origins` |
+| Guest hostile text / Origin | `tests/apps/wwaaa_client/test_screens.py::test_hostile_listing_is_text_under_the_unverified_label`; `tests/apps/wwaaa_client/test_forms.py::test_search_form_accepts_only_the_public_origin` |
+| Nomad hostile text / Origin | `tests/apps/nomad_client/test_security_and_boundaries.py::test_hostile_text_and_injection_sentence_render_escaped_and_inert`; `tests/apps/nomad_client/test_screens_and_flows.py::test_state_changing_forms_enforce_origin_and_csrf*` |
+| Turnover Oracle hostile text / Origin | `tests/apps/turnover_oracle/test_ui.py::test_hostile_counterparty_text_renders_escaped_and_inert`; `test_csrf_and_origin_ruling6_in_standalone_mode` |
+| Owner console hostile text / Origin | `tests/protocol/owner_console/test_security_and_hostile.py::test_hostile_text_fixture_leaves_card_structure_byte_identical_and_excludes_unreturned_data*`; `test_origin_null_missing_and_foreign_refused_same_origin_accepted*` |
+| Core contract schema snapshot | `tests/protocol/contracts/test_schema_drift.py::test_schema_files_match_the_exporter` |
+| Local Agent API contract snapshots | `tests/protocol/api_contract/test_openapi_contract.py::test_snapshot_matches_live_export_byte_for_byte`; `test_live_route_table_equals_snapshot_exactly` |
+| Service contract snapshots | `tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_snapshot_matches_live_export_and_route_table*` |
+| Ledger live routes match snapshots | `tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_live_route_tables_match_snapshots_and_security_invariants*` |
+| SDK contract snapshot and operation coverage | `tests/sdk/test_boundaries_and_snapshot.py::test_sdk_openapi_snapshot_copy_equals_protocol_snapshot_byte_for_byte`; `test_sdk_covers_every_operation_id_in_snapshot` |
+
+## Measurements
+
+Measurements on this shared machine are inflated and noisy; their relative ranking drives the
+slow list. The planner's LPT result is the quiet-machine model to be refreshed by the integrator.
+
+- Serial measurement: 27 runnable packages, 1,739 tests, 314.460 seconds summed across all test
+  phases and 805.026 seconds summed package wall time. Median empty-container startup was 1.102
+  seconds. ACC remains collection-only and NODE has no collected suite, as in the existing runner.
+- Committed plan: 1,695 fast tests and 44 slow tests. Predicted four-slot fast wall clock:
+  **39.753 seconds** against the 40-second planning target.
+- First `make test-fast TIER_NO_TIMEBOX=1`: **362.521 seconds** measured by Make; 1,695 run, 44
+  deselected, zero stale packages.
+- Second `make test-fast TIER_NO_TIMEBOX=1`: **838.086 seconds** measured by Make; 1,695 run, 44
+  deselected, zero stale packages.
+- Both fast runs report the existing CHAIN failure described below; the timebox was disabled so
+  the complete counts and timing could be collected on the loaded machine.
+
+### Existing CHAIN failure
+
+`tests/protocol/chain/test_evidence.py::test_observation_slot_equivocation_true_and_false_cases`
+failed in the full measurement, in an isolated CHAIN re-measurement, and when run alone. The
+observation branch of `build_equivocation_evidence` constructs a record without the required
+`observation_slot` field, so schema validation raises `EvidenceError`. This is outside TIER's
+ownership. It remains selected in the fast tier and is recorded in `measurement_failures` in
+`tests/tiers.json`; it is not deselected to make the tier appear green. The full tier has the same
+failure until CHAIN fixes the record construction.
