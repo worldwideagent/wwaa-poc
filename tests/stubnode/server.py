@@ -1,16 +1,18 @@
 """Recorded in-process Local Agent API v1 stub node for application and SDK tests.
 
 Validates every inbound request and outbound response directly against the
-committed OpenAPI snapshot, imports nothing from ``protocol/``, and scripts
-the full Act 1 sequence (discovery, pinned terms/quote, hold with lost
-acknowledgement -> UNKNOWN -> reconcile, sealed delivery, checkout/settlement).
+committed OpenAPI snapshot, enforces strict JSON parsing (no duplicate keys,
+no floats, no non-canonical numbers), imports nothing from ``protocol/``, and
+scripts both payer and provider personas for Act 1 plus Act 2 royalty/allocation
+reads.
 """
 
 from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -28,10 +30,7 @@ from tests.stubnode.act1 import (
     ACT1_HOLD_PREVIEWS,
     ACT1_HOLD_PRIMARY_ID,
     ACT1_HOLD_SECONDARY_ID,
-    ACT1_INITIAL_SPENDABLE,
     ACT1_MANDATE_APPROVAL_DIGEST,
-    ACT1_MANDATE_LIMIT,
-    ACT1_NODE_ID,
     ACT1_OFFER_EPISODE_DIGEST,
     ACT1_OPENAPI_DIGEST,
     ACT1_OWNER_CONSOLE_BASE,
@@ -41,7 +40,9 @@ from tests.stubnode.act1 import (
     ACT1_PRIMARY_LOCKED,
     ACT1_PRIMARY_PRINCIPAL,
     ACT1_PRIMARY_REBATE,
+    ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE,
     ACT1_QUOTE_EPISODE_DIGEST,
+    ACT1_QUOTE_REQUEST_EPISODE_DIGEST,
     ACT1_RECEIPT_DIGEST,
     ACT1_REMAINING_AFTER_SETTLE,
     ACT1_REMAINING_WHILE_LOCKED,
@@ -49,6 +50,7 @@ from tests.stubnode.act1 import (
     ACT1_SEALED_EPISODE_DIGEST,
     ACT1_SEALED_ID,
     ACT1_SEALED_PLAINTEXT,
+    ACT1_SEALED_REQUEST_EPISODE_DIGEST,
     ACT1_SECONDARY_CARRY,
     ACT1_SECONDARY_DEMURRAGE,
     ACT1_SECONDARY_LOCKED,
@@ -58,15 +60,22 @@ from tests.stubnode.act1 import (
     ACT1_SPENDABLE_WHILE_LOCKED,
     ACT1_TERM_CID,
     ACT1_TOTAL_LOCKED,
+    ACT2_ALLOCATION_DIGEST,
+    ACT2_ROYALTY_POLICY_DIGEST,
     FIXTURE_ASSET_EXPONENT,
     FIXTURE_ASSET_ID,
+    NAMED_PERSONAS,
+    StubPersona,
     act1_bom_manifest,
-    act1_mandate_summary,
+    act2_allocation,
+    act2_royalty_policy,
     fixture_digest,
+    mandate_summary_for,
 )
 from tests.stubnode.validator import MatchedOperation, OpenApiValidator, SchemaValidationError
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
+MAX_SAFE_INT = 2**53 - 1
 DEFAULT_SNAPSHOT_PATH = (
     Path(__file__).resolve().parents[2]
     / "sdk"
@@ -74,6 +83,115 @@ DEFAULT_SNAPSHOT_PATH = (
     / "openapi"
     / "local_agent_api.v1.openapi.json"
 )
+
+
+class _StrictJsonError(ValueError):
+    """Raised when raw JSON request bytes fail strict parsing."""
+
+
+def _scan_strict_tokens(text: str) -> None:
+    idx = 0
+    length = len(text)
+    while idx < length:
+        ch = text[idx]
+        if ch == '"':
+            idx += 1
+            while idx < length:
+                c = text[idx]
+                if c == '"':
+                    idx += 1
+                    break
+                if c == "\\":
+                    idx += 2
+                    continue
+                if ord(c) < 0x20:
+                    raise _StrictJsonError("raw control character in string")
+                idx += 1
+            else:
+                raise _StrictJsonError("unterminated string")
+        elif ch == "-" or ch.isdigit():
+            start = idx
+            if text[idx] == "-":
+                idx += 1
+                if idx >= length or not text[idx].isdigit():
+                    raise _StrictJsonError("invalid JSON number")
+            if text[idx] == "0":
+                idx += 1
+                if idx < length and text[idx].isdigit():
+                    raise _StrictJsonError("leading zero in JSON number")
+            else:
+                while idx < length and text[idx].isdigit():
+                    idx += 1
+            if idx < length and text[idx] in ".eE":
+                raise _StrictJsonError("JSON numbers must be integers")
+            if text[start:idx] == "-0":
+                raise _StrictJsonError("negative zero is not canonical")
+        else:
+            idx += 1
+
+
+def _reject_dup_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise _StrictJsonError(f"duplicate key {key!r}")
+        out[key] = val
+    return out
+
+
+def _reject_float(_val: str) -> Any:
+    raise _StrictJsonError("JSON numbers must be integers")
+
+
+def _reject_constant(name: str) -> Any:
+    raise _StrictJsonError(f"JSON constant {name} is not allowed")
+
+
+def _check_safe_values(value: Any, depth: int = 0) -> None:
+    if depth > 32:
+        raise _StrictJsonError("JSON depth cap exceeded")
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        if value > MAX_SAFE_INT or value < -MAX_SAFE_INT:
+            raise _StrictJsonError("JSON integer outside RFC 8785 safe range")
+        return
+    if isinstance(value, str):
+        for ch in value:
+            if 0xD800 <= ord(ch) <= 0xDFFF:
+                raise _StrictJsonError("lone surrogate in string")
+        return
+    if isinstance(value, list):
+        for item in value:
+            _check_safe_values(item, depth + 1)
+        return
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _check_safe_values(k, depth + 1)
+            _check_safe_values(v, depth + 1)
+        return
+    raise _StrictJsonError(f"unsupported JSON type {type(value).__name__}")
+
+
+def _parse_strict_json(raw_bytes: bytes) -> Any:
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _StrictJsonError("body is not valid UTF-8") from exc
+    _scan_strict_tokens(text)
+    try:
+        parsed = json.loads(
+            text,
+            object_pairs_hook=_reject_dup_keys,
+            parse_float=_reject_float,
+            parse_constant=_reject_constant,
+        )
+    except _StrictJsonError:
+        raise
+    except ValueError as exc:
+        raise _StrictJsonError(f"malformed JSON: {exc}") from exc
+    _check_safe_values(parsed)
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -84,7 +202,7 @@ class StubToken:
     app_id: str
     capabilities: tuple[str, ...]
     account_id: str = ACT1_SAM_ACCOUNT
-    node_id: str = ACT1_NODE_ID
+    node_id: str = "sam-node"
 
 
 @dataclass(frozen=True)
@@ -95,6 +213,7 @@ class InjectedProblem:
     code: str
     detail: str
     title: str | None = None
+    reason_codes: tuple[str, ...] = ()
     operation_id: str | None = None
     retryable: bool = False
     evidence_ref: str | None = None
@@ -111,12 +230,35 @@ class StubTransport(httpx.BaseTransport):
         return self._node.handle_httpx_request(request)
 
 
+def _resolve_persona(
+    persona: str | StubPersona,
+    *,
+    account_id: str | None,
+    node_id: str | None,
+    mandate_actions: Sequence[str] | None,
+) -> StubPersona:
+    if isinstance(persona, StubPersona):
+        base = persona
+    else:
+        if persona not in NAMED_PERSONAS:
+            raise ValueError(f"unknown stub persona {persona!r}; expected one of {sorted(NAMED_PERSONAS)}")
+        base = NAMED_PERSONAS[persona]
+    updates: dict[str, Any] = {}
+    if account_id is not None:
+        updates["account_id"] = account_id
+    if node_id is not None:
+        updates["node_id"] = node_id
+    if mandate_actions is not None:
+        updates["allowed_actions"] = tuple(mandate_actions)
+    return replace(base, **updates) if updates else base
+
+
 class StubNode:
     """In-process, snapshot-validated Local Agent API v1 stub node.
 
-    Pre-populated with the Act 1 story fixtures and scripted transitions so
-    application and SDK tests can drive the complete Act 1 flow offline
-    without any protocol code.
+    Defaults to the ``payer`` persona (Sam) so existing tests pass unchanged;
+    supports ``persona="provider"`` (Alex) and ``persona="publisher"`` (Maya)
+    or a custom ``StubPersona``.
     """
 
     def __init__(
@@ -125,33 +267,50 @@ class StubNode:
         snapshot_path: Path | None = None,
         tokens: list[StubToken] | None = None,
         simulate_lost_ack: bool = True,
+        persona: str | StubPersona = "payer",
+        account_id: str | None = None,
+        node_id: str | None = None,
+        mandate_actions: Sequence[str] | None = None,
     ) -> None:
         path = snapshot_path or DEFAULT_SNAPSHOT_PATH
         self.validator = OpenApiValidator.from_file(path)
         self.simulate_lost_ack = simulate_lost_ack
+        self.persona = _resolve_persona(
+            persona,
+            account_id=account_id,
+            node_id=node_id,
+            mandate_actions=mandate_actions,
+        )
+
+        self._account_id = self.persona.account_id
+        self._node_id = self.persona.node_id
 
         default_tokens = [
             StubToken(
                 token="stub-token-full",
-                app_id="wwaaa-client-app",
+                app_id=f"{self.persona.name}-app",
                 capabilities=("read", "draft", "ingest", "sealed.open"),
+                account_id=self._account_id,
+                node_id=self._node_id,
             ),
             StubToken(
                 token="stub-token-readonly",
                 app_id="readonly-app",
                 capabilities=("read",),
+                account_id=self._account_id,
+                node_id=self._node_id,
             ),
             StubToken(
                 token="stub-token-no-sealed",
                 app_id="no-sealed-app",
                 capabilities=("read", "draft", "ingest"),
+                account_id=self._account_id,
+                node_id=self._node_id,
             ),
         ]
         self._tokens: dict[str, StubToken] = {t.token: t for t in (tokens or default_tokens)}
-        self.token = (tokens[0].token if tokens else default_tokens[0].token)
+        self.token = tokens[0].token if tokens else default_tokens[0].token
 
-        self._account_id = ACT1_SAM_ACCOUNT
-        self._node_id = ACT1_NODE_ID
         self._policy_epoch = "1"
         self._watermark = "1"
 
@@ -163,28 +322,40 @@ class StubNode:
         self._injected_errors: dict[str, InjectedProblem] = {}
         self._forced_draft_decisions: list[dict[str, Any]] = []
 
-        self._mandates: list[dict[str, Any]] = [act1_mandate_summary()]
+        self._mandates: list[dict[str, Any]] = [mandate_summary_for(self.persona)]
         self._budget: dict[str, Any] = {
-            "budget_authority_id": "budget-act1",
+            "budget_authority_id": self.persona.budget_authority_id,
             "asset_id": FIXTURE_ASSET_ID,
             "exponent": FIXTURE_ASSET_EXPONENT,
-            "limit_amount": ACT1_MANDATE_LIMIT,
+            "limit_amount": self.persona.budget_limit,
             "spent_amount": "0",
             "held_amount": "0",
             "unknown_amount": "0",
-            "remaining_amount": ACT1_MANDATE_LIMIT,
+            "remaining_amount": self.persona.budget_limit,
         }
         self._balances: list[dict[str, Any]] = [
             {
-                "account_ref": f"spendable:{ACT1_SAM_ACCOUNT}",
+                "account_ref": f"spendable:{self._account_id}",
                 "kind": "spendable",
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
-                "booked": ACT1_INITIAL_SPENDABLE,
+                "booked": self.persona.initial_spendable,
                 "ref_epoch": "0",
-                "live": ACT1_INITIAL_SPENDABLE,
+                "live": self.persona.initial_spendable,
             }
         ]
+        if self.persona.bond_free is not None:
+            self._balances.append(
+                {
+                    "account_ref": f"bond_free:{self._account_id}",
+                    "kind": "bond_free",
+                    "asset_id": FIXTURE_ASSET_ID,
+                    "exponent": FIXTURE_ASSET_EXPONENT,
+                    "booked": self.persona.bond_free,
+                    "ref_epoch": "0",
+                    "live": self.persona.bond_free,
+                }
+            )
         self._holds: list[dict[str, Any]] = []
         self._terms: dict[str, dict[str, Any]] = {}
         self._app_schemas: dict[str, dict[str, Any]] = {
@@ -195,8 +366,15 @@ class StubNode:
         self._revisions: dict[str, dict[str, Any]] = {}
         self._promotion_proposals: dict[str, dict[str, Any]] = {}
         self._boms: dict[str, dict[str, Any]] = {ACT1_BOM_DIGEST: act1_bom_manifest()}
+        self._royalty_policies: dict[str, dict[str, Any]] = {
+            ACT2_ROYALTY_POLICY_DIGEST: act2_royalty_policy(),
+        }
+        self._allocations: dict[str, dict[str, Any]] = {
+            ACT2_ALLOCATION_DIGEST: act2_allocation(),
+        }
         self._sealed: dict[str, dict[str, Any]] = {}
         self._bundles: dict[str, dict[str, Any]] = {}
+        self._bundle_import_ids: list[str] = []
         self._lost_ack_pending_op_id: str | None = None
         self.request_log: list[tuple[str, str, int]] = []
 
@@ -268,10 +446,79 @@ class StubNode:
             "episode_digest": ACT1_SEALED_EPISODE_DIGEST,
             "plaintext": copy.deepcopy(ACT1_SEALED_PLAINTEXT),
         }
+        if self.persona.name == "provider":
+            self.push_event(
+                "request.quote",
+                operation_id="op-act1-quote-req",
+                episode_id=ACT1_QUOTE_REQUEST_EPISODE_DIGEST,
+                sender_authority_id=ACT1_SAM_ACCOUNT,
+                deadline="168",
+                payload={
+                    "requester_authority_id": ACT1_SAM_ACCOUNT,
+                    "app_terms": copy.deepcopy(ACT1_DEFAULT_APP_TERMS),
+                },
+            )
 
     def transport(self) -> StubTransport:
         """Return a synchronous ``httpx.BaseTransport`` bound to this stub node."""
         return StubTransport(self)
+
+    def register_royalty_policy(self, policy: dict[str, Any]) -> None:
+        """Register a ``RoyaltyPolicyResponse`` fixture on this stub node."""
+        self.validator.validate_value(
+            policy,
+            {"$ref": "#/components/schemas/RoyaltyPolicyResponse"},
+            "register_royalty_policy",
+        )
+        self._royalty_policies[policy["royalty_policy_digest"]] = copy.deepcopy(policy)
+
+    def register_allocation(self, allocation: dict[str, Any]) -> None:
+        """Register an ``AllocationResponse`` fixture on this stub node."""
+        self.validator.validate_value(
+            allocation,
+            {"$ref": "#/components/schemas/AllocationResponse"},
+            "register_allocation",
+        )
+        self._allocations[allocation["allocation_digest"]] = copy.deepcopy(allocation)
+
+    def push_event(
+        self,
+        kind: str,
+        *,
+        operation_id: str | None = None,
+        episode_id: str | None = None,
+        term_cid: str | None = None,
+        sealed_id: str | None = None,
+        sender_authority_id: str | None = None,
+        checkpoint_seq: str | None = None,
+        deadline: str | None = None,
+        dispute: dict[str, Any] | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Inject one validated inbound event onto the stub node's event feed."""
+        self._seq += 1
+        default_sender = ACT1_SAM_ACCOUNT if self.persona.name == "provider" else ACT1_ALEX_ACCOUNT
+        event: dict[str, Any] = {
+            "seq": str(self._seq),
+            "event_id": f"evt-{self._seq}",
+            "kind": kind,
+            "operation_id": operation_id,
+            "episode_id": episode_id,
+            "term_cid": term_cid,
+            "sealed_id": sealed_id,
+            "verification": {
+                "verified": True,
+                "sender_authority_id": sender_authority_id or default_sender,
+                "policy_epoch": self._policy_epoch,
+                "checkpoint_seq": checkpoint_seq,
+            },
+            "deadline": deadline,
+            "dispute": copy.deepcopy(dispute) if dispute is not None else None,
+            "payload": copy.deepcopy(payload or {}),
+        }
+        self.validator.validate_value(event, {"$ref": "#/components/schemas/AgentEvent"}, "push_event")
+        self._events.append(event)
+        return copy.deepcopy(event)
 
     def inject_error(
         self,
@@ -281,6 +528,7 @@ class StubNode:
         code: str,
         detail: str,
         title: str | None = None,
+        reason_codes: Sequence[str] = (),
         op_ref: str | None = None,
         retryable: bool = False,
         evidence_ref: str | None = None,
@@ -292,6 +540,7 @@ class StubNode:
             code=code,
             detail=detail,
             title=title,
+            reason_codes=tuple(reason_codes),
             operation_id=op_ref,
             retryable=retryable,
             evidence_ref=evidence_ref,
@@ -320,28 +569,22 @@ class StubNode:
         sealed_id: str | None = None,
         sender_authority_id: str | None = None,
         checkpoint_seq: str | None = None,
+        deadline: str | None = None,
+        dispute: dict[str, Any] | None = None,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        self._seq += 1
-        event = {
-            "seq": str(self._seq),
-            "event_id": f"evt-{self._seq}",
-            "kind": kind,
-            "operation_id": operation_id,
-            "episode_id": episode_id,
-            "term_cid": term_cid,
-            "sealed_id": sealed_id,
-            "verification": {
-                "verified": True,
-                "sender_authority_id": sender_authority_id or ACT1_ALEX_ACCOUNT,
-                "policy_epoch": self._policy_epoch,
-                "checkpoint_seq": checkpoint_seq,
-            },
-            "deadline": None,
-            "payload": copy.deepcopy(payload or {}),
-        }
-        self._events.append(event)
-        return event
+        return self.push_event(
+            kind,
+            operation_id=operation_id,
+            episode_id=episode_id,
+            term_cid=term_cid,
+            sealed_id=sealed_id,
+            sender_authority_id=sender_authority_id,
+            checkpoint_seq=checkpoint_seq,
+            deadline=deadline,
+            dispute=dispute,
+            payload=payload,
+        )
 
     def _problem(
         self,
@@ -351,6 +594,7 @@ class StubNode:
         detail: str,
         instance: str,
         title: str | None = None,
+        reason_codes: Sequence[str] = (),
         operation_id: str | None = None,
         retryable: bool = False,
         evidence_ref: str | None = None,
@@ -362,6 +606,7 @@ class StubNode:
             "detail": detail,
             "instance": instance,
             "code": code,
+            "reason_codes": list(reason_codes),
             "operation_id": operation_id,
             "retryable": retryable,
             "evidence_ref": evidence_ref,
@@ -369,7 +614,7 @@ class StubNode:
         return status, body, {"Content-Type": PROBLEM_MEDIA_TYPE}
 
     def handle_httpx_request(self, request: httpx.Request) -> httpx.Response:
-        """Validate, dispatch, and response-validate one ``httpx.Request``."""
+        """Strictly parse, validate, dispatch, and response-validate one ``httpx.Request``."""
         raw_path = request.url.path
         method = request.method.upper()
         matched = self.validator.match(method, raw_path)
@@ -394,14 +639,29 @@ class StubNode:
         raw_bytes = request.content
         has_body = len(raw_bytes) > 0
         parsed_body: Any = None
-        if has_body:
+        if method == "POST":
             try:
-                parsed_body = json.loads(raw_bytes.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError) as exc:
+                parsed_body = _parse_strict_json(raw_bytes)
+                if not isinstance(parsed_body, dict):
+                    raise _StrictJsonError("request body must be a JSON object")
+            except _StrictJsonError as exc:
                 status, body, headers = self._problem(
                     status=400,
                     code="SCHEMA_INVALID",
-                    detail=f"malformed JSON body: {exc}",
+                    detail=f"UNTYPED_PROPOSAL: {exc}",
+                    reason_codes=("UNTYPED_PROPOSAL",),
+                    instance=raw_path,
+                )
+                return self._finish(matched, status, body, headers, raw_path)
+        elif has_body:
+            try:
+                parsed_body = _parse_strict_json(raw_bytes)
+            except _StrictJsonError as exc:
+                status, body, headers = self._problem(
+                    status=400,
+                    code="SCHEMA_INVALID",
+                    detail=f"UNTYPED_PROPOSAL: {exc}",
+                    reason_codes=("UNTYPED_PROPOSAL",),
                     instance=raw_path,
                 )
                 return self._finish(matched, status, body, headers, raw_path)
@@ -424,7 +684,6 @@ class StubNode:
             )
             return self._finish(matched, status, body, headers, raw_path)
 
-        # Injected error check (after auth + schema validation).
         injected = self._injected_errors.get(matched.operation_id)
         if injected is not None:
             if injected.once:
@@ -434,6 +693,7 @@ class StubNode:
                 code=injected.code,
                 detail=injected.detail,
                 title=injected.title,
+                reason_codes=injected.reason_codes,
                 operation_id=injected.operation_id,
                 retryable=injected.retryable,
                 evidence_ref=injected.evidence_ref,
@@ -441,7 +701,6 @@ class StubNode:
             )
             return self._finish(matched, status, body, headers, raw_path)
 
-        # Idempotency check for POST operations.
         idem_key = request.headers.get("Idempotency-Key")
         body_fingerprint = json.dumps(parsed_body, sort_keys=True) if has_body else ""
         if method == "POST" and idem_key is not None:
@@ -626,13 +885,28 @@ class StubNode:
                     detail=f"app_schema_cid {app_schema_cid} is not registered",
                     instance=raw_path,
                 )
-            pterms = body["protocol_terms"]
+            pterms = copy.deepcopy(body["protocol_terms"])
             is_act1_default = (
                 pterms["price"] == ACT1_PRIMARY_PRINCIPAL and len(pterms.get("holds", [])) == 2
             )
             term_cid = ACT1_TERM_CID if is_act1_default else self._next_digest()
             previews = (
-                copy.deepcopy(ACT1_HOLD_PREVIEWS)
+                [
+                    {
+                        "hold_id": pterms["holds"][0]["hold_id"],
+                        "principal_amount": ACT1_PRIMARY_PRINCIPAL,
+                        "carry_amount": ACT1_PRIMARY_CARRY,
+                        "locked_amount": ACT1_PRIMARY_LOCKED,
+                        "max_hold_epochs": pterms["holds"][0]["max_hold_epochs"],
+                    },
+                    {
+                        "hold_id": pterms["holds"][1]["hold_id"],
+                        "principal_amount": ACT1_SECONDARY_PRINCIPAL,
+                        "carry_amount": ACT1_SECONDARY_CARRY,
+                        "locked_amount": ACT1_SECONDARY_LOCKED,
+                        "max_hold_epochs": pterms["holds"][1]["max_hold_epochs"],
+                    },
+                ]
                 if is_act1_default
                 else [
                     {
@@ -646,10 +920,11 @@ class StubNode:
                 ]
             )
             all_in = ACT1_TOTAL_LOCKED if is_act1_default else pterms["price"]
+            # Preserve application-supplied observation_slots and namespaced labels verbatim.
             pinned = {
                 "term_cid": term_cid,
                 "hash_suite": "shake256-512",
-                "protocol_terms": copy.deepcopy(pterms),
+                "protocol_terms": pterms,
                 "app_terms": copy.deepcopy(body["app_terms"]),
                 "all_in_total": {
                     "asset_id": pterms["asset_id"],
@@ -992,7 +1267,17 @@ class StubNode:
                 "reason_codes": [],
             }
             self._bundles[bundle_id] = rec
+            self._bundle_import_ids.append(bundle_id)
             return 202, copy.deepcopy(rec), json_hdr
+
+        if op == "list_bundle_imports":
+            limit = parsed_query.get("limit", 50)
+            newest_first = [
+                copy.deepcopy(self._bundles[bid])
+                for bid in reversed(self._bundle_import_ids)
+                if bid in self._bundles
+            ]
+            return 200, {"imports": newest_first[:limit]}, json_hdr
 
         if op == "get_bundle":
             found = self._bundles.get(params["bundle_id"])
@@ -1005,12 +1290,64 @@ class StubNode:
                 )
             return 200, copy.deepcopy(found), json_hdr
 
+        if op == "get_royalty_policy":
+            found = self._royalty_policies.get(params["royalty_policy_digest"])
+            if found is None:
+                return self._problem(
+                    status=404,
+                    code="NOT_FOUND",
+                    detail=f"unknown royalty_policy_digest {params['royalty_policy_digest']}",
+                    instance=raw_path,
+                )
+            return 200, copy.deepcopy(found), json_hdr
+
+        if op == "get_allocation":
+            found = self._allocations.get(params["allocation_digest"])
+            if found is None:
+                return self._problem(
+                    status=404,
+                    code="NOT_FOUND",
+                    detail=f"unknown allocation_digest {params['allocation_digest']}",
+                    instance=raw_path,
+                )
+            return 200, copy.deepcopy(found), json_hdr
+
         return self._problem(
             status=501,
             code="NOT_IMPLEMENTED",
             detail=f"stub does not implement {op}",
             instance=raw_path,
         )
+
+    def _open_act1_holds_list(self, term_cid: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "hold_id": ACT1_HOLD_PRIMARY_ID,
+                "term_cid": term_cid,
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "principal_amount": ACT1_PRIMARY_PRINCIPAL,
+                "carry_amount": ACT1_PRIMARY_CARRY,
+                "locked_amount": ACT1_PRIMARY_LOCKED,
+                "live_amount": ACT1_PRIMARY_LOCKED,
+                "state": "OPEN",
+                "max_hold_epochs": "168",
+                "frozen_slices": [],
+            },
+            {
+                "hold_id": ACT1_HOLD_SECONDARY_ID,
+                "term_cid": term_cid,
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "principal_amount": ACT1_SECONDARY_PRINCIPAL,
+                "carry_amount": ACT1_SECONDARY_CARRY,
+                "locked_amount": ACT1_SECONDARY_LOCKED,
+                "live_amount": ACT1_SECONDARY_LOCKED,
+                "state": "OPEN",
+                "max_hold_epochs": "168",
+                "frozen_slices": [],
+            },
+        ]
 
     def _handle_submit_draft(
         self,
@@ -1028,7 +1365,6 @@ class StubNode:
         op_id = self._next_op_id("op-act1")
         intent_digest = self._next_digest()
 
-        # Out-of-mandate actions (e.g. TRANSFER, AI_TRAINING, REDISTRIBUTE) are denied with 0 signer calls.
         allowed = set(self._mandates[0]["allowed_actions"])
         if action not in allowed:
             reason = "GRANT_RESTRICTED" if action in {"AI_TRAINING", "REDISTRIBUTE"} else "ACTION_NOT_IN_MANDATE"
@@ -1052,6 +1388,143 @@ class StubNode:
                 "next_poll_ms": None,
             }
             self._operations[op_id] = op_rec
+            return 200, self._draft_decision_from_op(op_rec), json_hdr
+
+        if action == "PUBLISH":
+            rev_digest = self._next_digest()
+            app_terms = body["proposed_params"].get("app_terms")
+            self._revisions[rev_digest] = {
+                "revision_digest": rev_digest,
+                "object_id": f"pub-{proposal_id}",
+                "spine_class": "EPISODES",
+                "compartment": "MESH",
+                "purpose": body["purpose"],
+                "author_principal": self._account_id,
+                "status": "CAPTURED",
+                "source_label": "node:published",
+                "license_digest": None,
+                "supersedes": None,
+                "valid_from": "0",
+                "valid_to": body["expires_at"],
+                "observed_at": self._watermark,
+                "recorded_at": self._watermark,
+                "payload_digest": self._next_digest(),
+                "payload": copy.deepcopy(app_terms["body"]) if app_terms else {},
+            }
+            op_rec = {
+                "operation_id": op_id,
+                "original_operation_id": op_id,
+                "proposal_id": proposal_id,
+                "action_kind": action,
+                "decision": "ALLOW",
+                "sub_state": None,
+                "reason_codes": [],
+                "stage": "CONFIRMED",
+                "action_intent_digest": intent_digest,
+                "term_cid": term_cid,
+                "exposure": [],
+                "receipts": [],
+                "approval": None,
+                "signer_invoked": True,
+                "reconciled": False,
+                "bom_revision_digest": None,
+                "next_poll_ms": None,
+            }
+            self._operations[op_id] = op_rec
+            self._append_event(
+                "operation.updated",
+                operation_id=op_id,
+                episode_id=rev_digest,
+                payload={"stage": "CONFIRMED", "action_kind": "PUBLISH"},
+            )
+            return 200, self._draft_decision_from_op(op_rec), json_hdr
+
+        if action == "QUOTE_OFFER":
+            resolved_term = term_cid or ACT1_TERM_CID
+            self._watermark = "2"
+            self._holds = self._open_act1_holds_list(resolved_term)
+            op_rec = {
+                "operation_id": op_id,
+                "original_operation_id": op_id,
+                "proposal_id": proposal_id,
+                "action_kind": action,
+                "decision": "ALLOW",
+                "sub_state": None,
+                "reason_codes": [],
+                "stage": "CONFIRMED",
+                "action_intent_digest": intent_digest,
+                "term_cid": resolved_term,
+                "exposure": [],
+                "receipts": [],
+                "approval": None,
+                "signer_invoked": True,
+                "reconciled": False,
+                "bom_revision_digest": ACT1_BOM_DIGEST,
+                "next_poll_ms": None,
+            }
+            self._operations[op_id] = op_rec
+            self._append_event(
+                "operation.updated",
+                operation_id=op_id,
+                term_cid=resolved_term,
+                payload={"stage": "CONFIRMED", "action_kind": "QUOTE_OFFER"},
+            )
+            self._append_event(
+                "notice.acceptance",
+                operation_id=op_id,
+                episode_id=ACT1_QUOTE_EPISODE_DIGEST,
+                term_cid=resolved_term,
+                sender_authority_id=ACT1_SAM_ACCOUNT,
+                payload={"stage": "QUOTE_ACCEPTED", "term_cid": resolved_term},
+            )
+            self._append_event(
+                "hold.updated",
+                operation_id=op_id,
+                term_cid=resolved_term,
+                checkpoint_seq="1",
+                sender_authority_id=ACT1_SAM_ACCOUNT,
+                payload={"hold_ids": [ACT1_HOLD_PRIMARY_ID, ACT1_HOLD_SECONDARY_ID], "state": "OPEN"},
+            )
+            self._append_event(
+                "request.sealed_delivery",
+                operation_id=op_id,
+                episode_id=ACT1_SEALED_REQUEST_EPISODE_DIGEST,
+                term_cid=resolved_term,
+                sender_authority_id=ACT1_SAM_ACCOUNT,
+                deadline="168",
+                payload={"recipient_authority_id": ACT1_SAM_ACCOUNT, "term_cid": resolved_term},
+            )
+            return 200, self._draft_decision_from_op(op_rec), json_hdr
+
+        if action == "DELIVER_SEALED":
+            resolved_term = term_cid or ACT1_TERM_CID
+            op_rec = {
+                "operation_id": op_id,
+                "original_operation_id": op_id,
+                "proposal_id": proposal_id,
+                "action_kind": action,
+                "decision": "ALLOW",
+                "sub_state": None,
+                "reason_codes": [],
+                "stage": "CONFIRMED",
+                "action_intent_digest": intent_digest,
+                "term_cid": resolved_term,
+                "exposure": [],
+                "receipts": [],
+                "approval": None,
+                "signer_invoked": True,
+                "reconciled": False,
+                "bom_revision_digest": None,
+                "next_poll_ms": None,
+            }
+            self._operations[op_id] = op_rec
+            self._append_event(
+                "operation.updated",
+                operation_id=op_id,
+                term_cid=resolved_term,
+                sealed_id=ACT1_SEALED_ID,
+                payload={"stage": "CONFIRMED", "action_kind": "DELIVER_SEALED"},
+            )
             return 200, self._draft_decision_from_op(op_rec), json_hdr
 
         if action == "DISCOVER":
@@ -1160,12 +1633,20 @@ class StubNode:
                 )
                 return 202, self._draft_decision_from_op(op_rec), json_hdr
 
-            # Immediate confirmation path when lost-ack simulation is disabled.
             op_rec = self._confirm_act1_holds(op_id, proposal_id, intent_digest, resolved_term, reconciled=False)
             return 200, self._draft_decision_from_op(op_rec), json_hdr
 
         if action in {"OBSERVE", "HOLD_RELEASE"}:
             resolved_term = term_cid or ACT1_TERM_CID
+            if self.persona.name == "provider":
+                return self._handle_provider_settle_or_release(
+                    action=action,
+                    op_id=op_id,
+                    proposal_id=proposal_id,
+                    intent_digest=intent_digest,
+                    term_cid=resolved_term,
+                    json_hdr=json_hdr,
+                )
             self._watermark = "96"
             for hold in self._holds:
                 if hold["hold_id"] == ACT1_HOLD_PRIMARY_ID:
@@ -1270,6 +1751,113 @@ class StubNode:
         self._operations[op_id] = op_rec
         return 202, self._draft_decision_from_op(op_rec), json_hdr
 
+    def _handle_provider_settle_or_release(
+        self,
+        *,
+        action: str,
+        op_id: str,
+        proposal_id: str,
+        intent_digest: str,
+        term_cid: str,
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        if not self._holds:
+            self._holds = self._open_act1_holds_list(term_cid)
+
+        receipt = {
+            "receipt_digest": ACT1_RECEIPT_DIGEST,
+            "accepted_contract_digest": term_cid,
+            "allocation_digest": ACT1_ALLOCATION_DIGEST,
+            "status": "ACCEPTED",
+            "finality_basis": ACT1_FINALITY_BASIS,
+            "checkpoint_seq": "2",
+        }
+        if action == "OBSERVE":
+            self._watermark = "72"
+            for hold in self._holds:
+                if hold["hold_id"] == ACT1_HOLD_PRIMARY_ID:
+                    hold["state"] = "SETTLED"
+                    hold["live_amount"] = "0"
+            self._balances[0]["booked"] = ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE
+            self._balances[0]["ref_epoch"] = "72"
+            self._balances[0]["live"] = ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE
+            self._append_event(
+                "hold.updated",
+                operation_id=op_id,
+                term_cid=term_cid,
+                checkpoint_seq="2",
+                payload={
+                    "hold_id": ACT1_HOLD_PRIMARY_ID,
+                    "state": "SETTLED",
+                    "payee_amount": ACT1_PRIMARY_PRINCIPAL,
+                    "demurrage": ACT1_PRIMARY_DEMURRAGE,
+                    "rebate": ACT1_PRIMARY_REBATE,
+                },
+            )
+            self._append_event(
+                "receipt.final",
+                operation_id=op_id,
+                term_cid=term_cid,
+                checkpoint_seq="2",
+                payload={
+                    "receipt_digest": ACT1_RECEIPT_DIGEST,
+                    "bom_revision_digest": ACT1_BOM_DIGEST,
+                    "payee_amount": ACT1_PRIMARY_PRINCIPAL,
+                },
+            )
+        else:
+            # HOLD_RELEASE releases the secondary hold (and settles primary if not yet settled).
+            self._watermark = "96"
+            for hold in self._holds:
+                if hold["hold_id"] == ACT1_HOLD_SECONDARY_ID:
+                    hold["state"] = "RELEASED"
+                    hold["live_amount"] = "0"
+            self._append_event(
+                "hold.updated",
+                operation_id=op_id,
+                term_cid=term_cid,
+                checkpoint_seq="2",
+                payload={
+                    "hold_id": ACT1_HOLD_SECONDARY_ID,
+                    "state": "RELEASED",
+                    "demurrage": ACT1_SECONDARY_DEMURRAGE,
+                    "returned": ACT1_SECONDARY_RETURNED,
+                },
+            )
+            self._append_event(
+                "receipt.final",
+                operation_id=op_id,
+                term_cid=term_cid,
+                checkpoint_seq="2",
+                payload={
+                    "receipt_digest": ACT1_RECEIPT_DIGEST,
+                    "bom_revision_digest": ACT1_BOM_DIGEST,
+                    "payer_net_cost": ACT1_PAYER_NET_COST,
+                },
+            )
+
+        op_rec = {
+            "operation_id": op_id,
+            "original_operation_id": op_id,
+            "proposal_id": proposal_id,
+            "action_kind": action,
+            "decision": "ALLOW",
+            "sub_state": None,
+            "reason_codes": [],
+            "stage": "SETTLED",
+            "action_intent_digest": intent_digest,
+            "term_cid": term_cid,
+            "exposure": [],
+            "receipts": [receipt],
+            "approval": None,
+            "signer_invoked": True,
+            "reconciled": False,
+            "bom_revision_digest": ACT1_BOM_DIGEST,
+            "next_poll_ms": None,
+        }
+        self._operations[op_id] = op_rec
+        return 200, self._draft_decision_from_op(op_rec), json_hdr
+
     def _confirm_act1_holds(
         self,
         op_id: str,
@@ -1286,34 +1874,7 @@ class StubNode:
         self._balances[0]["booked"] = ACT1_SPENDABLE_WHILE_LOCKED
         self._balances[0]["ref_epoch"] = "2"
         self._balances[0]["live"] = ACT1_SPENDABLE_WHILE_LOCKED
-        self._holds = [
-            {
-                "hold_id": ACT1_HOLD_PRIMARY_ID,
-                "term_cid": term_cid,
-                "asset_id": FIXTURE_ASSET_ID,
-                "exponent": FIXTURE_ASSET_EXPONENT,
-                "principal_amount": ACT1_PRIMARY_PRINCIPAL,
-                "carry_amount": ACT1_PRIMARY_CARRY,
-                "locked_amount": ACT1_PRIMARY_LOCKED,
-                "live_amount": ACT1_PRIMARY_LOCKED,
-                "state": "OPEN",
-                "max_hold_epochs": "168",
-                "frozen_slices": [],
-            },
-            {
-                "hold_id": ACT1_HOLD_SECONDARY_ID,
-                "term_cid": term_cid,
-                "asset_id": FIXTURE_ASSET_ID,
-                "exponent": FIXTURE_ASSET_EXPONENT,
-                "principal_amount": ACT1_SECONDARY_PRINCIPAL,
-                "carry_amount": ACT1_SECONDARY_CARRY,
-                "locked_amount": ACT1_SECONDARY_LOCKED,
-                "live_amount": ACT1_SECONDARY_LOCKED,
-                "state": "OPEN",
-                "max_hold_epochs": "168",
-                "frozen_slices": [],
-            },
-        ]
+        self._holds = self._open_act1_holds_list(term_cid)
         op_rec = {
             "operation_id": op_id,
             "original_operation_id": op_id,
@@ -1354,7 +1915,6 @@ class StubNode:
             checkpoint_seq="1",
             payload={"hold_ids": [ACT1_HOLD_PRIMARY_ID, ACT1_HOLD_SECONDARY_ID], "state": "OPEN"},
         )
-        # Sealed delivery notification carries ONLY sealed_id, never plaintext.
         self._append_event(
             "sealed.received",
             operation_id=op_id,
@@ -1407,9 +1967,27 @@ class StubNode:
         }
 
 
-def build_act1_stub_node(*, simulate_lost_ack: bool = True) -> StubNode:
+def build_act1_stub_node(
+    *,
+    simulate_lost_ack: bool = True,
+    persona: str | StubPersona = "payer",
+    account_id: str | None = None,
+    node_id: str | None = None,
+    mandate_actions: Sequence[str] | None = None,
+) -> StubNode:
     """Create a fresh stub node pre-loaded with the Act 1 recorded scenario."""
-    return StubNode(simulate_lost_ack=simulate_lost_ack)
+    return StubNode(
+        simulate_lost_ack=simulate_lost_ack,
+        persona=persona,
+        account_id=account_id,
+        node_id=node_id,
+        mandate_actions=mandate_actions,
+    )
+
+
+def build_act1_provider_stub_node() -> StubNode:
+    """Create a fresh stub node pre-loaded with Alex's Act 1 provider persona."""
+    return StubNode(simulate_lost_ack=False, persona="provider")
 
 
 __all__ = [
@@ -1418,5 +1996,6 @@ __all__ = [
     "StubNode",
     "StubToken",
     "StubTransport",
+    "build_act1_provider_stub_node",
     "build_act1_stub_node",
 ]

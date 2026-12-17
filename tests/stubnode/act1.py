@@ -7,6 +7,7 @@ module performs no hashing and imports nothing from ``protocol/``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 
@@ -20,11 +21,25 @@ FIXTURE_ASSET_EXPONENT = 6
 
 ACT1_SAM_ACCOUNT = "acct-sam"
 ACT1_ALEX_ACCOUNT = "acct-alex"
+ACT1_MAYA_ACCOUNT = "acct-maya"
 ACT1_NODE_ID = "sam-node"
+ACT1_ALEX_NODE_ID = "alex-node"
+ACT1_MAYA_NODE_ID = "maya-node"
 ACT1_OWNER_CONSOLE_BASE = "http://owner.localhost:8088"
 
 ACT1_OPENAPI_DIGEST = fixture_digest(0x01)
 ACT1_POLICY_DIGEST = fixture_digest(0x02)
+ACT1_MANDATE_DIGEST = fixture_digest(0x03)
+ACT1_PROVIDER_MANDATE_DIGEST = fixture_digest(0x04)
+ACT1_PUBLISHER_MANDATE_DIGEST = fixture_digest(0x05)
+ACT1_QUOTE_REQUEST_EPISODE_DIGEST = fixture_digest(0x06)
+ACT1_SEALED_REQUEST_EPISODE_DIGEST = fixture_digest(0x07)
+ACT2_ROYALTY_POLICY_DIGEST = fixture_digest(0x85)
+ACT2_ALLOCATION_DIGEST = fixture_digest(0x84)
+ACT2_LICENSE_DIGEST = fixture_digest(0x86)
+ACT2_BOM_DIGEST = fixture_digest(0x81)
+ACT2_USE_RECEIPT_DIGEST = fixture_digest(0x83)
+ACT2_UTILIZATION_EVENT_DIGEST = fixture_digest(0x87)
 ACT1_APP_SCHEMA_CID = fixture_digest(0x10)
 ACT1_TERM_CID = fixture_digest(0x20)
 ACT1_RELEASE_RULE_PRIMARY = fixture_digest(0x21)
@@ -68,6 +83,99 @@ ACT1_REMAINING_AFTER_SETTLE = "199820946"
 ACT1_INITIAL_SPENDABLE = "1000000000"
 ACT1_SPENDABLE_WHILE_LOCKED = "499608402"
 ACT1_SPENDABLE_AFTER_SETTLE = "599820946"
+ACT1_PROVIDER_INITIAL_SPENDABLE = "500000000"
+ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE = "900000000"
+ACT1_PROVIDER_BOND_FREE = "150000000"
+
+
+@dataclass(frozen=True)
+class StubPersona:
+    """Named persona configuration for constructing a stub node."""
+
+    name: str
+    account_id: str
+    node_id: str
+    delegate_id: str
+    mandate_id: str
+    mandate_digest: str
+    allowed_actions: tuple[str, ...]
+    recipient_rules: tuple[str, ...]
+    purpose_rules: tuple[str, ...]
+    data_scope: tuple[str, ...]
+    budget_authority_id: str
+    budget_limit: str
+    initial_spendable: str
+    bond_free: str | None = None
+    per_action_limits: tuple[dict[str, str], ...] = ()
+
+
+PAYER_PERSONA = StubPersona(
+    name="payer",
+    account_id=ACT1_SAM_ACCOUNT,
+    node_id=ACT1_NODE_ID,
+    delegate_id="delegate-sam",
+    mandate_id="mandate-act1-sam",
+    mandate_digest=ACT1_MANDATE_DIGEST,
+    allowed_actions=("DISCOVER", "QUOTE_ACCEPT", "PAY_HOLD", "OBSERVE"),
+    recipient_rules=(ACT1_ALEX_ACCOUNT,),
+    purpose_rules=("openstay:discover", "openstay:quote", "openstay:book", "openstay:checkout"),
+    data_scope=("openstay:region_coarse", "openstay:terms_summary"),
+    budget_authority_id="budget-act1",
+    budget_limit=ACT1_MANDATE_LIMIT,
+    initial_spendable=ACT1_INITIAL_SPENDABLE,
+    per_action_limits=(
+        {
+            "action_kind": "PAY_HOLD",
+            "asset_id": FIXTURE_ASSET_ID,
+            "max_amount": ACT1_MANDATE_LIMIT,
+        },
+    ),
+)
+
+PROVIDER_PERSONA = StubPersona(
+    name="provider",
+    account_id=ACT1_ALEX_ACCOUNT,
+    node_id=ACT1_ALEX_NODE_ID,
+    delegate_id="delegate-alex",
+    mandate_id="mandate-act1-alex",
+    mandate_digest=ACT1_PROVIDER_MANDATE_DIGEST,
+    allowed_actions=("PUBLISH", "QUOTE_OFFER", "DELIVER_SEALED", "OBSERVE", "HOLD_RELEASE", "ATTEST"),
+    recipient_rules=(ACT1_SAM_ACCOUNT,),
+    purpose_rules=(
+        "openstay:publish",
+        "openstay:quote",
+        "openstay:access",
+        "openstay:checkout",
+        "openstay:release",
+    ),
+    data_scope=("openstay:region_coarse", "openstay:terms_summary"),
+    budget_authority_id="budget-act1-provider",
+    budget_limit="150000000",
+    initial_spendable=ACT1_PROVIDER_INITIAL_SPENDABLE,
+    bond_free=ACT1_PROVIDER_BOND_FREE,
+)
+
+PUBLISHER_PERSONA = StubPersona(
+    name="publisher",
+    account_id=ACT1_MAYA_ACCOUNT,
+    node_id=ACT1_MAYA_NODE_ID,
+    delegate_id="delegate-maya",
+    mandate_id="mandate-act2-maya",
+    mandate_digest=ACT1_PUBLISHER_MANDATE_DIGEST,
+    allowed_actions=("PUBLISH", "ATTEST", "CONSULT_EXECUTE", "OBSERVE"),
+    recipient_rules=(ACT1_ALEX_ACCOUNT, ACT1_SAM_ACCOUNT),
+    purpose_rules=("openstay:module", "openstay:consult", "openstay:attest"),
+    data_scope=("openstay:telemetry_summary",),
+    budget_authority_id="budget-act2-publisher",
+    budget_limit="100000000",
+    initial_spendable="100000000",
+)
+
+NAMED_PERSONAS: dict[str, StubPersona] = {
+    "payer": PAYER_PERSONA,
+    "provider": PROVIDER_PERSONA,
+    "publisher": PUBLISHER_PERSONA,
+}
 
 ACT1_DEFAULT_APP_TERMS: dict[str, Any] = {
     "app_schema_cid": ACT1_APP_SCHEMA_CID,
@@ -130,32 +238,99 @@ ACT1_SEALED_PLAINTEXT: dict[str, Any] = {
 }
 
 
-def act1_mandate_summary() -> dict[str, Any]:
-    """Return the recorded Act 1 root mandate M1 for Sam."""
+def mandate_summary_for(persona: StubPersona) -> dict[str, Any]:
+    """Return a MandateSummary dict for ``persona``."""
     return {
-        "mandate_id": "mandate-act1-sam",
-        "principal_id": ACT1_SAM_ACCOUNT,
-        "delegate_id": "delegate-sam",
+        "mandate_id": persona.mandate_id,
+        "principal_id": persona.account_id,
+        "delegate_id": persona.delegate_id,
         "policy_digest": ACT1_POLICY_DIGEST,
-        "allowed_actions": ["DISCOVER", "QUOTE_ACCEPT", "PAY_HOLD", "OBSERVE"],
-        "recipient_rules": [ACT1_ALEX_ACCOUNT],
-        "purpose_rules": [
-            "openstay:discover",
-            "openstay:quote",
-            "openstay:book",
-            "openstay:checkout",
-        ],
-        "data_scope": ["openstay:region_coarse", "openstay:terms_summary"],
+        "allowed_actions": list(persona.allowed_actions),
+        "recipient_rules": list(persona.recipient_rules),
+        "purpose_rules": list(persona.purpose_rules),
+        "data_scope": list(persona.data_scope),
         "per_asset_limits": [
-            {"asset_id": FIXTURE_ASSET_ID, "max_amount": ACT1_MANDATE_LIMIT},
+            {"asset_id": FIXTURE_ASSET_ID, "max_amount": persona.budget_limit},
         ],
         "fee_limits": [
             {"asset_id": FIXTURE_ASSET_ID, "max_amount": "10000000"},
         ],
-        "budget_authority_id": "budget-act1",
+        "budget_authority_id": persona.budget_authority_id,
         "expires_at": "168",
         "depth_remaining": "1",
         "parent_mandate_digest": None,
+        "mandate_digest": persona.mandate_digest,
+        "per_action_limits": [dict(item) for item in persona.per_action_limits],
+    }
+
+
+def act1_mandate_summary() -> dict[str, Any]:
+    """Return the recorded Act 1 root mandate M1 for Sam."""
+    return mandate_summary_for(PAYER_PERSONA)
+
+
+def act2_royalty_policy() -> dict[str, Any]:
+    """Return the recorded Act 2 signed royalty policy (70/28/2 and 60/40 weights)."""
+    return {
+        "royalty_policy_digest": ACT2_ROYALTY_POLICY_DIGEST,
+        "bom_revision_digest": ACT2_BOM_DIGEST,
+        "license_digest": ACT2_LICENSE_DIGEST,
+        "asset_id": FIXTURE_ASSET_ID,
+        "exponent": FIXTURE_ASSET_EXPONENT,
+        "fee_split": [
+            {"payee_account_id": ACT1_MAYA_ACCOUNT, "basis_points": "7000", "role_label": "poc:publisher"},
+            {"payee_account_id": "acct-upstream-pool", "basis_points": "2800", "role_label": "poc:upstream_pool"},
+            {"payee_account_id": "commons:reserve", "basis_points": "200", "role_label": "poc:commons"},
+        ],
+        "pool_account_id": "acct-upstream-pool",
+        "pool_split": [
+            {"payee_account_id": "acct-upstream-1", "basis_points": "6000", "role_label": "poc:upstream_primary"},
+            {"payee_account_id": "acct-upstream-2", "basis_points": "4000", "role_label": "poc:upstream_secondary"},
+        ],
+        "cascade": "NONE",
+    }
+
+
+def act2_allocation() -> dict[str, Any]:
+    """Return the recorded Act 2 finalised ledger allocation legs (golden numbers)."""
+    return {
+        "allocation_digest": ACT2_ALLOCATION_DIGEST,
+        "royalty_policy_digest": ACT2_ROYALTY_POLICY_DIGEST,
+        "bom_revision_digest": ACT2_BOM_DIGEST,
+        "use_receipt_digest": ACT2_USE_RECEIPT_DIGEST,
+        "utilization_event_digest": ACT2_UTILIZATION_EVENT_DIGEST,
+        "term_cid": ACT1_TERM_CID,
+        "checkpoint_seq": "4",
+        "asset_id": FIXTURE_ASSET_ID,
+        "exponent": FIXTURE_ASSET_EXPONENT,
+        "gross_amount": "10000000",
+        "legs": [
+            {
+                "payee_account_id": ACT1_MAYA_ACCOUNT,
+                "amount": "7000000",
+                "basis_points": "7000",
+                "role_label": "poc:publisher",
+            },
+            {
+                "payee_account_id": "acct-upstream-1",
+                "amount": "1680000",
+                "basis_points": "1680",
+                "role_label": "poc:upstream_primary",
+            },
+            {
+                "payee_account_id": "acct-upstream-2",
+                "amount": "1120000",
+                "basis_points": "1120",
+                "role_label": "poc:upstream_secondary",
+            },
+            {
+                "payee_account_id": "commons:reserve",
+                "amount": "62350",
+                "basis_points": "200",
+                "role_label": "poc:commons",
+            },
+        ],
+        "finalized": True,
     }
 
 
@@ -227,6 +402,7 @@ def act1_bom_manifest() -> dict[str, Any]:
 
 __all__ = [
     "ACT1_ALEX_ACCOUNT",
+    "ACT1_ALEX_NODE_ID",
     "ACT1_ALLOCATION_DIGEST",
     "ACT1_APP_SCHEMA_CID",
     "ACT1_BOM_DIGEST",
@@ -241,7 +417,10 @@ __all__ = [
     "ACT1_HOLD_SECONDARY_ID",
     "ACT1_INITIAL_SPENDABLE",
     "ACT1_MANDATE_APPROVAL_DIGEST",
+    "ACT1_MANDATE_DIGEST",
     "ACT1_MANDATE_LIMIT",
+    "ACT1_MAYA_ACCOUNT",
+    "ACT1_MAYA_NODE_ID",
     "ACT1_NODE_ID",
     "ACT1_OFFER_EPISODE_DIGEST",
     "ACT1_OPENAPI_DIGEST",
@@ -253,7 +432,13 @@ __all__ = [
     "ACT1_PRIMARY_LOCKED",
     "ACT1_PRIMARY_PRINCIPAL",
     "ACT1_PRIMARY_REBATE",
+    "ACT1_PROVIDER_BOND_FREE",
+    "ACT1_PROVIDER_INITIAL_SPENDABLE",
+    "ACT1_PROVIDER_MANDATE_DIGEST",
+    "ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE",
+    "ACT1_PUBLISHER_MANDATE_DIGEST",
     "ACT1_QUOTE_EPISODE_DIGEST",
+    "ACT1_QUOTE_REQUEST_EPISODE_DIGEST",
     "ACT1_RECEIPT_DIGEST",
     "ACT1_RELEASE_RULE_PRIMARY",
     "ACT1_RELEASE_RULE_SECONDARY",
@@ -263,6 +448,7 @@ __all__ = [
     "ACT1_SEALED_EPISODE_DIGEST",
     "ACT1_SEALED_ID",
     "ACT1_SEALED_PLAINTEXT",
+    "ACT1_SEALED_REQUEST_EPISODE_DIGEST",
     "ACT1_SECONDARY_CARRY",
     "ACT1_SECONDARY_DEMURRAGE",
     "ACT1_SECONDARY_LOCKED",
@@ -272,9 +458,23 @@ __all__ = [
     "ACT1_SPENDABLE_WHILE_LOCKED",
     "ACT1_TERM_CID",
     "ACT1_TOTAL_LOCKED",
+    "ACT2_ALLOCATION_DIGEST",
+    "ACT2_BOM_DIGEST",
+    "ACT2_LICENSE_DIGEST",
+    "ACT2_ROYALTY_POLICY_DIGEST",
+    "ACT2_USE_RECEIPT_DIGEST",
+    "ACT2_UTILIZATION_EVENT_DIGEST",
     "FIXTURE_ASSET_EXPONENT",
     "FIXTURE_ASSET_ID",
+    "NAMED_PERSONAS",
+    "PAYER_PERSONA",
+    "PROVIDER_PERSONA",
+    "PUBLISHER_PERSONA",
+    "StubPersona",
     "act1_bom_manifest",
     "act1_mandate_summary",
+    "act2_allocation",
+    "act2_royalty_policy",
     "fixture_digest",
+    "mandate_summary_for",
 ]

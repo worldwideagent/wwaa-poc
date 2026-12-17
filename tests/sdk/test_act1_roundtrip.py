@@ -11,6 +11,7 @@ import base64
 import pytest
 from wwaa_app_sdk import (
     ActionKind,
+    ActionLimitView,
     AgentClient,
     AppSchemaRegisterRequest,
     AppTermsObject,
@@ -36,7 +37,12 @@ from wwaa_app_sdk import (
     TermsHoldLine,
 )
 
-from tests.stubnode import act1, build_act1_stub_node
+from tests.stubnode import (
+    StubNode,
+    act1,
+    build_act1_provider_stub_node,
+    build_act1_stub_node,
+)
 
 
 def _make_client(stub) -> AgentClient:
@@ -412,3 +418,301 @@ def test_spine_sealed_create_bundles_and_idempotency_roundtrips() -> None:
 
         denied_ops = client.list_operations(stage=Stage.DENIED)
         assert any(o.operation_id == denied.operation_id for o in denied_ops.operations)
+
+
+@pytest.mark.unit
+def test_round4_royalty_allocations_imports_mandates_disputes_and_labels() -> None:
+    stub = build_act1_stub_node()
+    with _make_client(stub) as client:
+        # 1. Royalty policy & finalised allocation reads.
+        policy = client.get_royalty_policy(act1.ACT2_ROYALTY_POLICY_DIGEST)
+        assert policy.royalty_policy_digest == act1.ACT2_ROYALTY_POLICY_DIGEST
+        assert policy.asset_id == act1.FIXTURE_ASSET_ID
+        assert policy.exponent == act1.FIXTURE_ASSET_EXPONENT
+        assert policy.cascade == "NONE"
+        assert [w.basis_points for w in policy.fee_split] == ["7000", "2800", "200"]
+        assert [w.basis_points for w in policy.pool_split] == ["6000", "4000"]
+
+        alloc = client.get_allocation(act1.ACT2_ALLOCATION_DIGEST)
+        assert alloc.allocation_digest == act1.ACT2_ALLOCATION_DIGEST
+        assert alloc.royalty_policy_digest == act1.ACT2_ROYALTY_POLICY_DIGEST
+        assert alloc.finalized is True
+        assert alloc.gross_amount == "10000000"
+        assert [(leg.payee_account_id, leg.amount) for leg in alloc.legs] == [
+            (act1.ACT1_MAYA_ACCOUNT, "7000000"),
+            ("acct-upstream-1", "1680000"),
+            ("acct-upstream-2", "1120000"),
+            ("commons:reserve", "62350"),
+        ]
+
+        # 2. Bundle imports list (newest first).
+        assert client.list_bundle_imports().imports == []
+        imp1 = client.request_bundle_import(
+            BundleImportRequest(bundle_b64=base64.b64encode(b"bundle-1").decode("ascii")),
+            idempotency_key="r4-imp-1",
+        )
+        imp2 = client.request_bundle_import(
+            BundleImportRequest(bundle_b64=base64.b64encode(b"bundle-2").decode("ascii")),
+            idempotency_key="r4-imp-2",
+        )
+        imports = client.list_bundle_imports().imports
+        assert [item.bundle_id for item in imports] == [imp2.bundle_id, imp1.bundle_id]
+
+        # 3. Mandate summary digest + per-action limits on summary and request input.
+        principal = client.get_principal()
+        assert principal.mandates[0].mandate_digest == act1.ACT1_MANDATE_DIGEST
+        assert principal.mandates[0].per_action_limits
+        assert principal.mandates[0].per_action_limits[0].action_kind is ActionKind.PAY_HOLD
+
+        mandate_req = client.request_mandate(
+            MandateRequestInput(
+                allowed_actions=[ActionKind.PAY_HOLD],
+                recipient_rules=[act1.ACT1_ALEX_ACCOUNT],
+                purpose_rules=["openstay:book"],
+                data_scope=["openstay:terms_summary"],
+                per_asset_limits=[
+                    AssetLimitView(asset_id=act1.FIXTURE_ASSET_ID, max_amount=act1.ACT1_MANDATE_LIMIT)
+                ],
+                per_action_limits=[
+                    ActionLimitView(
+                        action_kind=ActionKind.PAY_HOLD,
+                        asset_id=act1.FIXTURE_ASSET_ID,
+                        max_amount="400000000",
+                    )
+                ],
+                window_epochs="168",
+                expires_at="168",
+            ),
+            idempotency_key="r4-mandate-limits",
+        )
+        assert mandate_req.decision == "INDETERMINATE"
+
+        # 4. Structured notice.dispute projection via public push_event helper.
+        pushed = stub.push_event(
+            "notice.dispute",
+            dispute={
+                "case_id": "case-act1-1",
+                "hold_id": act1.ACT1_HOLD_SECONDARY_ID,
+                "disputed_amount": "50000000",
+                "asset_id": act1.FIXTURE_ASSET_ID,
+                "exponent": act1.FIXTURE_ASSET_EXPONENT,
+                "state": "OPEN",
+                "deadline_epoch": "120",
+                "disposition_digest": None,
+            },
+        )
+        events = client.get_events(wait_ms=0, kinds=["notice.dispute"]).events
+        assert len(events) == 1
+        assert events[0].seq == pushed["seq"]
+        assert events[0].dispute is not None
+        assert events[0].dispute.case_id == "case-act1-1"
+        assert events[0].dispute.hold_id == act1.ACT1_HOLD_SECONDARY_ID
+        assert events[0].dispute.disputed_amount == "50000000"
+        assert events[0].dispute.state == "OPEN"
+        assert events[0].dispute.deadline_epoch == "120"
+        assert events[0].dispute.disposition_digest is None
+
+        # 5. Application-namespaced observation_slots preserved verbatim.
+        custom_slots = ["nomadapp:checkin_v2", "openstay:custom_label_1"]
+        terms = client.submit_terms_draft(
+            TermsDraftRequest(
+                protocol_terms=ProtocolTermsInput(
+                    asset_id=act1.FIXTURE_ASSET_ID,
+                    exponent=act1.FIXTURE_ASSET_EXPONENT,
+                    price=act1.ACT1_PRIMARY_PRINCIPAL,
+                    completion_predicate_digest=act1.ACT1_COMPLETION_PREDICATE,
+                    dispute_policy_digest=act1.ACT1_DISPUTE_POLICY,
+                    observation_slots=custom_slots,
+                ),
+                app_terms=AppTermsObject(
+                    app_schema_cid=act1.ACT1_APP_SCHEMA_CID,
+                    body={"slot_note": "keep-verbatim"},
+                ),
+            ),
+            idempotency_key="r4-custom-slots",
+        )
+        assert terms.protocol_terms.observation_slots == custom_slots
+        assert client.get_terms(terms.term_cid).protocol_terms.observation_slots == custom_slots
+
+
+@pytest.mark.unit
+def test_act1_provider_persona_script_and_custom_personas() -> None:
+    provider_stub = build_act1_provider_stub_node()
+    with AgentClient(
+        base_url="http://alex-node:7100",
+        token=provider_stub.token,
+        transport=provider_stub.transport(),
+    ) as client:
+        health = client.get_health()
+        assert health.account_id == act1.ACT1_ALEX_ACCOUNT
+        assert health.node_id == act1.ACT1_ALEX_NODE_ID
+
+        principal = client.get_principal()
+        assert principal.mandates[0].mandate_digest == act1.ACT1_PROVIDER_MANDATE_DIGEST
+        assert ActionKind.PUBLISH in principal.mandates[0].allowed_actions
+        assert ActionKind.QUOTE_OFFER in principal.mandates[0].allowed_actions
+        assert ActionKind.HOLD_RELEASE in principal.mandates[0].allowed_actions
+
+        # Seeded inbound request.quote event has valid reply ref & deadline.
+        poller = client.poller(wait_ms=0)
+        page0 = poller.poll_once()
+        quote_reqs = [ev for ev in page0.events if ev.kind == "request.quote"]
+        assert len(quote_reqs) == 1
+        quote_req = quote_reqs[0]
+        assert quote_req.episode_id == act1.ACT1_QUOTE_REQUEST_EPISODE_DIGEST
+        assert quote_req.deadline == "168"
+        cursor = page0.next_cursor
+
+        # 1. PUBLISH draft succeeds.
+        pub = client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-pub-1",
+                action_kind=ActionKind.PUBLISH,
+                purpose="openstay:publish",
+                data_scope=["openstay:region_coarse"],
+                recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+                proposed_params=DraftProposedParams(),
+                expires_at="168",
+            ),
+            idempotency_key="prov-pub-1",
+        )
+        assert pub.decision is Decision.ALLOW
+        assert pub.stage is Stage.CONFIRMED
+
+        # 2. Submit terms draft + QUOTE_OFFER replying to request.quote.
+        pinned = client.submit_terms_draft(
+            TermsDraftRequest(
+                protocol_terms=ProtocolTermsInput(
+                    asset_id=act1.FIXTURE_ASSET_ID,
+                    exponent=act1.FIXTURE_ASSET_EXPONENT,
+                    price=act1.ACT1_PRIMARY_PRINCIPAL,
+                    holds=[
+                        TermsHoldLine(
+                            hold_id=act1.ACT1_HOLD_PRIMARY_ID,
+                            amount=act1.ACT1_PRIMARY_PRINCIPAL,
+                            release_rule_digest=act1.ACT1_RELEASE_RULE_PRIMARY,
+                            max_hold_epochs="168",
+                        ),
+                        TermsHoldLine(
+                            hold_id=act1.ACT1_HOLD_SECONDARY_ID,
+                            amount=act1.ACT1_SECONDARY_PRINCIPAL,
+                            release_rule_digest=act1.ACT1_RELEASE_RULE_SECONDARY,
+                            max_hold_epochs="168",
+                        ),
+                    ],
+                    completion_predicate_digest=act1.ACT1_COMPLETION_PREDICATE,
+                    dispute_policy_digest=act1.ACT1_DISPUTE_POLICY,
+                    observation_slots=["openstay:checkout_v1"],
+                ),
+                app_terms=AppTermsObject(
+                    app_schema_cid=act1.ACT1_APP_SCHEMA_CID,
+                    body=act1.ACT1_DEFAULT_APP_TERMS["body"],
+                ),
+            ),
+            idempotency_key="prov-terms-1",
+        )
+        offer = client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-offer-1",
+                action_kind=ActionKind.QUOTE_OFFER,
+                purpose="openstay:quote",
+                data_scope=["openstay:terms_summary"],
+                recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+                proposed_params=DraftProposedParams(
+                    term_cid=pinned.term_cid,
+                    in_reply_to=quote_req.episode_id,
+                ),
+                expires_at="168",
+            ),
+            idempotency_key="prov-offer-1",
+        )
+        assert offer.decision is Decision.ALLOW
+        assert offer.stage is Stage.CONFIRMED
+
+        # Poll picks up notice.acceptance, hold.updated (OPEN), and request.sealed_delivery.
+        page1 = poller.poll_once(cursor=cursor)
+        cursor = page1.next_cursor
+        kinds1 = [ev.kind for ev in page1.events]
+        assert "notice.acceptance" in kinds1
+        assert "hold.updated" in kinds1
+        assert "request.sealed_delivery" in kinds1
+        sealed_req = next(ev for ev in page1.events if ev.kind == "request.sealed_delivery")
+        assert sealed_req.episode_id == act1.ACT1_SEALED_REQUEST_EPISODE_DIGEST
+        assert sealed_req.deadline == "168"
+
+        # 3. Deliver sealed payload replying to request.sealed_delivery.
+        delivered = client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-deliver-1",
+                action_kind=ActionKind.DELIVER_SEALED,
+                purpose="openstay:access",
+                data_scope=["openstay:access_credentials"],
+                recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+                proposed_params=DraftProposedParams(
+                    term_cid=pinned.term_cid,
+                    in_reply_to=sealed_req.episode_id,
+                ),
+                expires_at="168",
+            ),
+            idempotency_key="prov-deliver-1",
+        )
+        assert delivered.decision is Decision.ALLOW
+        assert delivered.stage is Stage.CONFIRMED
+
+        # 4. Observation settles primary hold, then HOLD_RELEASE releases secondary hold.
+        obs = client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-obs-1",
+                action_kind=ActionKind.OBSERVE,
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="prov-obs-1",
+        )
+        assert obs.decision is Decision.ALLOW
+        assert obs.stage is Stage.SETTLED
+
+        rel = client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-rel-1",
+                action_kind=ActionKind.HOLD_RELEASE,
+                purpose="openstay:release",
+                data_scope=["openstay:terms_summary"],
+                recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="prov-rel-1",
+        )
+        assert rel.decision is Decision.ALLOW
+        assert rel.stage is Stage.SETTLED
+
+        # Final hold states match the payer script's final states.
+        holds_final = {h.hold_id: h.state for h in client.list_holds().holds}
+        assert holds_final == {
+            act1.ACT1_HOLD_PRIMARY_ID: "SETTLED",
+            act1.ACT1_HOLD_SECONDARY_ID: "RELEASED",
+        }
+        assert client.get_balances().balances[0].live == act1.ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE
+
+        page2 = poller.poll_once(cursor=cursor)
+        assert any(ev.kind == "receipt.final" for ev in page2.events)
+
+    # Named publisher persona and custom field overrides.
+    pub_stub = StubNode(persona="publisher")
+    with AgentClient("http://maya-node:7100", pub_stub.token, transport=pub_stub.transport()) as c_pub:
+        assert c_pub.get_health().account_id == act1.ACT1_MAYA_ACCOUNT
+
+    custom_stub = StubNode(
+        account_id="acct-custom",
+        node_id="custom-node",
+        mandate_actions=(ActionKind.PUBLISH.value,),
+    )
+    with AgentClient("http://custom-node:7100", custom_stub.token, transport=custom_stub.transport()) as c_cust:
+        p_cust = c_cust.get_principal()
+        assert p_cust.account_id == "acct-custom"
+        assert p_cust.node_id == "custom-node"
+        assert p_cust.mandates[0].allowed_actions == [ActionKind.PUBLISH]
