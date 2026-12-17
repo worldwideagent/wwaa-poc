@@ -176,8 +176,8 @@ def sealed_delivery(
 ) -> dict[str, Any]:
     """Unsigned ``access.release`` envelope. The sender signs it after this returns.
 
-    The frozen envelope payload cap is smaller than this record (WWAP-PAYLOAD-CAP
-    in ``_pending_contract``). Until that cap is raised, this raises ``SchemaError``.
+    The envelope payload cap is 65,536 canonical bytes (amendment 1), which
+    admits this record.
     """
     payload = release_payload(
         order_ref=order_ref,
@@ -197,13 +197,15 @@ def observation(
     subject_ref: str,
     role: str,
     kind: str,
+    observation_slot: str,
     observed_at: int | str,
     measurements_digest: str,
     previous_digest: str | None = None,
 ) -> dict[str, Any]:
-    """Unsigned ``obs.statement`` envelope (spec p.497). ``kind`` is the declared slot.
+    """Unsigned ``obs.statement`` envelope (spec p.497).
 
-    Co-signatures are attached later. This body has none.
+    ``observation_slot`` is the declared slot (amendment 1). ``kind`` is a
+    separate label. Co-signatures are attached later. This body has none.
     """
     payload = {
         "schema": schema("obs.statement"),
@@ -213,6 +215,7 @@ def observation(
         "observed_at": as_index(observed_at),
         "measurements_digest": measurements_digest,
         "previous_digest": previous_digest,
+        "observation_slot": observation_slot,
     }
     return unsigned_envelope("obs.statement", payload)
 
