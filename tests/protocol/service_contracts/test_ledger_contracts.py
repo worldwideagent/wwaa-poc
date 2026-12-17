@@ -1,0 +1,497 @@
+"""501 unimplemented, strict validation, gate/chain conversion, and round-trip tests for ledger contracts."""
+
+from __future__ import annotations
+
+import copy
+
+import httpx
+import pytest
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
+from wwaa_core.errors import ReasonCode, Stage
+from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
+from wwaa_core.merkle import MerkleProof
+from wwaa_core.types import example_for
+from wwaa_ledger.checkpoint import (
+    COMPARTMENT_LEAF_SCHEMA,
+    COMPARTMENT_MANIFEST_SCHEMA,
+    DEFAULT_BLINDING_HEX,
+    FinalizedCheckpoint,
+)
+from wwaa_ledger.txtypes import LedgerOp
+from wwaa_services.ledger_node.contract import (
+    AccountStatusResponse,
+    CompartmentLeafView,
+    CompartmentManifestView,
+    FinalizedCheckpointView,
+    InclusionProofResponse,
+    JournalEntryView,
+    LedgerAccountResponse,
+    LedgerAccountRow,
+    LedgerClientError,
+    LedgerHoldResponse,
+    LedgerJournalPageResponse,
+    LedgerOperationStatusResponse,
+    LedgerOpRequest,
+    LedgerOpResponse,
+    LedgerProblemError,
+    LedgerStreamEvent,
+    LedgerStreamResponse,
+    MerkleProofView,
+    PolicyUpdateRequest,
+    PolicyUpdateResponse,
+    SequencerClient,
+    SequencerHealthResponse,
+    SyncASGITransport,
+    UnimplementedSequencerBackend,
+    UnimplementedValidatorBackend,
+    ValidatorClient,
+    ValidatorFinalRequest,
+    ValidatorFinalResponse,
+    ValidatorHealthResponse,
+    ValidatorProposalRequest,
+    ValidatorProposalResponse,
+    create_sequencer_app,
+    create_validator_app,
+)
+
+D1 = "s512:" + "11" * 64
+D2 = "s512:" + "22" * 64
+D3 = "s512:" + "33" * 64
+HEX64 = "aa" * 64
+
+
+def _sample_manifest() -> CompartmentManifestView:
+    return CompartmentManifestView(
+        schema=COMPARTMENT_MANIFEST_SCHEMA,
+        compartments=[
+            CompartmentLeafView(
+                label="postings",
+                schema=COMPARTMENT_LEAF_SCHEMA,
+                revision_root=D1,
+                blinding=DEFAULT_BLINDING_HEX,
+            )
+        ],
+        tx_root=D2,
+        tx_count="1",
+    )
+
+
+def _sample_finalized_checkpoint(profile: str = "production-128s") -> FinalizedCheckpointView:
+    vote = example_for("validator.signature")
+    if profile == "test-128f":
+        vote = copy.deepcopy(vote)
+        vote["signature"]["alg"] = "slh-dsa-shake-128f"
+        vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128f"
+    else:
+        vote = copy.deepcopy(vote)
+        vote["signature"]["alg"] = "slh-dsa-shake-128s"
+        vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128s"
+    return FinalizedCheckpointView(
+        signing_profile=profile,  # type: ignore[arg-type]
+        body_digest=vote["body_digest"],
+        tx_root=D2,
+        compartment_manifest=_sample_manifest(),
+        body=example_for("ledger.checkpoint"),
+        signatures=[vote],
+    )
+
+
+def _sample_policy_update_req() -> PolicyUpdateRequest:
+    return PolicyUpdateRequest(
+        record_type="auth.policy_update",
+        body=example_for("auth.policy_update"),
+        signature=example_for("signature.block"),
+        new_keyset=example_for("keyset"),
+        new_keys={D1: example_for("key")},
+    )
+
+
+@pytest.mark.unit
+def test_sequencer_and_validator_unimplemented_501() -> None:
+    seq_app = create_sequencer_app(UnimplementedSequencerBackend())
+    val_app = create_validator_app(UnimplementedValidatorBackend())
+
+    op_req = LedgerOpRequest(operation_id="op-1", envelope=example_for("wwap.envelope"))
+    pol_req = _sample_policy_update_req()
+    prop_req = ValidatorProposalRequest(
+        signing_profile="production-128s",
+        execution_domain_digest=D1,
+        body=example_for("ledger.checkpoint"),
+        body_digest=D2,
+        tx_root=D3,
+        compartment_manifest=_sample_manifest(),
+        envelopes=[example_for("wwap.envelope")],
+        transactions=[example_for("ledger.transaction")],
+    )
+    final_req = ValidatorFinalRequest(finalized_checkpoint=_sample_finalized_checkpoint())
+
+    with SequencerClient("http://ledger-sequencer:7200", transport=SyncASGITransport(seq_app)) as client:
+        for call in (
+            lambda: client.get_healthz(),
+            lambda: client.submit_ledger_op(op_req, idempotency_key="k-1"),
+            lambda: client.submit_policy_update(pol_req, idempotency_key="k-2"),
+            lambda: client.get_ledger_operation("op-1"),
+            lambda: client.get_account_status("acct-a"),
+            lambda: client.get_latest_checkpoint(),
+            lambda: client.get_checkpoint("1"),
+            lambda: client.get_inclusion_proof(D1),
+            lambda: client.get_ledger_account("acct-a"),
+            lambda: client.get_ledger_hold("hold-1"),
+            lambda: client.get_ledger_journal(),
+            lambda: client.get_ledger_stream(),
+        ):
+            with pytest.raises(LedgerClientError) as exc_info:
+                call()
+            assert exc_info.value.status_code == 501
+            assert exc_info.value.code == "NOT_IMPLEMENTED"
+
+    with ValidatorClient("http://validator-1:7300", transport=SyncASGITransport(val_app)) as vclient:
+        for call in (
+            lambda: vclient.get_healthz(),
+            lambda: vclient.submit_validator_proposal(prop_req, idempotency_key="v-1"),
+            lambda: vclient.submit_validator_final(final_req, idempotency_key="v-2"),
+        ):
+            with pytest.raises(LedgerClientError) as exc_info:
+                call()
+            assert exc_info.value.status_code == 501
+            assert exc_info.value.code == "NOT_IMPLEMENTED"
+
+
+@pytest.mark.unit
+def test_ledger_strictness_missing_idempotency_extra_fields_and_floats() -> None:
+    seq_app = create_sequencer_app(UnimplementedSequencerBackend())
+    val_app = create_validator_app(UnimplementedValidatorBackend())
+    op_body = LedgerOpRequest(operation_id="op-1", envelope=example_for("wwap.envelope")).model_dump(mode="json")
+
+    with httpx.Client(base_url="http://ledger-sequencer:7200", transport=SyncASGITransport(seq_app)) as raw:
+        # Missing Idempotency-Key -> 400.
+        assert raw.post("/ledger/v1/ops", json=op_body).status_code == 400
+        # Extra field -> 400.
+        assert (
+            raw.post("/ledger/v1/ops", headers={"Idempotency-Key": "k-1"}, json={**op_body, "extra": 1}).status_code
+            == 400
+        )
+        # Non-successor policy epoch -> 400.
+        bad_pol = _sample_policy_update_req().model_dump(mode="json")
+        bad_pol["body"]["policy_epoch"] = "99"
+        assert raw.post("/ledger/v1/policy-updates", headers={"Idempotency-Key": "k-2"}, json=bad_pol).status_code == 400
+
+    with httpx.Client(base_url="http://validator-1:7300", transport=SyncASGITransport(val_app)) as raw:
+        bad_tx = copy.deepcopy(example_for("ledger.transaction"))
+        bad_tx["postings"][0]["amount"] = 100.5
+        prop_body = {
+            "signing_profile": "production-128s",
+            "execution_domain_digest": D1,
+            "body": example_for("ledger.checkpoint"),
+            "body_digest": D2,
+            "tx_root": D3,
+            "compartment_manifest": _sample_manifest().model_dump(mode="json", by_alias=True),
+            "envelopes": [],
+            "transactions": [bad_tx],
+        }
+        # Float amount inside transaction -> 400.
+        assert raw.post("/validator/v1/proposals", headers={"Idempotency-Key": "v-f"}, json=prop_body).status_code == 400
+        # Missing Idempotency-Key -> 400.
+        assert raw.post("/validator/v1/finals", json={}).status_code == 400
+
+
+class _MockSequencerBackend:
+    def __init__(self, *, conflict_policy_update: bool = False) -> None:
+        self._conflict = conflict_policy_update
+
+    def get_healthz(self) -> SequencerHealthResponse:
+        return SequencerHealthResponse(
+            status="ok",
+            issuer="ledger-sequencer",
+            current_epoch="2",
+            latest_checkpoint_seq="1",
+            latest_checkpoint_digest=D1,
+            validator_set_digest=D2,
+            threshold=2,
+        )
+
+    def submit_ledger_op(self, body: LedgerOpRequest, *, idempotency_key: str) -> LedgerOpResponse:
+        return LedgerOpResponse(
+            operation_id=body.operation_id,
+            status="FINAL",
+            tx_id="tx-1",
+            tx_digest=D1,
+            receipt=example_for("vouch.receipt"),
+            checkpoint_seq="1",
+            checkpoint_digest=D2,
+            inclusion_proof=MerkleProofView(index=0, size=1, path_hex=[]),
+        )
+
+    def submit_policy_update(
+        self,
+        body: PolicyUpdateRequest,
+        *,
+        idempotency_key: str,
+    ) -> PolicyUpdateResponse:
+        if self._conflict:
+            raise LedgerProblemError.from_reason(
+                ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
+                "expected policy epoch did not match current epoch",
+            )
+        return PolicyUpdateResponse(
+            account_id=body.body["account_id"],
+            policy_epoch=body.body["policy_epoch"],
+            status="FINAL",
+            policy_state=example_for("account.policy_state"),
+            unresolved_effects_digest=D3,
+            checkpoint_seq="2",
+            checkpoint_digest=D2,
+        )
+
+    def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:
+        return LedgerOperationStatusResponse(
+            operation_id=operation_id,
+            original_operation_id=operation_id,
+            status="FINAL",
+            stage=Stage.CONFIRMED,
+            tx_id="tx-1",
+            receipt=example_for("vouch.receipt"),
+            checkpoint_seq="1",
+            checkpoint_digest=D2,
+            inclusion_proof=MerkleProofView(index=0, size=2, path_hex=[HEX64]),
+        )
+
+    def get_account_status(self, account_id: str) -> AccountStatusResponse:
+        key_rec = example_for("key")
+        return AccountStatusResponse(
+            account_id=account_id,
+            policy_state=example_for("account.policy_state"),
+            keyset=example_for("keyset"),
+            keys={D1: key_rec},
+            delegate_bindings={"delegate-a": [D1]},
+            active_writer_fence=None,
+            observed_epoch="5",
+            max_status_age="10",
+            checkpoint_seq="1",
+            checkpoint_digest=D2,
+            execution_domain_digest=D3,
+            validator_set_digest=D1,
+        )
+
+    def get_latest_checkpoint(self) -> FinalizedCheckpointView:
+        return _sample_finalized_checkpoint("production-128s")
+
+    def get_checkpoint(self, seq: str) -> FinalizedCheckpointView:
+        return _sample_finalized_checkpoint("test-128f")
+
+    def get_inclusion_proof(self, leaf_digest: str) -> InclusionProofResponse:
+        return InclusionProofResponse(
+            leaf_digest=leaf_digest,
+            checkpoint_seq="1",
+            checkpoint_digest=D2,
+            history_root=D3,
+            proof=MerkleProofView(index=0, size=2, path_hex=[HEX64]),
+        )
+
+    def get_ledger_account(self, account_id: str) -> LedgerAccountResponse:
+        return LedgerAccountResponse(
+            account_id=account_id,
+            current_epoch="2",
+            checkpoint_seq="1",
+            accounts=[
+                LedgerAccountRow(
+                    account_ref=f"spendable:{account_id}",
+                    kind="spendable",
+                    asset_id=FIXTURE_ASSET_ID,
+                    exponent=FIXTURE_ASSET_EXPONENT,
+                    booked="1000000000",
+                    ref_epoch="0",
+                    live="999900000",
+                )
+            ],
+        )
+
+    def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
+        return LedgerHoldResponse(
+            hold_id=hold_id,
+            term_cid=D1,
+            payer_account="spendable:acct-a",
+            hold_account=f"hold:{hold_id}",
+            asset_id=FIXTURE_ASSET_ID,
+            exponent=FIXTURE_ASSET_EXPONENT,
+            principal_amount="400000000",
+            carry_amount="313278",
+            locked_amount="400313278",
+            booked="400313278",
+            ref_epoch="0",
+            live_amount="400313278",
+            state="OPEN",
+            max_hold_epochs="168",
+        )
+
+    def get_ledger_journal(
+        self,
+        *,
+        after_seq: str | None = None,
+        limit: int = 50,
+        op: LedgerOp | None = None,
+    ) -> LedgerJournalPageResponse:
+        return LedgerJournalPageResponse(
+            entries=[
+                JournalEntryView(
+                    seq="1",
+                    checkpoint_seq="1",
+                    recorded_epoch="0",
+                    transaction=example_for("ledger.transaction"),
+                )
+            ],
+            next_after_seq="1",
+            has_more=False,
+            sum_zero_verified=True,
+        )
+
+    def get_ledger_stream(
+        self,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+    ) -> LedgerStreamResponse:
+        return LedgerStreamResponse(
+            events=[
+                LedgerStreamEvent(
+                    seq="1",
+                    event_id="evt-1",
+                    event_type="CHECKPOINT_FINAL",
+                    checkpoint_seq="1",
+                    recorded_epoch="1",
+                    payload={"sequence": "1"},
+                )
+            ],
+            next_cursor="1",
+            has_more=False,
+        )
+
+
+class _MockValidatorBackend:
+    def get_healthz(self) -> ValidatorHealthResponse:
+        return ValidatorHealthResponse(
+            status="ok",
+            validator_id="validator-1",
+            validator_key_id=D1,
+            head_sequence="0",
+            signing_profile="production-128s",
+        )
+
+    def submit_validator_proposal(
+        self,
+        body: ValidatorProposalRequest,
+        *,
+        idempotency_key: str,
+    ) -> ValidatorProposalResponse:
+        vote = copy.deepcopy(example_for("validator.signature"))
+        if body.signing_profile == "test-128f":
+            vote["signature"]["alg"] = "slh-dsa-shake-128f"
+            vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128f"
+        else:
+            vote["signature"]["alg"] = "slh-dsa-shake-128s"
+            vote["signature"]["ctx"]["suite_id"] = "slh-dsa-shake-128s"
+        return ValidatorProposalResponse(
+            validator_id="validator-1",
+            sequence=body.body["sequence"],
+            body_digest=vote["body_digest"],
+            signing_profile=body.signing_profile,
+            accepted=True,
+            vote=vote,
+        )
+
+    def submit_validator_final(
+        self,
+        body: ValidatorFinalRequest,
+        *,
+        idempotency_key: str,
+    ) -> ValidatorFinalResponse:
+        return ValidatorFinalResponse(
+            validator_id="validator-1",
+            sequence=body.finalized_checkpoint.body["sequence"],
+            body_digest=body.finalized_checkpoint.body_digest,
+            applied=True,
+            head_sequence=body.finalized_checkpoint.body["sequence"],
+        )
+
+
+@pytest.mark.unit
+def test_sequencer_and_validator_roundtrips_and_core_conversions() -> None:
+    seq_app = create_sequencer_app(_MockSequencerBackend())
+    with SequencerClient("http://ledger-sequencer:7200", transport=SyncASGITransport(seq_app)) as client:
+        assert client.get_healthz().threshold == 2
+
+        op_res = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-1", envelope=example_for("wwap.envelope")),
+            idempotency_key="op-k-1",
+        )
+        assert op_res.status == "FINAL"
+        assert op_res.inclusion_proof is not None
+        assert isinstance(op_res.inclusion_proof.to_merkle_proof(), MerkleProof)
+
+        pol_res = client.submit_policy_update(_sample_policy_update_req(), idempotency_key="pol-k-1")
+        assert pol_res.status == "FINAL"
+
+        op_status = client.get_ledger_operation("op-1")
+        assert op_status.stage is Stage.CONFIRMED
+
+        # AccountStatusResponse directly constructs the gate's AccountStateSnapshot & PolicyWatermark.
+        acct_status = client.get_account_status("acct-a")
+        snapshot = acct_status.to_account_state_snapshot()
+        watermark = acct_status.to_policy_watermark()
+        assert isinstance(snapshot, AccountStateSnapshot)
+        assert isinstance(watermark, PolicyWatermark)
+        assert watermark.observed_epoch == 5
+        assert watermark.max_status_age == 10
+        assert snapshot.delegate_bindings["delegate-a"] == frozenset({D1})
+
+        # Latest (128s) and seq (128f) checkpoints convert cleanly to FinalizedCheckpoint.
+        latest = client.get_latest_checkpoint()
+        assert isinstance(latest.to_finalized_checkpoint(), FinalizedCheckpoint)
+        seq_cp = client.get_checkpoint("1")
+        assert seq_cp.signing_profile == "test-128f"
+        assert isinstance(seq_cp.to_finalized_checkpoint(), FinalizedCheckpoint)
+
+        proof = client.get_inclusion_proof(D1)
+        assert isinstance(proof.proof.to_merkle_proof(), MerkleProof)
+
+        assert client.get_ledger_account("acct-a").accounts[0].kind == "spendable"
+        assert client.get_ledger_hold("hold-1").locked_amount == "400313278"
+        assert client.get_ledger_journal(op=LedgerOp.ISSUE_FIXTURE).sum_zero_verified is True
+        assert client.get_ledger_stream(cursor="0", wait_ms=0).next_cursor == "1"
+
+    # CAS conflict 409 error mapping.
+    conflict_app = create_sequencer_app(_MockSequencerBackend(conflict_policy_update=True))
+    with SequencerClient("http://ledger-sequencer:7200", transport=SyncASGITransport(conflict_app)) as c:
+        with pytest.raises(LedgerClientError) as exc_info:
+            c.submit_policy_update(_sample_policy_update_req(), idempotency_key="pol-conflict")
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.code == "POLICY_EPOCH_CAS_CONFLICT"
+        assert ReasonCode.POLICY_EPOCH_CAS_CONFLICT in exc_info.value.reason_codes
+
+    # Validator client round trips (both 128s and 128f profiles).
+    val_app = create_validator_app(_MockValidatorBackend())
+    with ValidatorClient("http://validator-1:7300", transport=SyncASGITransport(val_app)) as vclient:
+        assert vclient.get_healthz().validator_id == "validator-1"
+        for profile in ("production-128s", "test-128f"):
+            prop = vclient.submit_validator_proposal(
+                ValidatorProposalRequest(
+                    signing_profile=profile,  # type: ignore[arg-type]
+                    execution_domain_digest=D1,
+                    body=example_for("ledger.checkpoint"),
+                    body_digest=D2,
+                    tx_root=D3,
+                    compartment_manifest=_sample_manifest(),
+                    envelopes=[example_for("wwap.envelope")],
+                    transactions=[example_for("ledger.transaction")],
+                ),
+                idempotency_key=f"vp-{profile}",
+            )
+            assert prop.accepted is True
+            assert prop.vote is not None
+
+            fin = vclient.submit_validator_final(
+                ValidatorFinalRequest(finalized_checkpoint=_sample_finalized_checkpoint(profile)),
+                idempotency_key=f"vf-{profile}",
+            )
+            assert fin.applied is True
