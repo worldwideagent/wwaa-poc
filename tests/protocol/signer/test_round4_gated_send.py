@@ -10,7 +10,6 @@ import copy
 import os
 import secrets
 import stat
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,16 +40,7 @@ from wwaa_core.mandates import (
 )
 from wwaa_core.types import example_for, record_digest, validate
 from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
-from wwaa_ledger.quorum import SigningProfile
-from wwaa_services.bootstrap import (
-    Genesis,
-    PublicKeyBundle,
-    build_genesis,
-    read_cold_device_public_record,
-    read_signer_public_record,
-    read_validator_public_record,
-    write_validator_public_record,
-)
+from wwaa_services.bootstrap import Genesis
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 from wwaa_services.isolated_signer.daemon.audit import verify_audit_log
 from wwaa_services.isolated_signer.daemon.keystore import compute_key_id
@@ -58,9 +48,11 @@ from wwaa_services.isolated_signer.daemon.keystore import compute_key_id
 from .conftest import (
     CHECKPOINT_DIGEST,
     DELEGATE_A_ID,
+    LEDGER_ISSUER,
     OWNER_A,
-    OWNER_B,
     ColdDeviceHandle,
+    IsolatedSignerHandle,
+    build_test_genesis,
     launch_isolated_signer,
     make_signed_context,
     stop_process,
@@ -68,153 +60,6 @@ from .conftest import (
 )
 
 pytestmark = pytest.mark.crypto
-
-NODE_A = "node-alpha"
-NODE_STANDBY = "node-standby"
-LEDGER_ISSUER = "ledger-sequencer"
-
-
-def _build_genesis_with_runtimes(
-    tmp_dir: Path,
-    *,
-    alpha_pub_dir: Path,
-    cold_pub_dir: Path,
-    standby_pub_dir: Path | None = None,
-) -> Genesis:
-    """Build a real canonical genesis via ``wwaa_services.bootstrap.build_genesis``."""
-    val_dir = tmp_dir / f"val_pub_{secrets.token_hex(4)}"
-    val_recs = {}
-    for vid in ("validator-1", "validator-2", "validator-3"):
-        kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
-        vdir = val_dir / vid
-        write_validator_public_record(
-            vdir,
-            vid,
-            make_key_record(SUITE_SLH_DSA_128F, kp.public_key),
-        )
-        val_recs[vid] = read_validator_public_record(
-            vdir,
-            expected_validator_id=vid,
-            signing_profile=SigningProfile.TEST_128F,
-        )
-
-    signers = {
-        "alpha-signer": read_signer_public_record(alpha_pub_dir, holder_id="alpha-signer"),
-    }
-    runtimes: list[dict[str, Any]] = [
-        {
-            "runtime_id": "alpha",
-            "node_id": NODE_A,
-            "signer_id": "alpha-signer",
-            "label": "Alpha Runtime",
-        }
-    ]
-    nodes_peers: dict[str, dict[str, Any]] = {
-        NODE_A: {"address": "127.0.0.1", "port": 7000},
-    }
-    if standby_pub_dir is not None:
-        signers["standby-signer"] = read_signer_public_record(
-            standby_pub_dir, holder_id="standby-signer"
-        )
-        runtimes.append(
-            {
-                "runtime_id": "standby",
-                "node_id": NODE_STANDBY,
-                "signer_id": "standby-signer",
-                "label": "Standby Runtime",
-            }
-        )
-        nodes_peers[NODE_STANDBY] = {"address": "127.0.0.1", "port": 7001}
-
-    cold_rec = read_cold_device_public_record(cold_pub_dir, holder_id="cold-device")
-    bundle = PublicKeyBundle(
-        signers=signers,
-        cold_device=cold_rec,
-        validators=val_recs,
-        actors={},
-    )
-    seed: dict[str, Any] = {
-        "schema": "wwaa-poc/seed/1",
-        "version": 1,
-        "protocol_id": "wwaa-poc",
-        "demo_only": True,
-        "ledger": {
-            "asset_id": FIXTURE_ASSET_ID,
-            "exponent": 6,
-            "log_namespace": "ledger",
-            "branch_id": "main",
-            "issuer": LEDGER_ISSUER,
-            "initial_epoch": "0",
-            "initial_policy_epoch": "1",
-        },
-        "validators": {
-            "threshold": 2,
-            "ids": ["validator-1", "validator-2", "validator-3"],
-        },
-        "runtimes": runtimes,
-        "accounts": [
-            {
-                "account_id": OWNER_A,
-                "label": "Owner Alpha",
-                "role": "owner",
-                "runtime_id": "alpha",
-                "opening_balance": "1000000000",
-            },
-            {
-                "account_id": OWNER_B,
-                "label": "Owner Beta",
-                "role": "payee",
-                "runtime_id": None,
-                "opening_balance": "0",
-            },
-            {
-                "account_id": "issuer",
-                "label": "Fixture Issuer",
-                "role": "system",
-                "runtime_id": None,
-                "opening_balance": "0",
-            },
-            {
-                "account_id": "commons:collector",
-                "label": "Commons Collector",
-                "role": "system",
-                "runtime_id": None,
-                "opening_balance": "0",
-            },
-            {
-                "account_id": "commons:reserve",
-                "label": "Commons Reserve",
-                "role": "system",
-                "runtime_id": None,
-                "opening_balance": "0",
-            },
-            {
-                "account_id": "suspense",
-                "label": "Suspense",
-                "role": "system",
-                "runtime_id": None,
-                "opening_balance": "0",
-            },
-        ],
-        "bonds": [],
-        "royalty_acceptances": [],
-        "extra_delegates": [],
-    }
-    peers: dict[str, Any] = {
-        "schema": "wwaa-poc/peers/1",
-        "nodes": nodes_peers,
-        "sequencer": {
-            "node_id": LEDGER_ISSUER,
-            "address": "127.0.0.1",
-            "port": 7200,
-        },
-        "validators": {
-            "validator-1": {"address": "127.0.0.1", "port": 7301},
-            "validator-2": {"address": "127.0.0.1", "port": 7302},
-            "validator-3": {"address": "127.0.0.1", "port": 7303},
-        },
-    }
-    return build_genesis(seed, bundle, peers, signing_profile=SigningProfile.TEST_128F)
 
 
 def _make_terms(price: int = 400_000_000, hold2: int = 100_000_000) -> dict[str, Any]:
@@ -257,107 +102,24 @@ class Round4Harness:
 
 @pytest.fixture(scope="module")
 def round4_harness(
-    tmp_path_factory: pytest.TempPathFactory,
+    isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
-) -> Iterator[Round4Harness]:
-    """Start one genesis-pinned isolated signer and sign one real cold-root mandate for it."""
-    base = tmp_path_factory.mktemp("round4_signer")
-    genesis_path = base / "genesis" / "genesis.json"
-    proc, sock_dir, keys_dir, pub_dir, audit_log, _hook_log, ready_file = launch_isolated_signer(
-        base,
-        recheck_hook=None,
-        cold_root_key_file=None,
-        genesis_path=genesis_path,
-        account_id=OWNER_A,
-        wait_ready=False,
+) -> Round4Harness:
+    """Bind the session genesis-pinned isolated signer and its real cold-root mandate."""
+    del_pub = isolated_signer.client.get_public("delegate", account_id=OWNER_A)
+    assert del_pub.ok and del_pub.key_id is not None and del_pub.public_key is not None
+    return Round4Harness(
+        client=isolated_signer.client,
+        socket_dir=isolated_signer.socket_dir,
+        keys_dir=isolated_signer.keys_dir,
+        pub_dir=isolated_signer.pub_dir,
+        audit_log=isolated_signer.audit_log,
+        genesis_path=isolated_signer.genesis_path,
+        genesis=isolated_signer.genesis,
+        delegate_key_id=del_pub.key_id,
+        delegate_public_key=del_pub.public_key,
+        root_mandate=cold_device.owner_a_root_mandate,
     )
-    try:
-        wait_for_file(ready_file, proc)
-        client = IsolatedSignerClient(sock_dir)
-        del_pub = client.get_public("delegate", account_id=OWNER_A)
-        assert del_pub.ok and del_pub.key_id is not None and del_pub.public_key is not None
-
-        genesis = _build_genesis_with_runtimes(
-            base,
-            alpha_pub_dir=pub_dir,
-            cold_pub_dir=cold_device.pub_dir,
-        )
-        genesis_path.parent.mkdir(parents=True, exist_ok=True)
-        genesis_path.write_bytes(genesis.canonical_bytes)
-
-        acct_snap = genesis.gate_snapshot(OWNER_A)
-        acct_entry = genesis.accounts[OWNER_A]
-        assert acct_entry.active_policy_root is not None
-        assert acct_entry.keyset_commitment is not None
-
-        root_body = build_root_mandate(
-            mandate_id="mandate-r4-alpha-1",
-            principal_id=OWNER_A,
-            delegate_id=DELEGATE_A_ID,
-            audience="acct-counterparty",
-            policy_digest=acct_entry.active_policy_root,
-            allowed_actions=(
-                ActionKind.DISCOVER,
-                ActionKind.QUOTE_ACCEPT,
-                ActionKind.PAY_HOLD,
-                ActionKind.OBSERVE,
-                ActionKind.TRANSFER,
-                ActionKind.DELEGATE,
-            ),
-            recipient_rules=("acct-counterparty",),
-            purpose_rules=("poc:spend", "poc:observe"),
-            data_scope=("poc:summary", "poc:schedule"),
-            per_asset_limits={FIXTURE_ASSET_ID: 600_000_000},
-            fee_limits={FIXTURE_ASSET_ID: 10_000_000},
-            budget_authority_id="budget-r4-alpha",
-            expires_at=200,
-            issuer_key_id=cold_device.cold_root_a_key_id,
-            depth_remaining=2,
-            window_epochs=168,
-        )
-        root_ctx = build_mandate_signed_context(
-            root_body,
-            execution_domain_digest=genesis.ledger.execution_domain_digest,
-            policy_epoch=1,
-            authority_id=OWNER_A,
-            operation_id="op-r4-root-1",
-            nonce=secrets.token_hex(16),
-            not_before=1,
-            expires_at=200,
-            keyset_commitment_digest=acct_entry.keyset_commitment,
-        )
-        root_res = cold_device.client.sign_root_mandate(
-            account_id=OWNER_A,
-            m=root_ctx,
-            payload=root_body,
-            approval_code="CODE-R4-ROOT-01",
-        )
-        assert root_res.ok and root_res.signature is not None
-        root_sig = validate(
-            "signature.block",
-            {
-                "schema": "wwaa-poc/signature.block/1",
-                "alg": SUITE_SLH_DSA_128S,
-                "key_id": cold_device.cold_root_a_key_id,
-                "sig": root_res.signature.hex(),
-                "ctx": root_ctx,
-            },
-        )
-        assert DELEGATE_A_ID in acct_snap.delegate_bindings
-        yield Round4Harness(
-            client=client,
-            socket_dir=sock_dir,
-            keys_dir=keys_dir,
-            pub_dir=pub_dir,
-            audit_log=audit_log,
-            genesis_path=genesis_path,
-            genesis=genesis,
-            delegate_key_id=del_pub.key_id,
-            delegate_public_key=del_pub.public_key,
-            root_mandate=SignedMandate(body=root_body, signature=root_sig),
-        )
-    finally:
-        stop_process(proc)
 
 
 def _evaluate_pay_hold(
@@ -396,7 +158,7 @@ def _evaluate_pay_hold(
         watermark=PolicyWatermark(
             observed_epoch=1,
             max_status_age=5,
-            checkpoint_digest=CHECKPOINT_DIGEST,
+            checkpoint_digest=harness.genesis.ledger.genesis_checkpoint_digest,
         ),
         mandate_chain=(harness.root_mandate if mandate is None else mandate,),
         budget_ledger=BudgetLedger(),
@@ -426,10 +188,6 @@ def _evaluate_pay_hold(
     return ev
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Finding 2: SIGN_WWAP_ENVELOPE currently signs without gated evidence",
-)
 def test_round4_envelope_without_evidence_refused(round4_harness: Round4Harness) -> None:
     """A well-formed SIGN_WWAP_ENVELOPE request with no evidence must be refused (VERIFICATION_UNAVAILABLE)."""
     interest = example_for("route.interest")
@@ -464,16 +222,12 @@ def test_round4_envelope_without_evidence_refused(round4_harness: Round4Harness)
     assert res.signature is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Finding 2: client.sign_gated_send and audit accounting are not implemented yet",
-)
 def test_round4_gated_send_happy_path_and_audit_accounting(
     round4_harness: Round4Harness,
 ) -> None:
     """Real evaluate() -> client.sign_gated_send(ev) verifies and records intent + mandate digests in audit log."""
     ev = _evaluate_pay_hold(round4_harness, operation_id="op-r4-happy-1")
-    res = round4_harness.client.sign_gated_send(ev, account_id=OWNER_A)  # type: ignore[attr-defined]
+    res = round4_harness.client.sign_gated_send(ev, account_id=OWNER_A)
     assert res.ok and res.signature is not None
     assert res.key_id == round4_harness.delegate_key_id
     assert ev.signed_context_bytes is not None
@@ -499,10 +253,6 @@ def test_round4_gated_send_happy_path_and_audit_accounting(
     assert b"release_rule_digest" not in audit_bytes
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Finding 2: SIGN_WWAP_ENVELOPE does not yet enforce action_intent/record binding",
-)
 def test_round4_evidence_intent_naming_another_record_refused(
     round4_harness: Round4Harness,
 ) -> None:
@@ -554,10 +304,6 @@ def test_round4_evidence_intent_naming_another_record_refused(
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Finding 2: SIGN_WWAP_ENVELOPE does not yet verify mandate chain against pinned cold root",
-)
 def test_round4_chain_rooted_in_caller_supplied_key_refused(
     round4_harness: Round4Harness,
 ) -> None:
@@ -653,10 +399,6 @@ def test_round4_chain_rooted_in_caller_supplied_key_refused(
     assert res.signature is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Finding 2: SIGN_WWAP_ENVELOPE does not yet read record value via closed table",
-)
 def test_round4_amount_above_intent_limit_from_record_refused(
     round4_harness: Round4Harness,
 ) -> None:
@@ -711,10 +453,6 @@ def test_round4_amount_above_intent_limit_from_record_refused(
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Item 2: leaf delegate_key_id and genesis label-to-key binding not enforced yet",
-)
 def test_round4_leaf_delegate_key_binding_and_genesis_label_fallback(
     round4_harness: Round4Harness,
     cold_device: ColdDeviceHandle,
@@ -871,10 +609,6 @@ def test_round4_leaf_delegate_key_binding_and_genesis_label_fallback(
     assert res_unbound.signature is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Item 3 / Ruling 16: ledger audience is not checked against genesis ledger.issuer yet",
-)
 def test_round4_ledger_audience_must_match_genesis_issuer(
     round4_harness: Round4Harness,
 ) -> None:
@@ -885,7 +619,7 @@ def test_round4_ledger_audience_must_match_genesis_issuer(
         ledger_issuer="wrong-ledger",
         operation_id="op-r4-wrong-ledger",
     )
-    res_wrong = round4_harness.client.sign_gated_send(ev_wrong, account_id=OWNER_A)  # type: ignore[attr-defined]
+    res_wrong = round4_harness.client.sign_gated_send(ev_wrong, account_id=OWNER_A)
     assert res_wrong.result is SignerResult.REFUSED
     assert res_wrong.code is ReasonCode.RECIPIENT_NOT_ALLOWED
     assert res_wrong.signature is None
@@ -896,14 +630,10 @@ def test_round4_ledger_audience_must_match_genesis_issuer(
         ledger_issuer=LEDGER_ISSUER,
         operation_id="op-r4-right-ledger",
     )
-    res_right = round4_harness.client.sign_gated_send(ev_right, account_id=OWNER_A)  # type: ignore[attr-defined]
+    res_right = round4_harness.client.sign_gated_send(ev_right, account_id=OWNER_A)
     assert res_right.ok and res_right.signature is not None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Item 4 / Ruling 14: SIGN_DISPATCH is not yet refused unconditionally with GRANT_RESTRICTED",
-)
 def test_round4_sign_dispatch_refused_unconditionally(
     round4_harness: Round4Harness,
 ) -> None:
@@ -942,10 +672,6 @@ def test_round4_sign_dispatch_refused_unconditionally(
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 Item 5 / Ruling 16: standby runtime pin-on-rebind is not implemented yet",
-)
 def test_round4_standby_runtime_pin_on_rebind(
     tmp_path: Path,
     round4_harness: Round4Harness,
@@ -971,7 +697,7 @@ def test_round4_standby_runtime_pin_on_rebind(
         assert kem_pub.ok and kem_pub.key_id is not None
 
         # Write real genesis naming alpha as OWNER_A's active runtime and standby with owner_account_id=None.
-        genesis = _build_genesis_with_runtimes(
+        genesis = build_test_genesis(
             standby_base,
             alpha_pub_dir=round4_harness.pub_dir,
             cold_pub_dir=cold_device.pub_dir,
@@ -1036,7 +762,7 @@ def test_round4_standby_runtime_pin_on_rebind(
                 suite_id=SUITE_SLH_DSA_128S,
                 policy_epoch=expected_epoch,
                 audience=LEDGER_ISSUER,
-                operation_id=f"op-rebind-{approval_code}",
+                operation_id=f"op-rebind-{approval_code.lower()}",
             )
             # For OWNER_B signing an OWNER_A rebind, build cold_ctx with OWNER_B so cold_device signs it,
             # or sign directly with a fresh 128s key not listed for OWNER_A in genesis.
@@ -1045,6 +771,7 @@ def test_round4_standby_runtime_pin_on_rebind(
                     account_id=OWNER_A,
                     m=cold_ctx,
                     payload=rebind,
+                    payload_type="client.rebind",
                     approval_code=approval_code,
                 )
                 assert cold_res.ok and cold_res.signature is not None
@@ -1066,7 +793,7 @@ def test_round4_standby_runtime_pin_on_rebind(
                 purpose=SignPurpose.POLICY_ACK,
                 payload_digest=rebind_digest,
                 policy_epoch=new_epoch,
-                operation_id=f"op-ack-{approval_code}",
+                operation_id=f"op-ack-{approval_code.lower()}",
             )
             return rebind, sig_block, ack_ctx
 
