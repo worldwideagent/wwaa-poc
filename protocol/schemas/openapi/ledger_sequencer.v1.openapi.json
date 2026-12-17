@@ -864,7 +864,7 @@
       "LedgerProblemDetail": {
         "$defs": {
           "ReasonCode": {
-            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, including the finding\n``EQUIVOCATION_PROVEN``. ``EXTENSION_MISSING`` is a PoC addition.",
+            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition.",
             "enum": [
               "UNTYPED_PROPOSAL",
               "ACTION_NOT_IN_MANDATE",
@@ -896,6 +896,13 @@
               "NOT_MECHANICAL",
               "COORDINATE_ALREADY_SIGNED",
               "EVIDENCE_EQUIVOCATED",
+              "PAYLOAD_DIGEST_MISMATCH",
+              "NOT_YET_VALID",
+              "VALIDITY_EXPIRED",
+              "NONCE_REPLAY",
+              "COSIGN_MISSING",
+              "COSIGN_SAME_KEY",
+              "SLOT_MISMATCH",
               "EQUIVOCATION_PROVEN",
               "EXTENSION_MISSING"
             ],
@@ -1284,7 +1291,7 @@
         "type": "object"
       },
       "ReasonCode": {
-        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, including the finding\n``EQUIVOCATION_PROVEN``. ``EXTENSION_MISSING`` is a PoC addition.",
+        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition.",
         "enum": [
           "UNTYPED_PROPOSAL",
           "ACTION_NOT_IN_MANDATE",
@@ -1316,6 +1323,13 @@
           "NOT_MECHANICAL",
           "COORDINATE_ALREADY_SIGNED",
           "EVIDENCE_EQUIVOCATED",
+          "PAYLOAD_DIGEST_MISMATCH",
+          "NOT_YET_VALID",
+          "VALIDITY_EXPIRED",
+          "NONCE_REPLAY",
+          "COSIGN_MISSING",
+          "COSIGN_SAME_KEY",
+          "SLOT_MISMATCH",
           "EQUIVOCATION_PROVEN",
           "EXTENSION_MISSING"
         ],
