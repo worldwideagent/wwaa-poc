@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 
 import pytest
 from wwaa_core.crypto_pq import SUITE_FRODOKEM_640_SHAKE
@@ -165,6 +166,54 @@ def test_replay_of_an_opened_box_does_not_decapsulate_again(world) -> None:
     assert decaps.calls == 1
     assert caught.value.result is not None
     assert caught.value.result.reason_code is ReasonCode.NONCE_REPLAY
+
+
+class _RendezvousNonceStore:
+    """Lets two opens reach ``remember`` together, then records in the inner store."""
+
+    def __init__(self) -> None:
+        self._inner = MemoryNonceStore()
+        self._gate = threading.Barrier(2)
+
+    def seen(self, signer_key_id: str, nonce: str) -> bool:
+        return self._inner.seen(signer_key_id, nonce)
+
+    def remember(self, signer_key_id: str, nonce: str) -> bool:
+        self._gate.wait(timeout=30)
+        return self._inner.remember(signer_key_id, nonce)
+
+
+@pytest.mark.xfail(strict=True, reason="finding 26")
+def test_finding_26_two_concurrent_opens_admit_exactly_one(world) -> None:
+    decaps = _Decaps(world.kem_secret)
+    store = _RendezvousNonceStore()
+    barrier = threading.Barrier(2)
+    opened: list[bytes] = []
+    refused: list[DeliveryError] = []
+    lock = threading.Lock()
+
+    def _run() -> None:
+        barrier.wait(timeout=30)
+        try:
+            plaintext = _open(world, decaps, store=store)
+        except DeliveryError as exc:
+            with lock:
+                refused.append(exc)
+            return
+        with lock:
+            opened.append(plaintext)
+
+    threads = [threading.Thread(target=_run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert all(not thread.is_alive() for thread in threads)
+    assert opened == [world.plaintext]
+    assert len(refused) == 1
+    assert refused[0].result is not None
+    assert refused[0].result.reason_code is ReasonCode.NONCE_REPLAY
+    assert decaps.calls == 1
 
 
 def test_sealed_delivery_constructor_returns_an_unsigned_envelope(world) -> None:

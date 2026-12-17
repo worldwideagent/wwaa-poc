@@ -242,6 +242,33 @@ def test_stale_snapshot_is_indeterminate_and_does_not_consume_the_nonce(world) -
     assert _verify(world, store=store).decision is Decision.ALLOW
 
 
+@pytest.mark.xfail(strict=True, reason="finding 27")
+def test_finding_27_keyset_must_hash_to_the_attested_commitment(world) -> None:
+    """An extra delegate under an unchanged commitment string is not that keyset."""
+    keyset = copy.deepcopy(dict(world.snapshot.keyset))
+    keyset["delegate_key_ids"] = [world.sender_key_id, world.other_key_id]
+    keys = copy.deepcopy(dict(world.snapshot.keys))
+    keys[world.other_key_id] = world.cosign_keys[world.other_key_id]
+    result = _verify(world, snapshot=replace(world.snapshot, keyset=keyset, keys=keys))
+    assert result.decision is Decision.DENY
+    assert result.parsed_reason() is ReasonCode.KEY_NOT_IN_KEYSET
+    assert result.envelope is None
+
+
+@pytest.mark.xfail(strict=True, reason="finding 28")
+def test_finding_28_epoch_above_the_snapshot_is_stale(world) -> None:
+    """A higher policy epoch means this snapshot is behind, so the answer is not final."""
+    policy = copy.deepcopy(dict(world.snapshot.policy_state))
+    policy["policy_epoch"] = "0"
+    store = MemoryNonceStore()
+    result = _verify(world, store=store, snapshot=replace(world.snapshot, policy_state=policy))
+    assert result.decision is Decision.INDETERMINATE
+    assert result.parsed_reason() is ReasonCode.STATUS_WATERMARK_STALE
+    assert result.sub_state is SubState.STALE
+    assert result.envelope is None
+    assert _verify(world, store=store).decision is Decision.ALLOW
+
+
 def test_fresh_snapshot_with_a_newer_epoch_is_superseded(world) -> None:
     policy = copy.deepcopy(dict(world.snapshot.policy_state))
     policy["policy_epoch"] = "2"

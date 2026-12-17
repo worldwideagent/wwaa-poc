@@ -187,3 +187,22 @@ def test_reconcile_requires_unknown() -> None:
     operation = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH))
     with pytest.raises(IllegalTransition):
         reconcile(operation, lambda _operation_id: None)
+
+
+@pytest.mark.xfail(strict=True, reason="finding 7")
+def test_finding_7_non_none_lookup_is_not_a_final_effect_and_deny_reaches_denied() -> None:
+    """A bare record is not final, and DISPATCHED and UNKNOWN can be denied."""
+    unknown = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH, OpEvent.LOSE_ACK))
+    accepted = reconcile(unknown, lambda _operation_id: {"status": "ACCEPTED"})
+    assert accepted.operation.stage is Stage.UNKNOWN
+    assert accepted.outcome is not ReconcileOutcome.CONFIRMED
+    assert accepted.operation.operation_id == unknown.operation_id
+    empty = reconcile(unknown, lambda _operation_id: {})
+    assert empty.operation.stage is Stage.UNKNOWN
+    assert empty.outcome is not ReconcileOutcome.CONFIRMED
+    dispatched = _walk((OpEvent.QUALIFY, OpEvent.RESERVE, OpEvent.DISPATCH))
+    denied_dispatched = apply_event(dispatched, OpEvent.DENY)
+    denied_unknown = apply_event(unknown, OpEvent.DENY)
+    assert denied_dispatched.stage is Stage.DENIED
+    assert denied_unknown.stage is Stage.DENIED
+    assert denied_dispatched.operation_id == denied_unknown.operation_id == unknown.operation_id

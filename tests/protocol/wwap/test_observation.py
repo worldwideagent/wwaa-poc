@@ -7,7 +7,7 @@ import copy
 import pytest
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import example_for, validate
-from wwaa_core.wwap import pin, verify_cosigned
+from wwaa_core.wwap import MemoryNonceStore, pin, verify_cosigned
 
 pytestmark = pytest.mark.crypto
 
@@ -65,6 +65,63 @@ def test_wrong_slot_is_refused_before_it_can_count_as_signed(world) -> None:
     assert report.reason_code is ReasonCode.SLOT_MISMATCH
     assert report.missing == (world.sender_key_id, world.other_key_id)
     assert report.present_key_ids == ()
+
+
+@pytest.mark.xfail(strict=True, reason="finding 17")
+def test_finding_17_window_audience_and_reuse_are_checked(world) -> None:
+    """Whoever acts on a co-signature checks its window, audience and nonce."""
+    slots = _pinned_slots()
+    common = {
+        "slot": world.slot,
+        "expected_key_ids": (world.sender_key_id, world.other_key_id),
+        "keys": world.cosign_keys,
+        "declared_slots": slots,
+    }
+    expired = verify_cosigned(
+        world.cosigned,
+        ledger_epoch=500,
+        verifier_id=world.audience,
+        nonce_store=MemoryNonceStore(),
+        **common,
+    )
+    assert not expired.ok
+    assert expired.reason_code is ReasonCode.VALIDITY_EXPIRED
+    early = verify_cosigned(
+        world.cosigned,
+        ledger_epoch=9,
+        verifier_id=world.audience,
+        nonce_store=MemoryNonceStore(),
+        **common,
+    )
+    assert not early.ok
+    assert early.reason_code is ReasonCode.NOT_YET_VALID
+    outsider = verify_cosigned(
+        world.cosigned,
+        ledger_epoch=world.ledger_epoch,
+        verifier_id="acct-c",
+        nonce_store=MemoryNonceStore(),
+        **common,
+    )
+    assert not outsider.ok
+    assert outsider.reason_code is ReasonCode.RECIPIENT_NOT_ALLOWED
+    store = MemoryNonceStore()
+    first = verify_cosigned(
+        world.cosigned,
+        ledger_epoch=world.ledger_epoch,
+        verifier_id=world.audience,
+        nonce_store=store,
+        **common,
+    )
+    assert first.ok
+    replayed = verify_cosigned(
+        world.cosigned,
+        ledger_epoch=world.ledger_epoch,
+        verifier_id=world.audience,
+        nonce_store=store,
+        **common,
+    )
+    assert not replayed.ok
+    assert replayed.reason_code is ReasonCode.NONCE_REPLAY
 
 
 def test_slot_outside_pinned_terms_is_refused(world) -> None:
