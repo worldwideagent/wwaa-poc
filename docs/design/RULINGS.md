@@ -129,3 +129,33 @@ These were decided by the integrator when a merged package or a cross-check rais
    pass. A state-changing request is accepted when its `Origin` equals the page's public origin
    and its anti-forgery token matches; `Origin: null` and any other origin are refused. Each
    app tests all three cases and asserts the header value.
+7. **Contract amendment 1 (change requests from the protocol wave).** Accepted, all before the
+   first gate, so consumers adapt in place:
+   - `wwap.envelope.payload` may be up to 65,536 bytes (a sealed-delivery payload carries a
+     9,752-byte key-encapsulation ciphertext; with a 128f signature the envelope stays well under
+     the signer sockets' 256 KiB frame cap).
+   - Reason codes added: `PAYLOAD_DIGEST_MISMATCH`, `NOT_YET_VALID`, `VALIDITY_EXPIRED`,
+     `NONCE_REPLAY`, `COSIGN_MISSING`, `COSIGN_SAME_KEY`, `SLOT_MISMATCH`.
+   - `obs.statement` gains a required `observation_slot` (bond evidence is defined per declared
+     slot); `equivocation.evidence` covers both checkpoint and observation slots.
+   - `validator.signature` allows the 128f parameter set only when the record declares the
+     labelled test profile; production blocks stay 128s (ruling 9 of the plan). New records
+     `compartment.manifest` and `finalized.checkpoint` take the shapes the chain package uses;
+     `ledger.checkpoint` itself is unchanged, so the committed golden chain stays valid.
+   - `auth.mandate` and `auth.child_mandate` gain optional `per_action_limits`; new record
+     `rights.grant`.
+   - `signer.request` and `signer.response` gain the optional typed fields the signer daemon
+     already accepts (payload and its type, re-check evidence, envelope and sender key for
+     decapsulation, policy update, approval code; statistics on the response).
+   - `spine.bom` references carry full revision ids, the status at declaration, optional
+     `term_cid` and `mandate_id`, and integer-weighted contributors; the memory-event token
+     `PROMOTION_REQUESTED` and the digest tags `spine.payload`, `signer.audit`,
+     `cold.approval_code` and `compartment.manifest` are registered.
+   Until a consumer drops its `_pending_contract.py` shim for the amended contract, the shim
+   stays authoritative for that consumer and is listed in the limitations document.
+8. **Application code builds text with formatting, never with operators on amount-like values.**
+   The static lint for boundary rule 4 is name-based and strict by design: in `apps/` and
+   `sdk/`, a binary operator next to a value whose name looks like an amount is a finding, even
+   when it is string concatenation. Use f-strings or `str.join`; format an amount for display by
+   slicing the integer string (as the host app's formatter does). The lint is not loosened for
+   this. Each package's done-check now runs the lint on its own paths.
