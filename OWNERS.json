@@ -161,7 +161,8 @@
         "tools/manifest_check.py",
         "tests/boundary/topology/",
         "mk/0D.mk",
-        "docs/design/TOPOLOGY-FINDINGS.md"
+        "docs/design/TOPOLOGY-FINDINGS.md",
+        "tools/gen_compose.py"
       ],
       "checks": [
         {
