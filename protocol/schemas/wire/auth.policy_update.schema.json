@@ -37,6 +37,10 @@
     },
     "schema": {
       "const": "wwaa-poc/auth.policy_update/1"
+    },
+    "unresolved_effects_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
     }
   },
   "required": [

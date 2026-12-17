@@ -72,7 +72,7 @@ def test_every_service_is_hardened_and_unpublished_except_the_proxy():
     assert len(seen) == 28
 
 
-def test_real_signers_and_cold_device_use_signer_image_and_client_healthcheck():
+def test_real_signers_and_cold_device_follow_ruling_10_healthchecks():
     generator = load_generator()
     files = generator.render(generator.load_manifest(ROOT))
     protocol = json.loads(files["deploy/compose.protocol.yml"])["services"]
@@ -85,13 +85,64 @@ def test_real_signers_and_cold_device_use_signer_image_and_client_healthcheck():
         assert "WWAA_ALLOWED_UIDS" in svc["environment"]
         assert "WWAA_ACCOUNT_ID" in svc["environment"]
         hc = " ".join(svc["healthcheck"]["test"])
-        assert "IsolatedSignerClient" in hc
         assert "WWAA_READY_FILE" in hc
+        assert "S_ISSOCK" in hc
+        # Ruling 10: signer health checks must never connect to the socket.
+        assert "Client" not in hc
+        assert ".connect(" not in hc
     cold = protocol["cold-device"]
     assert cold["image"] == "wwaa-poc/signer:local"
     assert cold["command"] == ["python", "-m", "wwaa_services.cold_device"]
     assert "WWAA_READY_FILE" in cold["environment"]
-    assert "ColdDeviceClient" in " ".join(cold["healthcheck"]["test"])
+    cold_hc = " ".join(cold["healthcheck"]["test"])
+    assert "WWAA_READY_FILE" in cold_hc
+    assert "S_ISSOCK" in cold_hc
+    assert "Client" not in cold_hc
+    assert ".connect(" not in cold_hc
+
+
+def test_real_bootstrap_ledger_console_and_inspector_rendered_from_manifest():
+    generator = load_generator()
+    files = generator.render(generator.load_manifest(ROOT))
+    protocol = json.loads(files["deploy/compose.protocol.yml"])["services"]
+
+    boot = protocol["bootstrap"]
+    assert boot["image"] == "wwaa-poc/signer:local"
+    assert boot["command"] == ["python", "-m", "wwaa_services.bootstrap"]
+    assert boot["environment"]["WWAA_SEED_FILE"] == "/etc/wwaa/seed/seed.v1.json"
+    assert boot["environment"]["WWAA_PEERS_FILE"] == "/etc/wwaa/seed/peers.v1.json"
+    assert boot["environment"]["WWAA_SIGNING_PROFILE"] == "production-128s"
+
+    for vid in ("validator-1", "validator-2", "validator-3"):
+        val = protocol[vid]
+        assert val["image"] == "wwaa-poc/protocol:local"
+        assert val["command"] == ["python", "-m", "wwaa_services.ledger_node", "validator"]
+        assert val["environment"]["WWAA_SIGNING_PROFILE"] == "production-128s"
+        assert val["environment"]["WWAA_PORT"] == "7300"
+        assert val["environment"]["WWAA_BIND_ADDRESS"].startswith("${WWAA_SUBNET_PREFIX:-10.213.77}.")
+        assert "WWAA_LISTEN" not in val["environment"]
+
+    seq = protocol["ledger-sequencer"]
+    assert seq["image"] == "wwaa-poc/protocol:local"
+    assert seq["command"] == ["python", "-m", "wwaa_services.ledger_node", "sequencer"]
+    assert seq["environment"]["WWAA_SEQUENCER_BIND"].endswith(":7200")
+    assert seq["environment"]["WWAA_HOOKS_BIND"].endswith(":7900")
+    assert ":7200/healthz" in seq["environment"]["WWAA_HEALTH"]
+    assert ":7900/healthz" not in seq["environment"]["WWAA_HEALTH"]
+
+    console = protocol["owner-console"]
+    assert console["image"] == "wwaa-poc/protocol:local"
+    assert console["command"] == ["python", "-m", "wwaa_services.owner_console"]
+    assert console["environment"]["WWAA_COLD_SOCKET"] == "/run/wwaa/cold.sock"
+    assert "Host" in " ".join(console["healthcheck"]["test"])
+
+    # inspector stays on stub pending CR-0D-INSPECTOR-01; flipping its image switches cleanly.
+    doc_flip = generator.load_manifest(ROOT)
+    doc_flip["services"]["inspector"]["image"] = "wwaa-poc/protocol:local"
+    flipped = json.loads(generator.render(doc_flip)["deploy/compose.protocol.yml"])["services"]["inspector"]
+    assert flipped["command"] == ["python", "-m", "wwaa_services.inspector"]
+    assert "WWAA_PUBLIC_ORIGIN" in flipped["environment"]
+    assert "Host" in " ".join(flipped["healthcheck"]["test"])
 
 
 def test_flipping_image_from_stub_switches_to_module_and_self_contained_healthcheck():

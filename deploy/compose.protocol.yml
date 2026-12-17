@@ -76,8 +76,9 @@
         "test": [
           "CMD",
           "python",
+          "-S",
           "-c",
-          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
+          "import os, stat; rf = os.environ['WWAA_READY_FILE']; assert os.path.isfile(rf), 'ready file missing'; d = os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'); assert all(stat.S_ISSOCK(os.stat(os.path.join(d, n)).st_mode) for n in ('delegate.sock', 'adjudicator.sock', 'kem.sock'))"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -174,8 +175,9 @@
         "test": [
           "CMD",
           "python",
+          "-S",
           "-c",
-          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
+          "import os, stat; rf = os.environ['WWAA_READY_FILE']; assert os.path.isfile(rf), 'ready file missing'; d = os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'); assert all(stat.S_ISSOCK(os.stat(os.path.join(d, n)).st_mode) for n in ('delegate.sock', 'adjudicator.sock', 'kem.sock'))"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -272,8 +274,9 @@
         "test": [
           "CMD",
           "python",
+          "-S",
           "-c",
-          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
+          "import os, stat; rf = os.environ['WWAA_READY_FILE']; assert os.path.isfile(rf), 'ready file missing'; d = os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'); assert all(stat.S_ISSOCK(os.stat(os.path.join(d, n)).st_mode) for n in ('delegate.sock', 'adjudicator.sock', 'kem.sock'))"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -370,8 +373,9 @@
         "test": [
           "CMD",
           "python",
+          "-S",
           "-c",
-          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.isolated_signer.client import IsolatedSignerClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; ok = all(r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) for r in res); assert ok, res"
+          "import os, stat; rf = os.environ['WWAA_READY_FILE']; assert os.path.isfile(rf), 'ready file missing'; d = os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'); assert all(stat.S_ISSOCK(os.stat(os.path.join(d, n)).st_mode) for n in ('delegate.sock', 'adjudicator.sock', 'kem.sock'))"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -462,8 +466,9 @@
         "test": [
           "CMD",
           "python",
+          "-S",
           "-c",
-          "import os; from pathlib import Path; from wwaa_core.errors import ReasonCode; from wwaa_core.types.signing import SignerResult; from wwaa_services.cold_device.client import ColdDeviceClient; rf = os.environ['WWAA_READY_FILE']; assert Path(rf).is_file(), 'ready file missing'; c = ColdDeviceClient(os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'), timeout=3.0); acct = os.environ.get('WWAA_COLD_OWNERS', 'sam').split(',')[0]; r = c.get_public(account_id=acct); ok = r.result is SignerResult.SIGNED or (r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED); assert ok, r"
+          "import os, stat; rf = os.environ['WWAA_READY_FILE']; assert os.path.isfile(rf), 'ready file missing'; p = os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'); assert stat.S_ISSOCK(os.stat(p).st_mode)"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -485,7 +490,7 @@
       }
     },
     "validator-1": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10003",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -505,7 +510,7 @@
       "init": true,
       "pull_policy": "never",
       "restart": "no",
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "1.0",
       "stop_grace_period": "2s",
@@ -521,12 +526,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_BIND_ADDRESS": "${WWAA_SUBNET_PREFIX:-10.213.77}.35",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.35:7300/healthz",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.35:7300",
+        "WWAA_PORT": "7300",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_SERVICE": "validator-1",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_UID": "10003",
         "WWAA_VALIDATOR_ID": "validator-1"
       },
@@ -555,17 +563,17 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "validator"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -587,7 +595,7 @@
       }
     },
     "validator-2": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10003",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -607,7 +615,7 @@
       "init": true,
       "pull_policy": "never",
       "restart": "no",
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "1.0",
       "stop_grace_period": "2s",
@@ -623,12 +631,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_BIND_ADDRESS": "${WWAA_SUBNET_PREFIX:-10.213.77}.36",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.36:7300/healthz",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.36:7300",
+        "WWAA_PORT": "7300",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_SERVICE": "validator-2",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_UID": "10003",
         "WWAA_VALIDATOR_ID": "validator-2"
       },
@@ -657,17 +668,17 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "validator"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -689,7 +700,7 @@
       }
     },
     "validator-3": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10003",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -709,7 +720,7 @@
       "init": true,
       "pull_policy": "never",
       "restart": "no",
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "1.0",
       "stop_grace_period": "2s",
@@ -725,12 +736,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_BIND_ADDRESS": "${WWAA_SUBNET_PREFIX:-10.213.77}.37",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.37:7300/healthz",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.37:7300",
+        "WWAA_PORT": "7300",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_SERVICE": "validator-3",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_UID": "10003",
         "WWAA_VALIDATOR_ID": "validator-3"
       },
@@ -759,17 +773,17 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "validator"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -876,7 +890,7 @@
       }
     },
     "bootstrap": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "labels": {
         "wwaa.gid": "10009",
         "wwaa.intended-image": "wwaa-poc/signer:local",
@@ -896,7 +910,7 @@
       "init": true,
       "pull_policy": "never",
       "restart": "no",
-      "mem_limit": "64m",
+      "mem_limit": "128m",
       "pids_limit": 32,
       "cpus": "0.5",
       "stop_grace_period": "2s",
@@ -908,9 +922,13 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
         "WWAA_GENESIS_DIR": "/etc/wwaa/genesis",
+        "WWAA_PEERS_FILE": "/etc/wwaa/seed/peers.v1.json",
         "WWAA_PUB_DIRS": "/pub/alex-signer,/pub/cold-device,/pub/maya-signer,/pub/nomad-signer,/pub/redteam-actor,/pub/sam-signer,/pub/validator-1,/pub/validator-2,/pub/validator-3",
+        "WWAA_SEED_FILE": "/etc/wwaa/seed/seed.v1.json",
         "WWAA_SERVICE": "bootstrap",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_UID": "10009"
       },
       "volumes": [
@@ -976,9 +994,8 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "bootstrap"
+        "-m",
+        "wwaa_services.bootstrap"
       ],
       "depends_on": {
         "alex-signer": {
@@ -1018,7 +1035,7 @@
       }
     },
     "ledger-sequencer": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10003",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1060,9 +1077,15 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900/healthz",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200/healthz",
         "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
+        "WWAA_HOOKS_TOKEN": "${WWAA_HOOKS_TOKEN:-}",
+        "WWAA_LINGER_MS": "150",
+        "WWAA_QUORUM_TIMEOUT_MS": "20000",
+        "WWAA_SEQUENCER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
         "WWAA_SERVICE": "ledger-sequencer",
         "WWAA_UID": "10003"
       },
@@ -1081,17 +1104,17 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "sequencer"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -1697,7 +1720,7 @@
       }
     },
     "owner-console": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10004",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1720,9 +1743,9 @@
       "init": true,
       "pull_policy": "never",
       "restart": "no",
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
-      "cpus": "0.5",
+      "cpus": "1.0",
       "stop_grace_period": "2s",
       "networks": {
         "mesh": {
@@ -1742,9 +1765,11 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_COLD_SOCKET": "/run/wwaa/cold.sock",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_FILE": "/etc/wwaa/genesis/genesis.json",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088}/healthz",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.115:${WWAA_PORT_OWNER:-8088}",
         "WWAA_PUBLIC_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_SERVICE": "owner-console",
         "WWAA_UID": "10004",
@@ -1771,17 +1796,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.owner_console"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",

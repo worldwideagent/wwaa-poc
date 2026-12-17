@@ -1,0 +1,46 @@
+{
+  "$id": "wwaa-poc/v1/access.revocation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Revocation of a sealed delivery, signed in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "new_kem_key_id": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "old_sealed_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "order_ref": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "reseal_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "revocation_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "revoked_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/access.revocation/1"
+    }
+  },
+  "required": [
+    "schema",
+    "revocation_id",
+    "old_sealed_id",
+    "order_ref",
+    "new_kem_key_id",
+    "reseal_digest",
+    "revoked_at"
+  ],
+  "title": "access.revocation",
+  "type": "object"
+}

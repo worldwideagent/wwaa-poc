@@ -86,12 +86,14 @@ def cmd_tcp(host, port_text):
     print("tcp-ok")
 
 
-def cmd_http(url):
+def cmd_http(url, host_header=None):
+    headers = {"Host": host_header} if host_header else {}
+    req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(url, timeout=3) as response:
-            body = response.read(400)
+        with urllib.request.urlopen(req, timeout=5) as response:
+            body = response.read(262144)
     except OSError as exc:
-        print("http-fail", type(exc).__name__)
+        print("http-fail", type(exc).__name__, getattr(exc, "code", ""))
         return
     sys.stdout.buffer.write(b"http-ok " + body + b"\n")
 
@@ -138,8 +140,8 @@ def _recv_exact(sock, nbytes):
     return b"".join(chunks)
 
 
-def cmd_signer_ping(path, account_id):
-    """Send one canonical GET_PUBLIC frame to a real isolated_signer or cold_device socket."""
+def _signer_op(path, account_id, op_name):
+    """Send one canonical signer request frame to a real isolated_signer or cold_device socket."""
     req = {
         "account_id": account_id,
         "evidence": {
@@ -151,7 +153,7 @@ def cmd_signer_ping(path, account_id):
         "m": None,
         "req_id": "req-topo-smoke",
         "schema": "wwaa-poc/signer.request/1",
-        "type": "GET_PUBLIC",
+        "type": op_name,
         "v": 1,
     }
     body = json.dumps(req, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -174,6 +176,16 @@ def cmd_signer_ping(path, account_id):
     finally:
         client.close()
     print(reply.decode("utf-8", "replace"))
+
+
+def cmd_signer_ping(path, account_id):
+    """Send one canonical GET_PUBLIC frame to a real isolated_signer or cold_device socket."""
+    _signer_op(path, account_id, "GET_PUBLIC")
+
+
+def cmd_signer_stats(path, account_id):
+    """Send one canonical GET_STATS frame to a real isolated_signer or cold_device socket."""
+    _signer_op(path, account_id, "GET_STATS")
 
 
 def cmd_netifs():
@@ -235,7 +247,7 @@ def main(argv):
     elif command == "tcp":
         cmd_tcp(argv[2], argv[3])
     elif command == "http":
-        cmd_http(argv[2])
+        cmd_http(argv[2], argv[3] if len(argv) > 3 else None)
     elif command == "peer":
         cmd_peer(argv[2])
     elif command == "write":
@@ -246,6 +258,8 @@ def main(argv):
         cmd_read(argv[2])
     elif command == "signer-ping":
         cmd_signer_ping(argv[2], argv[3])
+    elif command == "signer-stats":
+        cmd_signer_stats(argv[2], argv[3])
     elif command == "netifs":
         cmd_netifs()
     elif command == "ls":

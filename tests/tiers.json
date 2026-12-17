@@ -1,0 +1,406 @@
+{
+  "always_fast_patterns": [
+    "tests/boundary/static/*",
+    "tests/protocol/crypto/test_kat_fips205.py::*",
+    "tests/verify2/test_digest.py::test_shake256_fips202_vectors",
+    "tests/verify2/test_digest.py::test_tagged_digest_vectors",
+    "tests/verify2/test_digest.py::test_invalid_s512_text_vectors",
+    "tests/verify2/test_jcs.py::test_jcs_valid_vectors",
+    "tests/verify2/test_jcs.py::test_jcs_invalid_vectors",
+    "tests/verify2/test_merkle.py::test_merkle_vectors",
+    "tests/verify2/test_slhdsa.py::test_acvp_fips205_sigver_vectors",
+    "tests/verify2/test_slhdsa.py::test_tampered_signature_wrong_context_wrong_length_and_truncated_rejected*",
+    "tests/protocol/chain/test_merkle.py::test_independent_merkle_vectors_reproduced_exactly*",
+    "tests/protocol/chain/test_merkle.py::test_odd_node_promotion_never_duplicates_last_leaf",
+    "tests/protocol/crypto/test_signatures.py::test_roundtrip_128s",
+    "tests/protocol/crypto/test_signatures.py::test_tamper_all_paths_128s",
+    "tests/protocol/crypto/test_signatures.py::test_roundtrip_128f",
+    "tests/protocol/crypto/test_signatures.py::test_tamper_all_paths_128f",
+    "tests/protocol/crypto/test_sealed.py::test_frodokem_roundtrip_and_exact_sizes",
+    "tests/protocol/crypto/test_sealed.py::test_sealed_box_tamper_all_paths",
+    "tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[allow_standard_pay_hold]",
+    "tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[deny_untyped_extra_field]",
+    "tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[indet_watermark_missing]",
+    "tests/protocol/signer/test_isolated_signer.py::test_real_gate_to_signer_chain_and_real_hook_refusals",
+    "tests/protocol/money/test_golden_numbers.py::test_act_one",
+    "tests/protocol/chain/test_checkpoint.py::test_chain_verifies_from_genesis_and_rechecks_roots",
+    "tests/protocol/chain/test_checkpoint.py::test_flipping_every_field_of_every_block_breaks_at_that_block",
+    "tests/protocol/wwap/test_envelope.py::test_replay_is_rejected_and_keeps_the_first_admission",
+    "tests/protocol/wwap/test_envelope.py::test_expired_and_early_do_not_consume_the_nonce",
+    "tests/protocol/wwap/test_envelope.py::test_fresh_snapshot_with_a_newer_epoch_is_superseded",
+    "tests/apps/openstay_host/test_screens.py::test_hostile_counterparty_text_is_escaped_and_inert",
+    "tests/apps/openstay_host/test_forms.py::test_listing_post_accepts_public_origin_and_refuses_null_or_other_origins",
+    "tests/apps/wwaaa_client/test_screens.py::test_hostile_listing_is_text_under_the_unverified_label",
+    "tests/apps/wwaaa_client/test_forms.py::test_search_form_accepts_only_the_public_origin",
+    "tests/apps/nomad_client/test_security_and_boundaries.py::test_hostile_text_and_injection_sentence_render_escaped_and_inert",
+    "tests/apps/nomad_client/test_screens_and_flows.py::test_state_changing_forms_enforce_origin_and_csrf*",
+    "tests/apps/turnover_oracle/test_ui.py::test_hostile_counterparty_text_renders_escaped_and_inert",
+    "tests/apps/turnover_oracle/test_ui.py::test_csrf_and_origin_ruling6_in_standalone_mode",
+    "tests/protocol/owner_console/test_security_and_hostile.py::test_hostile_text_fixture_leaves_card_structure_byte_identical_and_excludes_unreturned_data*",
+    "tests/protocol/owner_console/test_security_and_hostile.py::test_origin_null_missing_and_foreign_refused_same_origin_accepted*",
+    "tests/protocol/contracts/test_schema_drift.py::test_schema_files_match_the_exporter",
+    "tests/protocol/api_contract/test_openapi_contract.py::test_snapshot_matches_live_export_byte_for_byte",
+    "tests/protocol/api_contract/test_openapi_contract.py::test_live_route_table_equals_snapshot_exactly",
+    "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_snapshot_matches_live_export_and_route_table*",
+    "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_live_route_tables_match_snapshots_and_security_invariants*",
+    "tests/sdk/test_boundaries_and_snapshot.py::test_sdk_openapi_snapshot_copy_equals_protocol_snapshot_byte_for_byte",
+    "tests/sdk/test_boundaries_and_snapshot.py::test_sdk_covers_every_operation_id_in_snapshot"
+  ],
+  "container_start_seconds": 1.101807,
+  "measurement_date": "2026-12-17",
+  "measurement_failures": [
+    "CHAIN"
+  ],
+  "packages": {
+    "0B": {
+      "collected_count": 248,
+      "container_count": 1,
+      "fast_total_seconds": 2.29,
+      "measured_total_seconds": 2.29,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "0C": {
+      "collected_count": 97,
+      "container_count": 1,
+      "fast_total_seconds": 4.97,
+      "measured_total_seconds": 4.97,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "0D": {
+      "collected_count": 37,
+      "container_count": 1,
+      "fast_total_seconds": 0.44,
+      "measured_total_seconds": 0.44,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "0S": {
+      "collected_count": 85,
+      "container_count": 2,
+      "fast_total_seconds": 7.85,
+      "measured_total_seconds": 7.85,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "A1": {
+      "collected_count": 116,
+      "container_count": 1,
+      "fast_total_seconds": 4.64,
+      "measured_total_seconds": 4.64,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "A2": {
+      "collected_count": 147,
+      "container_count": 1,
+      "fast_total_seconds": 5.07,
+      "measured_total_seconds": 5.07,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "A3": {
+      "collected_count": 164,
+      "container_count": 1,
+      "fast_total_seconds": 14.63,
+      "measured_total_seconds": 17.34,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/apps/nomad_client/test_security_and_boundaries.py::test_no_rendered_page_or_static_file_references_external_url"
+      ],
+      "slow_total_seconds": 2.71
+    },
+    "A4": {
+      "collected_count": 121,
+      "container_count": 1,
+      "fast_total_seconds": 3.87,
+      "measured_total_seconds": 3.87,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "BOOT": {
+      "collected_count": 23,
+      "container_count": 1,
+      "fast_total_seconds": 10.52,
+      "measured_total_seconds": 55.24,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_determinism_mode_0444_idempotence_and_no_secret_leak",
+        "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_env_vars_and_inline_peers_match_cli_flags",
+        "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_refuses_to_replace_existing_genesis_on_different_inputs",
+        "tests/protocol/bootstrap/test_genesis.py::test_gate_allows_real_cold_signed_mandate_for_every_owner"
+      ],
+      "slow_total_seconds": 44.72
+    },
+    "CHAIN": {
+      "collected_count": 52,
+      "container_count": 1,
+      "fast_total_seconds": 8.18,
+      "measured_total_seconds": 18.16,
+      "measurement_status": "failed",
+      "slow": [
+        "tests/protocol/chain/test_evidence.py::test_production_128s_checkpoint_equivocation_validates_against_frozen_schema"
+      ],
+      "slow_total_seconds": 9.98
+    },
+    "CONSOLE": {
+      "collected_count": 20,
+      "container_count": 1,
+      "fast_total_seconds": 9.07,
+      "measured_total_seconds": 17.15,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/owner_console/test_approval_flows.py::test_mandate_issue_end_to_end_verifies_with_crypto_pq_public",
+        "tests/protocol/owner_console/test_approval_flows.py::test_promotion_and_epoch_bump_flows_verify_signatures"
+      ],
+      "slow_total_seconds": 8.08
+    },
+    "CTRL": {
+      "collected_count": 48,
+      "container_count": 1,
+      "fast_total_seconds": 8.16,
+      "measured_total_seconds": 8.16,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "DOCS": {
+      "collected_count": 37,
+      "container_count": 1,
+      "fast_total_seconds": 0.02,
+      "measured_total_seconds": 0.02,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "FIX": {
+      "collected_count": 79,
+      "container_count": 1,
+      "fast_total_seconds": 0.0,
+      "measured_total_seconds": 0.0,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "GATE": {
+      "collected_count": 105,
+      "container_count": 1,
+      "fast_total_seconds": 6.45,
+      "measured_total_seconds": 17.6,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/gate/test_attacks.py::test_attack_4_1_prompt_injection_transfer_500_to_unknown_party",
+        "tests/protocol/gate/test_properties.py::test_narrowing_mandate_never_turns_deny_into_allow"
+      ],
+      "slow_total_seconds": 11.15
+    },
+    "INSPECT": {
+      "collected_count": 86,
+      "container_count": 1,
+      "fast_total_seconds": 5.23,
+      "measured_total_seconds": 11.66,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/blocks/0]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/blocks/1/verify?tampered=true]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/blocks/1/verify]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/blocks/1]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/blocks]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/effects]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/favicon.ico]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/flow/node-a]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/healthz]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/hooks]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/imports/bundle-1]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/ledger/accounts]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/ledger/journal]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/partials/head]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/royalty/utilization-event-2]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/spine/node-a]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/app.css]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/icon.svg]",
+        "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/vendor/htmx.min.js]",
+        "tests/protocol/inspector/test_verification.py::test_vote_profile_markers_for_production_and_test_blocks"
+      ],
+      "slow_total_seconds": 6.43
+    },
+    "INTEG": {
+      "collected_count": 37,
+      "container_count": 1,
+      "fast_total_seconds": 0.0,
+      "measured_total_seconds": 0.0,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "JOURNAL": {
+      "collected_count": 18,
+      "container_count": 1,
+      "fast_total_seconds": 1.94,
+      "measured_total_seconds": 7.06,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/journal/test_story.py::test_attack_sixty_days"
+      ],
+      "slow_total_seconds": 5.12
+    },
+    "LEDGER": {
+      "collected_count": 12,
+      "container_count": 1,
+      "fast_total_seconds": 11.07,
+      "measured_total_seconds": 52.93,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/ledger_service/test_act1_and_replay.py::test_act1_money_flow_golden_numbers_and_chain_verification",
+        "tests/protocol/ledger_service/test_act1_and_replay.py::test_idempotency_replay_posts_nothing_and_conflict_is_409",
+        "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_clock_forward_only_and_hook_absent_without_flag",
+        "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_policy_update_cas_and_old_epoch_envelope_refused",
+        "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_status_route_builds_real_gate_snapshot_and_evaluates_mandate",
+        "tests/protocol/ledger_service/test_quorum_and_validators.py::test_one_validator_stopped_still_finalises_with_two_signatures",
+        "tests/protocol/ledger_service/test_quorum_and_validators.py::test_production_128s_block_finality_and_profile_separation",
+        "tests/protocol/ledger_service/test_quorum_and_validators.py::test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return"
+      ],
+      "slow_total_seconds": 41.86
+    },
+    "MONEY": {
+      "collected_count": 39,
+      "container_count": 1,
+      "fast_total_seconds": 1.44,
+      "measured_total_seconds": 1.44,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "P1": {
+      "collected_count": 21,
+      "container_count": 1,
+      "fast_total_seconds": 5.74,
+      "measured_total_seconds": 5.74,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "RUNNER": {
+      "collected_count": 16,
+      "container_count": 1,
+      "fast_total_seconds": 1.2,
+      "measured_total_seconds": 1.2,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "SIGNER": {
+      "collected_count": 16,
+      "container_count": 1,
+      "fast_total_seconds": 5.21,
+      "measured_total_seconds": 58.12,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/signer/test_cold_device.py::test_cold_file_modes_and_multi_owner_public_keys",
+        "tests/protocol/signer/test_cold_device.py::test_cold_restart_persistence_peer_uid_and_selftest_failure",
+        "tests/protocol/signer/test_isolated_signer.py::test_policy_update_rotation_restart_custom_refuse_and_missing_hook"
+      ],
+      "slow_total_seconds": 52.91
+    },
+    "SPINE": {
+      "collected_count": 26,
+      "container_count": 1,
+      "fast_total_seconds": 6.72,
+      "measured_total_seconds": 11.01,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/spine/test_store.py::test_procedures_with_real_cold_root_approval"
+      ],
+      "slow_total_seconds": 4.29
+    },
+    "TIER": {
+      "collected_count": 14,
+      "container_count": 1,
+      "fast_total_seconds": 0.0,
+      "measured_total_seconds": 0.0,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "WWAP": {
+      "collected_count": 52,
+      "container_count": 1,
+      "fast_total_seconds": 1.83,
+      "measured_total_seconds": 1.83,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
+    "Y1": {
+      "collected_count": 23,
+      "container_count": 1,
+      "fast_total_seconds": 0.67,
+      "measured_total_seconds": 0.67,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    }
+  },
+  "predicted_fast_seconds": 39.752649,
+  "predicted_slots": [
+    {
+      "load_seconds": 39.602649,
+      "packages": [
+        "A3",
+        "SPINE",
+        "SIGNER",
+        "A4",
+        "MONEY",
+        "DOCS",
+        "INTEG"
+      ]
+    },
+    {
+      "load_seconds": 39.752649,
+      "packages": [
+        "LEDGER",
+        "CTRL",
+        "INSPECT",
+        "0C",
+        "JOURNAL",
+        "Y1",
+        "TIER"
+      ]
+    },
+    {
+      "load_seconds": 39.150842,
+      "packages": [
+        "BOOT",
+        "CHAIN",
+        "P1",
+        "A2",
+        "WWAP",
+        "RUNNER"
+      ]
+    },
+    {
+      "load_seconds": 39.554456,
+      "packages": [
+        "CONSOLE",
+        "0S",
+        "GATE",
+        "A1",
+        "0B",
+        "0D",
+        "FIX"
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "slots": 4,
+  "target_seconds": 40.0
+}
