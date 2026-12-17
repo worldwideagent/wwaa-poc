@@ -302,7 +302,8 @@
       "plane": "application",
       "owns": [
         "apps/wwaaa_client/",
-        "tests/apps/wwaaa_client/"
+        "tests/apps/wwaaa_client/",
+        "mk/Q1.mk"
       ],
       "checks": [
         {
@@ -658,35 +659,6 @@
           ],
           "pytest": [
             "tests/protocol/wwap"
-          ]
-        }
-      ]
-    },
-    "Q1": {
-      "title": "Scripted proposer and its payload catalogue (test data for the gate): part of the guest app, separately owned",
-      "plane": "application",
-      "owns": [
-        "apps/wwaaa_client/wwaaa_client/proposer/",
-        "tests/apps/wwaaa_client/proposer/",
-        "mk/Q1.mk"
-      ],
-      "checks": [
-        {
-          "image": "app-test",
-          "mounts": [
-            "apps/wwaaa_client",
-            "sdk",
-            "tests/apps/wwaaa_client",
-            "tests/stubnode",
-            "third_party/htmx"
-          ],
-          "pythonpath": [
-            "apps/wwaaa_client",
-            "sdk",
-            "."
-          ],
-          "pytest": [
-            "tests/apps/wwaaa_client/proposer"
           ]
         }
       ]
