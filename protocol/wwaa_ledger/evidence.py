@@ -12,10 +12,11 @@ Honesty note:
   loss (spec p. 163; review U-16). The watchtower role and automated bond
   schedule are design-brief constructs; the spec defines no watchtower and
   forbids slashing without an established finding (spec pp. 63, 163).
-- Under contract amendment 1, wire shape validation for both checkpoint and
-  observation slots (and ``test-128f`` markers) delegates directly to the
-  frozen ``equivocation.evidence`` and ``validator.signature`` contracts;
-  ``obs.statement`` binds ``observation_slot`` as part of its declared slot.
+- Under contract amendments 1 and 2, wire shape validation for both checkpoint
+  and observation slots (including ``observation_slot`` and ``test-128f``
+  markers) delegates directly to the frozen ``equivocation.evidence`` and
+  ``validator.signature`` contracts; ``obs.statement`` binds
+  ``observation_slot`` as part of its declared slot.
 - This module never imports ``wwaa_core.crypto_pq.secret``.
 """
 
@@ -267,7 +268,11 @@ def build_equivocation_evidence(
     if body_schema == "wwaa-poc/ledger.checkpoint/1":
         if sig_a["alg"] != profile.suite_id or sig_b["alg"] != profile.suite_id:
             raise EvidenceError(f"signature algorithm does not match profile {profile.value!r}")
-        issuer, log_namespace, branch_id, sequence = checkpoint_coordinate(first_body)
+        first_ckpt = checkpoint_coordinate(first_body)
+        second_ckpt = checkpoint_coordinate(second_body)
+        if first_ckpt != second_ckpt:
+            raise EvidenceError("checkpoint bodies do not share the same declared coordinate")
+        issuer, log_namespace, branch_id, sequence = first_ckpt
         record: dict[str, Any] = {
             "schema": "wwaa-poc/equivocation.evidence/1",
             "issuer": issuer,
@@ -289,7 +294,11 @@ def build_equivocation_evidence(
             raise EvidenceError(f"invalid checkpoint equivocation.evidence: {exc}") from exc
 
     if body_schema == "wwaa-poc/obs.statement/1":
-        subject_ref, role, kind, _obs_slot = observation_coordinate(first_body)
+        first_obs = observation_coordinate(first_body)
+        second_obs = observation_coordinate(second_body)
+        if first_obs != second_obs:
+            raise EvidenceError("observation bodies do not share the same declared slot")
+        subject_ref, role, kind, observation_slot = first_obs
         record = {
             "schema": "wwaa-poc/equivocation.evidence/1",
             "issuer": None,
@@ -305,6 +314,7 @@ def build_equivocation_evidence(
             "subject_ref": subject_ref,
             "role": role,
             "kind": kind,
+            "observation_slot": observation_slot,
         }
         try:
             return validate("equivocation.evidence", record)
@@ -359,6 +369,15 @@ def verify_equivocation_evidence(
         )
 
     if slot_type == "checkpoint":
+        if "observation_slot" in validated_ev:
+            return EquivocationResult(
+                is_equivocation=False,
+                reason_code=ReasonCode.NOT_MECHANICAL,
+                detail="checkpoint equivocation.evidence must not carry observation_slot",
+                key_id=validated_ev["key_id"],
+                first_body_digest=validated_ev["first_body_digest"],
+                second_body_digest=validated_ev["second_body_digest"],
+            )
         expected_op_id = (
             f"checkpoint:{validated_ev['log_namespace']}:"
             f"{validated_ev['branch_id']}:{validated_ev['sequence']}"
@@ -429,6 +448,7 @@ def verify_equivocation_evidence(
             validated_ev["subject_ref"],
             validated_ev["role"],
             validated_ev["kind"],
+            validated_ev["observation_slot"],
         )
         for name, body in (("first_body", first_body), ("second_body", second_body)):
             if body is not None:
@@ -441,7 +461,7 @@ def verify_equivocation_evidence(
                         detail=f"{name} is not a valid obs.statement: {exc}",
                         key_id=validated_ev["key_id"],
                     )
-                if obs_coord[:3] != declared_obs:
+                if obs_coord != declared_obs:
                     return EquivocationResult(
                         is_equivocation=False,
                         reason_code=ReasonCode.NOT_MECHANICAL,

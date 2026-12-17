@@ -214,3 +214,56 @@ These were decided by the integrator when a merged package or a cross-check rais
       isolated signer and one for the cold device, each frozen under its own name.
     - A bond's default beneficiary may be a commons account; an account's first policy epoch is
       1 and its policy state exposes the digest of the update that set it.
+12. **Rules made explicit by independent review 1** (`docs/design/reviews/LEDGER-REVIEW-1.md`; the
+    numbers in brackets are its findings). The ledger service is corrected to these rules; each
+    finding gets a test that fails on the code as first merged.
+    - **Who may send what [1, 2].** An account-signed envelope that carries a ledger payload
+      directly is admitted only from a closed list: releasing the signer's own bond (to the
+      signer's own spendable account, free cover only, never while frozen or while an open hold
+      names it) and sweeping the signer's own spendable account. Bond freeze, forfeiture and
+      unfreeze, and decision records, are produced by the ledger from verified evidence and are
+      never accepted from an account.
+    - **What an observation settles [3].** A co-signed observation settles a hold only if its
+      subject is that hold's term id, its slot is the slot named on that hold line, both
+      signatures verify against the current ledger epoch, and it has not settled a hold before.
+      A hold line names its slot in `settle_slot` (next contract amendment; it must be one of
+      the terms' declared slots). A line without one cannot be settled by an observation: it
+      closes by its pinned default at the time limit, by release, or by a signed disposition.
+      In Act 1 the stay line names the completion slot and the damage line names none.
+    - **Time limits [9, 13].** When the clock would reach a hold's limit, the ledger itself
+      executes the default pinned in the terms, as a ledger-principal transaction in the same
+      block, before the clock advances; validators derive the same transaction. A hold never
+      blocks the clock. The payer's side may release after the line's claim window; a signed
+      disposition closes a frozen slice.
+    - **Breach refund [8, 10].** Only on the payee's own signature, or on a decision record that
+      names the hold. A decision about anything else authorises nothing.
+    - **Everything a replica decides from is in a block [7, 12, 14].** A registration (royalty
+      policy, use receipt, observation, mandate) is a zero-posting ledger event carried in a
+      block, and every piece of state that can change a later decision is covered by the state
+      digest. A block that two validators reject is abandoned and its operations are answered
+      as rejected; it is never retried forever. A block that too few validators answered is
+      retried byte for byte.
+    - **One operation, once [6].** An operation id appears at most once in a block, and a
+      replayed operation never adds a transaction, a history leaf or a journal row.
+    - **Evidence [11].** Equivocation evidence is verified with both signed bodies, and a
+      finding is recorded once per key and unordered pair of body digests.
+    - **Rebind [15, 19].** A client rebind changes the delegate key and the writer fence and
+      nothing else; the ledger builds the new keyset itself. Each policy operation in a block
+      is re-executed with its own data.
+    - **Budget [20].** A mandate is registered with the ledger (cold-root signed, a
+      registration event). A dispatch that opens holds names the mandate it acts under in its
+      signed context; the ledger checks that the mandate is the payer's, current, and allows
+      the action, and records the amount against it. Spend over the cap is refused by the
+      ledger, not only by the node's gate.
+    - **Acknowledgement [18].** Nothing is acknowledged as accepted unless it is durably
+      recorded. Until a durable queue exists, the sequencer treats every operation as awaiting
+      finality.
+    - **Restart and atomicity [4, 5, 16, 17, 22].** The sequencer and every validator restart on
+      their existing data. A validator applies a final block atomically, or detects and repairs
+      a half-applied block at start; it never reports healthy while unable to advance.
+    - **Quorum collection [21, 26].** A malformed answer or a vote bound to the wrong slot counts
+      as no vote and never aborts collection. After the threshold is met the sequencer waits a
+      short, bounded time for the remaining vote, so a block can carry three signatures.
+    - **Identity and binding [23, 24, 25].** Once a genesis names a validator's key, the
+      validator refuses to start with any other key and never creates a new one silently. A
+      listener address is parsed as an address and refused if it is unspecified.
