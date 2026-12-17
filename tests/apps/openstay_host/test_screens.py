@@ -20,6 +20,7 @@ def test_screen_renders_at_each_state(client_factory, state: FixtureState, path:
     assert "valueless test credit" in response.text
     assert 'class="bottom-nav"' in response.text
     assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "same-origin"
     assert "default-src 'none'" in response.headers["content-security-policy"]
 
 
@@ -28,10 +29,13 @@ def test_live_feed_renders_and_empty_poll_does_not_swap(client_factory, state: F
     client = client_factory(state)
     response = client.get("/stays/feed")
     assert response.status_code == 200
+    assert response.headers["referrer-policy"] == "same-origin"
     assert 'hx-trigger="every 2s"' in response.text
     assert 'aria-live="polite"' in response.text
     feed = client.app.state.port.get_events()
-    assert client.get(f"/stays/feed?cursor={feed.next_cursor}").status_code == 204
+    empty_poll = client.get(f"/stays/feed?cursor={feed.next_cursor}")
+    assert empty_poll.status_code == 204
+    assert empty_poll.headers["referrer-policy"] == "same-origin"
 
 
 def test_listing_has_exact_story_values_and_coarse_region(client: TestClient) -> None:
@@ -99,3 +103,14 @@ def test_root_redirects_to_listing_editor(client: TestClient) -> None:
     response = client.get("/", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/listings"
+
+
+def test_referrer_policy_covers_static_files_and_error_responses(client: TestClient) -> None:
+    for path in (
+        "/static/app.css",
+        "/static/vendor/htmx.min.js",
+        "/static/manifest.webmanifest",
+        "/route-that-does-not-exist",
+    ):
+        response = client.get(path)
+        assert response.headers["referrer-policy"] == "same-origin"

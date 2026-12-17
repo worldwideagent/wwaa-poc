@@ -18,7 +18,7 @@ def client_factory() -> Iterator[ClientFactory]:
         state: FixtureState | str = FixtureState.DRAFT,
         port: InMemoryHostDataPort | None = None,
     ) -> TestClient:
-        client = TestClient(create_app(port or InMemoryHostDataPort(state)))
+        client = TestClient(create_app(port or InMemoryHostDataPort(state), public_origin="http://testserver"))
         clients.append(client)
         return client
 
