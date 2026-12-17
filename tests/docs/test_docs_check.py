@@ -1,0 +1,219 @@
+"""Planted-violation tests for the host-side documentation checker."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tools import docs_check
+
+NO_AFFILIATION = (
+    "It is not reviewed or endorsed by the specification's publisher and "
+    "has no affiliation with Airbnb, Mozilla or NIST."
+)
+
+
+def entry(entry_id: str = "POC-DEC-01") -> dict[str, str]:
+    """Return one minimal register entry with no real repository references."""
+    return {
+        "id": entry_id,
+        "title": "Fixture decision",
+        "brief": "A small requested behaviour.",
+        "specification": "A fixture citation (v5.3 p.1).",
+        "poc": "A small decision.",
+        "why": "To exercise the register format.",
+        "status": "decided",
+        "evidence": "A fixture description.",
+    }
+
+
+def write_register(root: Path, entries: list[dict[str, str]]) -> None:
+    """Write matching JSON and generated Markdown for a fixture repository."""
+    register = {"schema_version": "poc-dec.v1", "entries": entries}
+    json_path = root / docs_check.REGISTER_JSON
+    json_path.write_text(json.dumps(register), encoding="utf-8")
+    markdown_path = root / docs_check.REGISTER_MARKDOWN
+    markdown_path.write_text(docs_check.render_register(register), encoding="utf-8")
+
+
+@pytest.fixture
+def document_repo(tmp_path: Path) -> Path:
+    """Create a clean miniature repository using only temporary documents."""
+    (tmp_path / "docs/register").mkdir(parents=True)
+    (tmp_path / "mk").mkdir()
+    (tmp_path / "tests/docs").mkdir(parents=True)
+    (tmp_path / "README.md").write_text(
+        f"# Fixture\n\nAn independent fixture. {NO_AFFILIATION}\n\nRun `make docs-check`.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ARCHITECTURE.md").write_text("# Architecture\n\nSee `README.md`.\n", encoding="utf-8")
+    (tmp_path / "LIMITATIONS_AND_RECONCILIATION.md").write_text(
+        "# Limitations\n\nPOC-DEC-01 is recorded.\n", encoding="utf-8"
+    )
+    (tmp_path / "SECURITY.md").write_text("# Security\n\nNo current claims.\n", encoding="utf-8")
+    (tmp_path / "Makefile").write_text(
+        "docs-check:\n\tpython3 tools/docs_check.py\n"
+        "docs-register:\n\tpython3 tools/docs_check.py --write-register\n",
+        encoding="utf-8",
+    )
+    write_register(tmp_path, [entry()])
+    assert docs_check.check_repository(tmp_path).ok
+    return tmp_path
+
+
+def append(document: Path, text: str) -> None:
+    """Append fixture text without depending on the repository documents."""
+    document.write_text(document.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+
+def test_clean_fixture_passes(document_repo: Path) -> None:
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.errors == ()
+    assert report.planned_exemptions == 0
+
+
+def test_missing_backtick_path_is_caught(document_repo: Path) -> None:
+    append(document_repo / "README.md", "See `missing/module.py`.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert not report.ok
+    assert any("repository path does not exist: missing/module.py" in error for error in report.errors)
+
+
+def test_planned_missing_path_is_a_counted_exemption(document_repo: Path) -> None:
+    append(document_repo / "README.md", "See `missing/module.py` (planned).\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 1
+
+
+def test_unknown_make_target_is_caught(document_repo: Path) -> None:
+    append(document_repo / "README.md", "Run `make not-a-target`.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("unknown make target: not-a-target" in error for error in report.errors)
+
+
+def test_planned_make_target_is_a_counted_exemption(document_repo: Path) -> None:
+    append(document_repo / "README.md", "Run `make not-a-target` (planned).\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 1
+
+
+def test_prose_containing_make_is_not_a_command(document_repo: Path) -> None:
+    append(document_repo / "ARCHITECTURE.md", "Explicit names make object domains clear.\n")
+
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_unknown_register_citation_is_caught(document_repo: Path) -> None:
+    append(document_repo / "LIMITATIONS_AND_RECONCILIATION.md", "POC-DEC-99\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("unknown register citation: POC-DEC-99" in error for error in report.errors)
+
+
+def test_uncited_register_entry_is_caught(document_repo: Path) -> None:
+    write_register(document_repo, [entry(), entry("POC-DEC-02")])
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("entry is not cited" in error and "POC-DEC-02" in error for error in report.errors)
+
+
+@pytest.mark.parametrize("word", docs_check.OVERCLAIMING_WORDS)
+def test_overclaiming_word_is_caught(document_repo: Path, word: str) -> None:
+    append(document_repo / "SECURITY.md", f"This is {word}.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("overclaiming word" in error for error in report.errors)
+
+
+def test_negated_and_quoted_requirements_pass(document_repo: Path) -> None:
+    append(
+        document_repo / "SECURITY.md",
+        "This is not secure.\n"
+        "> \"A quoted requirement says conformant\" (v5.3 p.1).\n"
+        "Another quoted requirement says \"certified\".\n",
+    )
+
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_negation_does_not_exempt_another_clause(document_repo: Path) -> None:
+    append(document_repo / "SECURITY.md", "This is not secure, but it is production-ready.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("production-ready" in error for error in report.errors)
+
+
+def test_missing_affiliation_statement_is_caught(document_repo: Path) -> None:
+    readme = document_repo / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8").replace("Airbnb, Mozilla or NIST", "others"))
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("missing no-affiliation statement" in error for error in report.errors)
+
+
+def test_email_address_is_caught(document_repo: Path) -> None:
+    append(document_repo / "SECURITY.md", "Contact person@example.com.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("e-mail address is not allowed" in error for error in report.errors)
+
+
+@pytest.mark.parametrize("local_path", ["/Users/example/project", "/tmp", "C:\\Users\\example\\project"])
+def test_absolute_local_path_is_caught(document_repo: Path, local_path: str) -> None:
+    append(document_repo / "README.md", f"Local checkout: {local_path}\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("absolute local path is not allowed" in error for error in report.errors)
+
+
+def test_external_url_is_not_a_local_path(document_repo: Path) -> None:
+    append(document_repo / "README.md", "Source: https://example.com/a/b\n")
+
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_stale_generated_register_is_caught(document_repo: Path) -> None:
+    append(document_repo / docs_check.REGISTER_MARKDOWN, "Hand edit.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("register is stale" in error or "POC-DEC.md is stale" in error for error in report.errors)
+
+
+def test_register_rendering_is_deterministic(document_repo: Path) -> None:
+    register = docs_check.load_register(document_repo)
+
+    assert docs_check.render_register(register) == docs_check.render_register(register)
+    assert (document_repo / docs_check.REGISTER_MARKDOWN).read_text(encoding="utf-8") == docs_check.render_register(register)
+
+
+def test_invalid_register_status_is_caught(document_repo: Path) -> None:
+    bad_entry = entry()
+    bad_entry["status"] = "done"
+    register = {"schema_version": "poc-dec.v1", "entries": [bad_entry]}
+    (document_repo / docs_check.REGISTER_JSON).write_text(json.dumps(register), encoding="utf-8")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert any("cannot load or render register" in error for error in report.errors)

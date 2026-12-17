@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Generate the POC-DEC register and check reviewer documents for stale claims.
+
+Host-side Python 3.9 standard-library tool. With no options it checks the
+repository containing this script; ``--write-register`` first regenerates the
+Markdown register from its JSON source.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+DOCUMENT_PATHS = (
+    "README.md",
+    "ARCHITECTURE.md",
+    "LIMITATIONS_AND_RECONCILIATION.md",
+    "SECURITY.md",
+    "docs/register/POC-DEC.md",
+)
+OPTIONAL_DOCUMENT_PATHS = ("LICENSE", "BOUNDARIES.md")
+REGISTER_JSON = "docs/register/poc-dec.v1.json"
+REGISTER_MARKDOWN = "docs/register/POC-DEC.md"
+REQUIRED_ENTRY_FIELDS = (
+    "id",
+    "title",
+    "brief",
+    "specification",
+    "poc",
+    "why",
+    "status",
+    "evidence",
+)
+VALID_STATUSES = frozenset({"decided", "built", "planned"})
+OVERCLAIMING_WORDS = (
+    "secure",
+    "production-ready",
+    "conformant",
+    "compliant",
+    "audited",
+    "certified",
+    "quantum-safe",
+    "endorsed",
+    "guarantees",
+    "trustless",
+    "unhackable",
+)
+
+INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+MAKE_RE = re.compile(r"(?<![\w-])make\s+([A-Za-z][A-Za-z0-9_.-]*)")
+MAKE_TARGET_RE = re.compile(
+    r"^([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)*)\s*:(?!=)", re.MULTILINE
+)
+POC_DEC_RE = re.compile(r"\bPOC-DEC-\d{2,}\b")
+PLANNED_RE = re.compile(r"\(planned(?:\s*[;,:]|\s*\))", re.IGNORECASE)
+EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+URL_RE = re.compile(r"\bhttps?://[^\s<>]+", re.IGNORECASE)
+POSIX_LOCAL_RE = re.compile(r"(?<![\w:])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+")
+WINDOWS_LOCAL_RE = re.compile(r"\b[A-Za-z]:[\\/](?:[^/\s\\]+[\\/])*[^/\s\\]+")
+QUOTED_RE = re.compile(r'"[^"\n]*"|“[^”\n]*”')
+NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|without|cannot|can't|unqualified|lacks?)\b", re.IGNORECASE
+)
+PATH_EXTENSIONS = (
+    ".md",
+    ".py",
+    ".json",
+    ".mk",
+    ".env",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".lock",
+    ".txt",
+)
+
+
+@dataclass(frozen=True)
+class CheckReport:
+    """All documentation violations and the number of explicit planned exemptions."""
+
+    errors: Tuple[str, ...]
+    planned_exemptions: int
+
+    @property
+    def ok(self) -> bool:
+        """Return whether every rule passed."""
+        return not self.errors
+
+
+def _one_line(value: Any) -> str:
+    return " ".join(str(value).split())
+
+
+def load_register(root: Path) -> Dict[str, Any]:
+    """Load the JSON reconciliation register from a repository root."""
+    with (root / REGISTER_JSON).open(encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("register root must be a JSON object")
+    return data
+
+
+def render_register(register: Mapping[str, Any]) -> str:
+    """Render the complete, deterministic Markdown form of a JSON register."""
+    entries = register.get("entries")
+    if not isinstance(entries, list):
+        raise ValueError("register entries must be a list")
+    lines = [
+        "# POC-DEC reconciliation register",
+        "",
+        "This file is generated from `docs/register/poc-dec.v1.json` by `make docs-register`. "
+        "Edit the JSON source, regenerate this file, and run `make docs-check`.",
+        "",
+        "Statuses describe this branch: **built** has implementation evidence, **planned** is future "
+        "work, and **decided** records a design decision without claiming its implementation. "
+        "Specification references are to the public draft WWAA v5.3 by page.",
+        "",
+    ]
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("each register entry must be an object")
+        missing = [field for field in REQUIRED_ENTRY_FIELDS if not _one_line(entry.get(field, ""))]
+        if missing:
+            raise ValueError("register entry has empty fields: %s" % ", ".join(missing))
+        if entry["status"] not in VALID_STATUSES:
+            raise ValueError("invalid status for %s: %s" % (entry["id"], entry["status"]))
+        lines.extend(
+            [
+                "## %s — %s" % (entry["id"], _one_line(entry["title"])),
+                "",
+                "- **Status:** %s" % entry["status"],
+                "- **Design brief:** %s" % _one_line(entry["brief"]),
+                "- **Specification:** %s" % _one_line(entry["specification"]),
+                "- **Proof of concept:** %s" % _one_line(entry["poc"]),
+                "- **Why:** %s" % _one_line(entry["why"]),
+                "- **Evidence:** %s" % _one_line(entry["evidence"]),
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def _documents(root: Path, errors: List[str]) -> Dict[str, str]:
+    documents: Dict[str, str] = {}
+    for name in DOCUMENT_PATHS:
+        path = root / name
+        if not path.is_file():
+            errors.append("required document is missing: %s" % name)
+            continue
+        documents[name] = path.read_text(encoding="utf-8")
+    for name in OPTIONAL_DOCUMENT_PATHS:
+        path = root / name
+        if path.is_file():
+            documents[name] = path.read_text(encoding="utf-8")
+    return documents
+
+
+def _is_repository_path(value: str) -> bool:
+    if not value or any(character.isspace() for character in value):
+        return False
+    if value.startswith(("/", "./", "../")) or "://" in value or ":" in value:
+        return False
+    if value in {"Makefile", "LICENSE"}:
+        return True
+    if "/" in value:
+        return True
+    return value.endswith(PATH_EXTENSIONS)
+
+
+def _check_paths(documents: Mapping[str, str], root: Path, errors: List[str]) -> int:
+    exemptions = 0
+    for name, text in documents.items():
+        for line_number, line in enumerate(text.splitlines(), 1):
+            planned = bool(PLANNED_RE.search(line))
+            for match in INLINE_CODE_RE.finditer(line):
+                value = match.group(1).strip()
+                if not _is_repository_path(value):
+                    continue
+                if (root / value).exists():
+                    continue
+                if planned:
+                    exemptions += 1
+                else:
+                    errors.append("%s:%d: repository path does not exist: %s" % (name, line_number, value))
+    return exemptions
+
+
+def _make_targets(root: Path) -> set[str]:
+    targets: set[str] = set()
+    files = [root / "Makefile"]
+    files.extend(sorted((root / "mk").glob("*.mk")))
+    for path in files:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in MAKE_TARGET_RE.finditer(text):
+            targets.update(match.group(1).split())
+    return targets
+
+
+def _check_make_targets(documents: Mapping[str, str], root: Path, errors: List[str]) -> int:
+    targets = _make_targets(root)
+    exemptions = 0
+    for name, text in documents.items():
+        for line_number, line in enumerate(text.splitlines(), 1):
+            planned = bool(PLANNED_RE.search(line))
+            commands = [match.group(1) for match in INLINE_CODE_RE.finditer(line)]
+            if re.match(r"^\s*(?:\$\s*)?make\s", line):
+                commands.append(line)
+            for command in commands:
+                for match in MAKE_RE.finditer(command):
+                    target = match.group(1)
+                    if target in targets:
+                        continue
+                    if planned:
+                        exemptions += 1
+                    else:
+                        errors.append("%s:%d: unknown make target: %s" % (name, line_number, target))
+    return exemptions
+
+
+def _entry_ids(register: Mapping[str, Any], errors: List[str]) -> set[str]:
+    ids: set[str] = set()
+    entries = register.get("entries", [])
+    if not isinstance(entries, list):
+        errors.append("register entries must be a list")
+        return ids
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            errors.append("register entry has no string id")
+            continue
+        entry_id = entry["id"]
+        if not POC_DEC_RE.fullmatch(entry_id):
+            errors.append("invalid register id: %s" % entry_id)
+        if entry_id in ids:
+            errors.append("duplicate register id: %s" % entry_id)
+        ids.add(entry_id)
+    return ids
+
+
+def _check_citations(
+    documents: Mapping[str, str], register: Mapping[str, Any], errors: List[str]
+) -> None:
+    ids = _entry_ids(register, errors)
+    cited: set[str] = set()
+    for name, text in documents.items():
+        for match in POC_DEC_RE.finditer(text):
+            entry_id = match.group(0)
+            cited.add(entry_id)
+            if entry_id not in ids:
+                line_number = text.count("\n", 0, match.start()) + 1
+                errors.append("%s:%d: unknown register citation: %s" % (name, line_number, entry_id))
+    limitations = documents.get("LIMITATIONS_AND_RECONCILIATION.md", "")
+    limitations_citations = set(POC_DEC_RE.findall(limitations))
+    for entry_id in sorted(ids - limitations_citations):
+        errors.append("register entry is not cited in LIMITATIONS_AND_RECONCILIATION.md: %s" % entry_id)
+
+
+def _without_quoted_requirements(text: str) -> str:
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith(">"):
+            lines.append("")
+        else:
+            lines.append(QUOTED_RE.sub("", line))
+    return "\n".join(lines)
+
+
+def _clause_is_negated(sentence: str, position: int) -> bool:
+    start = 0
+    for boundary in re.finditer(r"[,;:]|\bbut\b", sentence, re.IGNORECASE):
+        if position < boundary.start():
+            return bool(NEGATION_RE.search(sentence[start : boundary.start()]))
+        if position >= boundary.end():
+            start = boundary.end()
+    return bool(NEGATION_RE.search(sentence[start:]))
+
+
+def _check_overclaiming(documents: Mapping[str, str], errors: List[str]) -> None:
+    word_re = re.compile(r"\b(?:%s)\b" % "|".join(map(re.escape, OVERCLAIMING_WORDS)), re.IGNORECASE)
+    for name, original in documents.items():
+        text = _without_quoted_requirements(original)
+        for line_number, line in enumerate(text.splitlines(), 1):
+            for sentence in re.split(r"(?<=[.!?])\s+", line):
+                for match in word_re.finditer(sentence):
+                    if _clause_is_negated(sentence, match.start()):
+                        continue
+                    errors.append(
+                        "%s:%d: overclaiming word needs negation or a quoted requirement: %s"
+                        % (name, line_number, match.group(0))
+                    )
+
+
+def _check_affiliation(documents: Mapping[str, str], errors: List[str]) -> None:
+    readme = " ".join(documents.get("README.md", "").split())
+    required = (
+        "not reviewed or endorsed by the specification's publisher",
+        "has no affiliation with Airbnb, Mozilla or NIST",
+    )
+    for phrase in required:
+        if phrase not in readme:
+            errors.append("README.md: missing no-affiliation statement fragment: %s" % phrase)
+
+
+def _check_addresses_and_paths(documents: Mapping[str, str], errors: List[str]) -> None:
+    for name, text in documents.items():
+        without_urls = URL_RE.sub("", text)
+        for line_number, line in enumerate(without_urls.splitlines(), 1):
+            email = EMAIL_RE.search(line)
+            if email:
+                errors.append("%s:%d: e-mail address is not allowed: %s" % (name, line_number, email.group(0)))
+            local = POSIX_LOCAL_RE.search(line) or WINDOWS_LOCAL_RE.search(line)
+            if local:
+                errors.append("%s:%d: absolute local path is not allowed: %s" % (name, line_number, local.group(0)))
+
+
+def check_repository(root: Path) -> CheckReport:
+    """Check all document rules under root without modifying any files."""
+    root = root.resolve()
+    errors: List[str] = []
+    documents = _documents(root, errors)
+    register: Dict[str, Any] = {}
+    try:
+        register = load_register(root)
+        _check_citations(documents, register, errors)
+        expected = render_register(register)
+        actual_path = root / REGISTER_MARKDOWN
+        if actual_path.is_file() and actual_path.read_text(encoding="utf-8") != expected:
+            errors.append("docs/register/POC-DEC.md is stale; run make docs-register")
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        errors.append("cannot load or render register: %s" % exc)
+
+    exemptions = _check_paths(documents, root, errors)
+    exemptions += _check_make_targets(documents, root, errors)
+    _check_overclaiming(documents, errors)
+    _check_affiliation(documents, errors)
+    _check_addresses_and_paths(documents, errors)
+    return CheckReport(tuple(errors), exemptions)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run the checker or regenerate the register before checking it."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--write-register", action="store_true")
+    args = parser.parse_args(argv)
+    if args.write_register:
+        try:
+            register = load_register(args.root)
+            output = args.root / REGISTER_MARKDOWN
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(render_register(register), encoding="utf-8")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print("docs-register: %s" % exc, file=sys.stderr)
+            return 1
+    report = check_repository(args.root)
+    for error in report.errors:
+        print("docs-check: %s" % error, file=sys.stderr)
+    if not report.ok:
+        print("docs-check: FAILED (%d problems)" % len(report.errors), file=sys.stderr)
+        return 1
+    print(
+        "docs-check: OK (%d documents, %d planned exemptions)"
+        % (len(DOCUMENT_PATHS), report.planned_exemptions)
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
