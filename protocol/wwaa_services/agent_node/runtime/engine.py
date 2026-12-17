@@ -1,0 +1,1041 @@
+"""Agent node runtime engine (framework-free).
+
+Coordinates the owner's SQLite store, five-class SPINE memory store,
+deterministic broker gate, isolated signer client (over Unix sockets),
+ledger sequencer client, and peer border clients. Contains no FastAPI or
+HTTP server logic so every method is directly callable and testable.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import threading
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import httpx
+from wwaa_core.actions import ActionKind
+from wwaa_core.broker.budget import BudgetKey, in_flight_for, spent_for
+from wwaa_core.canonical import dumps, format_index, parse_amount
+from wwaa_core.demurrage_q64 import Account, value_at
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
+from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage
+from wwaa_core.spine import Store as SpineStore
+from wwaa_core.types import validate
+
+from wwaa_services.agent_node.api_contract import (
+    API_VERSION,
+    AgentEvent,
+    ApiProblemError,
+    ApprovalHandoff,
+    AppSchemaRegisterRequest,
+    AppSchemaRegisterResponse,
+    AssetLimitView,
+    BalanceEntry,
+    BalancesResponse,
+    BomDraftRequest,
+    BomResponse,
+    BudgetBreakdown,
+    BundleExportRequest,
+    BundleImportRequest,
+    BundleResponse,
+    CallerAuth,
+    DraftDecisionResponse,
+    DraftIntentRequest,
+    EpisodeIngestRequest,
+    EpisodeIngestResponse,
+    EventFeedResponse,
+    EventKindName,
+    FrozenSliceView,
+    HealthResponse,
+    HoldEntry,
+    HoldsResponse,
+    MandateRequestInput,
+    MandateRequestResponse,
+    MandateSummary,
+    MetaResponse,
+    OperationResponse,
+    OperationsListResponse,
+    PinnedTermsResponse,
+    PrincipalResponse,
+    PromotionProposalRequest,
+    PromotionProposalResponse,
+    ReconcileRequest,
+    SealedCreateRequest,
+    SealedCreateResponse,
+    SealedOpenRequest,
+    SealedOpenResponse,
+    SpineClassName,
+    SpineQueryResponse,
+    SpineRevisionView,
+    SpineStatusName,
+    TermsDraftRequest,
+    serialize_openapi_schema,
+)
+from wwaa_services.agent_node.border_contract import (
+    BorderClient,
+    BorderEnvelopeResponse,
+    BorderHealthResponse,
+    BorderManifestResponse,
+    BorderNotificationsResponse,
+    BorderOperationStatusResponse,
+    ServiceProblemError,
+)
+from wwaa_services.agent_node.config import AgentNodeConfig, ensure_app_token
+from wwaa_services.agent_node.hooks_contract import (
+    HooksLogResponse,
+    NodeFaultRequest,
+    NodeFaultResponse,
+    RecordedHookEntry,
+)
+from wwaa_services.agent_node.mesh_contract import (
+    ApprovalRequestCardResponse,
+    DemoHookLogEntry,
+    InspectEffectsResponse,
+    InspectFlowEntry,
+    InspectFlowResponse,
+    InspectHooksResponse,
+    InspectImportResponse,
+    InspectSpineResponse,
+    OwnerApprovalAck,
+    OwnerApprovalSubmission,
+)
+from wwaa_services.agent_node.ports import Port
+from wwaa_services.agent_node.ports import call as call_port
+from wwaa_services.agent_node.runtime.approvals import ApprovalManager
+from wwaa_services.agent_node.runtime.border_intake import BorderIntake
+from wwaa_services.agent_node.runtime.gate_runner import GateRunner
+from wwaa_services.agent_node.runtime.memory import MemoryManager
+from wwaa_services.agent_node.runtime.sealed import SealedManager
+from wwaa_services.agent_node.runtime.status import (
+    StatusTracker,
+    StatusUnavailableError,
+    format_account_balances,
+)
+from wwaa_services.agent_node.store import IdempotencyConflictError, NodeStore, SQLiteNonceStore
+from wwaa_services.bootstrap.genesis import Genesis
+from wwaa_services.isolated_signer.client import IsolatedSignerClient
+from wwaa_services.ledger_node.contract import SequencerClient
+
+_OPENAPI_DIGEST: str | None = None
+
+
+def _openapi_digest() -> str:
+    global _OPENAPI_DIGEST
+    if _OPENAPI_DIGEST is None:
+        _OPENAPI_DIGEST = digest_text(digest(tag_for("app_schema"), serialize_openapi_schema()))
+    return _OPENAPI_DIGEST
+
+
+class AgentNodeEngine:
+    """Protocol-side agent node runtime for one owner account.
+
+    Holds no private keys: every signature and KEM decapsulation crosses the
+    isolated signer's Unix sockets via ``IsolatedSignerClient``.
+    """
+
+    def __init__(
+        self,
+        *,
+        config: AgentNodeConfig,
+        genesis: Genesis,
+        signer_client: IsolatedSignerClient | None = None,
+        ledger_client: SequencerClient | None = None,
+        ledger_transport: httpx.BaseTransport | None = None,
+        peer_transports: Mapping[str, httpx.BaseTransport] | None = None,
+        extra_app_tokens: Mapping[str, CallerAuth] | None = None,
+    ) -> None:
+        self.config = config
+        self.genesis = genesis
+        self.node_id = config.node_id
+
+        acct_entry = genesis.account_for_runtime(config.runtime_id)
+        if config.account_id is not None:
+            self.account_id = config.account_id
+        elif acct_entry is not None:
+            self.account_id = acct_entry.account_id
+        else:
+            # Standby runtime (e.g. second client before rebind) uses runtime id until bound.
+            self.account_id = config.runtime_id
+
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+        self.store = NodeStore(config.db_path)
+        self.nonce_store = SQLiteNonceStore(self.store)
+        spine_store = SpineStore(config.spine_db_path, tenant=self.account_id)
+
+        self._app_token = ensure_app_token(config)
+        self._app_tokens: dict[str, CallerAuth] = {
+            self._app_token: CallerAuth(
+                account_id=self.account_id,
+                node_id=self.node_id,
+                app_id=config.app_id,
+                capabilities=list(config.app_capabilities),  # type: ignore[arg-type]
+            )
+        }
+        if extra_app_tokens:
+            self._app_tokens.update(extra_app_tokens)
+
+        self._hooks_token = config.hooks_token
+
+        self.signer = signer_client or IsolatedSignerClient(config.signer_sock_dir)
+        self._owns_ledger = ledger_client is None
+        self.ledger = ledger_client or SequencerClient(
+            config.ledger_url,
+            transport=ledger_transport,
+        )
+
+        self._peer_transports: dict[str, httpx.BaseTransport] = dict(peer_transports or {})
+        self._peer_clients: dict[str, BorderClient] = {}
+        self._seed_peers_from_genesis()
+
+        self._event_cond = threading.Condition()
+
+        self.status = StatusTracker(self)
+        self.memory = MemoryManager(self, spine_store)
+        self.approvals = ApprovalManager(self)
+        self.border = BorderIntake(self)
+        self.gate_runner = GateRunner(self)
+        self.sealed = SealedManager(self)
+
+    def _seed_peers_from_genesis(self) -> None:
+        for acct in self.genesis.owner_accounts():
+            if acct.node_id is None:
+                continue
+            peer_ep = self.genesis.peers.nodes.get(acct.node_id)
+            if peer_ep is not None:
+                self.store.upsert_peer(
+                    acct.account_id,
+                    acct.node_id,
+                    f"http://{peer_ep.address}:{peer_ep.port}",
+                )
+
+    def register_peer(
+        self,
+        *,
+        account_id: str,
+        node_id: str,
+        base_url: str,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        """Register or override a peer border endpoint (including in-process ASGI transports)."""
+        self.store.upsert_peer(account_id, node_id, base_url)
+        existing = self._peer_clients.pop(account_id, None)
+        if existing is not None:
+            existing.close()
+        if transport is not None:
+            self._peer_transports[account_id] = transport
+
+    def peer_client_for(self, account_id: str) -> BorderClient | None:
+        """Return a blocking ``BorderClient`` for ``account_id`` if known."""
+        if account_id in self._peer_clients:
+            return self._peer_clients[account_id]
+        peer = self.store.get_peer(account_id)
+        if peer is None:
+            return None
+        client = BorderClient(
+            peer["base_url"],
+            transport=self._peer_transports.get(account_id),
+        )
+        self._peer_clients[account_id] = client
+        return client
+
+    @property
+    def app_token(self) -> str:
+        """The node's generated/configured application bearer token (never logged)."""
+        return self._app_token
+
+    @property
+    def allow_decision_count(self) -> int:
+        """Total ALLOW decisions recorded by this node (boundary rule 10)."""
+        return self.store.get_counter("allow_count")
+
+    @property
+    def signer_accept_count(self) -> int:
+        """Total successful signing/decapsulation calls made to the isolated signer."""
+        return self.store.get_counter("signer_accept_count")
+
+    @property
+    def signer_refuse_count(self) -> int:
+        """Total refused signing/decapsulation calls from the isolated signer."""
+        return self.store.get_counter("signer_refuse_count")
+
+    @property
+    def signer_connection_count(self) -> int:
+        """Total operational signer connections attempted by this node."""
+        return self.signer_accept_count + self.signer_refuse_count
+
+    def close(self) -> None:
+        """Close all database and HTTP client resources cleanly."""
+        for client in self._peer_clients.values():
+            client.close()
+        self._peer_clients.clear()
+        if self._owns_ledger:
+            self.ledger.close()
+        self.memory.spine.close()
+        self.store.close()
+
+    def state_digest(self) -> str:
+        """Deterministic digest over all durable node + SPINE state (for read-only invariance tests)."""
+        h = hashlib.shake_256()
+        h.update(self.store.state_digest().encode("ascii"))
+        h.update(b"|")
+        h.update(str(self.memory.spine.position).encode("ascii"))
+        h.update(b"|")
+        h.update((self.memory.spine.chain_head() or "").encode("ascii"))
+        return "s512:" + h.hexdigest(64)
+
+    # -- authentication & idempotency helpers ---------------------------------
+
+    def authenticate_app(self, token: str) -> CallerAuth | None:
+        """Constant-time lookup of an application bearer token."""
+        for known, caller in self._app_tokens.items():
+            if secrets.compare_digest(token, known):
+                return caller
+        return None
+
+    def authenticate_hooks(self, token: str) -> bool:
+        """Constant-time check of the separate demo-hooks runner token."""
+        if not self._hooks_token:
+            return False
+        if any(secrets.compare_digest(token, t) for t in self._app_tokens):
+            return False
+        return secrets.compare_digest(token, self._hooks_token)
+
+    def check_idempotency(
+        self,
+        scope: str,
+        idempotency_key: str,
+        body_digest: str,
+    ) -> dict[str, Any] | None:
+        """Return cached Local Agent API response or raise HTTP 409 ``IDEMPOTENCY_KEY_REUSED``."""
+        try:
+            hit = self.store.lookup_idempotency(scope, idempotency_key, body_digest)
+        except IdempotencyConflictError as exc:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.IDEMPOTENCY_KEY_REUSED,
+                str(exc),
+            ) from exc
+        return None if hit is None else hit[1]
+
+    def check_service_idempotency(
+        self,
+        scope: str,
+        idempotency_key: str,
+        body_digest: str,
+    ) -> dict[str, Any] | None:
+        """Return cached mesh/hooks response or raise HTTP 409 ``IDEMPOTENCY_KEY_REUSED``."""
+        try:
+            hit = self.store.lookup_idempotency(scope, idempotency_key, body_digest)
+        except IdempotencyConflictError as exc:
+            raise ServiceProblemError(
+                code="IDEMPOTENCY_KEY_REUSED",
+                status=409,
+                title="Idempotency Key Reused",
+                detail=str(exc),
+            ) from exc
+        return None if hit is None else hit[1]
+
+    def emit_event(
+        self,
+        *,
+        kind: str,
+        verification: Mapping[str, Any],
+        operation_id: str | None = None,
+        episode_id: str | None = None,
+        term_cid: str | None = None,
+        sealed_id: str | None = None,
+        deadline: str | None = None,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Append one monotonic event and wake any long-polling ``GET /agent/v1/events`` waiter."""
+        evt = self.store.append_event(
+            kind=kind,
+            verification=verification,
+            operation_id=operation_id,
+            episode_id=episode_id,
+            term_cid=term_cid,
+            sealed_id=sealed_id,
+            deadline=deadline,
+            payload=payload,
+        )
+        with self._event_cond:
+            self._event_cond.notify_all()
+        return evt
+
+    # -- Local Agent API reads ------------------------------------------------
+
+    def get_health(self, caller: CallerAuth) -> HealthResponse:
+        del caller
+        degraded = self.status.is_follower_paused
+        try:
+            status = self.status.get_account_status(self.account_id, respect_pause=True)
+            policy_epoch = str(status.policy_state["policy_epoch"])
+        except StatusUnavailableError:
+            degraded = True
+            policy_epoch = self.store.get_meta("policy_epoch", "1") or "1"
+        return HealthResponse(
+            status="degraded" if degraded else "ok",
+            node_id=self.node_id,
+            account_id=self.account_id,
+            policy_epoch=policy_epoch,
+            watermark=str(self.status.current_watermark()),
+        )
+
+    def get_meta(self, caller: CallerAuth) -> MetaResponse:
+        return MetaResponse(
+            api_version=API_VERSION,
+            openapi_digest=_openapi_digest(),
+            action_kinds=list(ActionKind),
+            capabilities=list(caller.capabilities),
+        )
+
+    def get_principal(self, caller: CallerAuth) -> PrincipalResponse:
+        del caller
+        self.status.sync_holds_and_clock()
+        try:
+            status = self.status.get_account_status(self.account_id, respect_pause=True)
+            policy_epoch = str(status.policy_state["policy_epoch"])
+        except StatusUnavailableError:
+            policy_epoch = self.store.get_meta("policy_epoch", "1") or "1"
+
+        mandate_rows = self.store.list_mandates(active_only=True)
+        budget_ledger = self.store.load_budget_ledger(self.account_id)
+        unknown_ops = self.store.list_operations(stage=Stage.UNKNOWN.value, limit=200)
+        unknown_by_key: dict[tuple[str, str], int] = {}
+        for op in unknown_ops:
+            res = op.get("budget_reservation")
+            if isinstance(res, dict):
+                k = (str(res["budget_authority_id"]), str(res["asset_id"]))
+                unknown_by_key[k] = unknown_by_key.get(k, 0) + parse_amount(str(res["amount"]))
+
+        mandate_summaries: list[MandateSummary] = []
+        budgets: list[BudgetBreakdown] = []
+        seen_budget_keys: set[tuple[str, str]] = set()
+        for row in mandate_rows:
+            b = row["body"]
+            mandate_summaries.append(
+                MandateSummary(
+                    mandate_id=b["mandate_id"],
+                    principal_id=b["principal_id"],
+                    delegate_id=b["delegate_id"],
+                    policy_digest=b["policy_digest"],
+                    allowed_actions=[ActionKind(a) for a in b["allowed_actions"]],
+                    recipient_rules=list(b["recipient_rules"]),
+                    purpose_rules=list(b["purpose_rules"]),
+                    data_scope=list(b["data_scope"]),
+                    per_asset_limits=[AssetLimitView.model_validate(x) for x in b["per_asset_limits"]],
+                    fee_limits=[AssetLimitView.model_validate(x) for x in b["fee_limits"]],
+                    budget_authority_id=b["budget_authority_id"],
+                    expires_at=b["expires_at"],
+                    depth_remaining=b["attenuation"]["depth_remaining"],
+                    parent_mandate_digest=b["attenuation"]["parent_mandate_digest"],
+                )
+            )
+            for lim in b["per_asset_limits"]:
+                asset_id = lim["asset_id"]
+                bk_pair = (b["budget_authority_id"], asset_id)
+                if bk_pair in seen_budget_keys:
+                    continue
+                seen_budget_keys.add(bk_pair)
+                limit_amt = parse_amount(lim["max_amount"])
+                bk = BudgetKey(
+                    principal_id=self.account_id,
+                    budget_authority_id=b["budget_authority_id"],
+                    asset_id=asset_id,
+                )
+                spent = spent_for(budget_ledger, bk)
+                in_flight = in_flight_for(budget_ledger, bk)
+                unknown_amt = min(in_flight, unknown_by_key.get(bk_pair, 0))
+                held_amt = max(0, in_flight - unknown_amt)
+                remaining = max(0, limit_amt - spent - in_flight)
+                budgets.append(
+                    BudgetBreakdown(
+                        budget_authority_id=b["budget_authority_id"],
+                        asset_id=asset_id,
+                        exponent=FIXTURE_ASSET_EXPONENT,
+                        limit_amount=str(limit_amt),
+                        spent_amount=str(spent),
+                        held_amount=str(held_amt),
+                        unknown_amount=str(unknown_amt),
+                        remaining_amount=str(remaining),
+                    )
+                )
+
+        return PrincipalResponse(
+            account_id=self.account_id,
+            node_id=self.node_id,
+            policy_epoch=policy_epoch,
+            watermark=str(self.status.current_watermark()),
+            mandates=mandate_summaries,
+            budgets=budgets,
+        )
+
+    def get_balances(self, caller: CallerAuth) -> BalancesResponse:
+        del caller
+        self.status.sync_holds_and_clock()
+        ledger_epoch = self.status.current_ledger_epoch(allow_cached=True)
+        try:
+            acct_resp = self.ledger.get_ledger_account(self.account_id)
+            rows = format_account_balances(self.account_id, acct_resp.accounts, ledger_epoch)
+        except Exception as exc:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.VERIFICATION_UNAVAILABLE,
+                f"ledger balances unavailable: {exc}",
+            ) from exc
+        return BalancesResponse(
+            account_id=self.account_id,
+            watermark=str(self.status.current_watermark()),
+            balances=[BalanceEntry.model_validate(r) for r in rows],
+        )
+
+    def list_holds(self, caller: CallerAuth) -> HoldsResponse:
+        del caller
+        self.status.sync_holds_and_clock()
+        ledger_epoch = self.status.current_ledger_epoch(allow_cached=True)
+        known = self.store.list_known_holds()
+        entries: list[HoldEntry] = []
+        for row in known:
+            state = row["state"]
+            live_amount = "0"
+            frozen_slices: list[FrozenSliceView] = []
+            try:
+                lh = self.ledger.get_ledger_hold(row["hold_id"])
+                state = lh.state
+                live_amount = lh.live_amount
+                frozen_slices = [
+                    FrozenSliceView(
+                        slice_id=s.slice_id,
+                        hold_id=s.hold_id,
+                        asset_id=s.asset_id,
+                        amount=s.amount,
+                    )
+                    for s in lh.frozen_slices
+                ]
+            except Exception:
+                if state in {"OPEN", "FROZEN"}:
+                    live_amount = str(
+                        value_at(
+                            Account(parse_amount(row["locked_amount"]), int(row["opened_epoch"])),
+                            ledger_epoch,
+                        )
+                    )
+            entries.append(
+                HoldEntry(
+                    hold_id=row["hold_id"],
+                    term_cid=row["term_cid"],
+                    asset_id=row["asset_id"],
+                    exponent=int(row["exponent"]),
+                    principal_amount=row["principal_amount"],
+                    carry_amount=row["carry_amount"],
+                    locked_amount=row["locked_amount"],
+                    live_amount=live_amount,
+                    state=state,
+                    max_hold_epochs=row["max_hold_epochs"],
+                    frozen_slices=frozen_slices,
+                )
+            )
+        return HoldsResponse(
+            account_id=self.account_id,
+            watermark=str(self.status.current_watermark()),
+            holds=entries,
+        )
+
+    # -- Local Agent API delegations ------------------------------------------
+
+    def request_mandate(
+        self,
+        caller: CallerAuth,
+        body: MandateRequestInput,
+        *,
+        idempotency_key: str,
+    ) -> MandateRequestResponse:
+        return self.approvals.request_mandate(caller, body, idempotency_key=idempotency_key)
+
+    def register_app_schema(
+        self,
+        caller: CallerAuth,
+        body: AppSchemaRegisterRequest,
+        *,
+        idempotency_key: str,
+    ) -> AppSchemaRegisterResponse:
+        return self.gate_runner.register_app_schema(caller, body, idempotency_key=idempotency_key)
+
+    def submit_terms_draft(
+        self,
+        caller: CallerAuth,
+        body: TermsDraftRequest,
+        *,
+        idempotency_key: str,
+    ) -> PinnedTermsResponse:
+        return self.gate_runner.submit_terms_draft(caller, body, idempotency_key=idempotency_key)
+
+    def get_terms(self, caller: CallerAuth, term_cid: str) -> PinnedTermsResponse:
+        return self.gate_runner.get_terms(caller, term_cid)
+
+    def submit_draft(
+        self,
+        caller: CallerAuth,
+        body: DraftIntentRequest,
+        *,
+        idempotency_key: str,
+    ) -> DraftDecisionResponse:
+        return self.gate_runner.submit_draft(caller, body, idempotency_key=idempotency_key)
+
+    def record_untyped_draft(
+        self,
+        caller: CallerAuth,
+        raw_draft: dict[str, Any],
+        *,
+        idempotency_key: str,
+    ) -> DraftDecisionResponse:
+        return self.gate_runner.record_untyped_draft(caller, raw_draft, idempotency_key=idempotency_key)
+
+    def list_operations(
+        self,
+        caller: CallerAuth,
+        *,
+        stage: Stage | None = None,
+        limit: int = 50,
+    ) -> OperationsListResponse:
+        self.status.sync_holds_and_clock()
+        return self.gate_runner.list_operations(caller, stage=stage, limit=limit)
+
+    def get_operation(self, caller: CallerAuth, operation_id: str) -> OperationResponse:
+        self.status.sync_holds_and_clock()
+        return self.gate_runner.get_operation(caller, operation_id)
+
+    def reconcile_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+        body: ReconcileRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse:
+        return self.gate_runner.reconcile_operation(
+            caller, operation_id, body, idempotency_key=idempotency_key
+        )
+
+    def get_approval(self, caller: CallerAuth, approval_request_digest: str) -> ApprovalHandoff:
+        del caller
+        return self.approvals.get_approval_handoff(approval_request_digest)
+
+    def get_events(
+        self,
+        caller: CallerAuth,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+        kinds: Sequence[EventKindName] | None = None,
+    ) -> EventFeedResponse:
+        del caller
+        self.status.sync_holds_and_clock()
+        after_seq = 0
+        if cursor:
+            try:
+                after_seq = int(cursor)
+            except ValueError as exc:
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.SCHEMA_INVALID,
+                    f"cursor must be an integer sequence, got {cursor!r}",
+                ) from exc
+
+        items, last_seq, has_more = self.store.list_events(
+            after_seq=after_seq, limit=limit, kinds=kinds
+        )
+        if not items and wait_ms > 0:
+            timeout_s = min(wait_ms, 30000) / 1000.0
+            with self._event_cond:
+                self._event_cond.wait(timeout=timeout_s)
+            items, last_seq, has_more = self.store.list_events(
+                after_seq=after_seq, limit=limit, kinds=kinds
+            )
+
+        return EventFeedResponse(
+            events=[AgentEvent.model_validate(item) for item in items],
+            next_cursor=str(last_seq),
+            has_more=has_more,
+        )
+
+    def ingest_episode(
+        self,
+        caller: CallerAuth,
+        body: EpisodeIngestRequest,
+        *,
+        idempotency_key: str,
+    ) -> EpisodeIngestResponse:
+        return self.memory.ingest_episode(caller, body, idempotency_key=idempotency_key)
+
+    def request_promotion(
+        self,
+        caller: CallerAuth,
+        body: PromotionProposalRequest,
+        *,
+        idempotency_key: str,
+    ) -> PromotionProposalResponse:
+        return self.memory.request_promotion(caller, body, idempotency_key=idempotency_key)
+
+    def get_promotion_proposal(
+        self,
+        caller: CallerAuth,
+        proposal_id: str,
+    ) -> PromotionProposalResponse:
+        del caller
+        return self.memory.get_promotion_proposal(proposal_id)
+
+    def query_spine(
+        self,
+        caller: CallerAuth,
+        *,
+        spine_class: SpineClassName | None = None,
+        object_id: str | None = None,
+        status: SpineStatusName | None = None,
+        as_of_valid: str | None = None,
+        as_of_observed: str | None = None,
+        as_of_recorded: str | None = None,
+        limit: int = 50,
+    ) -> SpineQueryResponse:
+        del caller, as_of_valid, as_of_observed
+        return self.memory.query_spine(
+            spine_class=spine_class,
+            object_id=object_id,
+            status=status,
+            as_of_recorded=as_of_recorded,
+            limit=limit,
+        )
+
+    def get_spine_revision(
+        self,
+        caller: CallerAuth,
+        revision_digest: str,
+    ) -> SpineRevisionView:
+        del caller
+        return self.memory.get_spine_revision(revision_digest)
+
+    def submit_bom_draft(
+        self,
+        caller: CallerAuth,
+        body: BomDraftRequest,
+        *,
+        idempotency_key: str,
+    ) -> BomResponse:
+        return self.memory.submit_bom_draft(caller, body, idempotency_key=idempotency_key)
+
+    def get_bom(self, caller: CallerAuth, bom_revision_digest: str) -> BomResponse:
+        del caller
+        return self.memory.get_bom(bom_revision_digest)
+
+    def create_sealed(
+        self,
+        caller: CallerAuth,
+        body: SealedCreateRequest,
+        *,
+        idempotency_key: str,
+    ) -> SealedCreateResponse:
+        return self.sealed.create_sealed(caller, body, idempotency_key=idempotency_key)
+
+    def open_sealed(
+        self,
+        caller: CallerAuth,
+        sealed_id: str,
+        body: SealedOpenRequest,
+        *,
+        idempotency_key: str,
+    ) -> SealedOpenResponse:
+        return self.sealed.open_sealed(caller, sealed_id, body, idempotency_key=idempotency_key)
+
+    def request_bundle_export(
+        self,
+        caller: CallerAuth,
+        body: BundleExportRequest,
+        *,
+        idempotency_key: str,
+    ) -> BundleResponse:
+        del caller, idempotency_key
+        try:
+            result = call_port(Port.BUNDLE_EXPORT, {"engine": self, "request": body})
+            return BundleResponse.model_validate(result)
+        except DecisionError as exc:
+            return BundleResponse(
+                bundle_id=f"bundle-exp-{secrets.token_hex(6)}",
+                direction="EXPORT",
+                status="REJECTED",
+                reason_codes=list(exc.reasons),
+            )
+
+    def request_bundle_import(
+        self,
+        caller: CallerAuth,
+        body: BundleImportRequest,
+        *,
+        idempotency_key: str,
+    ) -> BundleResponse:
+        del caller, idempotency_key
+        try:
+            result = call_port(Port.BUNDLE_IMPORT, {"engine": self, "request": body})
+            return BundleResponse.model_validate(result)
+        except DecisionError as exc:
+            return BundleResponse(
+                bundle_id=f"bundle-imp-{secrets.token_hex(6)}",
+                direction="IMPORT",
+                status="REJECTED",
+                reason_codes=list(exc.reasons),
+            )
+
+    def get_bundle(self, caller: CallerAuth, bundle_id: str) -> BundleResponse:
+        del caller
+        row = self.store.get_bundle(bundle_id)
+        if row is None:
+            raise ApiProblemError.not_found(f"bundle {bundle_id} not found")
+        return BundleResponse(
+            bundle_id=row["bundle_id"],
+            direction=row["direction"],
+            status=row["status"],
+            approval=(
+                self.approvals.get_approval_handoff(row["approval_request_digest"])
+                if row["approval_request_digest"]
+                else None
+            ),
+            bundle_b64=row["bundle_b64"],
+            import_report=row["import_report"],
+            reason_codes=[ReasonCode(c) for c in row["reason_codes"]],
+        )
+
+    # -- Border methods -------------------------------------------------------
+
+    def get_border_healthz(self) -> BorderHealthResponse:
+        degraded = self.status.is_follower_paused
+        try:
+            status = self.status.get_account_status(self.account_id, respect_pause=True)
+            policy_epoch = str(status.policy_state["policy_epoch"])
+        except StatusUnavailableError:
+            degraded = True
+            policy_epoch = self.store.get_meta("policy_epoch", "1") or "1"
+        return BorderHealthResponse(
+            status="degraded" if degraded else "ok",
+            node_id=self.node_id,
+            account_id=self.account_id,
+            policy_epoch=policy_epoch,
+            watermark=str(self.status.current_watermark()),
+        )
+
+    def get_border_manifest(self) -> BorderManifestResponse:
+        rt = self.genesis.runtime(self.config.runtime_id)
+        acct = self.genesis.accounts.get(self.account_id)
+        policy_epoch = self.store.get_meta("policy_epoch", "1") or "1"
+        kset_commit = (
+            acct.keyset_commitment
+            if acct is not None and acct.keyset_commitment is not None
+            else digest_text(digest(tag_for("keyset"), dumps({"node": self.node_id})))
+        )
+        return BorderManifestResponse(
+            node_id=self.node_id,
+            account_id=self.account_id,
+            policy_epoch=policy_epoch,
+            profiles=["route", "commerce", "rights", "dispute", "client"],
+            delegate_key_id=rt.delegate_key.key_id,
+            adjudicator_key_id=rt.adjudicator_key.key_id,
+            kem_key_id=rt.kem_key.key_id,
+            keyset_commitment=kset_commit,
+        )
+
+    def handle_border_envelope(
+        self,
+        channel: str,
+        envelope: dict[str, Any],
+    ) -> BorderEnvelopeResponse:
+        return self.border.handle_envelope(channel, envelope)
+
+    def get_border_operation(self, operation_id: str) -> BorderOperationStatusResponse:
+        return self.border.get_border_operation(operation_id)
+
+    def get_border_notifications(
+        self,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+    ) -> BorderNotificationsResponse:
+        return self.border.get_border_notifications(cursor=cursor, wait_ms=wait_ms, limit=limit)
+
+    # -- Owner approval surface -----------------------------------------------
+
+    def get_approval_request_card(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
+        return self.approvals.get_approval_request_card(approval_request_digest)
+
+    def submit_owner_approval(
+        self,
+        body: OwnerApprovalSubmission,
+        *,
+        idempotency_key: str,
+    ) -> OwnerApprovalAck:
+        return self.approvals.submit_owner_approval(body, idempotency_key=idempotency_key)
+
+    # -- Read-only inspection surface (NEVER mutates store, spine, or signer) -
+
+    def get_inspect_flow(self, *, limit: int = 50) -> InspectFlowResponse:
+        rows = self.store.list_flow_log(limit=limit)
+        entries = [
+            InspectFlowEntry(
+                operation_id=r["operation_id"],
+                proposal_id=r["proposal_id"],
+                action_kind=ActionKind(r["action_kind"]),
+                decision=Decision(r["decision"]),
+                sub_state=r["sub_state"],
+                reason_codes=[ReasonCode(c) for c in r["reason_codes"]],
+                stage=Stage(r["stage"]),
+                action_intent_digest=r["action_intent_digest"],
+                term_cid=r["term_cid"],
+                signer_invoked=bool(r["signer_invoked"]),
+                recorded_epoch=str(r["recorded_epoch"]),
+            )
+            for r in rows
+        ]
+        wm = self.store.get_meta("paused_observed_epoch") or str(self.memory.spine.position)
+        return InspectFlowResponse(
+            node_id=self.node_id,
+            account_id=self.account_id,
+            watermark=wm,
+            signer_accept_count=str(self.signer_accept_count),
+            signer_refuse_count=str(self.signer_refuse_count),
+            entries=entries,
+        )
+
+    def get_inspect_spine(
+        self,
+        *,
+        spine_class: SpineClassName | None = None,
+        limit: int = 100,
+    ) -> InspectSpineResponse:
+        return self.memory.get_inspect_spine(spine_class=spine_class, limit=limit)
+
+    def get_inspect_effects(self) -> InspectEffectsResponse:
+        policy_epoch = self.store.get_meta("policy_epoch", "1") or "1"
+        wm = self.store.get_meta("paused_observed_epoch") or str(self.memory.spine.position)
+        holds = self.store.list_known_holds()
+        ops = self.store.list_operations(limit=200)
+        pending_ids = [
+            op["operation_id"]
+            for op in ops
+            if op["stage"] in {Stage.DRAFT.value, Stage.ELIGIBLE.value, Stage.RESERVED.value, Stage.DISPATCHED.value}
+        ]
+        unknown_ids = [op["operation_id"] for op in ops if op["stage"] == Stage.UNKNOWN.value]
+        summary = validate(
+            "active_state.summary",
+            {
+                "schema": "wwaa-poc/active_state.summary/1",
+                "balances": [],
+                "holds": [
+                    {
+                        "hold_id": h["hold_id"],
+                        "asset_id": h["asset_id"],
+                        "exponent": int(h["exponent"]),
+                        "amount": h["locked_amount"],
+                        "state": h["state"],
+                    }
+                    for h in holds
+                ],
+                "frozen_slices": [],
+                "liabilities": [],
+                "pending_operation_ids": pending_ids,
+                "unknown_operation_ids": unknown_ids,
+                "watermark": wm,
+            },
+        )
+        mandates = self.store.list_mandates(active_only=True)
+        return InspectEffectsResponse(
+            node_id=self.node_id,
+            account_id=self.account_id,
+            policy_epoch=policy_epoch,
+            watermark=wm,
+            summary=summary,
+            writer_fence=self.store.get_meta("writer_fence"),
+            active_mandate_digests=[m["mandate_digest"] for m in mandates],
+        )
+
+    def get_inspect_hooks(self) -> InspectHooksResponse:
+        entries = [
+            DemoHookLogEntry(
+                seq=r["seq"],
+                hook_kind=r["hook_kind"],
+                active=bool(r["active"]),
+                reason=r["reason"],
+                recorded_epoch=r["recorded_epoch"],
+            )
+            for r in self.store.list_hook_log()
+        ]
+        return InspectHooksResponse(
+            node_id=self.node_id,
+            hooks_enabled=self.config.demo_hooks_enabled,
+            events=entries,
+        )
+
+    def get_inspect_import(self, bundle_id: str) -> InspectImportResponse:
+        row = self.store.get_bundle(bundle_id)
+        if row is None:
+            raise ServiceProblemError.not_found(f"bundle {bundle_id} not found")
+        node_rep = row["import_report"] or {}
+        v2_rep = row["verify2_report"]
+        return InspectImportResponse(
+            bundle_id=row["bundle_id"],
+            status=row["status"],
+            reports_equal=v2_rep is not None and node_rep == v2_rep,
+            node_report=node_rep,
+            verify2_report=v2_rep,
+        )
+
+    # -- Governed demo hooks --------------------------------------------------
+
+    def trigger_node_fault(
+        self,
+        body: NodeFaultRequest,
+        *,
+        idempotency_key: str,
+    ) -> NodeFaultResponse:
+        body_digest = digest_text(digest(tag_for("app_schema"), dumps(body.model_dump(mode="json"))))
+        cached = self.check_service_idempotency("node_fault", idempotency_key, body_digest)
+        if cached is not None:
+            return NodeFaultResponse.model_validate(cached)
+
+        epoch = self.status.current_ledger_epoch(allow_cached=True)
+        if body.fault == "drop_ack_once":
+            self.store.set_meta("drop_ack_once", "1" if body.active else "0")
+        elif body.fault == "pause_status_follower":
+            self.status.set_follower_paused(body.active)
+
+        logged = self.store.append_hook_log(
+            hook_kind=body.fault,
+            active=body.active,
+            reason=body.reason,
+            epoch=epoch,
+        )
+        resp = NodeFaultResponse(
+            recorded_seq=logged["seq"],
+            node_id=self.node_id,
+            fault=body.fault,
+            active=body.active,
+            recorded_epoch=format_index(epoch),
+        )
+        self.store.save_idempotency(
+            "node_fault", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
+        )
+        return resp
+
+    def get_hooks_log(self) -> HooksLogResponse:
+        entries = [
+            RecordedHookEntry(
+                seq=r["seq"],
+                hook_kind=r["hook_kind"],
+                active=bool(r["active"]),
+                hours=None,
+                reason=r["reason"],
+                recorded_epoch=r["recorded_epoch"],
+            )
+            for r in self.store.list_hook_log()
+        ]
+        return HooksLogResponse(service_id=self.node_id, entries=entries)
+
+
+__all__ = ["AgentNodeEngine"]
