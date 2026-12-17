@@ -1,0 +1,10 @@
+{
+  "name": "OpenStay Host — unofficial WWAA PoC",
+  "short_name": "OpenStay Host",
+  "start_url": "/listings",
+  "scope": "/",
+  "display": "browser",
+  "background_color": "#f5f7f4",
+  "theme_color": "#0c4029",
+  "description": "Independent proof of concept using valueless test credit."
+}

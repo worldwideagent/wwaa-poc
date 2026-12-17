@@ -1,0 +1,8 @@
+{% if notice %}
+  <section class="notice" aria-label="Operation result">
+    <strong>{{ notice.stage }}</strong> · {{ notice.decision }}
+    <span>Operation {{ notice.operation_id }}</span>
+    {% if notice.sub_state %}<span>Sub-state {{ notice.sub_state }}</span>{% endif %}
+    {% if notice.reason_codes %}<span>Reasons: {{ notice.reason_codes|join(", ") }}</span>{% endif %}
+  </section>
+{% endif %}
