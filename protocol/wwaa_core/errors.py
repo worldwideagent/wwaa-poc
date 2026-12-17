@@ -53,8 +53,9 @@ class ReasonCode(Enum):
     """Gate, border and ledger reason codes.
 
     The first fifteen are C1's DENY row. The next six are the INDETERMINATE
-    row. The border block is C1's mesh/ledger list, including the finding
-    ``EQUIVOCATION_PROVEN``. ``EXTENSION_MISSING`` is a PoC addition.
+    row. The border block is C1's mesh/ledger list, then the seven amendment-1
+    DENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.
+    ``EXTENSION_MISSING`` is a PoC addition.
     """
 
     UNTYPED_PROPOSAL = "UNTYPED_PROPOSAL"
@@ -87,6 +88,13 @@ class ReasonCode(Enum):
     NOT_MECHANICAL = "NOT_MECHANICAL"
     COORDINATE_ALREADY_SIGNED = "COORDINATE_ALREADY_SIGNED"
     EVIDENCE_EQUIVOCATED = "EVIDENCE_EQUIVOCATED"
+    PAYLOAD_DIGEST_MISMATCH = "PAYLOAD_DIGEST_MISMATCH"
+    NOT_YET_VALID = "NOT_YET_VALID"
+    VALIDITY_EXPIRED = "VALIDITY_EXPIRED"
+    NONCE_REPLAY = "NONCE_REPLAY"
+    COSIGN_MISSING = "COSIGN_MISSING"
+    COSIGN_SAME_KEY = "COSIGN_SAME_KEY"
+    SLOT_MISMATCH = "SLOT_MISMATCH"
     EQUIVOCATION_PROVEN = "EQUIVOCATION_PROVEN"
     EXTENSION_MISSING = "EXTENSION_MISSING"
 
@@ -163,6 +171,13 @@ BORDER_REASONS: frozenset[ReasonCode] = frozenset(
         ReasonCode.NOT_MECHANICAL,
         ReasonCode.COORDINATE_ALREADY_SIGNED,
         ReasonCode.EVIDENCE_EQUIVOCATED,
+        ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        ReasonCode.NOT_YET_VALID,
+        ReasonCode.VALIDITY_EXPIRED,
+        ReasonCode.NONCE_REPLAY,
+        ReasonCode.COSIGN_MISSING,
+        ReasonCode.COSIGN_SAME_KEY,
+        ReasonCode.SLOT_MISMATCH,
     }
 )
 

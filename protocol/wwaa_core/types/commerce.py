@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from wwaa_core.actions import ActionKind
 from wwaa_core.dst import (
     AEAD_NONCE_BYTES,
     AEAD_SUITE,
@@ -35,6 +36,7 @@ from wwaa_core.types.model import (
     amount,
     arr,
     asset,
+    boolean,
     const,
     digest,
     enum,
@@ -51,6 +53,8 @@ from wwaa_core.types.model import (
 )
 
 _KEM_CT_BYTES = int(SUITES["frodokem-640-shake-salted"]["ciphertext_bytes"])
+_ENVELOPE_PAYLOAD_MAX = 65536
+_GRANT_ACTIONS = tuple(kind.value for kind in ActionKind)
 _KEM_SUITE = "frodokem-640-shake-salted"
 _RESULTS = ("SATISFIED", "PARTIAL", "NOT_SATISFIED", "INDETERMINATE")
 _HOLD_OPS = ("HOLD_SETTLE", "HOLD_RELEASE", "HOLD_REFUND_BREACH")
@@ -376,10 +380,14 @@ class SealedBox(Record):
 
 
 class Observation(Record):
-    """One observation statement (spec p.497). ``observed_at`` is a logical index."""
+    """One observation statement (spec p.497). ``observed_at`` is a logical index.
+
+    ``observation_slot`` uses the same namespaced-label grammar as
+    ``terms.observation_slots``. Bond evidence is defined per declared slot.
+    """
 
     type_id = "obs.statement"
-    origin = "spec p.497; role and kind are namespaced labels, a PoC narrowing"
+    origin = "spec p.497; role, kind and observation_slot are namespaced labels"
     fields = (
         schema_field(type_id),
         digest("subject_ref"),
@@ -388,6 +396,7 @@ class Observation(Record):
         index("observed_at"),
         digest("measurements_digest"),
         digest("previous_digest", null=True),
+        label("observation_slot"),
     )
     example = ex(
         type_id,
@@ -397,6 +406,7 @@ class Observation(Record):
         observed_at="15",
         measurements_digest=D(71),
         previous_digest=None,
+        observation_slot="poc:alpha",
     )
 
 
@@ -557,6 +567,36 @@ class UseReceipt(Record):
     )
 
 
+class RightsGrant(Record):
+    """Rights grant for one resource (WWAA v5.3 RGT-004, RGT-007, RGT-012).
+
+    ``allowed_actions`` and ``denied_actions`` are action kinds. A consult-only
+    grant names whether a consented quote digest is required and, when one is
+    bound, carries that digest.
+    """
+
+    type_id = "rights.grant"
+    origin = "spec pp.107-110; wire record for the gate's rights grant"
+    fields = (
+        schema_field(type_id),
+        digest("resource_digest"),
+        arr("allowed_actions", item("enum", values=_GRANT_ACTIONS), min_items=0, unique=True),
+        arr("denied_actions", item("enum", values=_GRANT_ACTIONS), min_items=0, unique=True),
+        boolean("consult_only"),
+        boolean("requires_consented_quote"),
+        digest("consented_quote_digest", null=True),
+    )
+    example = ex(
+        type_id,
+        resource_digest=D(78),
+        allowed_actions=["CONSULT_EXECUTE"],
+        denied_actions=["AI_TRAINING", "REDISTRIBUTE"],
+        consult_only=False,
+        requires_consented_quote=False,
+        consented_quote_digest=None,
+    )
+
+
 class RoyaltyPolicy(Record):
     """Fee split that pins one BOM revision (spec p.416, appendix L.8).
 
@@ -648,7 +688,9 @@ class WwapEnvelope(Record):
 
     The Python validator checks ``payload`` against ``type``. The exported
     JSON Schema types ``payload`` only as an object; Python is the authority.
-    An empty ``att`` is an unsigned record.
+    The payload is at most 65,536 canonical bytes, which covers an
+    ``access.release`` record and its 9,752-byte ciphertext. An empty ``att``
+    is an unsigned record.
     """
 
     type_id = "wwap.envelope"
@@ -657,7 +699,7 @@ class WwapEnvelope(Record):
         schema_field(type_id),
         const("v", 1),
         enum("type", RECORD_TYPES),
-        _opaque("payload"),
+        _opaque("payload", max_bytes=_ENVELOPE_PAYLOAD_MAX),
         arr("att", ref("_", "signature.block"), min_items=0, max_items=8, digest=False),
     )
     example = ex(

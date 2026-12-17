@@ -17,7 +17,11 @@ final status before quorum. Appendix C.4's embedded ``signatures`` list lost
 to that separate type. ``history_root`` and ``omniroot`` are digests of trees
 this package does not build.
 
-Equivocation evidence is shape only. Signature bytes are not verified here.
+Equivocation evidence is shape only. A checkpoint slot keeps the coordinate
+this record already had. An observation slot names ``subject_ref``, ``role``
+and ``kind`` and carries ``WWAP_ENVELOPE`` signatures. Signature bytes are
+not verified here. ``finalized.checkpoint`` is a separate record.
+``ledger.checkpoint`` remains ``PROPOSED``.
 """
 
 from __future__ import annotations
@@ -39,9 +43,12 @@ from wwaa_core.types.model import (
     const,
     digest,
     enum,
+    hexbytes,
     ident,
     index,
     integer,
+    label,
+    obj,
     ref,
     schema_field,
 )
@@ -66,6 +73,14 @@ LEDGER_OPS: tuple[str, ...] = (
     "POLICY_UPDATE",
 )
 ZERO_POSTING: frozenset[str] = frozenset({"CLOCK_ADVANCE", "DECISION_RECORD", "POLICY_UPDATE"})
+_SIGNING_PROFILES = ("production-128s", "test-128f")
+_SLOT_TYPES = ("checkpoint", "observation")
+_LEAF = (
+    ident("label"),
+    const("schema", "wwaa-poc/compartment.leaf/1"),
+    digest("revision_root"),
+    hexbytes("blinding", nbytes=32),
+)
 
 
 def _acct(name: str) -> Field:
@@ -589,9 +604,11 @@ class ValidatorSet(Record):
 class ValidatorSignature(Record):
     """One validator's detached signature over a proposed checkpoint body.
 
-    The signature algorithm is ``slh-dsa-shake-128s`` (appendix C.5). The
-    signed-context purpose is ``CHECKPOINT`` and its payload digest is the
-    body digest. This record does not verify the signature bytes.
+    Without ``signing_profile``, or with ``production-128s``, the algorithm is
+    ``slh-dsa-shake-128s`` (appendix C.5). ``test-128f`` is accepted only when
+    the record carries that profile. The signed-context purpose is
+    ``CHECKPOINT`` and its payload digest is the body digest. This record does
+    not verify the signature bytes.
     """
 
     type_id = "validator.signature"
@@ -600,34 +617,48 @@ class ValidatorSignature(Record):
         schema_field(type_id),
         digest("body_digest"),
         ref("signature", "signature.block"),
+        enum("signing_profile", _SIGNING_PROFILES, optional=True),
     )
     example = ex(type_id, body_digest=D(114), signature=_checkpoint_sig(D(114), 0x41))
 
     @staticmethod
     def check(obj: dict[str, Any]) -> None:
-        _require_checkpoint_sig(obj["signature"], obj["body_digest"], "validator.signature")
+        _require_profile_sig(
+            obj["signature"],
+            obj["body_digest"],
+            "validator.signature",
+            obj.get("signing_profile", "production-128s"),
+        )
 
 
 class EquivocationEvidence(Record):
-    """Two conflicting signatures at one coordinate (spec p.104, appendix C.6).
+    """Two conflicting signatures at one declared slot (spec p.104, appendix C.6).
 
-    Shape only: same key id, same coordinate, different body digests, and each
-    signature's payload digest equals its body digest. No cryptographic verify.
+    Absent ``slot_type`` means a checkpoint slot, and that form is the one this
+    record already published. An observation slot nulls the checkpoint
+    coordinate and names ``subject_ref``, ``role`` and ``kind``. Shape only:
+    same key id, different body digests, and each signature's payload digest
+    equals its body digest. No cryptographic verify.
     """
 
     type_id = "equivocation.evidence"
     origin = "spec p.104; appendix C.6. Verification is out of this package"
     fields = (
         schema_field(type_id),
-        ident("issuer"),
-        ident("log_namespace"),
-        ident("branch_id"),
-        index("sequence"),
+        ident("issuer", null=True),
+        ident("log_namespace", null=True),
+        ident("branch_id", null=True),
+        index("sequence", null=True),
         digest("key_id"),
         digest("first_body_digest"),
         digest("second_body_digest"),
         ref("first_signature", "signature.block"),
         ref("second_signature", "signature.block"),
+        enum("slot_type", _SLOT_TYPES, optional=True),
+        enum("signing_profile", _SIGNING_PROFILES, optional=True),
+        digest("subject_ref", optional=True),
+        label("role", optional=True),
+        label("kind", optional=True),
     )
     example = ex(
         type_id,
@@ -646,10 +677,72 @@ class EquivocationEvidence(Record):
     def check(obj: dict[str, Any]) -> None:
         if obj["first_body_digest"] == obj["second_body_digest"]:
             raise SchemaError("equivocation.evidence", "the two body digests must differ")
-        _require_checkpoint_sig(obj["first_signature"], obj["first_body_digest"], "equivocation.evidence.first")
-        _require_checkpoint_sig(obj["second_signature"], obj["second_body_digest"], "equivocation.evidence.second")
+        _require_slot_sigs(obj)
         if obj["first_signature"]["key_id"] != obj["key_id"] or obj["second_signature"]["key_id"] != obj["key_id"]:
             raise SchemaError("equivocation.evidence.key_id", "both signatures must use the named key")
+
+
+class CompartmentManifest(Record):
+    """Sub-state leaves bound to a block's transaction root.
+
+    The chain hashes this object with ``digest("wwaa-poc/v1/compartment.manifest",
+    canonical bytes)``. Every field enters that preimage. ``compartment.leaf``
+    is an inline object, not a separate record type.
+    """
+
+    type_id = "compartment.manifest"
+    origin = "spec p.242; the chain package's compartment manifest"
+    fields = (
+        schema_field(type_id),
+        arr("compartments", obj("_", _LEAF), min_items=0),
+        digest("tx_root"),
+        index("tx_count"),
+    )
+    example = ex(
+        type_id,
+        compartments=[
+            {
+                "label": "holds-disputes",
+                "schema": "wwaa-poc/compartment.leaf/1",
+                "revision_root": D(112),
+                "blinding": "00" * 32,
+            }
+        ],
+        tx_root=D(111),
+        tx_count="1",
+    )
+
+
+class FinalizedCheckpoint(Record):
+    """A checkpoint after quorum. The embedded body remains ``PROPOSED``.
+
+    ``signing_profile`` is required here so a production block and a
+    ``test-128f`` block cannot be confused. Validator votes carry the profile
+    only when they use the test parameter set.
+    """
+
+    type_id = "finalized.checkpoint"
+    origin = "the chain package's finalised checkpoint; ledger.checkpoint is unchanged"
+    fields = (
+        schema_field(type_id),
+        const("status", "ISSUED_FINAL"),
+        enum("signing_profile", _SIGNING_PROFILES),
+        digest("body_digest"),
+        digest("tx_root"),
+        ref("compartment_manifest", "compartment.manifest"),
+        ref("body", "ledger.checkpoint"),
+        arr("signatures", ref("_", "validator.signature"), min_items=0, max_items=64),
+    )
+    example = ex(
+        type_id,
+        status="ISSUED_FINAL",
+        signing_profile="production-128s",
+        body_digest=D(114),
+        tx_root=D(111),
+        compartment_manifest=copy.deepcopy(CompartmentManifest.example),
+        body=copy.deepcopy(CheckpointBlock.example),
+        signatures=[copy.deepcopy(ValidatorSignature.example)],
+    )
 
 
 class DecisionRecord(Record):
@@ -691,3 +784,58 @@ def _require_checkpoint_sig(block: dict[str, Any], body_digest: str, path: str) 
         raise SchemaError(path, "checkpoint signatures use purpose CHECKPOINT")
     if block["ctx"]["payload_digest"] != body_digest:
         raise SchemaError(path, "payload digest does not match the body digest")
+
+
+def _require_profile_sig(block: dict[str, Any], body_digest: str, path: str, profile: str) -> None:
+    if profile == "production-128s":
+        _require_checkpoint_sig(block, body_digest, path)
+        return
+    if block["alg"] != "slh-dsa-shake-128f":
+        raise SchemaError(path, "test-128f profile requires slh-dsa-shake-128f")
+    if block["ctx"]["suite_id"] != "slh-dsa-shake-128f":
+        raise SchemaError(path, "test-128f profile requires slh-dsa-shake-128f")
+    if block["ctx"]["purpose"] != "CHECKPOINT":
+        raise SchemaError(path, "checkpoint signatures use purpose CHECKPOINT")
+    if block["ctx"]["payload_digest"] != body_digest:
+        raise SchemaError(path, "payload digest does not match the body digest")
+
+
+def _require_slot_sigs(obj: dict[str, Any]) -> None:
+    slot = obj.get("slot_type", "checkpoint")
+    profile = obj.get("signing_profile", "production-128s")
+    pairs = (
+        ("equivocation.evidence.first", obj["first_signature"], obj["first_body_digest"]),
+        ("equivocation.evidence.second", obj["second_signature"], obj["second_body_digest"]),
+    )
+    if slot == "checkpoint":
+        for name in ("issuer", "log_namespace", "branch_id", "sequence"):
+            if obj[name] is None:
+                raise SchemaError(f"equivocation.evidence.{name}", "a checkpoint slot names its coordinate")
+        for name in ("subject_ref", "role", "kind"):
+            if obj.get(name) is not None:
+                raise SchemaError("equivocation.evidence", "observation coordinates belong on an observation slot")
+        for path, block, body_digest in pairs:
+            _require_profile_sig(block, body_digest, path, profile)
+        return
+    for name in ("issuer", "log_namespace", "branch_id", "sequence"):
+        if obj[name] is not None:
+            raise SchemaError(f"equivocation.evidence.{name}", "an observation slot has no checkpoint coordinate")
+    for name in ("subject_ref", "role", "kind"):
+        if obj.get(name) is None:
+            raise SchemaError(f"equivocation.evidence.{name}", "an observation slot names subject, role and kind")
+    forced = {"production-128s": "slh-dsa-shake-128s", "test-128f": "slh-dsa-shake-128f"}
+    alg = forced[profile] if "signing_profile" in obj else None
+    seen: list[str] = []
+    for path, block, body_digest in pairs:
+        suite = alg if alg is not None else block["alg"]
+        if suite not in ("slh-dsa-shake-128s", "slh-dsa-shake-128f"):
+            raise SchemaError(path, "observation signatures use slh-dsa-shake-128s or slh-dsa-shake-128f")
+        if block["alg"] != suite or block["ctx"]["suite_id"] != suite:
+            raise SchemaError(path, "observation signature suite does not match the declared profile")
+        if block["ctx"]["purpose"] != "WWAP_ENVELOPE":
+            raise SchemaError(path, "observation signatures use purpose WWAP_ENVELOPE")
+        if block["ctx"]["payload_digest"] != body_digest:
+            raise SchemaError(path, "payload digest does not match the body digest")
+        seen.append(block["alg"])
+    if seen[0] != seen[1]:
+        raise SchemaError("equivocation.evidence", "both signatures must use the same suite")

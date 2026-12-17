@@ -55,6 +55,7 @@ from wwaa_core.types.signing import SignPurpose
 _ACTIONS = tuple(kind.value for kind in ActionKind)
 _SUITES = tuple(SUITES)
 _LIMIT_FIELDS = (asset("asset_id"), amount("max_amount"))
+_ACTION_LIMIT = (enum("action_kind", _ACTIONS), asset("asset_id"), amount("max_amount"))
 _VALIDITY = (
     index("not_before"),
     index("expires_at"),
@@ -165,6 +166,7 @@ def _mandate_fields(type_id: str) -> tuple[Any, ...]:
         index("expires_at"),
         digest("status_reference", null=True),
         obj("attenuation", _ATTENUATION),
+        arr("per_action_limits", obj("_", _ACTION_LIMIT), min_items=0, optional=True),
     )
 
 
