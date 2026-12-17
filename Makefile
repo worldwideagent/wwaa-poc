@@ -7,9 +7,12 @@ export PY_IMAGE LIBOQS_VERSION LIBOQS_COMMIT IMAGE_PREFIX
 BASE_TARGETS := protocol-base protocol-svc protocol-test app-base app-test
 DOCKER_RUN_OFFLINE := docker run --rm --network none --read-only --tmpfs /tmp:exec,mode=1777
 
-.PHONY: help lock base smoke bench wp
+.PHONY: help lock base smoke bench wp g0 test boundaries
 help:
-	@echo "setup web demo test test-stack boundaries | doctor lock base smoke bench wp WP=<ID>"
+	@echo "Exists now:  doctor lock base smoke bench | g0 test boundaries | wp WP=<ID>"
+	@echo "             contracts-check golden-check vectors-check strings-check docs-check"
+	@echo "             boundaries-static manifest-check render-compose topo-smoke"
+	@echo "Planned:     setup web demo test-stack boundaries-stack audit (milestone M1)"
 
 ## lock: resolve and hash-pin Python dependencies (network; part of setup)
 lock:
@@ -35,5 +38,17 @@ smoke:
 wp:
 	@test -n "$(WP)" || (echo "usage: make wp WP=<ID>"; exit 2)
 	@python3 tools/wp_check.py $(WP) $(WPFLAGS)
+
+## boundaries: every boundary check that exists today (static rules; the runtime probes join at M1)
+boundaries: boundaries-static
+
+## g0: the foundation gate. Every command must exit 0.
+g0: smoke contracts-check golden-check vectors-check strings-check docs-check boundaries-static manifest-check render-compose
+	@python3 tools/wp_check.py INTEG --no-lint
+	@echo "g0: all foundation checks passed (run 'make topo-smoke' and 'make bench' separately: they start containers)"
+
+## test: the fast tier. Every package's tests, each in its own network-less container.
+test:
+	@python3 tools/test_all.py
 
 -include mk/*.mk

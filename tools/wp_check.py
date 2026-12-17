@@ -108,7 +108,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
     if len(args) != 1:
-        sys.exit("usage: wp_check.py <WP id> [--no-tests] [--no-lint]")
+        sys.exit("usage: wp_check.py <WP id> [--no-tests] [--no-lint] [--no-ownership]")
     wp = args[0]
     root = git("rev-parse", "--show-toplevel")
     common = os.path.abspath(os.path.join(root, git("rev-parse", "--git-common-dir", cwd=root)))
@@ -124,6 +124,8 @@ def main():
     changed |= set(git("ls-files", "--others", "--exclude-standard", cwd=root).split("\n"))
     changed.discard("")
     foreign = sorted(f for f in changed if not owned(f, pk["owns"]))
+    if "--no-ownership" in flags:
+        foreign = []  # integrator only: the fast tier and integration branches run every package's tests
     if foreign:
         print("OWNERSHIP FAILED for %s: these paths are not yours (file a change request instead):" % wp)
         for f in foreign:

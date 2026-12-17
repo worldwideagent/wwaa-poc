@@ -1,0 +1,140 @@
+# Internal Service Contracts Frozen by Package 0S
+
+This document indexes the internal protocol-plane HTTP service contracts frozen outside the Local Agent API (`/agent/v1`). Each contract lives in Python under `protocol/wwaa_services/`, exports a byte-stable OpenAPI 3.1 snapshot under `protocol/schemas/openapi/`, validates frozen wire records through `wwaa_core.types.validate`, disables FastAPI documentation routes, answers HTTP 501 `application/problem+json` on unimplemented backend methods, and ships a blocking `httpx` client with injectable transport (`SyncASGITransport` for in-process multi-service execution).
+
+Authority followed: `docs/design/PLAN.md` -> `docs/design/RULINGS.md` -> `docs/design/notes/reference-C3` (§3–§8), `reference-C1`, `reference-C2`, and `appendix-B/C/D`. Every snapshot is drift-checked by `make contracts-check` (`tools/gen_service_openapi.py --check`).
+
+---
+
+## 1. WWAP Border (`wwaa_services.agent_node.border_contract`)
+
+- **Listener:** `<p>-node`, `mesh` network, port `7000` (never reachable from any `app-*` network; rule 9).
+- **Snapshot:** `protocol/schemas/openapi/wwap_border.v1.openapi.json`
+- **Factory / Client:** `create_border_router`, `create_border_app`, `BorderBackend`, `UnimplementedBorderBackend`, `BorderClient`.
+
+| Method | Path | Network & Port | Caller | Body | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `GET` | `/healthz` | `mesh:7000` | Compose health probe, mesh peers | — | `BorderHealthResponse` (`status`, `node_id`, `account_id`, `policy_epoch`, `watermark`) | M1 |
+| `GET` | `/wwap/manifest` | `mesh:7000` | Peer agent nodes | — | `BorderManifestResponse` (`node_id`, `account_id`, `policy_epoch`, `profiles`, key ids as untrusted hints) | M1 |
+| `POST` | `/wwap/v1/route/interest` | `mesh:7000` | Peer agent nodes | One `wwap.envelope` (`route.interest` / `route.advert`) | `BorderEnvelopeResponse` (`accepted`, `operation_id`, `stage`, `decision`, `reason_codes`, optional `reply_envelope`) | M1 |
+| `POST` | `/wwap/v1/quotes` | `mesh:7000` | Peer agent nodes | One `wwap.envelope` (commerce quote / acceptance / hold instruction / release) | `BorderEnvelopeResponse` | M1 |
+| `POST` | `/wwap/v1/consultations` | `mesh:7000` | Peer agent nodes | One `wwap.envelope` (rights / consultation / completion / dispute) | `BorderEnvelopeResponse` | M2 |
+| `POST` | `/spine/v1/episodes` | `mesh:7000` | Peer agent nodes | One `wwap.envelope` (captured as unpromoted SPINE Episode) | `BorderEnvelopeResponse` (`episode_digest`) | M1 |
+| `GET` | `/wwap/v1/operations/{operation_id}` | `mesh:7000` | Peer agent nodes | — | `BorderOperationStatusResponse` (`stage`, `decision`, `reason_codes`, `receipts[]`, `retryable`) | M1 |
+| `GET` | `/wwap/v1/notifications` | `mesh:7000` | Peer agent nodes | Query: `cursor`, `wait_ms`, `limit` | `BorderNotificationsResponse` (`notifications[]`, `next_cursor`, `has_more`) | M1 |
+
+Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated with `wwaa_core.types.validate("wwap.envelope", ...)`. Unknown envelope `type` values are rejected with HTTP 400 `application/problem+json` (`code="UNTYPED_PROPOSAL"`, `reason_codes=["UNTYPED_PROPOSAL"]`), never HTTP 500.
+
+---
+
+## 2. Node Owner Approval Surface (`wwaa_services.agent_node.mesh_contract`)
+
+- **Listener:** `<p>-node`, `mesh` network, port `7000` (separate from UI origin `owner.localhost:8088`).
+- **Snapshot:** `protocol/schemas/openapi/owner.v1.openapi.json`
+- **Factory / Client:** `create_owner_router`, `create_owner_app`, `OwnerBackend`, `UnimplementedOwnerBackend`, `OwnerClient`.
+
+| Method | Path | Network & Port | Caller | Body | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `GET` | `/owner/v1/approval-requests/{approval_request_digest}` | `mesh:7000` | `owner-console` | — | `ApprovalRequestCardResponse` (`canonical_payload_b64`, `canonical_payload_digest`, typed `mandate_card` / `promotion_card` / `policy_card` / `action_card`, separated `untrusted_app_label`) | M1 |
+| `POST` | `/owner/v1/approvals` | `mesh:7000` | `owner-console` | Header `Idempotency-Key`; `OwnerApprovalSubmission` (`outcome`, validated `signed_record` + `signature.block` when `APPROVED`) | `OwnerApprovalAck` (`accepted`, `status`, `verified_cold_root_key_id`, `reason_codes`) | M1 |
+
+---
+
+## 3. Node Read-Only Inspection Surface (`wwaa_services.agent_node.mesh_contract`)
+
+- **Listener:** `<p>-node`, `mesh` network, port `7000`. Strictly `GET` only (enforced by test; rule 11).
+- **Snapshot:** `protocol/schemas/openapi/inspect.v1.openapi.json`
+- **Factory / Client:** `create_inspect_router`, `create_inspect_app`, `InspectBackend`, `UnimplementedInspectBackend`, `InspectClient`.
+
+| Method | Path | Network & Port | Caller | Body / Query | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `GET` | `/inspect/v1/flow` | `mesh:7000` | `inspector` | Query: `limit` | `InspectFlowResponse` (`signer_accept_count`, `signer_refuse_count`, `entries[]` with decision, reasons, `signer_invoked`) | M1 |
+| `GET` | `/inspect/v1/spine` | `mesh:7000` | `inspector` | Query: `spine_class`, `limit` | `InspectSpineResponse` (`revisions[]` with derived status, validated `spine.bom` `boms[]`) | M1 |
+| `GET` | `/inspect/v1/effects` | `mesh:7000` | `inspector` | — | `InspectEffectsResponse` (validated `active_state.summary`, `writer_fence`, `active_mandate_digests`) | M1 |
+| `GET` | `/inspect/v1/hooks` | `mesh:7000` | `inspector` | — | `InspectHooksResponse` (`hooks_enabled`, `events[]` demo-hook audit log) | M1 |
+| `GET` | `/inspect/v1/imports/{bundle_id}` | `mesh:7000` | `inspector` | — | `InspectImportResponse` (`reports_equal`, `node_report`, `verify2_report`) | M3 |
+
+`create_mesh_app(owner_backend, inspect_backend)` is also provided to mount `/owner/v1/*` and `/inspect/v1/*` together on a node's mesh listener alongside `create_border_router`.
+
+---
+
+## 4. Governed Demo Hooks (`wwaa_services.agent_node.hooks_contract`)
+
+- **Listener:** `<p>-node` (faults) and `ledger-sequencer` (clock), `hooks` internal network, port `7900` (rule 14).
+- **Env Gate:** Routes are mounted **only** when `WWAA_DEMO_HOOKS=1`; otherwise both apps mount zero routes (`live_route_table(app) == {}`) and return HTTP 404 `application/problem+json`.
+- **Auth:** Runner-held bearer token (`Authorization: Bearer <hooks_token>`), distinct from app tokens.
+- **Snapshots:** `protocol/schemas/openapi/hooks_node.v1.openapi.json` and `protocol/schemas/openapi/hooks_sequencer.v1.openapi.json`.
+- **Factory / Client:** `create_node_hooks_router`, `create_node_hooks_app`, `NodeHooksClient`; `create_sequencer_hooks_router`, `create_sequencer_hooks_app`, `SequencerHooksClient`.
+
+### 4a. Node Fault Hooks (`hooks_node.v1.openapi.json`)
+
+| Method | Path | Network & Port | Caller | Body | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `POST` | `/demo/v1/faults` | `hooks:7900` | `scenario-runner` | Header `Idempotency-Key`; `NodeFaultRequest` (`fault` in closed set `drop_ack_once \| pause_status_follower`, `active`, optional `reason`) | `NodeFaultResponse` (`recorded_seq`, `node_id`, `fault`, `active`, `recorded_epoch`) | M1 |
+| `GET` | `/demo/v1/log` | `hooks:7900` | `scenario-runner` | — | `HooksLogResponse` (`service_id`, `entries[]`) | M1 |
+
+### 4b. Sequencer Clock Hook (`hooks_sequencer.v1.openapi.json`)
+
+| Method | Path | Network & Port | Caller | Body | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `POST` | `/demo/v1/clock/advance` | `hooks:7900` | `scenario-runner` | Header `Idempotency-Key`; `ClockAdvanceRequest` (`hours: int` in `1..8760`, strictly forward-only; floats/bools rejected) | `ClockAdvanceResponse` (`recorded_seq`, `previous_epoch`, `new_epoch`, `hours_advanced`, `tx_id`, `checkpoint_seq`) | M1 |
+| `GET` | `/demo/v1/log` | `hooks:7900` | `scenario-runner` | — | `HooksLogResponse` (`service_id`, `entries[]`) | M1 |
+
+---
+
+## 5. Ledger Sequencer (`wwaa_services.ledger_node.contract`)
+
+- **Listener:** `ledger-sequencer`, `mesh` network, port `7200`.
+- **Snapshot:** `protocol/schemas/openapi/ledger_sequencer.v1.openapi.json`
+- **Factory / Client:** `create_sequencer_router`, `create_sequencer_app`, `SequencerBackend`, `UnimplementedSequencerBackend`, `SequencerClient`.
+
+| Method | Path | Network & Port | Caller | Body / Query | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `GET` | `/healthz` | `mesh:7200` | Compose probe, mesh services | — | `SequencerHealthResponse` (`current_epoch`, `latest_checkpoint_seq`, `validator_set_digest`, `threshold`) | M1 |
+| `POST` | `/ledger/v1/ops` | `mesh:7200` | Agent nodes, `watchtower` | Header `Idempotency-Key`; `LedgerOpRequest` (`operation_id`, `wwap.envelope`, `await_finality`, `wait_ms`) | `LedgerOpResponse` (`status: ACCEPTED\|FINAL\|REJECTED`, `reason_codes`, `tx_id`, `vouch.receipt`, `checkpoint_seq`, `inclusion_proof`, `replayed`) | M1 |
+| `POST` | `/ledger/v1/policy-updates` | `mesh:7200` | `owner-console` | Header `Idempotency-Key`; `PolicyUpdateRequest` (`auth.policy_update` or `client.rebind`, `signature.block`, optional `new_keyset` & `new_keys`) | `PolicyUpdateResponse` (`status`, `policy_state`, `unresolved_effects_digest`, `checkpoint_seq`; CAS mismatch -> HTTP 409 `POLICY_EPOCH_CAS_CONFLICT`) | M3 (rebind), M4 (epoch bump) |
+| `GET` | `/wwap/v1/operations/{operation_id}` | `mesh:7200` | Agent nodes | — | `LedgerOperationStatusResponse` (`status`, `stage`, `receipt`, `checkpoint_seq`, `inclusion_proof`) | M1 |
+| `GET` | `/ledger/v1/status/{account_id}` | `mesh:7200` | Agent nodes, `owner-console` | — | `AccountStatusResponse` (`account.policy_state`, `keyset`, `keys`, `delegate_bindings`, `active_writer_fence`, `observed_epoch`, `max_status_age`, `checkpoint_seq`, `checkpoint_digest`, `execution_domain_digest`, `validator_set_digest`; `.to_account_state_snapshot()` & `.to_policy_watermark()`) | M1 |
+| `GET` | `/ledger/v1/checkpoints/latest` | `mesh:7200` | Agent nodes, `inspector`, `watchtower` | — | `FinalizedCheckpointView` (matches `FinalizedCheckpoint.to_dict()`; `.to_finalized_checkpoint()`) | M1 |
+| `GET` | `/ledger/v1/checkpoints/{seq}` | `mesh:7200` | Agent nodes, `inspector`, `watchtower` | — | `FinalizedCheckpointView` | M1 |
+| `GET` | `/ledger/v1/proofs/{leaf_digest}` | `mesh:7200` | Agent nodes, `inspector` | — | `InclusionProofResponse` (`checkpoint_seq`, `history_root`, `MerkleProofView`) | M1 |
+| `GET` | `/ledger/v1/accounts/{account_id}` | `mesh:7200` | Agent nodes, `inspector` | — | `LedgerAccountResponse` (`accounts[]` with `booked`, `ref_epoch`, `live`) | M1 |
+| `GET` | `/ledger/v1/holds/{hold_id}` | `mesh:7200` | Agent nodes, `inspector` | — | `LedgerHoldResponse` (hold amounts, `booked`/`ref_epoch`/`live_amount`, `state`, `frozen_slices[]`) | M1 |
+| `GET` | `/ledger/v1/journal` | `mesh:7200` | `inspector` | Query: `after_seq`, `limit`, `op` (`LedgerOp`) | `LedgerJournalPageResponse` (`entries[]` with validated `ledger.transaction`, `sum_zero_verified`) | M1 |
+| `GET` | `/ledger/v1/stream` | `mesh:7200` | Agent nodes, `watchtower`, `inspector` | Query: `cursor`, `wait_ms`, `limit` | `LedgerStreamResponse` (`events[]`, `next_cursor`, `has_more`) | M1 |
+
+---
+
+## 6. Ledger Validators (`wwaa_services.ledger_node.contract`)
+
+- **Listener:** `validator-1..3`, internal `ledger` network, port `7300` (reachable **only** by `ledger-sequencer`; never reachable from `mesh` or any agent node per RULINGS).
+- **Snapshot:** `protocol/schemas/openapi/ledger_validator.v1.openapi.json`
+- **Factory / Client:** `create_validator_router`, `create_validator_app`, `ValidatorBackend`, `UnimplementedValidatorBackend`, `ValidatorClient`.
+
+| Method | Path | Network & Port | Caller | Body | Result | First Milestone |
+|---|---|---|---|---|---|---|
+| `GET` | `/healthz` | `ledger:7300` | Compose probe, `ledger-sequencer` | — | `ValidatorHealthResponse` (`validator_id`, `validator_key_id`, `head_sequence`, `head_digest`, `signing_profile`) | M1 |
+| `POST` | `/validator/v1/proposals` | `ledger:7300` | `ledger-sequencer` | Header `Idempotency-Key`; `ValidatorProposalRequest` (`signing_profile`, `execution_domain_digest`, `ledger.checkpoint`, `body_digest`, `tx_root`, `compartment_manifest`, `envelopes[]`, `transactions[]`) | `ValidatorProposalResponse` (`accepted`, profile-validated `validator.signature` `vote`, or refusal `reason_codes[]`) | M1 |
+| `POST` | `/validator/v1/finals` | `ledger:7300` | `ledger-sequencer` | Header `Idempotency-Key`; `ValidatorFinalRequest` (`FinalizedCheckpointView`) | `ValidatorFinalResponse` (`applied`, `head_sequence`, `reason_codes[]`) | M1 |
+
+---
+
+## 7. Open Questions Decided in This Freeze
+
+1. **Snapshot split for multi-surface services.** Rather than one monolithic snapshot for an agent node or the hooks listener, each distinct listener/security boundary gets its own OpenAPI snapshot (`wwap_border`, `owner`, `inspect`, `hooks_node`, `hooks_sequencer`, `ledger_sequencer`, `ledger_validator`). This lets every live FastAPI app satisfy rule 12 ("live route table equals its committed snapshot") directly and isolates the strictly `GET`-only `/inspect/v1/*` contract from `/owner/v1/*`.
+2. **Supporting both `production-128s` and `test-128f` validator votes.** The frozen `wwaa_core.types.ledger.ValidatorSignature` hardcodes `slh-dsa-shake-128s` (noted in `wwaa_ledger.quorum` as CR-CHAIN-01). `FinalizedCheckpointView` and `ValidatorProposalResponse` therefore validate votes via `wwaa_ledger.quorum.validate_validator_vote_shape(vote, signing_profile=...)`, keeping `production-128s` strictly on `128s` while permitting labelled `test-128f` chains in fast-tier tests (PLAN ruling 9).
+3. **Complete gate snapshot in `GET /ledger/v1/status/{account_id}`.** Reference C3 §4 listed only policy epoch, keyset and checkpoint sequence, whereas `wwaa_core.mandates.models.AccountStateSnapshot`, `PolicyWatermark` and `wwaa_core.broker.gate.GateSnapshot` also require the enrolled `keys` map, `delegate_bindings`, `active_writer_fence`, `observed_epoch`, `max_status_age`, `execution_domain_digest` and `validator_set_digest`. All of these are included on `AccountStatusResponse` with `.to_account_state_snapshot()` and `.to_policy_watermark()` helpers.
+4. **Hooks listener separation and zero-route off state.** Node faults (`/demo/v1/faults`) and the sequencer clock hook (`/demo/v1/clock/advance`) share port `7900` on the `hooks` network and both carry `GET /demo/v1/log` plus runner bearer-token auth, but live on separate apps (`create_node_hooks_app`, `create_sequencer_hooks_app`). When `WWAA_DEMO_HOOKS != "1"`, neither app mounts any router at all (`live_route_table(app) == {}`) and every request gets HTTP 404 `application/problem+json`.
+5. **Requiring `Idempotency-Key` on service POST mutations.** `POST /owner/v1/approvals`, `POST /demo/v1/faults`, `POST /demo/v1/clock/advance`, `POST /ledger/v1/ops`, `POST /ledger/v1/policy-updates`, `POST /validator/v1/proposals`, and `POST /validator/v1/finals` all require header `Idempotency-Key`. Border envelope POSTs (`/wwap/v1/*`, `/spine/v1/episodes`) carry their replay key inside the signed envelope's `signed.context.operation_id` and therefore take raw `wwap.envelope` bodies without an extra header.
+6. **Blocking client in-process ASGI transport.** FastAPI apps are ASGI while `httpx.Client` is blocking. Both `border_contract` and `ledger_node.contract` provide `SyncASGITransport` (wrapping `httpx.ASGITransport` with thread-safe fallback when called from inside an already-running event loop), enabling two FastAPI services to call each other in one process with zero network and zero `starlette.testclient` deprecation warnings.
+7. **Package independence.** `wwaa_services.ledger_node.contract` imports only `wwaa_core` and `wwaa_ledger` (never `wwaa_services.agent_node`), keeping the ledger service cleanly decoupled from the agent node.
+
+---
+
+## 8. Items in Reference C3 Not Expressed Here
+
+- **Inspector UI web pages (`inspector:8080`) and Owner Console web pages (`owner-console:8088`).** C3 §6–§7 list browser HTML routes (`/approve/{digest}`, `/ledger/accounts`, `/blocks/{seq}/verify`, `/royalty/{utilization_event_id}`, etc.). Those are server-rendered HTML UI routes owned by the `inspector` and `owner-console` packages, not JSON service APIs.
+- **Demo Control UI & red-team trigger (`scenario-runner:8084`, `redteam-actor:7700`).** C3 §8 lists harness UI POSTs (`/v1/drills/exit`, `/v1/redteam/rt{n}`, etc.), which live in `scenarios/control/` (harness plane) rather than `protocol/wwaa_services/`.
+- **Unix domain socket protocols (`delegate.sock`, `adjudicator.sock`, `kem.sock`, `cold.sock`, `verify2.sock`).** C3 §5 socket framing is already frozen in `wwaa_services.isolated_signer.protocol`, `wwaa_services.cold_device.protocol`, and the `verify2` package; HTTP OpenAPI snapshots do not apply to Unix sockets.
+- **Per-envelope-type border payload allowlists.** C3 §3 lists envelope types (such as `commerce.quote_request`, `commerce.order_ack`, `vouch.hold_request`, `vouch.hold_ack`, `vouch.allocation`, `auth.status`, `access.reseal_request`, `completion.decision`, `rights.terms`, `rights.grant`, `rights.utilization_event`, `dispute.evidence`, `dispute.provisional_hold`, `bond.evidence`, `op.status`) that do not exist as separate `wwaa_core.dst.RECORD_TYPES` entries in frozen package 0B. The border contract validates against `wwaa_core.dst.RECORD_TYPES` (via `wwaa_core.types.validate("wwap.envelope", ...)`), and routing a specific record type to a specific border path is enforced by the node implementation (not hard-coded per path in the schema) so additive record-type updates stay backwards-compatible.
+- **Exact `app_terms` / `payload` JSON Schema inside OpenAPI.** Because `wwaa_core.types.validate` is the Python authority (including the RFC 8785 float ban and cross-field checks), embedded frozen wire records appear in the OpenAPI snapshots as documented `type: object` schemas while full structural enforcement happens at runtime through `wwaa_core.types.validate` and `loads_strict`.
