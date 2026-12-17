@@ -950,6 +950,56 @@
         }
       ]
     },
+    "owner_approval": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "expires_at": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "MANDATE_ISSUE",
+                "PROMOTION_APPROVAL",
+                "CLIENT_REBIND",
+                "EPOCH_BUMP",
+                "ACTION_APPROVAL"
+              ],
+              "type": "string"
+            },
+            "node_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "schema": {
+              "const": "wwaa-poc/spine.owner_approval/1"
+            },
+            "subject_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "kind",
+            "subject_digest",
+            "account_id",
+            "node_id",
+            "expires_at"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "owner_approval_signature": {
       "anyOf": [
         {

@@ -159,13 +159,16 @@ _EXTENSION_NAMES = (
     "cold_root_signature",
     "activate_pending_key",
     "approval_code",
+    "owner_approval",
     "owner_approval_signature",
 )
 _ALLOWED_EXTENSIONS: dict[str, frozenset[str]] = {
     "SIGN_DISPATCH": frozenset({"payload_type", "payload", "recheck_context"}),
     "SIGN_WWAP_ENVELOPE": frozenset({"payload_type", "payload"}),
     "SIGN_CHILD_MANDATE": frozenset({"payload_type", "payload", "recheck_context"}),
-    "SIGN_SPINE_DECISION": frozenset({"payload_type", "payload", "owner_approval_signature"}),
+    "SIGN_SPINE_DECISION": frozenset(
+        {"payload_type", "payload", "owner_approval", "owner_approval_signature"}
+    ),
     "APPLY_POLICY_UPDATE": frozenset({"policy_update", "cold_root_signature", "activate_pending_key"}),
     "KEM_DECAPSULATE": frozenset({"envelope", "sender_key"}),
     "PREPARE_ROTATION": frozenset(),
@@ -235,6 +238,10 @@ class SignerRequest(Record):
     pair also carries that pair. When the intent names
     ``effect_payload_digest``, it equals ``m.payload_digest`` and the object
     digest of the payload. The example omits the evidence records.
+
+    On ``SIGN_SPINE_DECISION``, optional ``owner_approval`` is a
+    ``spine.owner_approval`` record. It is validated when present, and null
+    is allowed. Other operations refuse the field. The example omits it.
     """
 
     type_id = "signer.request"
@@ -266,6 +273,7 @@ class SignerRequest(Record):
             null=True,
         ),
         ref("owner_approval_signature", "signature.block", optional=True, null=True),
+        ref("owner_approval", "spine.owner_approval", optional=True, null=True),
     )
     example = ex(
         type_id,
