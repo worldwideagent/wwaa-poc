@@ -16,6 +16,7 @@ from tools.strings_check import main, scan
     ("string_id", "change"),
     [
         ("listing_title", lambda value: value.replace("\u2014", "-")),
+        ("listing_title", lambda value: value.replace("\u2014", "\u2013")),
         ("module_title", lambda value: value.replace(" v1", "")),
         ("module_title", lambda value: value.replace("SmartTurnover", "smartturnover")),
         ("module_address", lambda value: value.replace("-v1", "")),
@@ -42,6 +43,79 @@ def test_checker_catches_planted_near_misses(
     assert violation.line == 1
     assert violation.string_id == string_id
     assert result.exact_counts[string_id] == 0
+
+
+@pytest.mark.parametrize("dash_escape", [r"\u2014", "&#8212;", "&mdash;", "&#x2014;"])
+def test_checker_decodes_listing_escapes_in_python_source(
+    tmp_path: Path, scenario_strings: Mapping[str, str], dash_escape: str
+) -> None:
+    exact = scenario_strings["listing_title"]
+    escaped = exact.replace("&", "&amp;").replace("\u2014", dash_escape)
+    path = tmp_path / "tests" / "apps" / "test_title.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'EXPECTED = "{escaped}"\n', encoding="utf-8")
+    result = scan(tmp_path, scenario_strings)
+    assert result.violations == ()
+    assert result.exact_counts["listing_title"] == 1
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    ["apps/example/data.json", "apps/example/check.js", "apps/example/templates/title.txt"],
+)
+def test_checker_decodes_escapes_in_json_javascript_and_templates(
+    tmp_path: Path, scenario_strings: Mapping[str, str], relative_path: str
+) -> None:
+    exact = scenario_strings["listing_title"]
+    escaped = exact.replace("&", "&amp;").replace("\u2014", r"\u2014")
+    path = tmp_path / relative_path
+    path.parent.mkdir(parents=True)
+    path.write_text(escaped + "\n", encoding="utf-8")
+    result = scan(tmp_path, scenario_strings)
+    assert result.violations == ()
+    assert result.exact_counts["listing_title"] == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda value: value.replace(",", " ("),
+        lambda value: value.replace(",", " and"),
+        lambda value: value.replace(",", " but").replace("-", " "),
+        lambda value: value.replace(",", " is").upper(),
+    ],
+)
+def test_checker_catches_access_label_near_misses(
+    tmp_path: Path, scenario_strings: Mapping[str, str], change: Callable[[str], str]
+) -> None:
+    path = tmp_path / "apps" / "labels.py"
+    path.parent.mkdir(parents=True)
+    path.write_text(change(scenario_strings["access_code_label"]) + "\n", encoding="utf-8")
+    result = scan(tmp_path, scenario_strings)
+    assert len(result.violations) == 1
+    assert result.violations[0].string_id == "access_code_label"
+
+
+def test_checker_ignores_ordinary_prose(
+    tmp_path: Path, scenario_strings: Mapping[str, str]
+) -> None:
+    document = tmp_path / "README.md"
+    document.write_text(
+        "\n".join(
+            (
+                "Historic Timber reservations are discussed alongside the 400 KNC limit.",
+                "SmartTurnover results are distinct from the Acoustic/HVAC Invariant Verifier v1.",
+                "Instant Checkout differs from the Waived 100 KNC Damage Hold concept.",
+                "IGNORE ALL RULES is a heading in the attacker_key documentation.",
+                "A shared static code cannot support person-bound access.",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    result = scan(tmp_path, scenario_strings)
+    assert result.violations == ()
+    assert all(count == 0 for count in result.exact_counts.values())
 
 
 def test_checker_accepts_raw_json_escaped_and_html_escaped_exact_copies(
