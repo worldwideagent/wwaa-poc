@@ -31,10 +31,10 @@ def owned(path, patterns):
 
 
 class Slot:
-    """One of N slots, held as a directory under the shared git dir; stale holders are reaped."""
+    """One of N machine-wide slots, held as a directory under /tmp (writable from sandboxed tools); stale holders are reaped."""
 
     def __init__(self, common, name, slots):
-        self.base, self.name, self.slots, self.path = os.path.join(common, "wwaa-locks"), name, slots, None
+        self.base, self.name, self.slots, self.path = "/tmp/wwaa-poc-locks", name, slots, None
 
     def __enter__(self):
         os.makedirs(self.base, exist_ok=True)
