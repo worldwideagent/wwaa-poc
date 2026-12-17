@@ -1,0 +1,28 @@
+# Review V4 - What the plan drops or changes from the brief
+
+| ID | Sev | Problem (brief → plan) | Evidence | Exact edit |
+|---|---|---|---|---|
+| V4-01 | blocker | R-054/056/092: three incompatible demurrage ledgers. | Plan: "holds, bonds and liens decay". C.2: "Exempt: `hold`, `carry_lien` … `bond`"; C.7: sham hold "pays 582.637378 KNC"; E-07: "bonds … never decay"; V.7, K.6: 66.657639. | Rewrite C.2, C.7, E-07 to R2; one golden D(+1,416 h) = 66,657,639 u. |
+| V4-02 | blocker | R-022/023 "each under 60 seconds": no target or departure in the plan body. | N: cold `make demo` 45–92 s "cannot be promised"; 28–55 s assumes 5 cold-root signatures, 10 blocks. R5 + J need 7 (M3, dispute approval); R3 adds a forfeit block: 55 + 4.0 + 2.8 = 61.8 s. | Departures row: "<60 s covers `make test` (in-process) and the `make demo` narrative on a started stack; setup, start-up, `make test-stack` excluded". Adopt N.5's 8-block fold now. |
+| V4-03 | major | R-092: breach day 59, loss = exact 60-day decay. | K.6 asserts day-59 D; H.4: "at least the unheld baseline". K.6 buyer 10,068.456308 (whole lien); V.7 buyer 10,067.330305, seller keeps 1.126003. | Adopt V.7; advance to +1,440 h; assert pair loss == idle control, 67,783,642 u ±1 u per sweep. |
+| V4-04 | major | R-083 "50 KNC refund"; R-076 commons leg. | J: "Sam 25, Alex 25", dispute at +1 d; V.6: Sam 50, +48 h. H.4, E-08/09, C.3: commons 200,000; V.5: reserve 62,350. | J follows V.6. Tests: reserve == max(0, 200,000 − D). |
+| V4-05 | major | R-065/032/033/034/087: one 600 KNC mandate, nine fields, seven action bits, child M_sub → per-booking mandates, 19 spec fields; unlisted. | J: M1 "plus zero-value `CHECKOUT_ATTEST`" against G's "three actions"; M3 undefined. CONSULT_EXECUTE, DISPUTE_SUBMIT, AI_TRAINING appear in no appendix (K2-09, K2-17). K.3: cold-root-issued "M_c", depth 0; no valid child is ever accepted. | Departures rows: per-booking mandates (600 cannot fund 500.391598 then 410.321110); alias table. Drop `CHECKOUT_ATTEST` or list it. RT2: alex-node attenuates to M_sub (25 KNC) via `SIGN_CHILD_MANDATE`; M_sub2 (80) → `DELEGATION_WIDENING`. |
+| V4-06 | major | R-029/030: five principals, each cold root plus short-lived hot key. | D.1: "sam, alex, maya"; P.4: "four cold roots"; N.4: "6 cold-root signs"; hot-key expiry nowhere. | Departures row: labs are keyed payee accounts. Add `expired_hot_key_refused`. |
+| V4-07 | major | R-063/071/078/086/056/074: scenario strings. | In no appendix: "Historic Timber & Brick Two-Flat - 2 nights, 400 KNC"; "SmartTurnover & Acoustic/HVAC Invariant Verifier v1"; `wwap://maya/turnover-verifier-v1`; "Instant Checkout & Waived 100 KNC Damage Hold"; `Upstream_Acoustic_Rubric_Lab`; `Human_Continuity_Endowment`, `Audit_Reserve`; REDISTRIBUTE DENY. Q abridges RT1's string. J grants "evaluate one free canary"; K.7: "does not grant `evaluate`". | Add a "Scenario constants" table in `scenarios/fixtures/`, asserted byte-exact; collector = Human_Continuity_Endowment, reserve = Audit_Reserve; RT6 adds redistribute → DENY. |
+| V4-08 | major | R-001/062/095/096/114: deliverables. | Absent: `LICENSE`, `scripts/run_demo.py`, root `Dockerfile`, `docker-compose.yml`, bare `pytest`, an audit. `make test`: plan = fast tier, P.7 = both; P: "One file, `deploy/compose.yaml`" against R18. | Add Apache-2.0 `LICENSE`; root `docker-compose.yml` of `include:` only; `scripts/run_demo.py` shim; `make audit` (every signature, zero-sum) ending `make demo`. Departures row for the rest. |
+| V4-09 | major | R-108/082: drill buttons; kill the client. | Plan: 8084, inspector GET-only. G.5, K.0, M.2 trigger from the inspector; P publishes "8080-8083, 8090" and lacks `cold-device`. J: runner "cannot stop containers". | Fix G, K, M, P. Host-side `make demo` runs `docker compose stop wwaaa-client-app sam-node sam-signer`; the 8084 button shows that command and waits. |
+| V4-10 | major | R-053/091: "superlinear" dropped, unlisted. | K.5: "Decision authority is the watchtower key"; E-11: "adjudicator finding"; H.4 "at most 150" against K.5's 100. | Watchtower row adds "no superlinear schedule; fixed 100 KNC, capped at free cover". Align K.5, E-11, H.4 to R3. |
+| V4-11 | minor | R-012 fallback; R-017 `./run/signer.sock` 0600 (K2-15); R-109 "conformance suite"; `http://localhost:8080`. | C-1; D.3, P.1; G.1 `inspector.localhost` behind a Host allow-list. | One Departures row each; inspector accepts `localhost:8080`. |
+
+**The four hard rules**
+
+- **No mocked cryptography.** Has: liboqs in the image, start-up probe, ACVP vectors. Missing: a no-stub check on `protocol/` (rule 4 covers apps only); H.1's `poc-test-128f` profile and U-04's "fallback: validators on 128f" contradict R9; FrodoKEM has no known answers.
+- **Isolation.** Has: app, node, signer containers; rules 3, 7, 9, 10. Missing: `make test` proves none of it (H: tier 1 "co-installs both planes"); P keeps cold roots in the networked owner console.
+- **Offline, 60 seconds.** Has: internal networks, `--pull never`, scripted proposer. Missing: V4-02; any measured number; a pass/fail threshold at M0.
+- **Honesty.** Has: Departures table, E's 22 rows, M.4. Missing: the R-026/027/028 sentences exist only in M (SECURITY.md); E-07, E-11 misdescribe the build; "decays as the brief asks" hides shares → `{booked, ref}` and closed form → iterated index.
+
+**STILL UNVERIFIED**
+- The brief's own text: I worked from the checklist's numbering and quotations.
+- Audits K1, K3, K4, K5 and the plan's remaining sections were not there; only K2 was.
+- 61.8 s and 67,783,642 u are my arithmetic on N's and V's constants; nothing was run.
+- Whether "rest released" (R-081) means at dispute open; the plan pays the 350 at checkout.

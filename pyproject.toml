@@ -1,0 +1,32 @@
+# Tool configuration only. Distributions live in protocol/, sdk/ and apps/<app>/.
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["docs", ".worktrees", "sdk/wwaa_app_sdk/models.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S110", "PLE"]
+ignore = ["E501", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/*" = ["UP"]
+"deploy/**" = ["UP"]
+
+[tool.pytest.ini_options]
+addopts = "-q --strict-markers -p no:cacheprovider"
+markers = [
+  "unit: fast pure tests",
+  "crypto: uses real post-quantum signatures or KEM",
+  "kat: known-answer vectors",
+  "spine: governed memory",
+  "ledger: journal, blocks, quorum",
+  "broker: mandate gate",
+  "apps: application plane",
+  "boundary: protocol / application boundary rule",
+  "e2e: whole-story tests through the Local Agent API",
+  "redteam: attack must fail",
+  "specfix: fixture taken from the public specification",
+  "stack: needs the running container stack",
+  "timing: measured, never asserted inside tests",
+  "slow: uses SLH-DSA-128s signing",
+]
