@@ -1,0 +1,66 @@
+{
+  "$id": "wwaa-poc/v1/signer.stats",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Counter snapshot published by an isolated signer socket.",
+  "properties": {
+    "accepted_connections": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "audit_lines": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "decapsulated_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "indeterminate_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "op_connections": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ops": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    },
+    "policy_epoch": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "refused_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": "wwaa-poc/signer.stats/1"
+    },
+    "signed_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sockets": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "accepted_connections",
+    "op_connections",
+    "signed_count",
+    "decapsulated_count",
+    "refused_count",
+    "indeterminate_count",
+    "audit_lines",
+    "policy_epoch",
+    "ops",
+    "sockets"
+  ],
+  "title": "signer.stats",
+  "type": "object"
+}

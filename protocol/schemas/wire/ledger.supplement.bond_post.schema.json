@@ -1,0 +1,35 @@
+{
+  "$id": "wwaa-poc/v1/ledger.supplement.bond_post",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Supplement beside ``ledger.payload.bond_post``: claimant and optional schedule overrides.",
+  "properties": {
+    "cap_amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "claimant_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "loss_unit": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "response_window_epochs": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.supplement.bond_post/1"
+    }
+  },
+  "required": [
+    "schema",
+    "claimant_account"
+  ],
+  "title": "ledger.supplement.bond_post",
+  "type": "object"
+}
