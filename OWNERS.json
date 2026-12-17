@@ -586,34 +586,6 @@
         }
       ]
     },
-    "JOURNAL": {
-      "title": "Double-entry SQLite journal and deterministic application of ledger operations",
-      "plane": "protocol",
-      "owns": [
-        "protocol/wwaa_ledger/journal.py",
-        "protocol/wwaa_ledger/apply.py",
-        "protocol/wwaa_ledger/handlers/",
-        "protocol/wwaa_ledger/sql/",
-        "protocol/wwaa_ledger/state.py",
-        "mk/JOURNAL.mk",
-        "tests/protocol/journal/"
-      ],
-      "checks": [
-        {
-          "image": "protocol-test",
-          "mounts": [
-            "."
-          ],
-          "pythonpath": [
-            "protocol",
-            "."
-          ],
-          "pytest": [
-            "tests/protocol/journal"
-          ]
-        }
-      ]
-    },
     "CHAIN": {
       "title": "Merkle trees, checkpoint blocks, validator signatures, quorum and equivocation evidence",
       "plane": "protocol",
@@ -692,7 +664,7 @@
     },
     "LEDGER": {
       "plane": "protocol",
-      "title": "Ledger service: the keyless sequencer and the three validators",
+      "title": "Ledger service (keyless sequencer, three validators) and the journal it applies",
       "owns": [
         "protocol/wwaa_services/ledger_node/sequencer/",
         "protocol/wwaa_services/ledger_node/validator/",
@@ -700,7 +672,14 @@
         "protocol/wwaa_services/ledger_node/__main__.py",
         "protocol/wwaa_services/ledger_node/config.py",
         "mk/LEDGER.mk",
-        "tests/protocol/ledger_service/"
+        "tests/protocol/ledger_service/",
+        "protocol/wwaa_ledger/journal.py",
+        "protocol/wwaa_ledger/apply.py",
+        "protocol/wwaa_ledger/handlers/",
+        "protocol/wwaa_ledger/sql/",
+        "protocol/wwaa_ledger/state.py",
+        "mk/JOURNAL.mk",
+        "tests/protocol/journal/"
       ],
       "checks": [
         {
@@ -714,6 +693,19 @@
           ],
           "pytest": [
             "tests/protocol/ledger_service"
+          ]
+        },
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/journal"
           ]
         }
       ]

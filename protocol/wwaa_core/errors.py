@@ -55,7 +55,8 @@ class ReasonCode(Enum):
     The first fifteen are C1's DENY row. The next six are the INDETERMINATE
     row. The border block is C1's mesh/ledger list, then the seven amendment-1
     DENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.
-    ``EXTENSION_MISSING`` is a PoC addition.
+    ``EXTENSION_MISSING`` is a PoC addition. C1 retired
+    ``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.
     """
 
     UNTYPED_PROPOSAL = "UNTYPED_PROPOSAL"

@@ -1,0 +1,73 @@
+{
+  "$id": "wwaa-poc/v1/rights.utilization_event",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One admitted use, signed in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "action_kind": {
+      "enum": [
+        "DISCOVER",
+        "QUOTE_ACCEPT",
+        "PAY_HOLD",
+        "CONSULT_EXECUTE",
+        "DISPUTE_SUBMIT",
+        "AI_TRAINING",
+        "REDISTRIBUTE",
+        "OBSERVE",
+        "TRANSFER",
+        "QUOTE_OFFER",
+        "DELIVER_SEALED",
+        "HOLD_RELEASE",
+        "ATTEST",
+        "PUBLISH",
+        "EXPORT_STATE",
+        "DELEGATE"
+      ],
+      "type": "string"
+    },
+    "actor_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "event_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "grant_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "license_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "quantity": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "resource_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "result_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/rights.utilization_event/1"
+    }
+  },
+  "required": [
+    "schema",
+    "event_id",
+    "license_digest",
+    "grant_digest",
+    "resource_digest",
+    "actor_authority_id",
+    "action_kind",
+    "quantity",
+    "result_digest"
+  ],
+  "title": "rights.utilization_event",
+  "type": "object"
+}

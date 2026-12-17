@@ -153,6 +153,20 @@ def test_validate_public_export_accepts_public_and_rejects_secret_length():
     assert not ok3
 
 
+def test_stub_leaves_redteam_actor_pub_empty_for_real_bootstrap(tmp_path, monkeypatch):
+    stub = load("stub", "deploy/stub/stub.py")
+    keys = tmp_path / "keys"
+    pub = tmp_path / "pub"
+    keys.mkdir()
+    pub.mkdir()
+    monkeypatch.setenv("WWAA_KEYS_DIR", str(keys))
+    monkeypatch.setenv("WWAA_PUB_DIR", str(pub))
+    monkeypatch.delenv("WWAA_APP_TOKEN_FILE", raising=False)
+    stub.write_standins("redteam-actor", "30003")
+    assert list(pub.iterdir()) == []
+    assert (keys / "stand-in-secret.txt").is_file()
+
+
 def test_parse_chown_accepts_octal_modes_and_rejects_paths():
     volinit = load("volinit", "deploy/vol-init/volinit.py")
     assert volinit.parse_chown("sam-signer-keys:10001:10001:0700,genesis:10009:10009:0755") == [

@@ -375,6 +375,20 @@ def validate_manifest(manifest):
         ):
             if not cenv.get(req_key):
                 bad("cold-device missing required env %s" % req_key)
+    for vid in ("validator-1", "validator-2", "validator-3"):
+        val_svc = services.get(vid) or {}
+        if val_svc.get("image") != "wwaa-poc/stub:local":
+            venv = val_svc.get("environment") or {}
+            if venv.get("WWAA_SIGNING_PROFILE") != "production-128s":
+                bad("%s must use WWAA_SIGNING_PROFILE=production-128s in the stack" % vid)
+    boot_svc = services.get("bootstrap") or {}
+    if boot_svc.get("image") != "wwaa-poc/stub:local":
+        benv = boot_svc.get("environment") or {}
+        for req_key in ("WWAA_SEED_FILE", "WWAA_PEERS_FILE", "WWAA_SIGNING_PROFILE"):
+            if not benv.get(req_key):
+                bad("bootstrap missing required env %s" % req_key)
+        if benv.get("WWAA_SIGNING_PROFILE") != "production-128s":
+            bad("bootstrap must use WWAA_SIGNING_PROFILE=production-128s in the stack")
     verify = [sock["path"] for sock in services.get("nomad-verify2", {}).get("sockets") or []]
     if verify != ["/run/wwaa-verify2/verify2.sock"]:
         bad("socket path on nomad-verify2")
@@ -422,6 +436,69 @@ def validate_manifest(manifest):
         bad("closed size is %d services, %d networks, %d volumes" % (
             len(services), len(networks), len(volumes)))
     return errors
+
+
+def expected_peers_from_manifest(manifest):
+    """Derive the deploy/seed/peers.v1.json structure from the manifest's default subnet."""
+    prefix = manifest["prefix"]["default"]
+    services = manifest["services"]
+
+    def _endpoint(svc_name, net_name, listener_name):
+        for ep in services[svc_name].get("endpoints") or []:
+            if ep["network"] != net_name:
+                continue
+            for listener in ep.get("listeners") or []:
+                if listener.get("name") == listener_name:
+                    return {
+                        "address": "%s.%d" % (prefix, int(ep["octet"])),
+                        "port": int(listener.get("default", listener["port"])),
+                    }
+        raise KeyError((svc_name, net_name, listener_name))
+
+    nodes = {
+        name: _endpoint(name, "mesh", "wwap")
+        for name in ("sam-node", "nomad-node", "alex-node", "maya-node")
+    }
+    seq_ep = _endpoint("ledger-sequencer", "mesh", "sequencer")
+    validators = {
+        vid: _endpoint(vid, "ledger", "ledger")
+        for vid in ("validator-1", "validator-2", "validator-3")
+    }
+    return {
+        "schema": "wwaa-poc/peers/1",
+        "nodes": nodes,
+        "sequencer": {
+            "node_id": "ledger-sequencer",
+            "address": seq_ep["address"],
+            "port": seq_ep["port"],
+        },
+        "validators": validators,
+    }
+
+
+def validate_peers_match(manifest, peers):
+    """Return errors when deploy/seed/peers.v1.json disagrees with the manifest."""
+    expected = expected_peers_from_manifest(manifest)
+    errors = []
+    if peers.get("schema") != expected["schema"]:
+        errors.append("peers schema %r != %r" % (peers.get("schema"), expected["schema"]))
+    if peers.get("sequencer") != expected["sequencer"]:
+        errors.append("peers sequencer %r != manifest %r" % (peers.get("sequencer"), expected["sequencer"]))
+    for group in ("nodes", "validators"):
+        got = peers.get(group) or {}
+        want = expected[group]
+        if set(got) != set(want):
+            errors.append("peers %s set %s != manifest %s" % (group, sorted(got), sorted(want)))
+        for name, want_ep in want.items():
+            if got.get(name) != want_ep:
+                errors.append("peers %s.%s %r != manifest %r" % (group, name, got.get(name), want_ep))
+    return errors
+
+
+def load_peers_file(root):
+    path = os.path.join(root, "deploy", "seed", "peers.v1.json")
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 def _merged(files):
@@ -575,6 +652,10 @@ def compare_config(manifest, files, config, env):
         live = live_services.get(name) or {}
         if live.get("network_mode") != "none" or live.get("networks"):
             problems.append("%s: signer has a network" % name)
+        if name in ("sam-signer", "nomad-signer", "alex-signer", "maya-signer", "cold-device"):
+            hc_text = " ".join(str(x) for x in ((live.get("healthcheck") or {}).get("test") or []))
+            if "Client" in hc_text or ".connect(" in hc_text:
+                problems.append("%s: healthcheck violates ruling 10 by connecting to socket" % name)
     for vol_name, vol in manifest["volumes"].items():
         if vol["kind"] != "key":
             continue
@@ -627,6 +708,9 @@ def main():
     root = repo_root()
     manifest = load_manifest(root)
     errors = validate_manifest(manifest)
+    peers_path = os.path.join(root, "deploy", "seed", "peers.v1.json")
+    if os.path.isfile(peers_path):
+        errors.extend(validate_peers_match(manifest, load_peers_file(root)))
     if errors:
         print("manifest is not closed:")
         for item in errors:

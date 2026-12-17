@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
+from wwaa_core.errors import Stage
 from wwaa_core.types.examples import D, ex
 from wwaa_core.types.model import (
     Field,
@@ -24,6 +25,7 @@ from wwaa_core.types.model import (
     ident,
     index,
     integer,
+    item,
     obj,
     ref,
     schema_field,
@@ -64,6 +66,42 @@ _LIABILITY = (
     amount("amount"),
 )
 _EXCLUSION = (enum("reason", _EXCLUDED), index("count"))
+_EXPORT_MAX = 64
+_OPERATION = (
+    ident("operation_id"),
+    ident("idem_key"),
+    enum("stage", tuple(stage.value for stage in Stage)),
+)
+_CARRY = (
+    ident("hold_id"),
+    amount("amount"),
+    digest("anchor_digest"),
+)
+_BUDGET = (
+    ident("budget_authority_id"),
+    asset("asset_id"),
+    integer("exponent", minimum=0, maximum=18),
+    amount("spent_amount"),
+    amount("remaining_amount"),
+)
+
+
+def _digest_list(name: str) -> Field:
+    return arr(name, item("digest"), min_items=0, max_items=_EXPORT_MAX, optional=True)
+
+
+def _export_fields() -> tuple[Field, ...]:
+    """Typed export lists. Each list holds at most 64 entries. All are optional."""
+    return (
+        _digest_list("term_cids"),
+        _digest_list("mandate_digests"),
+        _digest_list("approval_digests"),
+        _digest_list("receipt_digests"),
+        arr("operations", obj("_", _OPERATION), min_items=0, max_items=_EXPORT_MAX, optional=True),
+        arr("carry_anchors", obj("_", _CARRY), min_items=0, max_items=_EXPORT_MAX, optional=True),
+        obj("budget_state", _BUDGET, optional=True),
+        digest("unresolved_effects_digest", optional=True),
+    )
 
 
 class TokenClaims(Record):
@@ -97,6 +135,12 @@ class ActiveStateSummary(Record):
 
     Appendix X item 6. Amounts carry an asset id so they are not bare numbers.
     The brief's hold line had no asset; the asset on each hold is a PoC addition.
+
+    Optional export fields, each list capped at 64: ``term_cids``,
+    ``mandate_digests``, ``approval_digests``, ``receipt_digests``,
+    ``operations`` (operation id, idempotency key, stage), ``carry_anchors``,
+    ``budget_state`` and ``unresolved_effects_digest``. Omitting them leaves
+    a summary that predates them valid.
     """
 
     type_id = "active_state.summary"
@@ -110,6 +154,7 @@ class ActiveStateSummary(Record):
         arr("pending_operation_ids", ident("_"), min_items=0),
         arr("unknown_operation_ids", ident("_"), min_items=0),
         index("watermark"),
+        *_export_fields(),
     )
     example = ex(
         type_id,
@@ -142,7 +187,10 @@ class BundleManifest(Record):
     """Export manifest for an active-state bundle (spec p.370, appendix L.9).
 
     ``completeness`` is ``COMPLETE`` or ``TRUNCATED``. Signing keys are counted
-    under ``excluded``, never copied into the manifest.
+    under ``excluded``, never copied into the manifest. The same optional
+    export fields as ``active_state.summary`` may also sit on this record,
+    each list capped at 64. The embedded summary carries them too when the
+    sender fills the summary. The example omits the optional keys.
     """
 
     type_id = "bundle.manifest"
@@ -157,6 +205,7 @@ class BundleManifest(Record):
         enum("completeness", ("COMPLETE", "TRUNCATED")),
         arr("excluded", obj("_", _EXCLUSION), min_items=0),
         ref("summary", "active_state.summary"),
+        *_export_fields(),
     )
     example = ex(
         type_id,

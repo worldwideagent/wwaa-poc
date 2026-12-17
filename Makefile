@@ -13,6 +13,7 @@ help:
 	@echo "             contracts-check golden-check vectors-check strings-check docs-check"
 	@echo "             boundaries-static manifest-check render-compose topo-smoke"
 	@echo "             images images-check (final per-plane images and their content lock)"
+	@echo "             up down (start and stop the stack from built images; down VOLUMES=1 also removes volumes)"
 	@echo "Planned:     setup web demo test-stack boundaries-stack audit (milestone M1)"
 
 ## lock: resolve and hash-pin Python dependencies (network; part of setup)

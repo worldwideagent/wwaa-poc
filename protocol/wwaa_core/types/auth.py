@@ -332,6 +332,11 @@ class DraftIntent(Record):
     of reference C3: action, purpose, data scope, recipient, proposed params,
     expiry, plus ``schema``, ``proposal_id`` and ``source_manifest_digest``
     (the node overwrites the last one, appendix Q).
+
+    ``proposed_params`` may also name ``hold_id``, ``amount``,
+    ``evidence_digest`` and ``disposition_digest``. Omitting them leaves a
+    draft that predates those keys valid. The gate still reads ``term_cid``
+    until a later package reads the new keys.
     """
 
     type_id = "draft_intent"
@@ -349,6 +354,10 @@ class DraftIntent(Record):
                 digest("term_cid", null=True),
                 digest("in_reply_to", null=True),
                 ref("app_terms", "app_terms", null=True),
+                ident("hold_id", optional=True),
+                amount("amount", optional=True),
+                digest("evidence_digest", optional=True),
+                digest("disposition_digest", optional=True),
             ),
         ),
         index("expires_at"),
@@ -519,7 +528,10 @@ class PolicyUpdate(Record):
     """Cold-root policy update. The new epoch must be the expected epoch plus one.
 
     Spec p.447 and p.576, appendix D.7. Compare-and-swap is the ledger's job;
-    this record is the signed body.
+    this record is the signed body. The cold root signs it with purpose
+    ``POLICY_UPDATE``. ``unresolved_effects_digest`` is optional. The service
+    recomputes that digest at compare-and-swap; omitting the key leaves an
+    update that predates it valid.
     """
 
     type_id = "auth.policy_update"
@@ -532,6 +544,7 @@ class PolicyUpdate(Record):
         digest("active_policy_root"),
         digest("predecessor_update_digest", null=True),
         digest("keyset_commitment"),
+        digest("unresolved_effects_digest", optional=True),
     )
     example = ex(
         type_id,
@@ -557,6 +570,12 @@ class ClientRebind(Record):
 
     The cold root signs it with ``SIGN_POLICY_UPDATE`` (reference C3 §6). It is
     not a second policy-update schema: the payload type distinguishes it.
+    ``target_kem_key_id`` names the KEM key of the new client.
+    ``mandate_reissue_digest`` names the mandate issued for that client.
+    Neither field carries a budget authority, and neither resets one: the
+    named mandate keeps the budget authority it already has.
+    ``unresolved_effects_digest`` is the same optional digest as on
+    ``auth.policy_update``. The service recomputes it at compare-and-swap.
     """
 
     type_id = "client.rebind"
@@ -569,6 +588,9 @@ class ClientRebind(Record):
         digest("new_delegate_key_id"),
         digest("writer_fence"),
         digest("predecessor_update_digest", null=True),
+        digest("target_kem_key_id", optional=True),
+        digest("mandate_reissue_digest", optional=True),
+        digest("unresolved_effects_digest", optional=True),
     )
     example = ex(
         type_id,

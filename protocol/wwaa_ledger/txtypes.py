@@ -25,7 +25,11 @@ from typing import Any
 
 
 class LedgerOp(Enum):
-    """Closed journal operations. Zero-posting ops carry an empty posting list."""
+    """Closed journal operations. Zero-posting ops carry an empty posting list.
+
+    ``HOLD_FREEZE_SLICE`` is not one of those ops. The transaction record
+    allows that op an empty posting list, and a balanced pair remains valid.
+    """
 
     ISSUE_FIXTURE = "ISSUE_FIXTURE"
     BOND_POST = "BOND_POST"

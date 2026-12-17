@@ -90,7 +90,10 @@ def write_standins(service, uid):
             "%s\nservice=%s\nuid=%s\n" % (SECRET_MARKER, service, uid),
             0o600,
         )
-    if pub:
+    if pub and service != "redteam-actor":
+        # redteam-actor is optional in deploy/seed/seed.v1.json; leaving its
+        # public directory empty while on the stub lets real bootstrap skip it
+        # cleanly instead of failing on a stand-in text file.
         _write_exact(
             os.path.join(pub, PUBLIC_NAME),
             "stand-in-public\nservice=%s\nuid=%s\n" % (service, uid),
