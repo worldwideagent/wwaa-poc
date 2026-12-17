@@ -1,0 +1,41 @@
+{
+  "$id": "wwaa-poc/v1/module.procedure",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Procedure reference a publisher signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "bom_revision_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "code_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "procedure_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "publisher_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "revision": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/module.procedure/1"
+    }
+  },
+  "required": [
+    "schema",
+    "procedure_id",
+    "revision",
+    "publisher_authority_id",
+    "bom_revision_digest",
+    "code_digest"
+  ],
+  "title": "module.procedure",
+  "type": "object"
+}

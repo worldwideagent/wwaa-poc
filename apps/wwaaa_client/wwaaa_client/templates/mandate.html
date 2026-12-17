@@ -16,4 +16,23 @@
   </ul>
   <p>Mandate {{ principal.mandate_id }}</p>
 </article>
+<form method="post" action="/mandate">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  <button class="btn primary" type="submit">Request mandate</button>
+</form>
+{% if handoff %}
+  <article class="card">
+    <h2>Approval requested</h2>
+    <p>Decision {{ handoff.decision }}</p>
+    <p>Sub-state {{ handoff.sub_state }}</p>
+    <ul class="reasons">
+      {% for code in handoff.reason_codes %}
+        <li>{{ code }}</li>
+      {% endfor %}
+    </ul>
+    <p>The node asked the owner to decide. This app does not show or collect that approval.</p>
+    <a class="btn secondary touch" href="{{ handoff.approval_url }}">Hand off to the owner's approval console</a>
+  </article>
+{% endif %}
 {% endblock %}

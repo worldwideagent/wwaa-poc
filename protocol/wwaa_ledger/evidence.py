@@ -12,6 +12,11 @@ Honesty note:
   loss (spec p. 163; review U-16). The watchtower role and automated bond
   schedule are design-brief constructs; the spec defines no watchtower and
   forbids slashing without an established finding (spec pp. 63, 163).
+- Under contract amendments 1 and 2, wire shape validation for both checkpoint
+  and observation slots (including ``observation_slot`` and ``test-128f``
+  markers) delegates directly to the frozen ``equivocation.evidence`` and
+  ``validator.signature`` contracts; ``obs.statement`` binds
+  ``observation_slot`` as part of its declared slot.
 - This module never imports ``wwaa_core.crypto_pq.secret``.
 """
 
@@ -22,30 +27,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from wwaa_core.canonical import CanonicalError, dumps, parse_hex
-from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq import SIG_SUITES
 from wwaa_core.crypto_pq.public import verify as pq_verify
-from wwaa_core.dst import DigestError, digest_text, parse_digest_text
+from wwaa_core.dst import DigestError, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import REGISTRY, SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 
 from wwaa_ledger.quorum import SigningProfile, VerifyFn, checkpoint_slot_id
-
-_EVIDENCE_SCHEMA = "wwaa-poc/equivocation.evidence/1"
-_EVIDENCE_KEYS = frozenset(
-    {
-        "schema",
-        "issuer",
-        "log_namespace",
-        "branch_id",
-        "sequence",
-        "key_id",
-        "first_body_digest",
-        "second_body_digest",
-        "first_signature",
-        "second_signature",
-    }
-)
 
 
 class EvidenceError(ValueError):
@@ -107,10 +96,15 @@ def checkpoint_coordinate(body: Mapping[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
-def observation_coordinate(statement: Mapping[str, Any]) -> tuple[str, str, str]:
-    """Extract the observation slot coordinate ``(subject_ref, role, kind)``."""
+def observation_coordinate(statement: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """Extract the observation slot coordinate ``(subject_ref, role, kind, observation_slot)``."""
     validated = validate("obs.statement", dict(statement))
-    return (validated["subject_ref"], validated["role"], validated["kind"])
+    return (
+        validated["subject_ref"],
+        validated["role"],
+        validated["kind"],
+        validated["observation_slot"],
+    )
 
 
 def evaluate_equivocation(
@@ -251,10 +245,12 @@ def build_equivocation_evidence(
     signing_profile: SigningProfile = SigningProfile.PRODUCTION_128S,
     verify_fn: VerifyFn = pq_verify,
 ) -> dict[str, Any]:
-    """Construct a checkpoint ``equivocation.evidence`` record after verifying the predicate.
+    """Construct a frozen ``equivocation.evidence`` record after verifying the predicate.
 
-    Fails closed with ``EvidenceError`` if ``(first, second)`` is not proven
-    equivocation under ``key_record``.
+    Supports both ``ledger.checkpoint`` (checkpoint slot) and ``obs.statement``
+    (observation slot) bodies under contract amendment 1. Fails closed with
+    ``EvidenceError`` if ``(first, second)`` is not proven equivocation under
+    ``key_record``.
     """
     profile = SigningProfile.parse(signing_profile)
     stmt_a = SignedStatement(signature=first_vote, body=first_body)
@@ -263,29 +259,69 @@ def build_equivocation_evidence(
     if not result.is_equivocation:
         raise EvidenceError(f"not valid equivocation evidence: {result.detail}")
 
-    issuer, log_namespace, branch_id, sequence = checkpoint_coordinate(first_body)
     sig_a = _unwrap_signature_block(first_vote)
     sig_b = _unwrap_signature_block(second_vote)
     if sig_a is None or sig_b is None:
         raise EvidenceError("could not extract signature blocks")
-    if sig_a["alg"] != profile.suite_id or sig_b["alg"] != profile.suite_id:
-        raise EvidenceError(f"signature algorithm does not match profile {profile.value!r}")
 
-    record = {
-        "schema": _EVIDENCE_SCHEMA,
-        "issuer": issuer,
-        "log_namespace": log_namespace,
-        "branch_id": branch_id,
-        "sequence": sequence,
-        "key_id": result.key_id,
-        "first_body_digest": result.first_body_digest,
-        "second_body_digest": result.second_body_digest,
-        "first_signature": sig_a,
-        "second_signature": sig_b,
-    }
-    if profile is SigningProfile.PRODUCTION_128S:
-        return validate("equivocation.evidence", record)
-    return _validate_evidence_shape_test_profile(record)
+    body_schema = first_body.get("schema") if isinstance(first_body, Mapping) else None
+    if body_schema == "wwaa-poc/ledger.checkpoint/1":
+        if sig_a["alg"] != profile.suite_id or sig_b["alg"] != profile.suite_id:
+            raise EvidenceError(f"signature algorithm does not match profile {profile.value!r}")
+        first_ckpt = checkpoint_coordinate(first_body)
+        second_ckpt = checkpoint_coordinate(second_body)
+        if first_ckpt != second_ckpt:
+            raise EvidenceError("checkpoint bodies do not share the same declared coordinate")
+        issuer, log_namespace, branch_id, sequence = first_ckpt
+        record: dict[str, Any] = {
+            "schema": "wwaa-poc/equivocation.evidence/1",
+            "issuer": issuer,
+            "log_namespace": log_namespace,
+            "branch_id": branch_id,
+            "sequence": sequence,
+            "key_id": result.key_id,
+            "first_body_digest": result.first_body_digest,
+            "second_body_digest": result.second_body_digest,
+            "first_signature": sig_a,
+            "second_signature": sig_b,
+        }
+        if profile is SigningProfile.TEST_128F:
+            record["slot_type"] = "checkpoint"
+            record["signing_profile"] = SigningProfile.TEST_128F.value
+        try:
+            return validate("equivocation.evidence", record)
+        except SchemaError as exc:
+            raise EvidenceError(f"invalid checkpoint equivocation.evidence: {exc}") from exc
+
+    if body_schema == "wwaa-poc/obs.statement/1":
+        first_obs = observation_coordinate(first_body)
+        second_obs = observation_coordinate(second_body)
+        if first_obs != second_obs:
+            raise EvidenceError("observation bodies do not share the same declared slot")
+        subject_ref, role, kind, observation_slot = first_obs
+        record = {
+            "schema": "wwaa-poc/equivocation.evidence/1",
+            "issuer": None,
+            "log_namespace": None,
+            "branch_id": None,
+            "sequence": None,
+            "key_id": result.key_id,
+            "first_body_digest": result.first_body_digest,
+            "second_body_digest": result.second_body_digest,
+            "first_signature": sig_a,
+            "second_signature": sig_b,
+            "slot_type": "observation",
+            "subject_ref": subject_ref,
+            "role": role,
+            "kind": kind,
+            "observation_slot": observation_slot,
+        }
+        try:
+            return validate("equivocation.evidence", record)
+        except SchemaError as exc:
+            raise EvidenceError(f"invalid observation equivocation.evidence: {exc}") from exc
+
+    raise EvidenceError(f"unsupported equivocation evidence body schema: {body_schema!r}")
 
 
 def verify_equivocation_evidence(
@@ -297,12 +333,12 @@ def verify_equivocation_evidence(
     allow_test_profile: bool = False,
     verify_fn: VerifyFn = pq_verify,
 ) -> EquivocationResult:
-    """Verify a wire ``equivocation.evidence`` record cryptographically.
+    """Verify a frozen wire ``equivocation.evidence`` record cryptographically.
 
-    By default only ``slh-dsa-shake-128s`` checkpoint evidence is accepted via
-    the frozen ``equivocation.evidence`` validator. Setting
-    ``allow_test_profile=True`` also accepts ``slh-dsa-shake-128f`` checkpoint
-    evidence (see change request CR-CHAIN-02).
+    Delegates shape validation directly to ``validate("equivocation.evidence", ...)``
+    for both ``checkpoint`` and ``observation`` slot types (contract amendment 1).
+    Checkpoint evidence marked ``signing_profile: "test-128f"`` is refused unless
+    ``allow_test_profile=True``.
     """
     if not isinstance(evidence, Mapping):
         return EquivocationResult(
@@ -310,43 +346,56 @@ def verify_equivocation_evidence(
             reason_code=ReasonCode.NOT_MECHANICAL,
             detail="evidence must be a mapping",
         )
-    ev_dict = dict(evidence)
     try:
-        validated_ev = validate("equivocation.evidence", ev_dict)
+        validated_ev = validate("equivocation.evidence", dict(evidence))
     except SchemaError as exc:
-        if not allow_test_profile:
-            return EquivocationResult(
-                is_equivocation=False,
-                reason_code=ReasonCode.NOT_MECHANICAL,
-                detail=f"invalid equivocation.evidence record: {exc}",
-            )
-        try:
-            validated_ev = _validate_evidence_shape_test_profile(ev_dict)
-        except SchemaError as test_exc:
-            return EquivocationResult(
-                is_equivocation=False,
-                reason_code=ReasonCode.NOT_MECHANICAL,
-                detail=f"invalid test-profile equivocation.evidence record: {test_exc}",
-            )
+        return EquivocationResult(
+            is_equivocation=False,
+            reason_code=ReasonCode.NOT_MECHANICAL,
+            detail=f"invalid equivocation.evidence record: {exc}",
+        )
 
-    expected_op_id = (
-        f"checkpoint:{validated_ev['log_namespace']}:"
-        f"{validated_ev['branch_id']}:{validated_ev['sequence']}"
-    )
-    for label, sig in (
-        ("first_signature", validated_ev["first_signature"]),
-        ("second_signature", validated_ev["second_signature"]),
-    ):
-        ctx = sig["ctx"]
-        if ctx["operation_id"] != expected_op_id or ctx["authority_id"] != validated_ev["issuer"]:
+    slot_type: str = validated_ev.get("slot_type", "checkpoint")
+    declared_profile: str | None = validated_ev.get("signing_profile")
+
+    if declared_profile == SigningProfile.TEST_128F.value and not allow_test_profile:
+        return EquivocationResult(
+            is_equivocation=False,
+            reason_code=ReasonCode.NOT_MECHANICAL,
+            detail="test-128f equivocation evidence rejected when allow_test_profile is False",
+            key_id=validated_ev["key_id"],
+            first_body_digest=validated_ev["first_body_digest"],
+            second_body_digest=validated_ev["second_body_digest"],
+        )
+
+    if slot_type == "checkpoint":
+        if "observation_slot" in validated_ev:
             return EquivocationResult(
                 is_equivocation=False,
                 reason_code=ReasonCode.NOT_MECHANICAL,
-                detail=f"{label} context does not bind the declared checkpoint coordinate",
+                detail="checkpoint equivocation.evidence must not carry observation_slot",
                 key_id=validated_ev["key_id"],
                 first_body_digest=validated_ev["first_body_digest"],
                 second_body_digest=validated_ev["second_body_digest"],
             )
+        expected_op_id = (
+            f"checkpoint:{validated_ev['log_namespace']}:"
+            f"{validated_ev['branch_id']}:{validated_ev['sequence']}"
+        )
+        for label, sig in (
+            ("first_signature", validated_ev["first_signature"]),
+            ("second_signature", validated_ev["second_signature"]),
+        ):
+            ctx = sig["ctx"]
+            if ctx["operation_id"] != expected_op_id or ctx["authority_id"] != validated_ev["issuer"]:
+                return EquivocationResult(
+                    is_equivocation=False,
+                    reason_code=ReasonCode.NOT_MECHANICAL,
+                    detail=f"{label} context does not bind the declared checkpoint coordinate",
+                    key_id=validated_ev["key_id"],
+                    first_body_digest=validated_ev["first_body_digest"],
+                    second_body_digest=validated_ev["second_body_digest"],
+                )
 
     key_info = _parse_key_record(key_record)
     if isinstance(key_info, str):
@@ -369,36 +418,56 @@ def verify_equivocation_evidence(
     if not result.is_equivocation:
         return result
 
-    if first_body is not None:
-        coord_a = checkpoint_coordinate(first_body)
-        declared = (
+    if slot_type == "checkpoint":
+        declared_ckpt = (
             validated_ev["issuer"],
             validated_ev["log_namespace"],
             validated_ev["branch_id"],
             validated_ev["sequence"],
         )
-        if coord_a != declared:
-            return EquivocationResult(
-                is_equivocation=False,
-                reason_code=ReasonCode.NOT_MECHANICAL,
-                detail="first_body coordinate does not match declared evidence coordinate",
-                key_id=validated_ev["key_id"],
-            )
-    if second_body is not None:
-        coord_b = checkpoint_coordinate(second_body)
-        declared = (
-            validated_ev["issuer"],
-            validated_ev["log_namespace"],
-            validated_ev["branch_id"],
-            validated_ev["sequence"],
+        for name, body in (("first_body", first_body), ("second_body", second_body)):
+            if body is not None:
+                try:
+                    coord = checkpoint_coordinate(body)
+                except SchemaError as exc:
+                    return EquivocationResult(
+                        is_equivocation=False,
+                        reason_code=ReasonCode.NOT_MECHANICAL,
+                        detail=f"{name} is not a valid ledger.checkpoint: {exc}",
+                        key_id=validated_ev["key_id"],
+                    )
+                if coord != declared_ckpt:
+                    return EquivocationResult(
+                        is_equivocation=False,
+                        reason_code=ReasonCode.NOT_MECHANICAL,
+                        detail=f"{name} coordinate does not match declared evidence coordinate",
+                        key_id=validated_ev["key_id"],
+                    )
+    else:
+        declared_obs = (
+            validated_ev["subject_ref"],
+            validated_ev["role"],
+            validated_ev["kind"],
+            validated_ev["observation_slot"],
         )
-        if coord_b != declared:
-            return EquivocationResult(
-                is_equivocation=False,
-                reason_code=ReasonCode.NOT_MECHANICAL,
-                detail="second_body coordinate does not match declared evidence coordinate",
-                key_id=validated_ev["key_id"],
-            )
+        for name, body in (("first_body", first_body), ("second_body", second_body)):
+            if body is not None:
+                try:
+                    obs_coord = observation_coordinate(body)
+                except SchemaError as exc:
+                    return EquivocationResult(
+                        is_equivocation=False,
+                        reason_code=ReasonCode.NOT_MECHANICAL,
+                        detail=f"{name} is not a valid obs.statement: {exc}",
+                        key_id=validated_ev["key_id"],
+                    )
+                if obs_coord != declared_obs:
+                    return EquivocationResult(
+                        is_equivocation=False,
+                        reason_code=ReasonCode.NOT_MECHANICAL,
+                        detail=f"{name} coordinate does not match declared observation evidence coordinate",
+                        key_id=validated_ev["key_id"],
+                    )
 
     return result
 
@@ -428,16 +497,11 @@ def _unwrap_signature_block(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
     if raw.get("schema") == "wwaa-poc/validator.signature/1":
-        inner = raw.get("signature")
-        if not isinstance(inner, Mapping):
-            return None
         try:
-            sig_block = validate("signature.block", dict(inner))
+            validated_vote = validate("validator.signature", dict(raw))
         except SchemaError:
             return None
-        if raw.get("body_digest") != sig_block["ctx"]["payload_digest"]:
-            return None
-        return sig_block
+        return validated_vote["signature"]
     try:
         return validate("signature.block", dict(raw))
     except SchemaError:
@@ -532,6 +596,7 @@ def _bind_body_slot(body: Mapping[str, Any], sig_block: dict[str, Any]) -> tuple
             validated_body["subject_ref"],
             validated_body["role"],
             validated_body["kind"],
+            validated_body["observation_slot"],
         )
 
     return ("body", type_id, ctx["execution_domain_digest"], ctx["authority_id"], ctx["purpose"], ctx["operation_id"])
@@ -561,56 +626,6 @@ def _verify_statement_signature(
     if not verify_fn(suite_id, public_key, ctx_bytes, sig_bytes):
         return "cryptographic signature verification failed"
     return None
-
-
-def _validate_evidence_shape_test_profile(record: dict[str, Any]) -> dict[str, Any]:
-    """Validate checkpoint ``equivocation.evidence`` allowing ``slh-dsa-shake-128f`` (CR-CHAIN-02)."""
-    if set(record) != _EVIDENCE_KEYS:
-        raise SchemaError("equivocation.evidence", "field set mismatch")
-    if record["schema"] != _EVIDENCE_SCHEMA:
-        raise SchemaError("equivocation.evidence.schema", f"expected {_EVIDENCE_SCHEMA!r}")
-    for name in ("issuer", "log_namespace", "branch_id", "sequence"):
-        if not isinstance(record[name], str) or not record[name]:
-            raise SchemaError(f"equivocation.evidence.{name}", "must be a non-empty string")
-    for name in ("key_id", "first_body_digest", "second_body_digest"):
-        try:
-            parse_digest_text(record[name])
-        except DigestError as exc:
-            raise SchemaError(f"equivocation.evidence.{name}", str(exc)) from exc
-    if record["first_body_digest"] == record["second_body_digest"]:
-        raise SchemaError("equivocation.evidence", "the two body digests must differ")
-
-    first_sig = validate("signature.block", record["first_signature"])
-    second_sig = validate("signature.block", record["second_signature"])
-    for label, sig, bdig in (
-        ("first_signature", first_sig, record["first_body_digest"]),
-        ("second_signature", second_sig, record["second_body_digest"]),
-    ):
-        if sig["alg"] not in (SUITE_SLH_DSA_128S, SUITE_SLH_DSA_128F):
-            raise SchemaError(f"equivocation.evidence.{label}", "unsupported checkpoint signature suite")
-        if sig["ctx"]["suite_id"] != sig["alg"]:
-            raise SchemaError(f"equivocation.evidence.{label}", "ctx.suite_id must match alg")
-        if sig["ctx"]["purpose"] != SignPurpose.CHECKPOINT.value:
-            raise SchemaError(f"equivocation.evidence.{label}", "checkpoint evidence requires purpose CHECKPOINT")
-        if sig["ctx"]["payload_digest"] != bdig:
-            raise SchemaError(f"equivocation.evidence.{label}", "payload_digest does not match body_digest")
-        if sig["key_id"] != record["key_id"]:
-            raise SchemaError(f"equivocation.evidence.{label}", "signature key_id must equal evidence key_id")
-    if first_sig["alg"] != second_sig["alg"]:
-        raise SchemaError("equivocation.evidence", "both signatures must use the same suite")
-
-    return {
-        "schema": _EVIDENCE_SCHEMA,
-        "issuer": record["issuer"],
-        "log_namespace": record["log_namespace"],
-        "branch_id": record["branch_id"],
-        "sequence": record["sequence"],
-        "key_id": record["key_id"],
-        "first_body_digest": record["first_body_digest"],
-        "second_body_digest": record["second_body_digest"],
-        "first_signature": first_sig,
-        "second_signature": second_sig,
-    }
 
 
 __all__ = [

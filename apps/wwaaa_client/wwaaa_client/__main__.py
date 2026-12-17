@@ -1,8 +1,8 @@
 """Process entry. Uvicorn is imported in ``main`` only.
 
 Settings come from the environment: ``WWAA_UI_BIND``, ``WWAA_NODE_URL``,
-``WWAA_APP_TOKEN``, ``WWAA_PUBLIC_ORIGIN``. An empty node URL runs the
-in-memory fixture so the screens can be opened with no node.
+``WWAA_APP_TOKEN`` or ``WWAA_APP_TOKEN_FILE``, and ``WWAA_PUBLIC_ORIGIN``.
+An empty node URL and an empty token run the in-memory fixture.
 """
 
 

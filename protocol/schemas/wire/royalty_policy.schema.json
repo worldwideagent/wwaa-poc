@@ -4,12 +4,21 @@
   "additionalProperties": false,
   "description": "Fee split that pins one BOM revision (spec p.416, appendix L.8).",
   "properties": {
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
     "bom_revision_digest": {
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
     "cascade": {
       "const": "NONE"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
     },
     "fee_split": {
       "items": {
@@ -22,6 +31,10 @@
           },
           "payee_account_id": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "role_label": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
             "type": "string"
           }
         },
@@ -54,6 +67,10 @@
           },
           "payee_account_id": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "role_label": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
             "type": "string"
           }
         },

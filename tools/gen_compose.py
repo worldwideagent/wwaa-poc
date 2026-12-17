@@ -6,11 +6,18 @@ compose` can load: the root file only includes the four plane files, and
 the edge file holds networks and volumes. JSON is valid input for Compose,
 so a drift check is a byte comparison.
 
+When a service's `image` is not `wwaa-poc/stub:local` and its manifest entry
+sets `module`, the generator switches its command to `python -m <module>` and
+emits a self-contained healthcheck so switching a service from stub to real
+only requires flipping `image` in the manifest.
+
 Host tool: Python 3.9 standard library only.
 """
 import json
 import os
 import sys
+
+STUB_IMAGE = "wwaa-poc/stub:local"
 
 PLANE_FILE = {
     "protocol": "deploy/compose.protocol.yml",
@@ -48,6 +55,45 @@ _SERVICE_KEYS = (
     "logging",
 )
 
+# Self-contained health probes for non-stub images (no /opt/wwaa-probe/probe.py needed).
+# Ruling 10: signer and cold-device health checks NEVER connect to their sockets
+# (connecting increments accepted_connections and appends PEER_UID_REJECTED to audit.jsonl).
+# They verify only the daemon's ready file and that every socket path exists and is a socket.
+_SIGNER_HEALTH_PY = (
+    "import os, stat; "
+    "rf = os.environ['WWAA_READY_FILE']; "
+    "assert os.path.isfile(rf), 'ready file missing'; "
+    "d = os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'); "
+    "assert all("
+    "stat.S_ISSOCK(os.stat(os.path.join(d, n)).st_mode) "
+    "for n in ('delegate.sock', 'adjudicator.sock', 'kem.sock'))"
+)
+
+_COLD_HEALTH_PY = (
+    "import os, stat; "
+    "rf = os.environ['WWAA_READY_FILE']; "
+    "assert os.path.isfile(rf), 'ready file missing'; "
+    "p = os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'); "
+    "assert stat.S_ISSOCK(os.stat(p).st_mode)"
+)
+
+_HTTP_HEALTH_PY = (
+    "import os, urllib.parse, urllib.request; "
+    "urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; "
+    "assert urls, 'WWAA_HEALTH empty'; "
+    "po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); "
+    "hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; "
+    "[urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 "
+    "or (_ for _ in ()).throw(OSError(u)) for u in urls]"
+)
+
+_UNIX_HEALTH_PY = (
+    "import os, socket; "
+    "paths = [u[5:] for u in os.environ.get('WWAA_HEALTH', '').split(',') if u.startswith('unix:')]; "
+    "assert paths, 'WWAA_HEALTH empty'; "
+    "[(lambda s: (s.settimeout(2), s.connect(p), s.close()))(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) for p in paths]"
+)
+
 
 def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,6 +103,20 @@ def load_manifest(root):
     path = os.path.join(root, "deploy", "services.manifest.json")
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def is_stub(service):
+    return service["image"] == STUB_IMAGE
+
+
+def service_command(service):
+    """Return the container command: `python -m <module>` for real services, else manifest command."""
+    if not is_stub(service) and service.get("module"):
+        cmd = ["python", "-m", service["module"]]
+        if service.get("module_args"):
+            cmd.extend(list(service["module_args"]))
+        return cmd
+    return list(service["command"])
 
 
 def prefix_expr(manifest):
@@ -136,9 +196,10 @@ def ollama_routes(manifest):
 
 
 def _listen_and_health(manifest, service):
-    """Listener env for the stub, and health targets for stub or relay."""
-    command = service["command"]
+    """Listener env for the stub, and health targets for stub, relay or real HTTP services."""
+    command = service_command(service)
     relay = any(part.endswith("relay.py") for part in command)
+    stub = is_stub(service)
     listen = []
     health = []
     derived = {}
@@ -146,12 +207,14 @@ def _listen_and_health(manifest, service):
         ip = ip_expr(manifest, endpoint["octet"])
         for listener in endpoint.get("listeners") or []:
             port = port_expr(listener)
+            name = listener.get("name")
             listen.append("tcp:%s:%s" % (ip, port))
             if relay:
                 health.append("tcp://%s:%s" % (ip, port))
-            else:
+            elif stub or name != "hooks":
+                # Real hooks listeners mount zero routes when disabled (boundary rule 14)
+                # and never serve /healthz.
                 health.append("http://%s:%s/healthz" % (ip, port))
-            name = listener.get("name")
             bind = "%s:%s" % (ip, port)
             if name == "wwap":
                 derived["WWAA_BORDER_BIND"] = bind
@@ -161,10 +224,29 @@ def _listen_and_health(manifest, service):
                 derived["WWAA_HOOKS_BIND"] = bind
             elif name == "ui":
                 derived["WWAA_UI_BIND"] = bind
+            elif name == "sequencer":
+                derived["WWAA_SEQUENCER_BIND"] = bind
+            elif name == "ledger":
+                derived["WWAA_BIND_ADDRESS"] = ip
+                derived["WWAA_PORT"] = port
     for sock in service.get("sockets") or []:
         listen.append("unix:" + sock["path"])
         health.append("unix:" + sock["path"])
     return listen, health, derived
+
+
+def _healthcheck_test(service):
+    """Return the Docker healthcheck CMD list for a service."""
+    if is_stub(service) or service["plane"] == "deployment":
+        return ["CMD", "python", "-S", "/opt/wwaa-probe/probe.py", "health"]
+    module = service.get("module")
+    if module == "wwaa_services.isolated_signer":
+        return ["CMD", "python", "-S", "-c", _SIGNER_HEALTH_PY]
+    if module == "wwaa_services.cold_device":
+        return ["CMD", "python", "-S", "-c", _COLD_HEALTH_PY]
+    if service.get("sockets") and not service.get("endpoints"):
+        return ["CMD", "python", "-S", "-c", _UNIX_HEALTH_PY]
+    return ["CMD", "python", "-S", "-c", _HTTP_HEALTH_PY]
 
 
 def _environment(manifest, name, service):
@@ -174,13 +256,19 @@ def _environment(manifest, name, service):
     env["WWAA_UID"] = str(service["uid"])
     listen, health, derived = _listen_and_health(manifest, service)
     env.update(derived)
-    if listen and not any(part.endswith("relay.py") for part in service["command"]):
+    stub = is_stub(service)
+    if listen and stub:
         env["WWAA_LISTEN"] = ",".join(listen)
-    if health and not service.get("oneshot"):
+    real_signer = (not stub) and service.get("module") in (
+        "wwaa_services.isolated_signer",
+        "wwaa_services.cold_device",
+    )
+    if health and not service.get("oneshot") and not real_signer:
         env["WWAA_HEALTH"] = ",".join(health)
     peers = {int(sock["peer_uid"]) for sock in service.get("sockets") or []}
     if len(peers) == 1:
-        env["WWAA_PEER_UID"] = str(peers.pop())
+        if stub:
+            env["WWAA_PEER_UID"] = str(peers.pop())
     elif len(peers) > 1:
         raise ValueError("%s has mixed peer uids" % name)
     for mount in service.get("volume_mounts") or []:
@@ -191,7 +279,7 @@ def _environment(manifest, name, service):
             env["WWAA_KEYS_DIR"] = mount["path"]
         if kind == "pub" and mount["access"] == "rw":
             env["WWAA_PUB_DIR"] = mount["path"]
-    if "bootstrap" in service["command"]:
+    if name == "bootstrap":
         pubs = sorted(
             mount["path"]
             for mount in service["volume_mounts"]
@@ -242,7 +330,7 @@ def render_service(manifest, name, service):
         "stop_grace_period": defaults["stop_grace_period"],
         "tmpfs": list(defaults["tmpfs"]),
         "environment": _environment(manifest, name, service),
-        "command": list(service["command"]),
+        "command": service_command(service),
         "logging": defaults["logging"],
     }
     if service.get("profile"):
@@ -280,7 +368,7 @@ def render_service(manifest, name, service):
     if not service.get("oneshot"):
         health = defaults["health"]
         pieces["healthcheck"] = {
-            "test": ["CMD", "python", "-S", "/opt/wwaa-probe/probe.py", "health"],
+            "test": _healthcheck_test(service),
             "interval": health["interval"],
             "timeout": health["timeout"],
             "retries": int(health["retries"]),

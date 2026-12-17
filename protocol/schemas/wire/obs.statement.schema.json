@@ -41,6 +41,10 @@
     "subject_ref": {
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
+    },
+    "term_cid": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
     }
   },
   "required": [

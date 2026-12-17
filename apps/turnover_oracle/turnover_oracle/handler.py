@@ -38,6 +38,7 @@ from turnover_oracle.predicate import (
     MODULE_TITLE,
     PREDICATE_VERSION,
     TelemetrySummary,
+    TurnoverInvariants,
     UnsignedPredicateResult,
     evaluate_turnover_predicate,
 )
@@ -104,6 +105,7 @@ def build_module_terms_draft(
             "module_title": MODULE_TITLE,
             "module_address": MODULE_ADDRESS,
             "predicate_version": PREDICATE_VERSION,
+            "invariants": TurnoverInvariants().model_dump(mode="json"),
             "rights_catalogue": {
                 "CONSULT_EXECUTE": "ALLOW",
                 "AI_TRAINING": "DENY",
@@ -148,6 +150,7 @@ def publish_module_to_node(
             "module_title": MODULE_TITLE,
             "module_address": MODULE_ADDRESS,
             "predicate_version": PREDICATE_VERSION,
+            "invariants": TurnoverInvariants().model_dump(mode="json"),
             "rights_catalogue": {
                 "CONSULT_EXECUTE": "ALLOW",
                 "AI_TRAINING": "DENY",

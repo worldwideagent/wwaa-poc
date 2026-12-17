@@ -11,13 +11,27 @@ from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
 from wwaa_core.errors import API_ERROR_STATUS, ApiErrorCode, Decision, ReasonCode, Stage, SubState
 from wwaa_services.agent_node.api_contract import (
     PROBLEM_MEDIA_TYPE,
+    ActionLimitView,
+    AgentEvent,
+    AllocationLeg,
+    AllocationResponse,
     ApiProblemError,
+    AssetLimitView,
+    BundleImportReport,
+    BundleImportsListResponse,
+    BundleResponse,
     CallerAuth,
+    DisputeNoticeProjection,
     DraftDecisionResponse,
     DraftIntentRequest,
     EpisodeIngestRequest,
     EpisodeIngestResponse,
+    EventVerification,
     HealthResponse,
+    MandateRequestInput,
+    MandateSummary,
+    RoyaltyPolicyResponse,
+    RoyaltySplitWeight,
     SealedOpenRequest,
     SealedOpenResponse,
     UnimplementedNodeBackend,
@@ -183,6 +197,9 @@ class _MiniBackend(UnimplementedNodeBackend):
         super().__init__(TOKENS)
         self.next_draft: DraftDecisionResponse | None = None
         self.raise_error: ApiProblemError | None = None
+        self.submit_draft_calls: int = 0
+        self.submit_terms_calls: int = 0
+        self.ingest_episode_calls: int = 0
 
     def get_health(self, caller: CallerAuth) -> HealthResponse:
         if self.raise_error is not None:
@@ -202,6 +219,7 @@ class _MiniBackend(UnimplementedNodeBackend):
         *,
         idempotency_key: str,
     ) -> DraftDecisionResponse:
+        self.submit_draft_calls += 1
         assert self.next_draft is not None
         return self.next_draft
 
@@ -212,6 +230,7 @@ class _MiniBackend(UnimplementedNodeBackend):
         *,
         idempotency_key: str,
     ) -> EpisodeIngestResponse:
+        self.ingest_episode_calls += 1
         return EpisodeIngestResponse(
             revision_digest=SAMPLE_DIGEST,
             object_id=body.object_id,
@@ -232,6 +251,68 @@ class _MiniBackend(UnimplementedNodeBackend):
             sender_authority_id="acct-b",
             episode_digest=SAMPLE_DIGEST,
             plaintext={"secret": "value"},
+        )
+
+    def list_bundle_imports(
+        self,
+        caller: CallerAuth,
+        *,
+        limit: int = 50,
+    ) -> BundleImportsListResponse:
+        return BundleImportsListResponse(
+            imports=[
+                BundleResponse(
+                    bundle_id="bundle-2",
+                    direction="IMPORT",
+                    status="IMPORTED",
+                    import_report=BundleImportReport(
+                        verify2_equal=True,
+                        manifest_digest=SAMPLE_DIGEST,
+                        items_verified="3",
+                    ),
+                )
+            ]
+        )
+
+    def get_royalty_policy(
+        self,
+        caller: CallerAuth,
+        royalty_policy_digest: str,
+    ) -> RoyaltyPolicyResponse:
+        return RoyaltyPolicyResponse(
+            royalty_policy_digest=royalty_policy_digest,
+            bom_revision_digest=SAMPLE_DIGEST,
+            license_digest=SAMPLE_DIGEST,
+            asset_id=FIXTURE_ASSET_ID,
+            exponent=FIXTURE_ASSET_EXPONENT,
+            fee_split=[
+                RoyaltySplitWeight(payee_account_id="acct-a", basis_points="7000"),
+                RoyaltySplitWeight(payee_account_id="acct-pool", basis_points="3000"),
+            ],
+            pool_account_id="acct-pool",
+            pool_split=[
+                RoyaltySplitWeight(payee_account_id="acct-b", basis_points="10000"),
+            ],
+        )
+
+    def get_allocation(
+        self,
+        caller: CallerAuth,
+        allocation_digest: str,
+    ) -> AllocationResponse:
+        return AllocationResponse(
+            allocation_digest=allocation_digest,
+            royalty_policy_digest=SAMPLE_DIGEST,
+            bom_revision_digest=SAMPLE_DIGEST,
+            asset_id=FIXTURE_ASSET_ID,
+            exponent=FIXTURE_ASSET_EXPONENT,
+            gross_amount="100000000",
+            legs=[
+                AllocationLeg(payee_account_id="acct-a", amount="70000000", basis_points="7000"),
+                AllocationLeg(payee_account_id="acct-b", amount="30000000", basis_points="3000"),
+            ],
+            finalized=True,
+            checkpoint_seq="12",
         )
 
 
@@ -308,3 +389,177 @@ def test_every_api_error_code_maps_to_registered_http_status(code: ApiErrorCode)
     body = resp.json()
     assert body["code"] == code.value
     assert body["status"] == API_ERROR_STATUS[code]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        # Top-level duplicate key ("last value wins" must NEVER happen).
+        (
+            b'{"proposal_id":"p1","proposal_id":"p2","action_kind":"DISCOVER",'
+            b'"purpose":"poc:discover","data_scope":["poc:summary"],'
+            b'"recipient_authority_id":"acct-b","proposed_params":{},"expires_at":"100"}'
+        ),
+        # Nested duplicate key inside proposed_params.app_terms.
+        (
+            b'{"proposal_id":"p1","action_kind":"DISCOVER",'
+            b'"purpose":"poc:discover","data_scope":["poc:summary"],'
+            b'"recipient_authority_id":"acct-b",'
+            b'"proposed_params":{"app_terms":{"x":"1","x":"2"}},"expires_at":"100"}'
+        ),
+        # Float inside nested app_terms object.
+        (
+            b'{"proposal_id":"p1","action_kind":"DISCOVER",'
+            b'"purpose":"poc:discover","data_scope":["poc:summary"],'
+            b'"recipient_authority_id":"acct-b",'
+            b'"proposed_params":{"app_terms":{"amount":400.5}},"expires_at":"100"}'
+        ),
+        # Negative zero token.
+        (
+            b'{"proposal_id":"p1","action_kind":"DISCOVER",'
+            b'"purpose":"poc:discover","data_scope":["poc:summary"],'
+            b'"recipient_authority_id":"acct-b",'
+            b'"proposed_params":{"app_terms":{"delta":-0}},"expires_at":"100"}'
+        ),
+        # Scientific notation number.
+        (
+            b'{"proposal_id":"p1","action_kind":"DISCOVER",'
+            b'"purpose":"poc:discover","data_scope":["poc:summary"],'
+            b'"recipient_authority_id":"acct-b",'
+            b'"proposed_params":{"app_terms":{"n":1e2}},"expires_at":"100"}'
+        ),
+    ],
+)
+def test_strict_raw_json_rejects_duplicate_keys_floats_and_noncanonical_numbers(
+    raw_body: bytes,
+) -> None:
+    backend = _MiniBackend()
+    client = TestClient(create_agent_api_app(backend))
+
+    resp = client.post(
+        "/agent/v1/drafts",
+        headers={
+            **_auth("tok-full"),
+            "Idempotency-Key": "k-strict",
+            "Content-Type": "application/json",
+        },
+        content=raw_body,
+    )
+    assert resp.status_code == 400
+    assert resp.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
+    body = resp.json()
+    assert body["code"] == ApiErrorCode.SCHEMA_INVALID.value
+    assert ReasonCode.UNTYPED_PROPOSAL.value in body["reason_codes"]
+    assert backend.submit_draft_calls == 0
+
+
+@pytest.mark.unit
+def test_strict_raw_json_applies_to_all_post_routes() -> None:
+    backend = _MiniBackend()
+    client = TestClient(create_agent_api_app(backend))
+
+    dup_episode = (
+        b'{"object_id":"ep-1","object_id":"ep-2","purpose":"poc:ingest",'
+        b'"app_schema_cid":"' + SAMPLE_DIGEST.encode("ascii") + b'","payload":{"k":"v"}}'
+    )
+    resp = client.post(
+        "/agent/v1/spine/episodes",
+        headers={
+            **_auth("tok-full"),
+            "Idempotency-Key": "k-ep-dup",
+            "Content-Type": "application/json",
+        },
+        content=dup_episode,
+    )
+    assert resp.status_code == 400
+    assert ReasonCode.UNTYPED_PROPOSAL.value in resp.json()["reason_codes"]
+    assert backend.ingest_episode_calls == 0
+
+
+@pytest.mark.unit
+def test_round4_routes_501_roundtrips_and_additive_models() -> None:
+    unimpl = TestClient(create_agent_api_app(UnimplementedNodeBackend(TOKENS)))
+    for path in (
+        "/agent/v1/bundles/imports",
+        f"/agent/v1/royalty-policies/{SAMPLE_DIGEST}",
+        f"/agent/v1/allocations/{SAMPLE_DIGEST}",
+    ):
+        r_unauth = unimpl.get(path)
+        assert r_unauth.status_code == 401
+        r_501 = unimpl.get(path, headers=_auth("tok-read"))
+        assert r_501.status_code == 501
+        assert r_501.json()["code"] == "NOT_IMPLEMENTED"
+
+    backend = _MiniBackend()
+    client = TestClient(create_agent_api_app(backend))
+
+    r_imp = client.get("/agent/v1/bundles/imports", headers=_auth("tok-read"))
+    assert r_imp.status_code == 200
+    assert r_imp.json()["imports"][0]["bundle_id"] == "bundle-2"
+
+    r_pol = client.get(f"/agent/v1/royalty-policies/{SAMPLE_DIGEST}", headers=_auth("tok-read"))
+    assert r_pol.status_code == 200
+    assert r_pol.json()["fee_split"][0]["basis_points"] == "7000"
+    assert r_pol.json()["cascade"] == "NONE"
+
+    r_alloc = client.get(f"/agent/v1/allocations/{SAMPLE_DIGEST}", headers=_auth("tok-read"))
+    assert r_alloc.status_code == 200
+    assert r_alloc.json()["finalized"] is True
+    assert r_alloc.json()["legs"][0]["amount"] == "70000000"
+
+    # Additive MandateRequestInput / MandateSummary / AgentEvent.dispute models validate strictly.
+    limit = ActionLimitView(
+        action_kind=ActionKind.PAY_HOLD,
+        asset_id=FIXTURE_ASSET_ID,
+        max_amount="400000000",
+    )
+    req = MandateRequestInput(
+        allowed_actions=[ActionKind.PAY_HOLD],
+        recipient_rules=["acct-b"],
+        purpose_rules=["poc:spend"],
+        data_scope=["poc:summary"],
+        per_asset_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="600000000")],
+        per_action_limits=[limit],
+        window_epochs="168",
+        expires_at="168",
+    )
+    assert req.per_action_limits == [limit]
+
+    summary = MandateSummary(
+        mandate_id="m-1",
+        principal_id="acct-a",
+        delegate_id="del-a",
+        policy_digest=SAMPLE_DIGEST,
+        allowed_actions=[ActionKind.PAY_HOLD],
+        recipient_rules=["acct-b"],
+        purpose_rules=["poc:spend"],
+        data_scope=["poc:summary"],
+        per_asset_limits=[],
+        fee_limits=[],
+        budget_authority_id="budget-1",
+        expires_at="168",
+        depth_remaining="1",
+        mandate_digest=SAMPLE_DIGEST,
+        per_action_limits=[limit],
+    )
+    assert summary.mandate_digest == SAMPLE_DIGEST
+
+    evt = AgentEvent(
+        seq="5",
+        event_id="evt-5",
+        kind="notice.dispute",
+        verification=EventVerification(verified=True, sender_authority_id="acct-b", policy_epoch="1"),
+        dispute=DisputeNoticeProjection(
+            case_id="case-1",
+            hold_id="hold-1",
+            disputed_amount="50000000",
+            asset_id=FIXTURE_ASSET_ID,
+            exponent=FIXTURE_ASSET_EXPONENT,
+            state="OPEN",
+            deadline_epoch="100",
+            disposition_digest=None,
+        ),
+    )
+    assert evt.dispute is not None
+    assert evt.dispute.disputed_amount == "50000000"

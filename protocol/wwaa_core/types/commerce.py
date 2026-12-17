@@ -53,7 +53,7 @@ from wwaa_core.types.model import (
 )
 
 _KEM_CT_BYTES = int(SUITES["frodokem-640-shake-salted"]["ciphertext_bytes"])
-_ENVELOPE_PAYLOAD_MAX = 65536
+_ENVELOPE_PAYLOAD_MAX = 131072
 _GRANT_ACTIONS = tuple(kind.value for kind in ActionKind)
 _KEM_SUITE = "frodokem-640-shake-salted"
 _RESULTS = ("SATISFIED", "PARTIAL", "NOT_SATISFIED", "INDETERMINATE")
@@ -78,6 +78,8 @@ _HOLD_LINE = (
     amount("amount"),
     digest("release_rule_digest"),
     index("max_hold_epochs"),
+    enum("default_action", ("release", "settle"), optional=True),
+    index("claim_window_epochs", optional=True),
 )
 _RIGHT = (
     digest("license_digest"),
@@ -88,7 +90,17 @@ _RIGHT = (
 )
 _QUOTE_LINE = (ident("line_id"), label("label"), amount("amount"))
 _AWARD = (ident("payee_account_id"), amount("amount"))
-_SPLIT = (ident("payee_account_id"), integer("basis_points", minimum=0, maximum=10000))
+_SPLIT = (
+    ident("payee_account_id"),
+    integer("basis_points", minimum=0, maximum=10000),
+    label("role_label", optional=True),
+)
+_ALLOCATION_LEG = (
+    ident("payee_account_id"),
+    amount("amount"),
+    integer("basis_points", minimum=0, maximum=10000, optional=True),
+    label("role_label", optional=True),
+)
 _INTERVAL = (index("not_before"), index("expires_at"))
 
 
@@ -131,6 +143,11 @@ class Terms(Record):
     and a hold all pin the same ``term_cid``. ``all_in_total`` is not a field
     of this object; computing it is left to the node. Appendix B.4's hold
     nesting lost to the brief's flat ``holds`` list.
+
+    A hold line may name ``default_action`` (``release`` or ``settle``) and
+    ``claim_window_epochs``. Omitting ``default_action`` means release.
+    Omitting ``claim_window_epochs`` means no claim window. Neither key is
+    written back when the sender leaves it out.
     """
 
     type_id = "terms"
@@ -379,11 +396,72 @@ class SealedBox(Record):
         require_order("access.release.valid_interval", window["not_before"], window["expires_at"])
 
 
+class ResealRequest(Record):
+    """Request to reseal a delivery, signed in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    ``old_sealed_id`` is the delivery id. ``order_ref`` is the sealed box's
+    ``order_ref``. ``new_kem_key_id`` is the KEM key the new box is sealed to.
+    """
+
+    type_id = "access.reseal_request"
+    origin = "amendment 3; reseal bound to the old delivery and the new KEM key"
+    fields = (
+        schema_field(type_id),
+        ident("reseal_id"),
+        ident("old_sealed_id"),
+        digest("order_ref"),
+        digest("new_kem_key_id"),
+        ident("sender_authority_id"),
+        ident("recipient_authority_id"),
+    )
+    example = ex(
+        type_id,
+        reseal_id="reseal-1",
+        old_sealed_id="sealed-1",
+        order_ref=D(67),
+        new_kem_key_id=D(22),
+        sender_authority_id="acct-a",
+        recipient_authority_id="acct-b",
+    )
+
+
+class RevocationEvent(Record):
+    """Revocation of a sealed delivery, signed in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    Binds the same ``old_sealed_id`` and ``new_kem_key_id`` as the reseal
+    request. ``reseal_digest`` is that request's object digest.
+    """
+
+    type_id = "access.revocation"
+    origin = "amendment 3; revocation of the delivery a reseal replaces"
+    fields = (
+        schema_field(type_id),
+        ident("revocation_id"),
+        ident("old_sealed_id"),
+        digest("order_ref"),
+        digest("new_kem_key_id"),
+        digest("reseal_digest"),
+        index("revoked_at"),
+    )
+    example = ex(
+        type_id,
+        revocation_id="revocation-1",
+        old_sealed_id="sealed-1",
+        order_ref=D(67),
+        new_kem_key_id=D(22),
+        reseal_digest=D(221),
+        revoked_at="80",
+    )
+
+
 class Observation(Record):
     """One observation statement (spec p.497). ``observed_at`` is a logical index.
 
     ``observation_slot`` uses the same namespaced-label grammar as
     ``terms.observation_slots``. Bond evidence is defined per declared slot.
+    ``term_cid`` is optional. The coordinate is the signing key on the
+    signature block, ``term_cid`` when this statement carries one, and
+    ``observation_slot``.
     """
 
     type_id = "obs.statement"
@@ -397,6 +475,7 @@ class Observation(Record):
         digest("measurements_digest"),
         digest("previous_digest", null=True),
         label("observation_slot"),
+        digest("term_cid", optional=True),
     )
     example = ex(
         type_id,
@@ -542,6 +621,38 @@ class DisputeDisposition(Record):
         require_sum("dispute.disposition.held_amount", obj["held_amount"], parts)
 
 
+class DisputeEvidence(Record):
+    """Evidence a claimant signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    The object digest is ``dispute.case_intent.evidence_digest`` and the
+    ``evidence_digest`` on a ``DISPUTE_SUBMIT`` draft's ``proposed_params``.
+    ``body`` is opaque and capped at 8192 canonical bytes.
+    """
+
+    type_id = "dispute.evidence"
+    origin = "amendment 3; the exhibit a dispute reply names by digest"
+    fields = (
+        schema_field(type_id),
+        ident("evidence_id"),
+        ident("case_id"),
+        digest("term_cid"),
+        ident("hold_id"),
+        ident("submitter_authority_id"),
+        digest("exhibit_digest"),
+        _opaque("body"),
+    )
+    example = ex(
+        type_id,
+        evidence_id="evidence-1",
+        case_id="case-1",
+        term_cid=D(30),
+        hold_id="hold-1",
+        submitter_authority_id="acct-a",
+        exhibit_digest=D(220),
+        body={"marker": "poc"},
+    )
+
+
 class UseReceipt(Record):
     """Admitted use of a licensed result (spec p.566). Quantity is a count, not an amount."""
 
@@ -597,6 +708,98 @@ class RightsGrant(Record):
     )
 
 
+class RightsTerms(Record):
+    """Rights terms a publisher signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    The object digest is the rights-terms reference. ``quote_digest`` names
+    ``commerce.quote``. ``license_digest`` names ``rights.license``.
+    ``grant_digest`` names ``rights.grant``. ``royalty_policy_digest`` names
+    ``royalty_policy``. ``term_cid`` names ``terms``.
+    """
+
+    type_id = "rights.terms"
+    origin = "amendment 3; quote and terms reference for a rights catalogue entry"
+    fields = (
+        schema_field(type_id),
+        digest("quote_digest"),
+        digest("license_digest"),
+        digest("grant_digest"),
+        digest("royalty_policy_digest"),
+        digest("term_cid"),
+    )
+    example = ex(
+        type_id,
+        quote_digest=D(61),
+        license_digest=D(53),
+        grant_digest=D(78),
+        royalty_policy_digest=D(54),
+        term_cid=D(30),
+    )
+
+
+class RightsLicense(Record):
+    """Licence a publisher signs in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    The object digest is the ``license_digest`` other records name.
+    ``consult_only`` records a consult-only licence. Training and
+    redistribution on that licence are denied with ``GRANT_RESTRICTED``.
+    ``grant_digest`` names the ``rights.grant`` that lists the actions.
+    """
+
+    type_id = "rights.license"
+    origin = "amendment 3; the licence record license_digest names"
+    fields = (
+        schema_field(type_id),
+        ident("license_id"),
+        ident("issuer_authority_id"),
+        digest("resource_digest"),
+        digest("grant_digest"),
+        boolean("consult_only"),
+    )
+    example = ex(
+        type_id,
+        license_id="license-1",
+        issuer_authority_id="acct-a",
+        resource_digest=D(78),
+        grant_digest=D(78),
+        consult_only=True,
+    )
+
+
+class UtilizationEvent(Record):
+    """One admitted use, signed in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).
+
+    The object digest is the ``utilization_event_digest`` on
+    ``rights.use_receipt``. ``event_id`` is the idempotency key: a ledger
+    admits each ``event_id`` once. This record does not store earlier events.
+    """
+
+    type_id = "rights.utilization_event"
+    origin = "amendment 3; the event a use receipt names"
+    fields = (
+        schema_field(type_id),
+        ident("event_id"),
+        digest("license_digest"),
+        digest("grant_digest"),
+        digest("resource_digest"),
+        ident("actor_authority_id"),
+        enum("action_kind", _GRANT_ACTIONS),
+        index("quantity"),
+        digest("result_digest"),
+    )
+    example = ex(
+        type_id,
+        event_id="event-1",
+        license_digest=D(53),
+        grant_digest=D(78),
+        resource_digest=D(78),
+        actor_authority_id="acct-a",
+        action_kind="CONSULT_EXECUTE",
+        quantity="1",
+        result_digest=D(77),
+    )
+
+
 class RoyaltyPolicy(Record):
     """Fee split that pins one BOM revision (spec p.416, appendix L.8).
 
@@ -604,6 +807,10 @@ class RoyaltyPolicy(Record):
     ``pool_account_id`` is one of the fee-split payees. ``cascade`` is NONE:
     a new BOM revision needs a new policy. Weights live here, not in the BOM.
     The 7000/2800/200 example is fixture data, not a protocol constant.
+    ``asset_id`` and ``exponent`` are optional and come together.
+    ``role_label`` on a split row is optional. The example omits all three,
+    so its bytes are unchanged. This record is the core counterpart of the
+    royalty-policy read.
     """
 
     type_id = "royalty_policy"
@@ -616,6 +823,8 @@ class RoyaltyPolicy(Record):
         ident("pool_account_id"),
         arr("pool_split", obj("_", _SPLIT), min_items=1),
         const("cascade", "NONE"),
+        asset("asset_id", optional=True),
+        integer("exponent", minimum=0, maximum=18, optional=True),
     )
     example = ex(
         type_id,
@@ -636,11 +845,61 @@ class RoyaltyPolicy(Record):
 
     @staticmethod
     def check(obj: dict[str, Any]) -> None:
+        if ("asset_id" in obj) != ("exponent" in obj):
+            raise SchemaError("royalty_policy", "asset_id and exponent are supplied together")
         _basis("royalty_policy.fee_split", obj["fee_split"])
         payees = [row["payee_account_id"] for row in obj["fee_split"]]
         if obj["pool_account_id"] not in payees:
             raise SchemaError("royalty_policy.pool_account_id", "pool account is not in the fee split")
         _basis("royalty_policy.pool_split", obj["pool_split"])
+
+
+class RoyaltyAllocation(Record):
+    """Payout legs bound to one royalty policy. This record is not signed and does not post.
+
+    The object digest is the allocation id the allocation read returns.
+    Leg amounts sum to ``gross_amount``. The journal, not this record, moved
+    the units.
+    """
+
+    type_id = "royalty.allocation"
+    origin = "amendment 3; core counterpart of the allocation read"
+    fields = _asset_head(
+        "royalty.allocation",
+        digest("royalty_policy_digest"),
+        digest("bom_revision_digest"),
+        digest("use_receipt_digest", null=True),
+        digest("utilization_event_digest", null=True),
+        digest("term_cid", null=True),
+        index("checkpoint_seq", null=True),
+        amount("gross_amount"),
+        arr("legs", obj("_", _ALLOCATION_LEG), min_items=1, max_items=64),
+        const("finalized", True),
+    )
+    example = _money(
+        "royalty.allocation",
+        royalty_policy_digest=D(54),
+        bom_revision_digest=D(55),
+        use_receipt_digest=None,
+        utilization_event_digest=None,
+        term_cid=D(30),
+        checkpoint_seq="4",
+        gross_amount="10000000",
+        legs=[
+            {"payee_account_id": "payee-pub", "amount": "7000000"},
+            {"payee_account_id": "payee-pool", "amount": "2800000"},
+            {"payee_account_id": "payee-commons", "amount": "200000"},
+        ],
+        finalized=True,
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        require_sum(
+            "royalty.allocation.gross_amount",
+            obj["gross_amount"],
+            [leg["amount"] for leg in obj["legs"]],
+        )
 
 
 class BondTerms(Record):
@@ -688,9 +947,9 @@ class WwapEnvelope(Record):
 
     The Python validator checks ``payload`` against ``type``. The exported
     JSON Schema types ``payload`` only as an object; Python is the authority.
-    The payload is at most 65,536 canonical bytes, which covers an
-    ``access.release`` record and its 9,752-byte ciphertext. An empty ``att``
-    is an unsigned record.
+    The payload is at most 131,072 canonical bytes, which covers a co-signed
+    observation carrying two 17,088-byte signatures. An empty ``att`` is an
+    unsigned record.
     """
 
     type_id = "wwap.envelope"

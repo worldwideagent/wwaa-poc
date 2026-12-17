@@ -116,6 +116,23 @@ class SubState(str, Enum):
     STALE = 'STALE'
 
 
+class ActionLimitView(_StrictSdkModel):
+    'Per-action spending cap matching amended ``auth.mandate.per_action_limits``.'
+
+    action_kind: ActionKind
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    max_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class AllocationLeg(_StrictSdkModel):
+    'One finalised payout leg per beneficiary as an integer micro-unit string.'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    basis_points: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,3}|10000)$')
+    payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    role_label: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+
+
 class AppSchemaRegisterRequest(_StrictSdkModel):
     'Register an application JSON Schema document; node computes app_schema_cid.'
 
@@ -250,6 +267,20 @@ class BundleImportRequest(_StrictSdkModel):
     expected_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
+class DisputeNoticeProjection(_StrictSdkModel):
+    'Structured dispute projection carried on ``notice.dispute`` events.'
+
+    alleged_rule: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    case_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    deadline_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    disposition_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    disputed_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    state: Literal['OPEN', 'PROVISIONAL_HOLD', 'REVIEW_READY', 'DECIDED', 'DISPOSED', 'CLOSED']
+
+
 class EpisodeIngestRequest(_StrictSdkModel):
     'Ingest external material as a captured, unpromoted Episode (spec p.101).'
 
@@ -316,20 +347,6 @@ class MoneyAmount(_StrictSdkModel):
     exponent: int = Field(ge=0.0, le=18.0)
 
 
-class ProblemDetail(_StrictSdkModel):
-    'RFC 9457 problem+json error body carrying closed error codes (spec p.470).'
-
-    code: Literal['SCHEMA_INVALID', 'TOKEN_INVALID', 'CAPABILITY_MISSING', 'IDEMPOTENCY_KEY_REUSED', 'REVISION_CONFLICT', 'PROPOSAL_TOO_LARGE', 'UNSUPPORTED_APP_SCHEMA', 'QUOTA_LIMIT', 'VERIFICATION_UNAVAILABLE', 'NOT_FOUND', 'NOT_IMPLEMENTED']
-    detail: str
-    evidence_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
-    instance: str | None = None
-    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
-    retryable: bool = False
-    status: int = Field(ge=400, le=599)
-    title: str
-    type: str
-
-
 class PromotionProposalRequest(_StrictSdkModel):
     'Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).'
 
@@ -355,6 +372,14 @@ class ReconcileRequest(_StrictSdkModel):
     'Optional note when requesting reconciliation of an UNKNOWN operation.'
 
     note: str | None = Field(default=None, max_length=256)
+
+
+class RoyaltySplitWeight(_StrictSdkModel):
+    'One beneficiary split weight in basis points as an integer string.'
+
+    basis_points: str = Field(pattern='^(0|[1-9][0-9]{0,3}|10000)$')
+    payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    role_label: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
 class SealedCreateRequest(_StrictSdkModel):
@@ -447,6 +472,7 @@ class AgentEvent(_StrictSdkModel):
     'One durable-cursor event delivered by long-polling GET /agent/v1/events.'
 
     deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    dispute: DisputeNoticeProjection | None = None
     episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     kind: Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.acceptance', 'notice.dispute', 'operation.updated', 'approval.resolved', 'hold.updated', 'receipt.final', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
@@ -456,6 +482,23 @@ class AgentEvent(_StrictSdkModel):
     seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     verification: EventVerification
+
+
+class AllocationResponse(_StrictSdkModel):
+    'Finalised ledger allocation legs bound to a royalty policy and BOM revision.'
+
+    allocation_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    checkpoint_seq: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    finalized: Literal[True] = True
+    gross_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    legs: list[AllocationLeg] = Field(min_length=1)
+    royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    use_receipt_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    utilization_event_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
 class BalancesResponse(_StrictSdkModel):
@@ -516,6 +559,7 @@ class MandateRequestInput(_StrictSdkModel):
     data_scope: list[str]
     expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     fee_limits: list[AssetLimitView] = Field(default_factory=list)
+    per_action_limits: list[ActionLimitView] = Field(default_factory=list)
     per_asset_limits: list[AssetLimitView]
     purpose_rules: list[str]
     recipient_rules: list[str]
@@ -532,8 +576,10 @@ class MandateSummary(_StrictSdkModel):
     depth_remaining: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     fee_limits: list[AssetLimitView]
+    mandate_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     mandate_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     parent_mandate_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    per_action_limits: list[ActionLimitView] = Field(default_factory=list)
     per_asset_limits: list[AssetLimitView]
     policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     principal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -554,6 +600,20 @@ class ProtocolTermsInput(_StrictSdkModel):
     observation_slots: list[str] = Field(default_factory=list)
     price: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     rights_dependencies: list[TermsRightsDependency] = Field(default_factory=list)
+
+
+class RoyaltyPolicyResponse(_StrictSdkModel):
+    'Final signed royalty policy weights pinned to a BOM revision (spec p.416).'
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    cascade: Literal['NONE'] = 'NONE'
+    exponent: int = Field(ge=0.0, le=18.0)
+    fee_split: list[RoyaltySplitWeight] = Field(min_length=1)
+    license_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    pool_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    pool_split: list[RoyaltySplitWeight] = Field(min_length=1)
+    royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
 class SpineQueryResponse(_StrictSdkModel):
@@ -659,6 +719,12 @@ class TermsDraftRequest(_StrictSdkModel):
     protocol_terms: ProtocolTermsInput
 
 
+class BundleImportsListResponse(_StrictSdkModel):
+    'Import bundle reports held by this node, ordered newest first.'
+
+    imports: list[BundleResponse]
+
+
 class BundleResponse(_StrictSdkModel):
     'Status and opaque payload/report of an active-state bundle operation.'
 
@@ -726,6 +792,21 @@ class OperationsListResponse(_StrictSdkModel):
     operations: list[OperationResponse]
 
 
+class ProblemDetail(_StrictSdkModel):
+    'RFC 9457 problem+json error body carrying closed error codes (spec p.470).'
+
+    code: Literal['SCHEMA_INVALID', 'TOKEN_INVALID', 'CAPABILITY_MISSING', 'IDEMPOTENCY_KEY_REUSED', 'REVISION_CONFLICT', 'PROPOSAL_TOO_LARGE', 'UNSUPPORTED_APP_SCHEMA', 'QUOTA_LIMIT', 'VERIFICATION_UNAVAILABLE', 'NOT_FOUND', 'NOT_IMPLEMENTED']
+    detail: str
+    evidence_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    instance: str | None = None
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    reason_codes: list[ReasonCode] = Field(default_factory=list)
+    retryable: bool = False
+    status: int = Field(ge=400, le=599)
+    title: str
+    type: str
+
+
 class PromotionProposalResponse(_StrictSdkModel):
     'Status of a promotion proposal and optional owner-console hand-off.'
 
@@ -757,6 +838,8 @@ __all__ = [
     'ReasonCode',
     'Stage',
     'SubState',
+    'ActionLimitView',
+    'AllocationLeg',
     'AppSchemaRegisterRequest',
     'AppSchemaRegisterResponse',
     'AppTermsObject',
@@ -773,6 +856,7 @@ __all__ = [
     'BundleExportRequest',
     'BundleImportReport',
     'BundleImportRequest',
+    'DisputeNoticeProjection',
     'EpisodeIngestRequest',
     'EpisodeIngestResponse',
     'EventVerification',
@@ -780,10 +864,10 @@ __all__ = [
     'HealthResponse',
     'MetaResponse',
     'MoneyAmount',
-    'ProblemDetail',
     'PromotionProposalRequest',
     'ReceiptSummary',
     'ReconcileRequest',
+    'RoyaltySplitWeight',
     'SealedCreateRequest',
     'SealedOpenRequest',
     'SealedOpenResponse',
@@ -793,6 +877,7 @@ __all__ = [
     'TermsHoldPreview',
     'TermsRightsDependency',
     'AgentEvent',
+    'AllocationResponse',
     'BalancesResponse',
     'BomDependency',
     'BomRevokedDependency',
@@ -801,6 +886,7 @@ __all__ = [
     'MandateRequestInput',
     'MandateSummary',
     'ProtocolTermsInput',
+    'RoyaltyPolicyResponse',
     'SpineQueryResponse',
     'BomDraftRequest',
     'BomResponse',
@@ -810,11 +896,13 @@ __all__ = [
     'PinnedTermsResponse',
     'PrincipalResponse',
     'TermsDraftRequest',
+    'BundleImportsListResponse',
     'BundleResponse',
     'DraftDecisionResponse',
     'MandateRequestResponse',
     'OperationResponse',
     'OperationsListResponse',
+    'ProblemDetail',
     'PromotionProposalResponse',
     'SealedCreateResponse',
 ]

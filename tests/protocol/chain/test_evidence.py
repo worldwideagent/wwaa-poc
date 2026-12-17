@@ -17,7 +17,7 @@ from conftest import (
 from wwaa_core.canonical import dumps, format_hex
 from wwaa_core.dst import digest, digest_text
 from wwaa_core.errors import ReasonCode
-from wwaa_core.types import record_digest, validate
+from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_ledger.checkpoint import build_checkpoint
 from wwaa_ledger.evidence import (
     EvidenceError,
@@ -43,6 +43,7 @@ def _sign_observation(
     role: str,
     kind: str,
     measurements_tag: bytes,
+    observation_slot: str = "poc:completion",
     observed_at: str = "72",
     purpose: str = "WWAP_ENVELOPE",
     execution_domain_digest: str = EXECUTION_DOMAIN_DIGEST,
@@ -57,6 +58,7 @@ def _sign_observation(
             "observed_at": observed_at,
             "measurements_digest": digest_text(digest("wwaa-poc/v1/test.meas", measurements_tag)),
             "previous_digest": None,
+            "observation_slot": observation_slot,
         },
     )
     obs_digest = digest_text(record_digest("obs.statement", obs))
@@ -155,8 +157,21 @@ def test_checkpoint_equivocation_true_and_wire_evidence_roundtrip(pool_128f: Val
         v0.key_record,
         signing_profile=SigningProfile.TEST_128F,
     )
-    # Default rejects 128f evidence unless allow_test_profile=True
+    # Passes frozen contract validation directly with test-128f marker (no observation_slot)
+    validate("equivocation.evidence", ev)
+    assert ev["slot_type"] == "checkpoint"
+    assert ev["signing_profile"] == SigningProfile.TEST_128F.value
+    assert "observation_slot" not in ev
+    # Default rejects marked 128f evidence unless allow_test_profile=True
     assert verify_equivocation_evidence(ev, v0.key_record).is_equivocation is False
+    # Unmarked 128f checkpoint evidence is refused even when allow_test_profile=True
+    unmarked_ev = copy.deepcopy(ev)
+    del unmarked_ev["signing_profile"]
+    assert verify_equivocation_evidence(unmarked_ev, v0.key_record, allow_test_profile=True).is_equivocation is False
+    # Checkpoint evidence carrying observation_slot is refused
+    polluted_ckpt_ev = copy.deepcopy(ev)
+    polluted_ckpt_ev["observation_slot"] = "poc:slot-a"
+    assert verify_equivocation_evidence(polluted_ckpt_ev, v0.key_record, allow_test_profile=True).is_equivocation is False
     ev_res = verify_equivocation_evidence(
         ev,
         v0.key_record,
@@ -171,13 +186,14 @@ def test_checkpoint_equivocation_true_and_wire_evidence_roundtrip(pool_128f: Val
 @pytest.mark.crypto
 @pytest.mark.ledger
 def test_observation_slot_equivocation_true_and_false_cases(delegate_128f: ValidatorIdentity) -> None:
-    """Contradicting obs.statement signatures at the same slot are equivocation (Act 4.4 pattern)."""
+    """Contradicting obs.statement signatures at the same observation_slot are equivocation (Act 4.4)."""
     subject = digest_text(digest("wwaa-poc/v1/test.subject", b"subject-1"))
     stmt_good = _sign_observation(
         delegate_128f,
         subject_ref=subject,
         role="poc:observer",
         kind="poc:completion",
+        observation_slot="poc:slot-a",
         measurements_tag=b"measurement-pass",
     )
     stmt_conflict = _sign_observation(
@@ -185,9 +201,82 @@ def test_observation_slot_equivocation_true_and_false_cases(delegate_128f: Valid
         subject_ref=subject,
         role="poc:observer",
         kind="poc:completion",
+        observation_slot="poc:slot-a",
         measurements_tag=b"measurement-conflict",
     )
     assert is_equivocation(stmt_good, stmt_conflict, delegate_128f.key_record) is True
+
+    # Build and verify frozen wire equivocation.evidence with slot_type="observation"
+    assert stmt_good.body is not None and stmt_conflict.body is not None
+    obs_ev = build_equivocation_evidence(
+        stmt_good.body,
+        stmt_good.signature,
+        stmt_conflict.body,
+        stmt_conflict.signature,
+        delegate_128f.key_record,
+    )
+    validate("equivocation.evidence", obs_ev)
+    assert obs_ev["slot_type"] == "observation"
+    assert obs_ev["issuer"] is None
+    assert obs_ev["subject_ref"] == subject
+    assert obs_ev["observation_slot"] == "poc:slot-a"
+    obs_ev_res = verify_equivocation_evidence(
+        obs_ev,
+        delegate_128f.key_record,
+        first_body=stmt_good.body,
+        second_body=stmt_conflict.body,
+    )
+    assert obs_ev_res.is_equivocation is True
+    assert obs_ev_res.reason_code is ReasonCode.EQUIVOCATION_PROVEN
+
+    # (a) Evidence whose declared observation_slot differs from the bodies' slot is refused
+    mismatched_slot_ev = copy.deepcopy(obs_ev)
+    mismatched_slot_ev["observation_slot"] = "poc:slot-other"
+    validate("equivocation.evidence", mismatched_slot_ev)
+    mismatched_res = verify_equivocation_evidence(
+        mismatched_slot_ev,
+        delegate_128f.key_record,
+        first_body=stmt_good.body,
+        second_body=stmt_conflict.body,
+    )
+    assert mismatched_res.is_equivocation is False
+    assert mismatched_res.reason_code is ReasonCode.NOT_MECHANICAL
+
+    # (c) Observation evidence missing observation_slot is refused at contract validation and verification
+    missing_slot_ev = copy.deepcopy(obs_ev)
+    del missing_slot_ev["observation_slot"]
+    with pytest.raises(SchemaError, match="observation_slot"):
+        validate("equivocation.evidence", missing_slot_ev)
+    assert (
+        verify_equivocation_evidence(
+            missing_slot_ev,
+            delegate_128f.key_record,
+            first_body=stmt_good.body,
+            second_body=stmt_conflict.body,
+        ).is_equivocation
+        is False
+    )
+
+    # (b) Same (subject_ref, role, kind) but DIFFERENT observation_slot -> NOT equivocation,
+    # and build_equivocation_evidence refuses to build evidence from them
+    stmt_other_slot = _sign_observation(
+        delegate_128f,
+        subject_ref=subject,
+        role="poc:observer",
+        kind="poc:completion",
+        observation_slot="poc:slot-b",
+        measurements_tag=b"measurement-conflict",
+    )
+    assert stmt_other_slot.body is not None
+    assert is_equivocation(stmt_good, stmt_other_slot, delegate_128f.key_record) is False
+    with pytest.raises(EvidenceError):
+        build_equivocation_evidence(
+            stmt_good.body,
+            stmt_good.signature,
+            stmt_other_slot.body,
+            stmt_other_slot.signature,
+            delegate_128f.key_record,
+        )
 
     # Different slot (different kind) -> NOT equivocation
     stmt_other_kind = _sign_observation(
@@ -195,6 +284,7 @@ def test_observation_slot_equivocation_true_and_false_cases(delegate_128f: Valid
         subject_ref=subject,
         role="poc:observer",
         kind="poc:arrival",
+        observation_slot="poc:slot-a",
         measurements_tag=b"measurement-other",
     )
     assert is_equivocation(stmt_good, stmt_other_kind, delegate_128f.key_record) is False
@@ -206,6 +296,7 @@ def test_observation_slot_equivocation_true_and_false_cases(delegate_128f: Valid
         subject_ref=other_subject,
         role="poc:observer",
         kind="poc:completion",
+        observation_slot="poc:slot-a",
         measurements_tag=b"measurement-conflict",
     )
     assert is_equivocation(stmt_good, stmt_other_subject, delegate_128f.key_record) is False
@@ -216,6 +307,7 @@ def test_observation_slot_equivocation_true_and_false_cases(delegate_128f: Valid
         subject_ref=subject,
         role="poc:observer",
         kind="poc:completion",
+        observation_slot="poc:slot-a",
         measurements_tag=b"measurement-conflict",
         purpose="DISPATCH",
     )
@@ -393,6 +485,8 @@ def test_equivocation_false_cases_comprehensive(pool_128f: ValidatorPool) -> Non
         "second_body_digest": p1.body_digest,
         "first_signature": vote_v0_a1["signature"],
         "second_signature": vote_v0_h1["signature"],
+        "slot_type": "checkpoint",
+        "signing_profile": "test-128f",
     }
     assert verify_equivocation_evidence(forged_ev, v0.key_record, allow_test_profile=True).is_equivocation is False
 

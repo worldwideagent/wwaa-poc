@@ -167,7 +167,7 @@
       "ServiceProblemDetail": {
         "$defs": {
           "ReasonCode": {
-            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition.",
+            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
             "enum": [
               "UNTYPED_PROPOSAL",
               "ACTION_NOT_IN_MANDATE",

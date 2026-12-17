@@ -17,7 +17,6 @@ What is specified, and what is not:
   key id (the brief). Review U-12's longer header is not reimplemented here.
 """
 
-from wwaa_core.wwap._pending_contract import PendingReason
 from wwaa_core.wwap.cosign import CosignReport, verify_cosigned
 from wwaa_core.wwap.envelope import (
     AccountSnapshot,
@@ -77,7 +76,6 @@ __all__ = [
     "NonceStore",
     "OpEvent",
     "Operation",
-    "PendingReason",
     "PinnedTerms",
     "ReconcileOutcome",
     "ReconcileResult",

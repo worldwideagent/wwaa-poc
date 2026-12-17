@@ -28,7 +28,7 @@ def test_publish_builds_terms_then_submits_unsigned_offer(client_factory: Client
     assert len(port.draft_requests) == 1
     draft, operation_key = port.draft_requests[0]
     assert operation_key == "publish-key"
-    assert draft.action_kind == "OFFER_PUBLISH"
+    assert draft.action_kind == "PUBLISH"
     assert draft.term_cid == "fixture:terms:act1:r1"
     assert draft.in_reply_to is None
     assert "<script>alert('listing')</script>" not in response.text
@@ -50,7 +50,7 @@ def test_quote_uses_listing_term_reference_and_request_episode(client_factory: C
     assert response.status_code == 200
     draft, operation_key = port.draft_requests[-1]
     assert operation_key == "quote-key"
-    assert draft.action_kind == "QUOTE_ISSUE"
+    assert draft.action_kind == "QUOTE_OFFER"
     assert draft.term_cid == port.get_listing().term_cid
     assert draft.in_reply_to == "episode-quote-request-1"
     assert draft.recipient_authority_id == "fixture:authority:sam"
@@ -143,7 +143,7 @@ def test_hold_release_is_a_hold_instruction_not_a_ledger_write(client_factory: C
     assert response.status_code == 200
     draft, operation_key = port.draft_requests[-1]
     assert operation_key == "release-key"
-    assert draft.action_kind == "HOLD_INSTRUCT"
+    assert draft.action_kind == "HOLD_RELEASE"
     assert draft.in_reply_to == "episode-observation-1"
     assert draft.app_terms.body == {
         "kind": "refundable_hold_release",

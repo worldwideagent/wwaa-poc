@@ -1,14 +1,17 @@
 """Process settings for the guest UI.
 
-The four variables are the ones the brief names. An empty node URL selects
-the in-memory fixture (standalone demo). A node URL selects the SDK-shaped
-port, which is still a stub until package 0S freezes the client.
+``WWAA_NODE_URL`` together with ``WWAA_APP_TOKEN`` (or the file named by
+``WWAA_APP_TOKEN_FILE``) selects the SDK adapter. When both are empty the
+in-memory fixture runs and the page keeps its standalone banner. A token
+file, when set, wins over ``WWAA_APP_TOKEN``. A missing file means an empty
+token, not the fixture.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlparse
 
 # Hosts the process answers in addition to the public origin's own host.
@@ -27,13 +30,44 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> Settings:
-        """Read ``WWAA_UI_BIND``, ``WWAA_NODE_URL``, ``WWAA_APP_TOKEN``, ``WWAA_PUBLIC_ORIGIN``."""
+        """Read the bind, the node URL, the app token, and the public origin.
+
+        ``WWAA_APP_TOKEN_FILE`` replaces ``WWAA_APP_TOKEN`` when the variable
+        is set. The file is read as text and stripped. If it cannot be read,
+        the token is empty.
+        """
+        token = os.environ.get("WWAA_APP_TOKEN", "").strip()
+        token_file = os.environ.get("WWAA_APP_TOKEN_FILE", "").strip()
+        if token_file:
+            try:
+                token = Path(token_file).read_text(encoding="utf-8").strip()
+            except OSError:
+                token = ""
         return cls(
             ui_bind=os.environ.get("WWAA_UI_BIND", "127.0.0.1:8081"),
             node_url=os.environ.get("WWAA_NODE_URL", "").strip(),
-            app_token=os.environ.get("WWAA_APP_TOKEN", ""),
+            app_token=token,
             public_origin=os.environ.get("WWAA_PUBLIC_ORIGIN", "http://guest.localhost:8081").strip(),
         )
+
+    def node_label(self) -> str:
+        """Hostname and port of ``WWAA_NODE_URL``, with no scheme and no userinfo.
+
+        The header can show which node this process is attached to without
+        embedding a URL in the page.
+        """
+        if self.node_url == "":
+            return ""
+        try:
+            parsed = urlparse(self.node_url.strip())
+        except ValueError:
+            return ""
+        host = parsed.hostname
+        if host is None or host == "":
+            return ""
+        if parsed.port is None:
+            return host
+        return host + ":" + str(parsed.port)
 
     def bind_host_port(self) -> tuple[str, int]:
         """Split ``WWAA_UI_BIND`` (``host:port``) for uvicorn."""

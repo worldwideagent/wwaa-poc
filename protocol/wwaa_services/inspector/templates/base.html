@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false}'>
+  <meta name="color-scheme" content="light">
+  <title>{% block title %}Protocol inspector{% endblock %} · unofficial WWAA PoC</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/htmx.min.js" integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" crossorigin="anonymous" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">WWAA <span>protocol inspector</span></a>
+      <span class="read-only">READ ONLY · GET ONLY · KEYLESS</span>
+    </div>
+  </header>
+  <div class="honesty">
+    <strong>local, permissioned chain: one operator, one machine</strong>
+    <span>Independent, unofficial proof of concept. All figures are valueless test credit.</span>
+  </div>
+  {% include "_head.html" %}
+  <nav class="primary" aria-label="Primary navigation">
+    <a href="/ledger/accounts" {% if active_nav == "accounts" %}aria-current="page"{% endif %}>Accounts</a>
+    <a href="/ledger/journal" {% if active_nav == "journal" %}aria-current="page"{% endif %}>Journal</a>
+    <a href="/blocks" {% if active_nav == "blocks" %}aria-current="page"{% endif %}>Blocks</a>
+    <a href="/effects" {% if active_nav == "effects" %}aria-current="page"{% endif %}>Effects</a>
+    <a href="/hooks" {% if active_nav == "hooks" %}aria-current="page"{% endif %}>Demo hooks</a>
+  </nav>
+  <main id="main" tabindex="-1">
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    Checkpoint field names follow public draft WWAA v5.3 p.464. The local 2-of-3 validator design,
+    integer-unit views, and this review interface are PoC choices. This is issuer finality on one machine.
+  </footer>
+</body>
+</html>

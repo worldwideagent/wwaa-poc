@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Verify block {{ block.body.sequence }}{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Server-side cryptographic check</p><h1>{{ 'Verify a tampered copy' if report.tampered else 'Verify block ' ~ block.body.sequence }}</h1><p>{{ 'The first byte of the first detached signature was flipped in memory. No upstream write was made.' if report.tampered else 'The original fetched record is checked against public genesis anchors and its predecessor.' }}</p></div>
+<section id="verify-result" class="verification {{ 'pass' if report.valid else 'fail' }}">
+  <h2>{{ 'PASS · checkpoint and chain link verified' if report.valid else 'FAIL · at least one named check failed' }}</h2>
+  <p>Declared block profile: <strong>{{ report.profile }}</strong>. Each signature below retains its own parameter-set label.</p>
+  <div class="table-wrap"><table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>
+  {% for item in report.checks %}<tr><td>{{ item.name }}</td><td class="{{ 'pass-text' if item.passed else 'fail-text' }}">{{ 'PASS' if item.passed else 'FAIL' }}</td><td>{{ item.detail }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="card"><h2>Signature metadata</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Bytes</th><th>Vote profile marker</th></tr></thead><tbody>{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }}</td><td>{{ sig.profile_marker }}</td></tr>{% endfor %}</tbody></table></div></section>
+<div class="actions"><a class="button secondary" href="/blocks/{{ block.body.sequence }}">Block details</a>{% if report.tampered %}<a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify original</a>{% else %}<a class="button danger" href="/blocks/{{ block.body.sequence }}/verify?tampered=true">Verify a tampered copy</a>{% endif %}</div>
+{% endblock %}

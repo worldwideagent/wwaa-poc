@@ -114,3 +114,83 @@ def test_deepcopy_does_not_share_with_the_file():
     document = copy.deepcopy(original)
     document["services"]["sam-node"]["milestone"] = "M9"
     assert manifest()["services"]["sam-node"]["milestone"] == original["services"]["sam-node"]["milestone"]
+
+
+def test_env_example_declares_every_published_port_and_subnet_prefix():
+    checker = load_checker()
+    doc = manifest()
+    env_example = checker.parse_env_file(os.path.join(ROOT, ".env.example"))
+    prefix = doc["prefix"]
+    assert env_example.get(prefix["env"]) == prefix["default"]
+    for item in doc["published_ports"]:
+        assert env_example.get(item["env"]) == str(item["default"])
+
+
+def test_token_volume_isolation_and_mode_are_enforced():
+    checker = load_checker()
+
+    # World-readable token volume is rejected.
+    doc = manifest()
+    doc["volumes"]["sam-token"]["mode"] = "0755"
+    assert any("token volume sam-token mode" in e for e in checker.validate_manifest(doc))
+
+    # An app mounting a second runtime's token volume is rejected.
+    doc2 = manifest()
+    doc2["services"]["wwaaa-client-app"]["volume_mounts"].append(
+        {"volume": "alex-token", "path": "/run/other-token", "access": "ro"}
+    )
+    errors = checker.validate_manifest(doc2)
+    assert any("token" in e for e in errors)
+
+    # Sharing one token supplementary gid with an unrelated service is rejected.
+    doc3 = manifest()
+    doc3["services"]["openstay-host-app"]["group_add"].append("10031")
+    errors3 = checker.validate_manifest(doc3)
+    assert any("token volume sam-token group 10031" in e for e in errors3)
+
+    # Missing WWAA_APP_TOKEN_FILE is rejected.
+    doc4 = manifest()
+    del doc4["services"]["wwaaa-client-app"]["environment"]["WWAA_APP_TOKEN_FILE"]
+    errors4 = checker.validate_manifest(doc4)
+    assert any("WWAA_APP_TOKEN_FILE" in e for e in errors4)
+
+
+def test_every_service_declares_a_valid_module_field():
+    checker = load_checker()
+    doc = manifest()
+    del doc["services"]["wwaaa-client-app"]["module"]
+    assert any("missing the module field" in e for e in checker.validate_manifest(doc))
+
+    doc2 = manifest()
+    doc2["services"]["sam-signer"]["module"] = "Not A Module!"
+    assert any("invalid module" in e for e in checker.validate_manifest(doc2))
+
+
+def test_seed_peers_file_matches_manifest_and_detects_drift():
+    checker = load_checker()
+    doc = manifest()
+    peers = checker.load_peers_file(ROOT)
+    assert checker.validate_peers_match(doc, peers) == []
+
+    drifted = copy.deepcopy(peers)
+    drifted["validators"]["validator-1"]["port"] = 7399
+    errors = checker.validate_peers_match(doc, drifted)
+    assert any("validator-1" in e for e in errors)
+
+    drifted2 = copy.deepcopy(peers)
+    drifted2["nodes"]["sam-node"]["address"] = "10.213.77.99"
+    errors2 = checker.validate_peers_match(doc, drifted2)
+    assert any("sam-node" in e for e in errors2)
+
+
+def test_stack_refuses_test_signing_profile_on_validators_and_bootstrap():
+    checker = load_checker()
+    doc = manifest()
+    doc["services"]["validator-1"]["environment"]["WWAA_SIGNING_PROFILE"] = "test-128f"
+    assert any("production-128s" in e for e in checker.validate_manifest(doc))
+
+    doc2 = manifest()
+    doc2["services"]["bootstrap"]["environment"]["WWAA_SIGNING_PROFILE"] = "test-128f"
+    assert any("production-128s" in e for e in checker.validate_manifest(doc2))
+
+

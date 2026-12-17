@@ -24,6 +24,32 @@
         "title": "ActionKind",
         "type": "string"
       },
+      "ActionLimitView": {
+        "additionalProperties": false,
+        "description": "Per-action spending cap matching amended ``auth.mandate.per_action_limits``.",
+        "properties": {
+          "action_kind": {
+            "$ref": "#/components/schemas/ActionKind"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_kind",
+          "asset_id",
+          "max_amount"
+        ],
+        "title": "ActionLimitView",
+        "type": "object"
+      },
       "AgentEvent": {
         "additionalProperties": false,
         "description": "One durable-cursor event delivered by long-polling GET /agent/v1/events.",
@@ -39,6 +65,16 @@
               }
             ],
             "title": "Deadline"
+          },
+          "dispute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisputeNoticeProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "episode_id": {
             "anyOf": [
@@ -136,6 +172,162 @@
           "verification"
         ],
         "title": "AgentEvent",
+        "type": "object"
+      },
+      "AllocationLeg": {
+        "additionalProperties": false,
+        "description": "One finalised payout leg per beneficiary as an integer micro-unit string.",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "basis_points": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,3}|10000)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Points"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payee Account Id",
+            "type": "string"
+          },
+          "role_label": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Label"
+          }
+        },
+        "required": [
+          "payee_account_id",
+          "amount"
+        ],
+        "title": "AllocationLeg",
+        "type": "object"
+      },
+      "AllocationResponse": {
+        "additionalProperties": false,
+        "description": "Finalised ledger allocation legs bound to a royalty policy and BOM revision.",
+        "properties": {
+          "allocation_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Allocation Digest",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "bom_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Bom Revision Digest",
+            "type": "string"
+          },
+          "checkpoint_seq": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Seq"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "finalized": {
+            "const": true,
+            "default": true,
+            "title": "Finalized",
+            "type": "boolean"
+          },
+          "gross_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Gross Amount",
+            "type": "string"
+          },
+          "legs": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationLeg"
+            },
+            "minItems": 1,
+            "title": "Legs",
+            "type": "array"
+          },
+          "royalty_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Royalty Policy Digest",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          },
+          "use_receipt_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Receipt Digest"
+          },
+          "utilization_event_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilization Event Digest"
+          }
+        },
+        "required": [
+          "allocation_digest",
+          "royalty_policy_digest",
+          "bom_revision_digest",
+          "asset_id",
+          "exponent",
+          "gross_amount",
+          "legs"
+        ],
+        "title": "AllocationResponse",
         "type": "object"
       },
       "AppSchemaRegisterRequest": {
@@ -994,6 +1186,24 @@
         "title": "BundleImportRequest",
         "type": "object"
       },
+      "BundleImportsListResponse": {
+        "additionalProperties": false,
+        "description": "Import bundle reports held by this node, ordered newest first.",
+        "properties": {
+          "imports": {
+            "items": {
+              "$ref": "#/components/schemas/BundleResponse"
+            },
+            "title": "Imports",
+            "type": "array"
+          }
+        },
+        "required": [
+          "imports"
+        ],
+        "title": "BundleImportsListResponse",
+        "type": "object"
+      },
       "BundleResponse": {
         "additionalProperties": false,
         "description": "Status and opaque payload/report of an active-state bundle operation.",
@@ -1078,6 +1288,90 @@
         ],
         "title": "Decision",
         "type": "string"
+      },
+      "DisputeNoticeProjection": {
+        "additionalProperties": false,
+        "description": "Structured dispute projection carried on ``notice.dispute`` events.",
+        "properties": {
+          "alleged_rule": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alleged Rule"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "case_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "deadline_epoch": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Deadline Epoch",
+            "type": "string"
+          },
+          "disposition_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposition Digest"
+          },
+          "disputed_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Disputed Amount",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "PROVISIONAL_HOLD",
+              "REVIEW_READY",
+              "DECIDED",
+              "DISPOSED",
+              "CLOSED"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "hold_id",
+          "asset_id",
+          "exponent",
+          "disputed_amount",
+          "state",
+          "deadline_epoch"
+        ],
+        "title": "DisputeNoticeProjection",
+        "type": "object"
       },
       "DraftDecisionResponse": {
         "additionalProperties": false,
@@ -1713,6 +2007,13 @@
             "title": "Fee Limits",
             "type": "array"
           },
+          "per_action_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ActionLimitView"
+            },
+            "title": "Per Action Limits",
+            "type": "array"
+          },
           "per_asset_limits": {
             "items": {
               "$ref": "#/components/schemas/AssetLimitView"
@@ -1834,6 +2135,18 @@
             "title": "Fee Limits",
             "type": "array"
           },
+          "mandate_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mandate Digest"
+          },
           "mandate_id": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Mandate Id",
@@ -1850,6 +2163,13 @@
               }
             ],
             "title": "Parent Mandate Digest"
+          },
+          "per_action_limits": {
+            "items": {
+              "$ref": "#/components/schemas/ActionLimitView"
+            },
+            "title": "Per Action Limits",
+            "type": "array"
           },
           "per_asset_limits": {
             "items": {
@@ -2232,6 +2552,54 @@
         "type": "object"
       },
       "ProblemDetail": {
+        "$defs": {
+          "ReasonCode": {
+            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
+            "enum": [
+              "UNTYPED_PROPOSAL",
+              "ACTION_NOT_IN_MANDATE",
+              "RECIPIENT_NOT_ALLOWED",
+              "DATA_SCOPE_EXCEEDED",
+              "BUDGET_EXCEEDED",
+              "FEE_LIMIT_EXCEEDED",
+              "MANDATE_EXPIRED",
+              "POLICY_EPOCH_SUPERSEDED",
+              "KEY_NOT_IN_KEYSET",
+              "TERMS_NOT_PINNED",
+              "TERM_CID_MISMATCH",
+              "UNKNOWN_CRITICAL_EXTENSION",
+              "GRANT_RESTRICTED",
+              "DELEGATION_WIDENING",
+              "WRITER_FENCED",
+              "APPROVAL_REQUIRED",
+              "RESERVATION_PENDING",
+              "EFFECT_UNKNOWN",
+              "STATUS_WATERMARK_STALE",
+              "VERIFICATION_UNAVAILABLE",
+              "PROCEDURE_NOT_CURRENT",
+              "MANDATE_ISSUER_NOT_COLD_ROOT",
+              "PRINCIPAL_MISMATCH",
+              "POLICY_UPDATE_NOT_COLD_ROOT",
+              "POLICY_EPOCH_CAS_CONFLICT",
+              "ROYALTY_NO_UTILIZATION_EVENT",
+              "EVIDENCE_SIGNATURE_INVALID",
+              "NOT_MECHANICAL",
+              "COORDINATE_ALREADY_SIGNED",
+              "EVIDENCE_EQUIVOCATED",
+              "PAYLOAD_DIGEST_MISMATCH",
+              "NOT_YET_VALID",
+              "VALIDITY_EXPIRED",
+              "NONCE_REPLAY",
+              "COSIGN_MISSING",
+              "COSIGN_SAME_KEY",
+              "SLOT_MISMATCH",
+              "EQUIVOCATION_PROVEN",
+              "EXTENSION_MISSING"
+            ],
+            "title": "ReasonCode",
+            "type": "string"
+          }
+        },
         "additionalProperties": false,
         "description": "RFC 9457 problem+json error body carrying closed error codes (spec p.470).",
         "properties": {
@@ -2293,6 +2661,13 @@
             ],
             "default": null,
             "title": "Operation Id"
+          },
+          "reason_codes": {
+            "items": {
+              "$ref": "#/components/schemas/ReasonCode"
+            },
+            "title": "Reason Codes",
+            "type": "array"
           },
           "retryable": {
             "default": false,
@@ -2532,7 +2907,7 @@
         "type": "object"
       },
       "ReasonCode": {
-        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition.",
+        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
         "enum": [
           "UNTYPED_PROPOSAL",
           "ACTION_NOT_IN_MANDATE",
@@ -2651,6 +3026,111 @@
           }
         },
         "title": "ReconcileRequest",
+        "type": "object"
+      },
+      "RoyaltyPolicyResponse": {
+        "additionalProperties": false,
+        "description": "Final signed royalty policy weights pinned to a BOM revision (spec p.416).",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "bom_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Bom Revision Digest",
+            "type": "string"
+          },
+          "cascade": {
+            "const": "NONE",
+            "default": "NONE",
+            "title": "Cascade",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "fee_split": {
+            "items": {
+              "$ref": "#/components/schemas/RoyaltySplitWeight"
+            },
+            "minItems": 1,
+            "title": "Fee Split",
+            "type": "array"
+          },
+          "license_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "License Digest",
+            "type": "string"
+          },
+          "pool_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Pool Account Id",
+            "type": "string"
+          },
+          "pool_split": {
+            "items": {
+              "$ref": "#/components/schemas/RoyaltySplitWeight"
+            },
+            "minItems": 1,
+            "title": "Pool Split",
+            "type": "array"
+          },
+          "royalty_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Royalty Policy Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "royalty_policy_digest",
+          "bom_revision_digest",
+          "license_digest",
+          "asset_id",
+          "exponent",
+          "fee_split",
+          "pool_account_id",
+          "pool_split"
+        ],
+        "title": "RoyaltyPolicyResponse",
+        "type": "object"
+      },
+      "RoyaltySplitWeight": {
+        "additionalProperties": false,
+        "description": "One beneficiary split weight in basis points as an integer string.",
+        "properties": {
+          "basis_points": {
+            "pattern": "^(0|[1-9][0-9]{0,3}|10000)$",
+            "title": "Basis Points",
+            "type": "string"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payee Account Id",
+            "type": "string"
+          },
+          "role_label": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Label"
+          }
+        },
+        "required": [
+          "payee_account_id",
+          "basis_points"
+        ],
+        "title": "RoyaltySplitWeight",
         "type": "object"
       },
       "SealedCreateRequest": {
@@ -3198,6 +3678,97 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/agent/v1/allocations/{allocation_digest}": {
+      "get": {
+        "operationId": "get_allocation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "allocation_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Allocation Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Allocation",
+        "x-wwaa-capability": "read"
+      }
+    },
     "/agent/v1/app-schemas": {
       "post": {
         "operationId": "register_app_schema",
@@ -3795,6 +4366,99 @@
         },
         "summary": "Request Bundle Import",
         "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/bundles/imports": {
+      "get": {
+        "operationId": "list_bundle_imports",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleImportsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Bundle Imports",
+        "x-wwaa-capability": "read"
       }
     },
     "/agent/v1/bundles/{bundle_id}": {
@@ -5009,6 +5673,97 @@
           }
         },
         "summary": "Get Principal",
+        "x-wwaa-capability": "read"
+      }
+    },
+    "/agent/v1/royalty-policies/{royalty_policy_digest}": {
+      "get": {
+        "operationId": "get_royalty_policy",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "royalty_policy_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Royalty Policy Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoyaltyPolicyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Royalty Policy",
         "x-wwaa-capability": "read"
       }
     },

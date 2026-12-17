@@ -4,6 +4,17 @@ Implements the domain-side verification predicate for Maya's module
 ("SmartTurnover & Acoustic/HVAC Invariant Verifier v1",
 `wwap://maya/turnover-verifier-v1`).
 
+Representation rule (strict JSON integer wire profile, RFC 8785):
+- Every measurement and every stated threshold is represented as an exact
+  integer in fixed hundredth units (`*_x100`: hundredths of a dB, hundredths
+  of a °C, hundredths of an ACH, hundredths of a percent).
+- Human-entered decimal text is parsed at the edge via `parse_scaled_reading`
+  with exact string/decimal parsing (no binary `float` anywhere in the path;
+  NaN, infinities, exponents, negative zero, and excess decimal places are
+  rejected by construction).
+- The predicate compares integers only and emits an UNSIGNED result object
+  carrying zero JSON floats at any depth.
+
 Honesty note:
 - The module title, address, and telemetry domain (decibel summary with no raw
   audio, indoor and pipe-freeze temperature bands, ventilation/humidity) come
@@ -11,20 +22,22 @@ Honesty note:
 - The separation where the app computes an UNSIGNED predicate result and hands
   it to the owner's node (`maya-node`) to sign as a `completion.attestation`
   follows draft WWAA v5.3 p.377 and Review S finding S-08.
-- Readings here are physical telemetry numbers (dB, °C, ACH, %RH), never money
-  amounts; no money arithmetic exists anywhere in this module.
 """
 
 from __future__ import annotations
 
-import math
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from turnover_oracle.formatting import format_scaled_reading
+
 MODULE_TITLE = "SmartTurnover & Acoustic/HVAC Invariant Verifier v1"
 MODULE_ADDRESS = "wwap://maya/turnover-verifier-v1"
 PREDICATE_VERSION = "1.0.0"
+
+_DECIMAL_TEXT_RE = re.compile(r"^(?P<sign>-)?(?P<whole>[0-9]+)(?:\.(?P<frac>[0-9]+))?$")
 
 _FORBIDDEN_RAW_AUDIO_KEYS = frozenset(
     {
@@ -38,13 +51,54 @@ _FORBIDDEN_RAW_AUDIO_KEYS = frozenset(
 )
 
 
-def _require_finite(value: float, field_name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{field_name} must be a finite number")
-    numeric = float(value)
-    if not math.isfinite(numeric):
-        raise ValueError(f"{field_name} must be finite (not NaN or Inf)")
-    return numeric
+def parse_scaled_reading(reading_text: str, *, scale_places: int = 2) -> int:
+    """Parse exact decimal text into a fixed-unit integer without using binary floats.
+
+    Rejects:
+    - non-string inputs (including binary `float` and `bool`)
+    - NaN, Infinity, exponents (`e`/`E`), leading `+`, underscores, leading/trailing dots
+    - negative zero (`-0`, `-0.0`, `-0.00`)
+    - more decimal places than `scale_places` allows
+    """
+    if not isinstance(reading_text, str):
+        raise TypeError("reading_text must be a decimal string")
+    if isinstance(scale_places, bool) or not isinstance(scale_places, int) or scale_places < 0:
+        raise ValueError("scale_places must be a non-negative integer")
+
+    raw = reading_text.strip()
+    if not raw:
+        raise ValueError("reading_text must not be empty")
+
+    match = _DECIMAL_TEXT_RE.match(raw)
+    if match is None:
+        raise ValueError(
+            f"Invalid decimal reading {reading_text!r}: must be plain base-10 digits with optional decimal point"
+        )
+
+    sign = match.group("sign")
+    whole_part = match.group("whole")
+    frac_part = match.group("frac") or ""
+
+    if len(frac_part) > scale_places:
+        raise ValueError(
+            f"Too many decimal places in {reading_text!r}: maximum {scale_places} allowed"
+        )
+
+    padded_frac = frac_part.ljust(scale_places, "0")
+    combined_digits = whole_part + padded_frac
+    magnitude = int(combined_digits)
+    if sign and magnitude == 0:
+        raise ValueError(f"Negative zero is not permitted: {reading_text!r}")
+    return -magnitude if sign else magnitude
+
+
+def _require_exact_int(value: Any, field_name: str) -> int:
+    """Require an exact integer (rejecting `bool`, `float`, and non-integer types)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(
+            f"{field_name} must be an exact integer in fixed x100 units (floats are forbidden)"
+        )
+    return value
 
 
 def _reject_raw_audio_keys(data: Any) -> Any:
@@ -59,58 +113,93 @@ def _reject_raw_audio_keys(data: Any) -> Any:
 
 
 class TurnoverInvariants(BaseModel):
-    """Stated numeric bounds against which end-of-stay telemetry is checked."""
+    """Stated integer-unit bounds against which end-of-stay telemetry is checked."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    max_peak_db: float = Field(default=75.0, description="Maximum allowed peak acoustic level (dB)")
-    max_avg_db: float = Field(default=55.0, description="Maximum allowed average acoustic level (dB)")
-    min_indoor_temp_c: float = Field(default=16.0, description="Minimum allowed indoor temperature (°C)")
-    max_indoor_temp_c: float = Field(default=26.0, description="Maximum allowed indoor temperature (°C)")
-    min_pipe_temp_c: float = Field(default=5.0, description="Minimum pipe-freeze safety temperature (°C)")
-    min_ventilation_ach: float = Field(
-        default=0.35, description="Minimum ventilation air changes per hour (ACH)"
+    max_peak_db_x100: int = Field(
+        default=7500, description="Maximum allowed peak acoustic level in hundredths of a dB (75.00 dB)"
     )
-    max_humidity_pct: float = Field(default=65.0, description="Maximum allowed relative humidity (%)")
+    max_avg_db_x100: int = Field(
+        default=5500, description="Maximum allowed average acoustic level in hundredths of a dB (55.00 dB)"
+    )
+    min_indoor_temp_c_x100: int = Field(
+        default=1600, description="Minimum allowed indoor temperature in hundredths of a °C (16.00 °C)"
+    )
+    max_indoor_temp_c_x100: int = Field(
+        default=2600, description="Maximum allowed indoor temperature in hundredths of a °C (26.00 °C)"
+    )
+    min_pipe_temp_c_x100: int = Field(
+        default=500, description="Minimum pipe-freeze safety temperature in hundredths of a °C (5.00 °C)"
+    )
+    min_ventilation_ach_x100: int = Field(
+        default=35, description="Minimum ventilation rate in hundredths of an ACH (0.35 ACH)"
+    )
+    max_humidity_pct_x100: int = Field(
+        default=6500, description="Maximum allowed relative humidity in hundredths of a percent (65.00 %)"
+    )
 
     @field_validator(
-        "max_peak_db",
-        "max_avg_db",
-        "min_indoor_temp_c",
-        "max_indoor_temp_c",
-        "min_pipe_temp_c",
-        "min_ventilation_ach",
-        "max_humidity_pct",
+        "max_peak_db_x100",
+        "max_avg_db_x100",
+        "min_indoor_temp_c_x100",
+        "max_indoor_temp_c_x100",
+        "min_pipe_temp_c_x100",
+        "min_ventilation_ach_x100",
+        "max_humidity_pct_x100",
         mode="before",
     )
     @classmethod
-    def _validate_finite(cls, value: float, info: Any) -> float:
-        return _require_finite(value, info.field_name)
+    def _validate_exact_int(cls, value: Any, info: Any) -> int:
+        return _require_exact_int(value, info.field_name)
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> TurnoverInvariants:
-        if self.max_peak_db < 0.0 or self.max_avg_db < 0.0:
+        if self.max_peak_db_x100 < 0 or self.max_avg_db_x100 < 0:
             raise ValueError("Acoustic dB thresholds must be non-negative")
-        if self.max_avg_db > self.max_peak_db:
-            raise ValueError("max_avg_db cannot exceed max_peak_db")
-        if self.min_indoor_temp_c > self.max_indoor_temp_c:
-            raise ValueError("min_indoor_temp_c cannot exceed max_indoor_temp_c")
-        if self.min_ventilation_ach < 0.0:
-            raise ValueError("min_ventilation_ach must be non-negative")
-        if not (0.0 <= self.max_humidity_pct <= 100.0):
-            raise ValueError("max_humidity_pct must be between 0 and 100")
+        if self.max_avg_db_x100 > self.max_peak_db_x100:
+            raise ValueError("max_avg_db_x100 cannot exceed max_peak_db_x100")
+        if self.min_indoor_temp_c_x100 > self.max_indoor_temp_c_x100:
+            raise ValueError("min_indoor_temp_c_x100 cannot exceed max_indoor_temp_c_x100")
+        if self.min_ventilation_ach_x100 < 0:
+            raise ValueError("min_ventilation_ach_x100 must be non-negative")
+        if not (0 <= self.max_humidity_pct_x100 <= 10000):
+            raise ValueError("max_humidity_pct_x100 must be between 0 and 10000")
         return self
+
+    @classmethod
+    def from_decimal_strings(
+        cls,
+        *,
+        max_peak_db: str = "75.00",
+        max_avg_db: str = "55.00",
+        min_indoor_temp_c: str = "16.00",
+        max_indoor_temp_c: str = "26.00",
+        min_pipe_temp_c: str = "5.00",
+        min_ventilation_ach: str = "0.35",
+        max_humidity_pct: str = "65.00",
+    ) -> TurnoverInvariants:
+        """Parse human-entered decimal threshold text into exact hundredth-unit integers."""
+        return cls(
+            max_peak_db_x100=parse_scaled_reading(max_peak_db),
+            max_avg_db_x100=parse_scaled_reading(max_avg_db),
+            min_indoor_temp_c_x100=parse_scaled_reading(min_indoor_temp_c),
+            max_indoor_temp_c_x100=parse_scaled_reading(max_indoor_temp_c),
+            min_pipe_temp_c_x100=parse_scaled_reading(min_pipe_temp_c),
+            min_ventilation_ach_x100=parse_scaled_reading(min_ventilation_ach),
+            max_humidity_pct_x100=parse_scaled_reading(max_humidity_pct),
+        )
 
 
 class AcousticReadings(BaseModel):
-    """Summary acoustic readings for checkout verification (no raw audio permitted)."""
+    """Summary acoustic readings in hundredths of a decibel (no raw audio permitted)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    peak_db: float = Field(description="Peak decibel reading over checkout window (dB)")
-    avg_db: float = Field(description="Average decibel reading over checkout window (dB)")
+    peak_db_x100: int = Field(description="Peak decibel reading in hundredths of a dB")
+    avg_db_x100: int = Field(description="Average decibel reading in hundredths of a dB")
     measurement_window_minutes: int = Field(
-        default=60, ge=1, description="Duration of the acoustic summary window in minutes"
+        default=60, ge=1, description="Duration of the acoustic summary window in integer minutes"
     )
 
     @model_validator(mode="before")
@@ -118,50 +207,88 @@ class AcousticReadings(BaseModel):
     def _forbid_raw_audio(cls, data: Any) -> Any:
         return _reject_raw_audio_keys(data)
 
-    @field_validator("peak_db", "avg_db", mode="before")
+    @field_validator("peak_db_x100", "avg_db_x100", "measurement_window_minutes", mode="before")
     @classmethod
-    def _validate_db(cls, value: float, info: Any) -> float:
-        numeric = _require_finite(value, info.field_name)
-        if numeric < 0.0:
+    def _validate_int_fields(cls, value: Any, info: Any) -> int:
+        parsed = _require_exact_int(value, info.field_name)
+        if info.field_name in {"peak_db_x100", "avg_db_x100"} and parsed < 0:
             raise ValueError(f"{info.field_name} must be non-negative")
-        return numeric
+        return parsed
 
     @model_validator(mode="after")
     def _validate_peak_ge_avg(self) -> AcousticReadings:
-        if self.peak_db < self.avg_db:
-            raise ValueError("peak_db cannot be less than avg_db")
+        if self.peak_db_x100 < self.avg_db_x100:
+            raise ValueError("peak_db_x100 cannot be less than avg_db_x100")
         return self
+
+    @classmethod
+    def from_decimal_strings(
+        cls,
+        *,
+        peak_db: str,
+        avg_db: str,
+        measurement_window_minutes: int = 60,
+    ) -> AcousticReadings:
+        """Parse human-entered decimal dB text into exact hundredth-unit integers."""
+        return cls(
+            peak_db_x100=parse_scaled_reading(peak_db),
+            avg_db_x100=parse_scaled_reading(avg_db),
+            measurement_window_minutes=measurement_window_minutes,
+        )
 
 
 class HvacReadings(BaseModel):
-    """Heating, ventilation, and pipe-freeze telemetry summary readings."""
+    """Heating, ventilation, and pipe-freeze telemetry readings in fixed hundredth units."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    indoor_temp_c: float = Field(description="Measured indoor ambient temperature (°C)")
-    pipe_temp_c: float = Field(description="Measured minimum pipe/zone temperature (°C)")
-    ventilation_ach: float = Field(description="Measured ventilation rate in air changes per hour")
-    humidity_pct: float = Field(description="Measured relative humidity (%)")
+    indoor_temp_c_x100: int = Field(description="Indoor ambient temperature in hundredths of a °C")
+    pipe_temp_c_x100: int = Field(description="Minimum pipe/zone temperature in hundredths of a °C")
+    ventilation_ach_x100: int = Field(description="Ventilation rate in hundredths of an ACH")
+    humidity_pct_x100: int = Field(description="Relative humidity in hundredths of a percent")
 
-    @field_validator("indoor_temp_c", "pipe_temp_c", "ventilation_ach", "humidity_pct", mode="before")
+    @field_validator(
+        "indoor_temp_c_x100",
+        "pipe_temp_c_x100",
+        "ventilation_ach_x100",
+        "humidity_pct_x100",
+        mode="before",
+    )
     @classmethod
-    def _validate_finite(cls, value: float, info: Any) -> float:
-        return _require_finite(value, info.field_name)
+    def _validate_exact_int(cls, value: Any, info: Any) -> int:
+        return _require_exact_int(value, info.field_name)
 
     @model_validator(mode="after")
     def _validate_physical_bounds(self) -> HvacReadings:
-        if self.ventilation_ach < 0.0:
-            raise ValueError("ventilation_ach must be non-negative")
-        if not (0.0 <= self.humidity_pct <= 100.0):
-            raise ValueError("humidity_pct must be between 0 and 100")
+        if self.ventilation_ach_x100 < 0:
+            raise ValueError("ventilation_ach_x100 must be non-negative")
+        if not (0 <= self.humidity_pct_x100 <= 10000):
+            raise ValueError("humidity_pct_x100 must be between 0 and 10000")
         return self
+
+    @classmethod
+    def from_decimal_strings(
+        cls,
+        *,
+        indoor_temp_c: str,
+        pipe_temp_c: str,
+        ventilation_ach: str,
+        humidity_pct: str,
+    ) -> HvacReadings:
+        """Parse human-entered decimal HVAC text into exact hundredth-unit integers."""
+        return cls(
+            indoor_temp_c_x100=parse_scaled_reading(indoor_temp_c),
+            pipe_temp_c_x100=parse_scaled_reading(pipe_temp_c),
+            ventilation_ach_x100=parse_scaled_reading(ventilation_ach),
+            humidity_pct_x100=parse_scaled_reading(humidity_pct),
+        )
 
 
 class TelemetrySummary(BaseModel):
     """Consulting party's end-of-stay telemetry summary passed into the predicate.
 
-    All fields are plain numbers or opaque reference strings; the predicate never
-    hashes, signs, or touches money amounts.
+    All numeric fields are exact integers in fixed named units; the predicate
+    never uses binary floats, never hashes, never signs, and never touches money.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -188,7 +315,7 @@ class TelemetrySummary(BaseModel):
 
 
 class InvariantCheck(BaseModel):
-    """Outcome of one deterministic invariant check."""
+    """Outcome of one deterministic integer invariant check."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -204,8 +331,9 @@ class InvariantCheck(BaseModel):
 class UnsignedPredicateResult(BaseModel):
     """Unsigned verification result handed to maya-node for signing.
 
-    Deliberately carries NO signature, key_id, or attestation fields. The owner's
-    node signs the canonical completion attestation after broker authorization.
+    Deliberately carries NO signature, key_id, or attestation fields, and NO
+    JSON floats at any depth. The owner's node signs the canonical completion
+    attestation after broker authorization.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -222,10 +350,10 @@ class UnsignedPredicateResult(BaseModel):
 
 
 def evaluate_turnover_predicate(summary: TelemetrySummary) -> UnsignedPredicateResult:
-    """Pure, deterministic evaluation of end-of-stay acoustic and HVAC invariants.
+    """Pure, deterministic integer evaluation of end-of-stay acoustic and HVAC invariants.
 
     Returns an unsigned `UnsignedPredicateResult` recording pass/fail, every
-    invariant checked, the exact inputs relied on, and the predicate version.
+    invariant checked, the exact integer-unit inputs relied on, and the predicate version.
     """
     if not isinstance(summary, TelemetrySummary):
         raise TypeError("summary must be a TelemetrySummary instance")
@@ -233,6 +361,27 @@ def evaluate_turnover_predicate(summary: TelemetrySummary) -> UnsignedPredicateR
     inv = summary.invariants
     ac = summary.acoustic
     hv = summary.hvac
+
+    peak_disp = format_scaled_reading(ac.peak_db_x100)
+    max_peak_disp = format_scaled_reading(inv.max_peak_db_x100)
+    avg_disp = format_scaled_reading(ac.avg_db_x100)
+    max_avg_disp = format_scaled_reading(inv.max_avg_db_x100)
+    indoor_disp = format_scaled_reading(hv.indoor_temp_c_x100)
+    min_indoor_disp = format_scaled_reading(inv.min_indoor_temp_c_x100)
+    max_indoor_disp = format_scaled_reading(inv.max_indoor_temp_c_x100)
+    pipe_disp = format_scaled_reading(hv.pipe_temp_c_x100)
+    min_pipe_disp = format_scaled_reading(inv.min_pipe_temp_c_x100)
+    vent_disp = format_scaled_reading(hv.ventilation_ach_x100)
+    min_vent_disp = format_scaled_reading(inv.min_ventilation_ach_x100)
+    hum_disp = format_scaled_reading(hv.humidity_pct_x100)
+    max_hum_disp = format_scaled_reading(inv.max_humidity_pct_x100)
+
+    peak_ok = ac.peak_db_x100 <= inv.max_peak_db_x100
+    avg_ok = ac.avg_db_x100 <= inv.max_avg_db_x100
+    indoor_ok = inv.min_indoor_temp_c_x100 <= hv.indoor_temp_c_x100 <= inv.max_indoor_temp_c_x100
+    pipe_ok = hv.pipe_temp_c_x100 >= inv.min_pipe_temp_c_x100
+    vent_ok = hv.ventilation_ach_x100 >= inv.min_ventilation_ach_x100
+    hum_ok = hv.humidity_pct_x100 <= inv.max_humidity_pct_x100
 
     checks: list[InvariantCheck] = [
         InvariantCheck(
@@ -248,80 +397,78 @@ def evaluate_turnover_predicate(summary: TelemetrySummary) -> UnsignedPredicateR
             invariant_id="acoustic.peak_db_max",
             category="acoustic",
             description="Peak decibel reading within checkout ceiling",
-            passed=ac.peak_db <= inv.max_peak_db,
-            observed=f"{ac.peak_db:.2f} dB",
-            expected=f"<= {inv.max_peak_db:.2f} dB",
+            passed=peak_ok,
+            observed=f"{peak_disp} dB",
+            expected=f"<= {max_peak_disp} dB",
             detail=(
-                f"Peak {ac.peak_db:.2f} dB <= {inv.max_peak_db:.2f} dB"
-                if ac.peak_db <= inv.max_peak_db
-                else f"Peak {ac.peak_db:.2f} dB exceeds limit {inv.max_peak_db:.2f} dB"
+                f"Peak {peak_disp} dB <= {max_peak_disp} dB"
+                if peak_ok
+                else f"Peak {peak_disp} dB exceeds limit {max_peak_disp} dB"
             ),
         ),
         InvariantCheck(
             invariant_id="acoustic.avg_db_max",
             category="acoustic",
             description="Average decibel reading within checkout ceiling",
-            passed=ac.avg_db <= inv.max_avg_db,
-            observed=f"{ac.avg_db:.2f} dB",
-            expected=f"<= {inv.max_avg_db:.2f} dB",
+            passed=avg_ok,
+            observed=f"{avg_disp} dB",
+            expected=f"<= {max_avg_disp} dB",
             detail=(
-                f"Average {ac.avg_db:.2f} dB <= {inv.max_avg_db:.2f} dB"
-                if ac.avg_db <= inv.max_avg_db
-                else f"Average {ac.avg_db:.2f} dB exceeds limit {inv.max_avg_db:.2f} dB"
+                f"Average {avg_disp} dB <= {max_avg_disp} dB"
+                if avg_ok
+                else f"Average {avg_disp} dB exceeds limit {max_avg_disp} dB"
             ),
         ),
         InvariantCheck(
             invariant_id="hvac.indoor_temp_band",
             category="hvac",
             description="Indoor ambient temperature within target band",
-            passed=inv.min_indoor_temp_c <= hv.indoor_temp_c <= inv.max_indoor_temp_c,
-            observed=f"{hv.indoor_temp_c:.2f} °C",
-            expected=f"[{inv.min_indoor_temp_c:.2f}, {inv.max_indoor_temp_c:.2f}] °C",
+            passed=indoor_ok,
+            observed=f"{indoor_disp} °C",
+            expected=f"[{min_indoor_disp}, {max_indoor_disp}] °C",
             detail=(
-                f"Indoor {hv.indoor_temp_c:.2f} °C inside "
-                f"[{inv.min_indoor_temp_c:.2f}, {inv.max_indoor_temp_c:.2f}] °C"
-                if inv.min_indoor_temp_c <= hv.indoor_temp_c <= inv.max_indoor_temp_c
-                else f"Indoor {hv.indoor_temp_c:.2f} °C outside "
-                f"[{inv.min_indoor_temp_c:.2f}, {inv.max_indoor_temp_c:.2f}] °C"
+                f"Indoor {indoor_disp} °C inside [{min_indoor_disp}, {max_indoor_disp}] °C"
+                if indoor_ok
+                else f"Indoor {indoor_disp} °C outside [{min_indoor_disp}, {max_indoor_disp}] °C"
             ),
         ),
         InvariantCheck(
             invariant_id="hvac.pipe_freeze_min",
             category="hvac",
             description="Pipe-zone temperature above freeze-protection floor",
-            passed=hv.pipe_temp_c >= inv.min_pipe_temp_c,
-            observed=f"{hv.pipe_temp_c:.2f} °C",
-            expected=f">= {inv.min_pipe_temp_c:.2f} °C",
+            passed=pipe_ok,
+            observed=f"{pipe_disp} °C",
+            expected=f">= {min_pipe_disp} °C",
             detail=(
-                f"Pipe zone {hv.pipe_temp_c:.2f} °C >= {inv.min_pipe_temp_c:.2f} °C"
-                if hv.pipe_temp_c >= inv.min_pipe_temp_c
-                else f"Pipe zone {hv.pipe_temp_c:.2f} °C below freeze floor {inv.min_pipe_temp_c:.2f} °C"
+                f"Pipe zone {pipe_disp} °C >= {min_pipe_disp} °C"
+                if pipe_ok
+                else f"Pipe zone {pipe_disp} °C below freeze floor {min_pipe_disp} °C"
             ),
         ),
         InvariantCheck(
             invariant_id="hvac.ventilation_ach_min",
             category="hvac",
             description="Ventilation airflow at or above minimum air changes per hour",
-            passed=hv.ventilation_ach >= inv.min_ventilation_ach,
-            observed=f"{hv.ventilation_ach:.2f} ACH",
-            expected=f">= {inv.min_ventilation_ach:.2f} ACH",
+            passed=vent_ok,
+            observed=f"{vent_disp} ACH",
+            expected=f">= {min_vent_disp} ACH",
             detail=(
-                f"Ventilation {hv.ventilation_ach:.2f} ACH >= {inv.min_ventilation_ach:.2f} ACH"
-                if hv.ventilation_ach >= inv.min_ventilation_ach
-                else f"Ventilation {hv.ventilation_ach:.2f} ACH below {inv.min_ventilation_ach:.2f} ACH"
+                f"Ventilation {vent_disp} ACH >= {min_vent_disp} ACH"
+                if vent_ok
+                else f"Ventilation {vent_disp} ACH below {min_vent_disp} ACH"
             ),
         ),
         InvariantCheck(
             invariant_id="hvac.humidity_pct_max",
             category="hvac",
             description="Relative humidity within upper bound",
-            passed=hv.humidity_pct <= inv.max_humidity_pct,
-            observed=f"{hv.humidity_pct:.2f} %",
-            expected=f"<= {inv.max_humidity_pct:.2f} %",
+            passed=hum_ok,
+            observed=f"{hum_disp} %",
+            expected=f"<= {max_hum_disp} %",
             detail=(
-                f"Humidity {hv.humidity_pct:.2f} % <= {inv.max_humidity_pct:.2f} %"
-                if hv.humidity_pct <= inv.max_humidity_pct
-                else f"Humidity {hv.humidity_pct:.2f} % exceeds limit {inv.max_humidity_pct:.2f} %"
+                f"Humidity {hum_disp} % <= {max_hum_disp} %"
+                if hum_ok
+                else f"Humidity {hum_disp} % exceeds limit {max_hum_disp} %"
             ),
         ),
     ]

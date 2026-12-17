@@ -1,0 +1,22 @@
+<div id="chain-head" aria-live="polite" hx-get="/partials/head" hx-trigger="every 2s" hx-swap="outerHTML">
+  <section class="chain-head" aria-label="Checkpoint head">
+    <span>logical epoch <strong>{{ health.current_epoch }}</strong></span>
+    <span>latest checkpoint <strong>{{ health.latest_checkpoint_seq }}</strong></span>
+    <span>threshold <strong>{{ health.threshold }}</strong></span>
+    <span class="mono digest">{{ health.latest_checkpoint_digest or "no checkpoint digest" }}</span>
+  </section>
+  <section class="trust-head" aria-label="Recomputed genesis anchors">
+    <span>genesis digest <strong id="genesis-digest" class="mono digest">{{ genesis_digest or "INDETERMINATE" }}</strong></span>
+    <span>validator-set digest <strong id="validator-set-digest" class="mono digest">{{ validator_set_digest or "INDETERMINATE" }}</strong></span>
+    <span class="trust-note">Each digest was recomputed by the inspector from the genesis file it loaded.</span>
+  </section>
+  {% if hook_summary.enabled %}
+    <aside id="hook-banner" class="banner warning" role="status">
+      DEMO HOOKS ENABLED · clock or fault controls may affect the displayed protocol records.
+    </aside>
+  {% elif hook_summary.enabled is none %}
+    <aside id="hook-banner" class="banner indeterminate" role="status">
+      DEMO-HOOK STATE INDETERMINATE · at least one node reader is unconfigured or unavailable.
+    </aside>
+  {% endif %}
+</div>

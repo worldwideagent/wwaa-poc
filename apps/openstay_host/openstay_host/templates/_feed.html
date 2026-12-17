@@ -86,7 +86,7 @@
           <input type="hidden" name="recipient_authority_id" value="{{ event.counterparty_authority_id }}">
           <input type="hidden" name="valid_expires_at" value="{{ event.deadline or '' }}">
           <h2>Release the refundable hold</h2>
-          <p>Submit a HOLD_INSTRUCT draft. The node and pinned release rule decide whether release is permitted.</p>
+          <p>Submit a HOLD_RELEASE draft. The node and pinned release rule decide whether release is permitted.</p>
           <button type="submit">Draft refundable-hold release</button>
         </form>
       {% endif %}

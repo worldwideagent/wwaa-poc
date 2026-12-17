@@ -1,0 +1,139 @@
+{
+  "$id": "wwaa-poc/v1/ledger.supplement.policy_update",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Supplement beside a policy-update transaction: one attested body and the checkpoint digest.",
+  "properties": {
+    "checkpoint_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "client_rebind": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "expected_policy_epoch": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "mandate_reissue_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "new_delegate_key_id": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "policy_epoch": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "predecessor_update_digest": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema": {
+          "const": "wwaa-poc/client.rebind/1"
+        },
+        "target_kem_key_id": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "unresolved_effects_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "writer_fence": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "account_id",
+        "expected_policy_epoch",
+        "policy_epoch",
+        "new_delegate_key_id",
+        "writer_fence",
+        "predecessor_update_digest"
+      ],
+      "type": "object"
+    },
+    "policy_update": {
+      "additionalProperties": false,
+      "properties": {
+        "account_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "active_policy_root": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "expected_policy_epoch": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "keyset_commitment": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "policy_epoch": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "predecessor_update_digest": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schema": {
+          "const": "wwaa-poc/auth.policy_update/1"
+        },
+        "unresolved_effects_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "account_id",
+        "expected_policy_epoch",
+        "policy_epoch",
+        "active_policy_root",
+        "predecessor_update_digest",
+        "keyset_commitment"
+      ],
+      "type": "object"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.supplement.policy_update/1"
+    },
+    "unresolved_effects_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "checkpoint_digest"
+  ],
+  "title": "ledger.supplement.policy_update",
+  "type": "object"
+}

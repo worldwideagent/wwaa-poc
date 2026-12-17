@@ -284,7 +284,8 @@
             "sdk",
             "tests/apps/openstay_host",
             "tests/stubnode",
-            "third_party/htmx"
+            "third_party/htmx",
+            "scenarios/narrative/act1.json"
           ],
           "pythonpath": [
             "apps/openstay_host",
@@ -302,7 +303,8 @@
       "plane": "application",
       "owns": [
         "apps/wwaaa_client/",
-        "tests/apps/wwaaa_client/"
+        "tests/apps/wwaaa_client/",
+        "mk/Q1.mk"
       ],
       "checks": [
         {
@@ -312,7 +314,8 @@
             "sdk",
             "tests/apps/wwaaa_client",
             "tests/stubnode",
-            "third_party/htmx"
+            "third_party/htmx",
+            "scenarios/narrative/act1.json"
           ],
           "pythonpath": [
             "apps/wwaaa_client",
@@ -583,34 +586,6 @@
         }
       ]
     },
-    "JOURNAL": {
-      "title": "Double-entry SQLite journal and deterministic application of ledger operations",
-      "plane": "protocol",
-      "owns": [
-        "protocol/wwaa_ledger/journal.py",
-        "protocol/wwaa_ledger/apply.py",
-        "protocol/wwaa_ledger/handlers/",
-        "protocol/wwaa_ledger/sql/",
-        "protocol/wwaa_ledger/state.py",
-        "mk/JOURNAL.mk",
-        "tests/protocol/journal/"
-      ],
-      "checks": [
-        {
-          "image": "protocol-test",
-          "mounts": [
-            "."
-          ],
-          "pythonpath": [
-            "protocol",
-            "."
-          ],
-          "pytest": [
-            "tests/protocol/journal"
-          ]
-        }
-      ]
-    },
     "CHAIN": {
       "title": "Merkle trees, checkpoint blocks, validator signatures, quorum and equivocation evidence",
       "plane": "protocol",
@@ -662,35 +637,6 @@
         }
       ]
     },
-    "Q1": {
-      "title": "Scripted proposer and its payload catalogue (test data for the gate): part of the guest app, separately owned",
-      "plane": "application",
-      "owns": [
-        "apps/wwaaa_client/wwaaa_client/proposer/",
-        "tests/apps/wwaaa_client/proposer/",
-        "mk/Q1.mk"
-      ],
-      "checks": [
-        {
-          "image": "app-test",
-          "mounts": [
-            "apps/wwaaa_client",
-            "sdk",
-            "tests/apps/wwaaa_client",
-            "tests/stubnode",
-            "third_party/htmx"
-          ],
-          "pythonpath": [
-            "apps/wwaaa_client",
-            "sdk",
-            "."
-          ],
-          "pytest": [
-            "tests/apps/wwaaa_client/proposer"
-          ]
-        }
-      ]
-    },
     "BOOT": {
       "plane": "protocol",
       "title": "Genesis record, public-key hand-off and the bootstrap one-shot",
@@ -718,7 +664,7 @@
     },
     "LEDGER": {
       "plane": "protocol",
-      "title": "Ledger service: the keyless sequencer and the three validators",
+      "title": "Ledger service (keyless sequencer, three validators) and the journal it applies",
       "owns": [
         "protocol/wwaa_services/ledger_node/sequencer/",
         "protocol/wwaa_services/ledger_node/validator/",
@@ -726,7 +672,14 @@
         "protocol/wwaa_services/ledger_node/__main__.py",
         "protocol/wwaa_services/ledger_node/config.py",
         "mk/LEDGER.mk",
-        "tests/protocol/ledger_service/"
+        "tests/protocol/ledger_service/",
+        "protocol/wwaa_ledger/journal.py",
+        "protocol/wwaa_ledger/apply.py",
+        "protocol/wwaa_ledger/handlers/",
+        "protocol/wwaa_ledger/sql/",
+        "protocol/wwaa_ledger/state.py",
+        "mk/JOURNAL.mk",
+        "tests/protocol/journal/"
       ],
       "checks": [
         {
@@ -740,6 +693,19 @@
           ],
           "pytest": [
             "tests/protocol/ledger_service"
+          ]
+        },
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/journal"
           ]
         }
       ]
@@ -845,6 +811,34 @@
           ],
           "pytest": [
             "tests/scenarios/narrative"
+          ]
+        }
+      ]
+    },
+    "TIER": {
+      "owns": [
+        "tools/test_all.py",
+        "tools/tier_measure.py",
+        "tools/tier_plan.py",
+        "tests/tiers.json",
+        "tests/tools/tiers/",
+        "mk/TIER.mk",
+        "docs/design/TEST-TIERS.md"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "tools",
+            "tests/tools/tiers",
+            "tests/tiers.json",
+            "OWNERS.json"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/tools/tiers"
           ]
         }
       ]

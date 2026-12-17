@@ -178,6 +178,25 @@ class ActionApprovalCard(_StrictServiceModel):
     expires_at: IndexStr
 
 
+class ApprovalRequestSummary(_StrictServiceModel):
+    """Inbox summary row returned by ``GET /owner/v1/approval-requests``.
+
+    Carries only digest, kind, owner account and status; the full card with
+    canonical bytes is still fetched by digest.
+    """
+
+    approval_request_digest: DigestStr
+    kind: ApprovalKindName
+    account_id: IdentStr
+    status: ApprovalStatusName
+
+
+class ApprovalRequestsListResponse(_StrictServiceModel):
+    """List of approval request summaries for the owner console inbox."""
+
+    requests: list[ApprovalRequestSummary]
+
+
 class ApprovalRequestCardResponse(_StrictServiceModel):
     """Approval request details and exact canonical bytes for ``owner-console`` (spec p.368)."""
 
@@ -334,6 +353,12 @@ class InspectImportResponse(_StrictServiceModel):
 class OwnerBackend(Protocol):
     """Protocol implemented by an agent node for ``/owner/v1/*`` mesh routes."""
 
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse | Awaitable[ApprovalRequestsListResponse]: ...
+
     def get_approval_request(
         self,
         approval_request_digest: str,
@@ -437,6 +462,17 @@ def create_owner_router(backend: OwnerBackend) -> APIRouter:
     router = APIRouter(prefix="/owner/v1")
     read_errors = _error_responses(400, 404, 501, 503)
     write_errors = _error_responses(400, 403, 404, 409, 501, 503)
+
+    @router.get(
+        "/approval-requests",
+        operation_id="list_approval_requests",
+        response_model=ApprovalRequestsListResponse,
+        responses=read_errors,
+    )
+    async def list_approval_requests(
+        status: ApprovalStatusName | None = Query(default=None),
+    ) -> ApprovalRequestsListResponse:
+        return await _invoke(backend.list_approval_requests, status=status)
 
     @router.get(
         "/approval-requests/{approval_request_digest}",
@@ -631,6 +667,19 @@ class OwnerClient:
     ) -> None:
         self.close()
 
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        params: dict[str, Any] = {}
+        if status is not None:
+            params["status"] = status
+        resp = self._http.get("/owner/v1/approval-requests", params=params)
+        if resp.status_code != 200:
+            raise service_error_from_response(resp)
+        return ApprovalRequestsListResponse.model_validate(resp.json())
+
     def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         path = f"/owner/v1/approval-requests/{quote(approval_request_digest, safe='')}"
         resp = self._http.get(path)
@@ -732,6 +781,8 @@ class InspectClient:
 __all__ = [
     "ActionApprovalCard",
     "ApprovalRequestCardResponse",
+    "ApprovalRequestsListResponse",
+    "ApprovalRequestSummary",
     "AssetLimitSummary",
     "ConfigDict",
     "DemoHookLogEntry",

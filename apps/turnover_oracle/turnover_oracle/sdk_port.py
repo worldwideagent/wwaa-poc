@@ -4,10 +4,12 @@ Boundary guarantees enforced here:
 - Domain vocabulary (module title, address, acoustic/HVAC readings, stay refs)
   crosses to the node ONLY inside `app_terms.body` (and Episode payloads whose
   `app_schema_cid` was registered through `POST /agent/v1/app-schemas`).
+- Zero JSON floats are ever sent to the node at any depth.
 - Never computes, rounds, sums, or reformats any money amount.
 - Never hashes, signs, or derives any digest or identifier; every digest,
-  decision, sub-state, stage, reason code, balance, and memory status displayed
-  by the app comes directly from the node.
+  decision, sub-state, stage, reason code, balance, royalty policy weight,
+  allocation leg, and memory status displayed by the app comes directly from
+  the node.
 - Never falls back silently to sample data on connection or auth errors.
 """
 
@@ -24,6 +26,7 @@ from wwaa_app_sdk import (
     ActionKind,
     AgentApiError,
     AgentClient,
+    AllocationResponse,
     AppSchemaRegisterRequest,
     AppTermsObject,
     BomArtifact,
@@ -43,6 +46,7 @@ from wwaa_app_sdk import (
     OperationResponse,
     PinnedTermsResponse,
     ProtocolTermsInput,
+    RoyaltyPolicyResponse,
     SpineRevisionView,
     TermsDraftRequest,
     TokenInvalidError,
@@ -76,7 +80,12 @@ from turnover_oracle.models import (
     UnsignedTermsDraft,
 )
 from turnover_oracle.models import BomLimits as ViewBomLimits
-from turnover_oracle.predicate import MODULE_ADDRESS, MODULE_TITLE, PREDICATE_VERSION
+from turnover_oracle.predicate import (
+    MODULE_ADDRESS,
+    MODULE_TITLE,
+    PREDICATE_VERSION,
+    TurnoverInvariants,
+)
 
 _T = TypeVar("_T")
 
@@ -147,11 +156,12 @@ def _money_from_dict(raw: Any) -> MoneyAmount | None:
     if isinstance(raw, str) and _INT_STR_RE.match(raw):
         return MoneyAmount(asset_id=ASSET_ID, exponent=ASSET_EXPONENT, amount=raw)
     if isinstance(raw, dict):
-        amount = raw.get("amount")
-        if isinstance(amount, str) and _INT_STR_RE.match(amount):
+        raw_units = raw.get("amount")
+        if isinstance(raw_units, str) and _INT_STR_RE.match(raw_units):
             asset_id = str(raw.get("asset_id") or ASSET_ID)
-            exponent = int(raw.get("exponent", ASSET_EXPONENT))
-            return MoneyAmount(asset_id=asset_id, exponent=exponent, amount=amount)
+            exp_raw = raw.get("exponent", ASSET_EXPONENT)
+            exponent = exp_raw if isinstance(exp_raw, int) and not isinstance(exp_raw, bool) else ASSET_EXPONENT
+            return MoneyAmount(asset_id=asset_id, exponent=exponent, amount=raw_units)
     return None
 
 
@@ -184,7 +194,45 @@ def _map_operation(op: OperationResponse) -> OperationStatus:
     )
 
 
-def _map_bom(bom: BomResponse) -> BomView:
+def _map_bom(
+    bom: BomResponse,
+    *,
+    policy: RoyaltyPolicyResponse | None = None,
+    allocation: AllocationResponse | None = None,
+    publisher_account_id: str | None = None,
+) -> BomView:
+    pool_weights: dict[str, str] = {}
+    publisher_share_bp: str | None = None
+    upstream_pool_share_bp: str | None = None
+    commons_share_bp: str | None = None
+    cascade: str | None = None
+
+    if policy is not None:
+        cascade = policy.cascade
+        for weight in policy.fee_split:
+            if weight.role_label == "poc:publisher" or (
+                publisher_account_id and weight.payee_account_id == publisher_account_id
+            ):
+                publisher_share_bp = weight.basis_points
+            elif (
+                weight.role_label == "poc:upstream_pool"
+                or weight.payee_account_id == policy.pool_account_id
+            ):
+                upstream_pool_share_bp = weight.basis_points
+            elif weight.role_label == "poc:commons" or weight.payee_account_id.startswith("commons:"):
+                commons_share_bp = weight.basis_points
+        for weight in policy.pool_split:
+            pool_weights[weight.payee_account_id] = weight.basis_points
+
+    leg_by_payee: dict[str, MoneyAmount] = {}
+    if allocation is not None:
+        for leg in allocation.legs:
+            leg_by_payee[leg.payee_account_id] = MoneyAmount(
+                asset_id=allocation.asset_id,
+                exponent=allocation.exponent,
+                amount=leg.amount,
+            )
+
     contributors: list[BomContributor] = []
     for idx, dep in enumerate(bom.dependencies, start=1):
         contributors.append(
@@ -196,9 +244,9 @@ def _map_bom(bom: BomResponse) -> BomView:
                 digest=dep.ref.digest,
                 edge_type=dep.edge_type,
                 materiality=dep.materiality,
-                pool_share_bp=None,
+                pool_share_bp=pool_weights.get(dep.ref.issuer),
                 obligation_id=dep.royalty.obligation_id,
-                per_use_share=None,
+                per_use_share=leg_by_payee.get(dep.ref.issuer),
             )
         )
     return BomView(
@@ -218,10 +266,10 @@ def _map_bom(bom: BomResponse) -> BomView:
         unknown_dependencies=tuple(u.hint_digest for u in bom.unknown_dependencies),
         revoked_dependencies=tuple(r.withdrawal_digest for r in bom.revoked_dependencies),
         use_receipt_digests=tuple(bom.use_receipt_digests),
-        publisher_share_bp=None,
-        upstream_pool_share_bp=None,
-        commons_share_bp=None,
-        cascade=None,
+        publisher_share_bp=publisher_share_bp,
+        upstream_pool_share_bp=upstream_pool_share_bp,
+        commons_share_bp=commons_share_bp,
+        cascade=cascade,
     )
 
 
@@ -321,6 +369,28 @@ class SdkPublisherDataPort:
                 retryable=True,
             ) from exc
 
+    def _fetch_royalty_policy(self, digest: str | None) -> RoyaltyPolicyResponse | None:
+        valid = _valid_digest(digest)
+        if valid is None:
+            return None
+        try:
+            return self._client.get_royalty_policy(valid)
+        except NotFoundError:
+            return None
+        except (AgentApiError, httpx.HTTPError):
+            return self._call(lambda: self._client.get_royalty_policy(valid))
+
+    def _fetch_allocation(self, digest: str | None) -> AllocationResponse | None:
+        valid = _valid_digest(digest)
+        if valid is None:
+            return None
+        try:
+            return self._client.get_allocation(valid)
+        except NotFoundError:
+            return None
+        except (AgentApiError, httpx.HTTPError):
+            return self._call(lambda: self._client.get_allocation(valid))
+
     def ensure_app_schema_cid(self) -> str:
         """Register the opaque app_terms schema through `POST /agent/v1/app-schemas` once."""
         if self._app_schema_cid is not None:
@@ -384,7 +454,8 @@ class SdkPublisherDataPort:
             return None
         except (AgentApiError, httpx.HTTPError):
             return self._call(lambda: self._client.get_bom(bom_revision_digest))  # type: ignore[return-value]
-        return _map_bom(bom)
+        policy = self._fetch_royalty_policy(bom.royalty_policy_digest)
+        return _map_bom(bom, policy=policy)
 
     def list_operations(self) -> list[OperationStatus]:
         resp = self._call(self._client.list_operations)
@@ -437,6 +508,7 @@ class SdkPublisherDataPort:
                             "module_title": draft.module_title,
                             "module_address": draft.module_address,
                             "predicate_version": draft.predicate_version,
+                            "invariants": TurnoverInvariants().model_dump(mode="json"),
                         },
                     ),
                     idempotency_key=f"{idempotency_key}:ep",
@@ -667,27 +739,46 @@ class SdkPublisherDataPort:
             has_more=page.has_more,
         )
 
-    def _extract_uses(
+    def _extract_uses_and_allocations(
         self,
         operations: list[OperationStatus],
         revisions: list[SpineRevisionView],
-    ) -> list[ConsultationUse]:
+        *,
+        publisher_account_id: str,
+    ) -> tuple[list[ConsultationUse], list[AllocationResponse]]:
         uses: list[ConsultationUse] = []
+        allocations: list[AllocationResponse] = []
         seen_op_ids: set[str] = set()
 
         # 1. Surface consultation/attestation operations and receipt-bearing operations from the node.
         for op in operations:
             local_meta = self._submitted_attestations.get(op.operation_id, {})
             receipt_evt = self._observed_receipt_events.get(op.operation_id, {})
-            if op.action_kind not in {"ATTEST", "CONSULT_EXECUTE"} and not op.receipt_summaries and not local_meta:
+            if (
+                op.action_kind not in {"ATTEST", "CONSULT_EXECUTE"}
+                and not op.receipt_summaries
+                and not local_meta
+            ):
                 continue
             seen_op_ids.add(op.operation_id)
-            pred = local_meta.get("predicate_result") if isinstance(local_meta.get("predicate_result"), dict) else {}
+            pred = (
+                local_meta.get("predicate_result")
+                if isinstance(local_meta.get("predicate_result"), dict)
+                else {}
+            )
             raw_verdict = pred.get("verdict")
             verdict: Literal["PASS", "FAIL", "UNKNOWN"] = (
                 "PASS" if raw_verdict == "PASS" else "FAIL" if raw_verdict == "FAIL" else "UNKNOWN"
             )
             first_receipt = op.receipt_summaries[0] if op.receipt_summaries else None
+            alloc = (
+                self._fetch_allocation(first_receipt.allocation_digest)
+                if first_receipt is not None
+                else None
+            )
+            if alloc is not None:
+                allocations.append(alloc)
+
             block_ref = (
                 f"Checkpoint #{first_receipt.checkpoint_seq}"
                 if first_receipt and first_receipt.checkpoint_seq is not None
@@ -695,6 +786,40 @@ class SdkPublisherDataPort:
             )
             fee_amt = _money_from_dict(receipt_evt.get("fee_charged"))
             payout_amt = _money_from_dict(receipt_evt.get("publisher_payout"))
+            payout_legs: tuple[PayoutLeg, ...] = ()
+            royalty_digest: str | None = None
+
+            if alloc is not None:
+                fee_amt = MoneyAmount(
+                    asset_id=alloc.asset_id,
+                    exponent=alloc.exponent,
+                    amount=alloc.gross_amount,
+                )
+                royalty_digest = alloc.royalty_policy_digest
+                legs_list: list[PayoutLeg] = []
+                for leg in alloc.legs:
+                    leg_money = MoneyAmount(
+                        asset_id=alloc.asset_id,
+                        exponent=alloc.exponent,
+                        amount=leg.amount,
+                    )
+                    if leg.role_label == "poc:publisher" or leg.payee_account_id == publisher_account_id:
+                        payout_amt = leg_money
+                    label = (
+                        f"{leg.payee_account_id} ({leg.role_label})"
+                        if leg.role_label
+                        else leg.payee_account_id
+                    )
+                    legs_list.append(
+                        PayoutLeg(
+                            account_id=leg.payee_account_id,
+                            display_name=label,
+                            role=leg.role_label or "payee",
+                            amount=leg_money,
+                        )
+                    )
+                payout_legs = tuple(legs_list)
+
             uses.append(
                 ConsultationUse(
                     use_id=f"use-{op.operation_id}",
@@ -729,10 +854,10 @@ class SdkPublisherDataPort:
                     allocation_digest=first_receipt.allocation_digest if first_receipt else None,
                     term_cid=op.term_cid,
                     bom_revision_digest=op.bom_revision_digest,
-                    royalty_policy_digest=None,
+                    royalty_policy_digest=royalty_digest,
                     fee_charged=fee_amt,
                     publisher_payout=payout_amt,
-                    payout_legs=(),
+                    payout_legs=payout_legs,
                     note_from_counterparty=str(local_meta.get("note") or ""),
                 )
             )
@@ -749,9 +874,22 @@ class SdkPublisherDataPort:
             raw_verdict = str(payload.get("verdict") or "UNKNOWN")
             verdict = "PASS" if raw_verdict == "PASS" else "FAIL" if raw_verdict == "FAIL" else "UNKNOWN"
             raw_stage = str(payload.get("stage") or "CONFIRMED")
-            stage = raw_stage if raw_stage in {
-                "DRAFT", "ELIGIBLE", "RESERVED", "DISPATCHED", "UNKNOWN", "CONFIRMED", "SETTLED", "DENIED", "EXPIRED"
-            } else "CONFIRMED"
+            stage = (
+                raw_stage
+                if raw_stage
+                in {
+                    "DRAFT",
+                    "ELIGIBLE",
+                    "RESERVED",
+                    "DISPATCHED",
+                    "UNKNOWN",
+                    "CONFIRMED",
+                    "SETTLED",
+                    "DENIED",
+                    "EXPIRED",
+                }
+                else "CONFIRMED"
+            )
             raw_legs = payload.get("payout_legs")
             legs: list[PayoutLeg] = []
             if isinstance(raw_legs, list):
@@ -772,31 +910,55 @@ class SdkPublisherDataPort:
                     use_id=str(payload.get("use_id") or rev.object_id),
                     utilization_event_id=str(payload.get("utilization_event_id") or rev.object_id),
                     operation_id=op_id,
-                    counterparty_authority_id=str(payload.get("counterparty_authority_id") or rev.author_principal),
+                    counterparty_authority_id=str(
+                        payload.get("counterparty_authority_id") or rev.author_principal
+                    ),
                     counterparty_label=str(payload.get("counterparty_label") or rev.author_principal),
                     stay_ref=str(payload.get("stay_ref") or rev.object_id),
                     verdict=verdict,
                     predicate_version=str(payload.get("predicate_version") or PREDICATE_VERSION),
-                    invariants_summary=str(payload.get("invariants_summary") or f"SPINE status: {rev.status}"),
+                    invariants_summary=str(
+                        payload.get("invariants_summary") or f"SPINE status: {rev.status}"
+                    ),
                     stage=stage,  # type: ignore[arg-type]
                     block_ref=str(payload["block_ref"]) if payload.get("block_ref") else None,
-                    receipt_digest=str(payload["receipt_digest"]) if payload.get("receipt_digest") else rev.revision_digest,
-                    allocation_digest=str(payload["allocation_digest"]) if payload.get("allocation_digest") else None,
+                    receipt_digest=(
+                        str(payload["receipt_digest"])
+                        if payload.get("receipt_digest")
+                        else rev.revision_digest
+                    ),
+                    allocation_digest=(
+                        str(payload["allocation_digest"]) if payload.get("allocation_digest") else None
+                    ),
                     term_cid=str(payload["term_cid"]) if payload.get("term_cid") else None,
-                    bom_revision_digest=str(payload["bom_revision_digest"]) if payload.get("bom_revision_digest") else None,
-                    royalty_policy_digest=str(payload["royalty_policy_digest"]) if payload.get("royalty_policy_digest") else None,
+                    bom_revision_digest=(
+                        str(payload["bom_revision_digest"])
+                        if payload.get("bom_revision_digest")
+                        else None
+                    ),
+                    royalty_policy_digest=(
+                        str(payload["royalty_policy_digest"])
+                        if payload.get("royalty_policy_digest")
+                        else None
+                    ),
                     fee_charged=_money_from_dict(payload.get("fee_charged")),
                     publisher_payout=_money_from_dict(payload.get("publisher_payout")),
                     payout_legs=tuple(legs),
                     note_from_counterparty=str(payload.get("note_from_counterparty") or ""),
                 )
             )
-        return uses
+        return uses, allocations
 
     def list_uses(self) -> list[ConsultationUse]:
+        principal = self.get_principal()
         operations = self.list_operations()
         spine = self._call(self._client.query_spine)
-        return self._extract_uses(operations, spine.revisions)
+        uses, _ = self._extract_uses_and_allocations(
+            operations,
+            spine.revisions,
+            publisher_account_id=principal.account_id,
+        )
+        return uses
 
     def get_module_snapshot(self) -> ModuleSnapshot:
         principal = self.get_principal()
@@ -838,13 +1000,43 @@ class SdkPublisherDataPort:
             except (AgentApiError, httpx.HTTPError):
                 pinned_terms = self._call(lambda: self._client.get_terms(term_cid))
 
-        bom_view = self.get_bom(bom_digest) if bom_digest else None
+        uses, allocations = self._extract_uses_and_allocations(
+            operations,
+            spine.revisions,
+            publisher_account_id=principal.account_id,
+        )
+        single_allocation = allocations[0] if len(allocations) == 1 else None
+
+        bom_view: BomView | None = None
+        if bom_digest and _valid_digest(bom_digest):
+            raw_bom: BomResponse | None
+            try:
+                raw_bom = self._client.get_bom(bom_digest)
+            except NotFoundError:
+                raw_bom = None
+            except (AgentApiError, httpx.HTTPError):
+                raw_bom = self._call(lambda: self._client.get_bom(bom_digest))
+            if raw_bom is not None:
+                policy_digest = raw_bom.royalty_policy_digest or (
+                    single_allocation.royalty_policy_digest if single_allocation else None
+                )
+                policy = self._fetch_royalty_policy(policy_digest)
+                bom_view = _map_bom(
+                    raw_bom,
+                    policy=policy,
+                    allocation=single_allocation,
+                    publisher_account_id=principal.account_id,
+                )
 
         # Derive module display fields strictly from node pinned terms when present.
         app_body = pinned_terms.app_terms.body if pinned_terms is not None else {}
         module_title = str(app_body.get("module_title") or MODULE_TITLE)
         module_address = str(app_body.get("module_address") or MODULE_ADDRESS)
         predicate_version = str(app_body.get("predicate_version") or PREDICATE_VERSION)
+        invariants = TurnoverInvariants()
+        if isinstance(app_body.get("invariants"), dict):
+            invariants = TurnoverInvariants.model_validate(app_body["invariants"])
+
         consultation_fee: MoneyAmount | None = None
         if pinned_terms is not None:
             consultation_fee = MoneyAmount(
@@ -859,7 +1051,10 @@ class SdkPublisherDataPort:
                 publication_status = "DENIED"
             elif latest_publish.stage == "UNKNOWN":
                 publication_status = "UNKNOWN"
-            elif latest_publish.stage in {"CONFIRMED", "SETTLED", "DISPATCHED"} and latest_publish.decision == "ALLOW":
+            elif (
+                latest_publish.stage in {"CONFIRMED", "SETTLED", "DISPATCHED"}
+                and latest_publish.decision == "ALLOW"
+            ):
                 publication_status = "PUBLISHED"
             else:
                 publication_status = "PENDING"
@@ -868,18 +1063,34 @@ class SdkPublisherDataPort:
         else:
             publication_status = "UNPUBLISHED"
 
-        uses = self._extract_uses(operations, spine.revisions)
-
-        # Build earnings strictly from node balances and node-returned payloads (zero arithmetic).
+        # Build earnings strictly from node balances and node-returned allocation legs (zero arithmetic).
         spendable = next((b for b in balances if b.kind == "spendable"), None)
         settled_count = sum(1 for u in uses if u.stage == "SETTLED")
 
-        # Optional node-reported earnings summary if present in a SPINE STATE revision.
         pub_earned: MoneyAmount | None = None
         acoustic_paid: MoneyAmount | None = None
         hvac_paid: MoneyAmount | None = None
         commons_reserve: MoneyAmount | None = None
         commons_collector: MoneyAmount | None = None
+
+        if single_allocation is not None:
+            for leg in single_allocation.legs:
+                leg_money = MoneyAmount(
+                    asset_id=single_allocation.asset_id,
+                    exponent=single_allocation.exponent,
+                    amount=leg.amount,
+                )
+                if leg.role_label == "poc:publisher" or leg.payee_account_id == principal.account_id:
+                    pub_earned = leg_money
+                elif leg.role_label == "poc:upstream_primary":
+                    acoustic_paid = leg_money
+                elif leg.role_label == "poc:upstream_secondary":
+                    hvac_paid = leg_money
+                elif leg.role_label == "poc:commons" or leg.payee_account_id == "commons:reserve":
+                    commons_reserve = leg_money
+                elif leg.payee_account_id == "commons:collector":
+                    commons_collector = leg_money
+
         for rev in spine.revisions:
             if not isinstance(rev.payload, dict):
                 continue
@@ -907,12 +1118,15 @@ class SdkPublisherDataPort:
             balances=tuple(balances),
         )
 
-        cursor_token = f"node-w{principal.watermark}-ops{len(operations)}-uses{len(uses)}-c{self._feed_cursor}"
+        cursor_token = (
+            f"node-w{principal.watermark}-ops{len(operations)}-uses{len(uses)}-c{self._feed_cursor}"
+        )
         return ModuleSnapshot(
             principal=principal,
             module_title=module_title,
             module_address=module_address,
             predicate_version=predicate_version,
+            invariants=invariants,
             consultation_fee=consultation_fee,
             licence_terms=LicenceTerms(),
             publication_status=publication_status,

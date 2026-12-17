@@ -22,8 +22,9 @@ from collections.abc import Mapping, Set
 from enum import Enum
 from typing import Any
 
+from wwaa_core.actions import is_namespaced_label
 from wwaa_core.canonical import CanonicalError, parse_amount
-from wwaa_core.dst import RECORD_TYPES
+from wwaa_core.dst import RECORD_TYPES, DigestError, parse_digest_text
 from wwaa_core.errors import Decision, DecisionError, ReasonCode
 from wwaa_core.types.examples import H, ex
 from wwaa_core.types.model import (
@@ -181,8 +182,12 @@ _RECHECK_KEYS = frozenset(
         "asset_id",
         "action_kind",
         "per_action_limits",
+        "observation_history",
     }
 )
+_HISTORY_MAX = 64
+_HISTORY_KEYS = frozenset({"key_id", "term_cid", "observation_slot", "body_digest"})
+_HISTORY_REQUIRED = ("key_id", "observation_slot", "body_digest")
 _APPROVAL_CODE = r"^[A-Za-z0-9._-]{6,64}$"
 
 
@@ -198,6 +203,11 @@ class SignerRequest(Record):
     accept, and only on those operations. Omitting them keeps an older request
     valid. The daemon, not this record, still requires a payload or an envelope
     on the operations that bind one. The signed message remains ``m``.
+
+    ``recheck_context.observation_history`` is an optional list of at most 64
+    rows. Each row names ``key_id``, ``observation_slot`` and ``body_digest``,
+    and may name ``term_cid``. The delegate daemon's durable store is not
+    this field.
     """
 
     type_id = "signer.request"
@@ -246,13 +256,93 @@ class SignerRequest(Record):
         _check_request_extensions(obj)
 
 
+class SignerStats(Record):
+    """Counter snapshot published by an isolated signer socket.
+
+    ``ops`` and ``sockets`` map strings to non-negative integers. ``policy_epoch``
+    is an index string. This is the object ``GET_STATS`` puts in
+    ``signer.response.stats`` on an isolated signer, without a second schema key.
+    """
+
+    type_id = "signer.stats"
+    origin = "isolated signer GET_STATS; ruling 11"
+    fields = (
+        schema_field(type_id),
+        integer("accepted_connections", minimum=0),
+        integer("op_connections", minimum=0),
+        integer("signed_count", minimum=0),
+        integer("decapsulated_count", minimum=0),
+        integer("refused_count", minimum=0),
+        integer("indeterminate_count", minimum=0),
+        integer("audit_lines", minimum=0),
+        index("policy_epoch"),
+        Field("ops", "opaque"),
+        Field("sockets", "opaque"),
+    )
+    example = ex(
+        type_id,
+        accepted_connections=1,
+        op_connections=1,
+        signed_count=1,
+        decapsulated_count=0,
+        refused_count=0,
+        indeterminate_count=0,
+        audit_lines=0,
+        policy_epoch="1",
+        ops={"SIGN_DISPATCH": 1},
+        sockets={"delegate": 1},
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        obj["ops"] = _count_map(obj["ops"], "signer.stats.ops")
+        obj["sockets"] = _count_map(obj["sockets"], "signer.stats.sockets")
+
+
+class ColdStats(Record):
+    """Counter snapshot published by the cold device.
+
+    ``ops`` and ``signatures_by_owner`` map strings to non-negative integers.
+    The cold device does not publish decapsulation counters, a policy epoch,
+    or a socket map.
+    """
+
+    type_id = "cold.stats"
+    origin = "cold device GET_STATS; ruling 11"
+    fields = (
+        schema_field(type_id),
+        integer("accepted_connections", minimum=0),
+        integer("op_connections", minimum=0),
+        integer("signed_count", minimum=0),
+        integer("refused_count", minimum=0),
+        integer("audit_lines", minimum=0),
+        Field("ops", "opaque"),
+        Field("signatures_by_owner", "opaque"),
+    )
+    example = ex(
+        type_id,
+        accepted_connections=1,
+        op_connections=1,
+        signed_count=1,
+        refused_count=0,
+        audit_lines=0,
+        ops={},
+        signatures_by_owner={"acct-a": 1},
+    )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        obj["ops"] = _count_map(obj["ops"], "cold.stats.ops")
+        obj["signatures_by_owner"] = _count_map(obj["signatures_by_owner"], "cold.stats.signatures_by_owner")
+
+
 class SignerResponse(Record):
     """Socket response. A shared secret is returned only to the node (review U, K2-04).
 
     The node, not the signer, runs the KDF and AEAD. ``code`` is a reason code
-    when the result is not SIGNED, and null when it is. ``stats`` is an opaque
-    counter object: the isolated signer and the cold device publish different
-    key sets under that one name, so this record does not freeze either set.
+    when the result is not SIGNED, and null when it is. ``stats``, when
+    present, is exactly one of ``signer.stats`` (isolated signer) or
+    ``cold.stats`` (cold device). A mix of the two shapes is refused.
     """
 
     type_id = "signer.response"
@@ -285,6 +375,8 @@ class SignerResponse(Record):
     def check(obj: dict[str, Any]) -> None:
         from wwaa_core.types.model import SchemaError
 
+        if "stats" in obj:
+            obj["stats"] = _one_stats(obj["stats"])
         signed = obj["result"] == "SIGNED"
         if signed:
             if obj["code"] is not None or obj["key_id"] is None:
@@ -341,6 +433,53 @@ def _admit_signing(op: SignerOp, role: KeyRole, body: Mapping[str, Any]) -> None
             (ReasonCode.GRANT_RESTRICTED,),
             "purpose is not allow-listed for this key",
         )
+
+
+_ISOLATED_STATS_MARKERS = frozenset(
+    {"decapsulated_count", "indeterminate_count", "policy_epoch", "sockets"}
+)
+_COLD_STATS_MARKERS = frozenset({"signatures_by_owner"})
+
+
+def _count_map(value: Any, path: str) -> dict[str, int]:
+    if type(value) is not dict:
+        raise SchemaError(path, "expected an object")
+    out: dict[str, int] = {}
+    for key, count in value.items():
+        if not isinstance(key, str) or type(count) is not int or count < 0:
+            raise SchemaError(path, "expected string keys with non-negative integer values")
+        out[key] = count
+    return out
+
+
+def _one_stats(stats: Any) -> dict[str, Any]:
+    """Accept exactly one frozen stats shape and return that validated object.
+
+    Daemons send the counter fields without a schema key. A schema key selects
+    ``signer.stats`` or ``cold.stats`` directly. Distinctive keys do the same
+    selection when the schema key is absent, and the schema key is then left
+    off the result so the response matches the daemon object.
+    """
+    from wwaa_core.types.model import validate
+
+    if type(stats) is not dict:
+        raise SchemaError("signer.response.stats", "expected an object")
+    schema = stats.get("schema")
+    if schema == "wwaa-poc/signer.stats/1":
+        return validate("signer.stats", stats)
+    if schema == "wwaa-poc/cold.stats/1":
+        return validate("cold.stats", stats)
+    if schema is not None:
+        raise SchemaError("signer.response.stats", "expected signer.stats or cold.stats")
+    keys = set(stats)
+    isolated = bool(keys & _ISOLATED_STATS_MARKERS)
+    cold = bool(keys & _COLD_STATS_MARKERS)
+    if isolated == cold:
+        raise SchemaError("signer.response.stats", "expected exactly one of signer.stats or cold.stats")
+    type_id = "signer.stats" if isolated else "cold.stats"
+    validated = validate(type_id, {"schema": f"wwaa-poc/{type_id}/1", **stats})
+    del validated["schema"]
+    return validated
 
 
 def _given(obj: Mapping[str, Any], name: str) -> bool:
@@ -505,4 +644,46 @@ def _check_recheck(ctx: dict[str, Any]) -> dict[str, Any]:
                 validated_rows.append(dict(row))
             validated_limits[digest_key] = validated_rows
         out["per_action_limits"] = validated_limits
+    if "observation_history" in ctx and ctx["observation_history"] is not None:
+        out["observation_history"] = _check_history(ctx["observation_history"])
     return out
+
+
+def _check_history(rows: Any) -> list[dict[str, Any]]:
+    if type(rows) is not list or len(rows) > _HISTORY_MAX:
+        raise SchemaError(
+            "signer.request.recheck_context.observation_history",
+            "expected a list of at most 64 coordinates",
+        )
+    parsed: list[dict[str, Any]] = []
+    for position, row in enumerate(rows):
+        path = f"signer.request.recheck_context.observation_history[{position}]"
+        if type(row) is not dict:
+            raise SchemaError(path, "expected an object")
+        unknown = sorted(set(row) - _HISTORY_KEYS)
+        if unknown:
+            raise SchemaError(path, "unknown fields: " + ", ".join(unknown))
+        missing = [name for name in _HISTORY_REQUIRED if name not in row]
+        if missing:
+            raise SchemaError(path, "missing fields: " + ", ".join(missing))
+        entry: dict[str, Any] = {}
+        for name in ("key_id", "body_digest"):
+            entry[name] = _history_digest(row[name], f"{path}.{name}")
+        slot = row["observation_slot"]
+        if not isinstance(slot, str) or not is_namespaced_label(slot):
+            raise SchemaError(f"{path}.observation_slot", "expected a namespaced label")
+        entry["observation_slot"] = slot
+        if "term_cid" in row:
+            entry["term_cid"] = _history_digest(row["term_cid"], f"{path}.term_cid")
+        parsed.append(entry)
+    return parsed
+
+
+def _history_digest(value: Any, path: str) -> str:
+    if not isinstance(value, str):
+        raise SchemaError(path, "expected a digest string")
+    try:
+        parse_digest_text(value)
+    except DigestError as exc:
+        raise SchemaError(path, "expected s512: and 128 lower-case hex characters") from exc
+    return value

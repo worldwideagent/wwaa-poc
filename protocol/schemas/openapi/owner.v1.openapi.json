@@ -196,6 +196,69 @@
         "title": "ApprovalRequestCardResponse",
         "type": "object"
       },
+      "ApprovalRequestSummary": {
+        "additionalProperties": false,
+        "description": "Inbox summary row returned by ``GET /owner/v1/approval-requests``.\n\nCarries only digest, kind, owner account and status; the full card with\ncanonical bytes is still fetched by digest.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "approval_request_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Approval Request Digest",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "MANDATE_ISSUE",
+              "PROMOTION_APPROVAL",
+              "CLIENT_REBIND",
+              "EPOCH_BUMP",
+              "ACTION_APPROVAL"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PENDING",
+              "APPROVED",
+              "REJECTED",
+              "EXPIRED"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval_request_digest",
+          "kind",
+          "account_id",
+          "status"
+        ],
+        "title": "ApprovalRequestSummary",
+        "type": "object"
+      },
+      "ApprovalRequestsListResponse": {
+        "additionalProperties": false,
+        "description": "List of approval request summaries for the owner console inbox.",
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalRequestSummary"
+            },
+            "title": "Requests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "title": "ApprovalRequestsListResponse",
+        "type": "object"
+      },
       "AssetLimitSummary": {
         "additionalProperties": false,
         "description": "Exact integer per-asset limit rendered on an owner approval card.",
@@ -616,7 +679,7 @@
         "type": "object"
       },
       "ReasonCode": {
-        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition.",
+        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
         "enum": [
           "UNTYPED_PROPOSAL",
           "ACTION_NOT_IN_MANDATE",
@@ -664,7 +727,7 @@
       "ServiceProblemDetail": {
         "$defs": {
           "ReasonCode": {
-            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition.",
+            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
             "enum": [
               "UNTYPED_PROPOSAL",
               "ACTION_NOT_IN_MANDATE",
@@ -822,6 +885,88 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/owner/v1/approval-requests": {
+      "get": {
+        "operationId": "list_approval_requests",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "PENDING",
+                    "APPROVED",
+                    "REJECTED",
+                    "EXPIRED"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequestsListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Approval Requests"
+      }
+    },
     "/owner/v1/approval-requests/{approval_request_digest}": {
       "get": {
         "operationId": "get_approval_request",

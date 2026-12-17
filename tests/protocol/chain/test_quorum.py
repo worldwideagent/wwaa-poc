@@ -9,12 +9,13 @@ import pytest
 from conftest import EXECUTION_DOMAIN_DIGEST, ValidatorPool, make_sample_tx, make_substate_roots
 from wwaa_core.canonical import dumps, format_hex
 from wwaa_core.dst import digest, digest_text
-from wwaa_core.types import validate
+from wwaa_core.types import SchemaError, validate
 from wwaa_ledger.checkpoint import build_checkpoint
 from wwaa_ledger.quorum import (
     SigningProfile,
     build_validator_set,
     create_validator_vote,
+    validate_validator_vote_shape,
     verify_quorum,
 )
 
@@ -245,6 +246,7 @@ def test_wrong_validator_set_digest_rejected(
     bad_vote = {
         "schema": "wwaa-poc/validator.signature/1",
         "body_digest": proposed.body_digest,
+        "signing_profile": "test-128f",
         "signature": {
             "schema": "wwaa-poc/signature.block/1",
             "alg": v0.suite_id,
@@ -315,6 +317,7 @@ def test_wrong_purpose_rejected(
     bad_vote = {
         "schema": "wwaa-poc/validator.signature/1",
         "body_digest": proposed.body_digest,
+        "signing_profile": "test-128f",
         "signature": {
             "schema": "wwaa-poc/signature.block/1",
             "alg": v0.suite_id,
@@ -344,8 +347,13 @@ def test_test_profile_votes_rejected_under_production_profile(
     pool_128f: ValidatorPool,
     _base_quorum,
 ) -> None:
-    """A test-128f quorum MUST NOT pass verification when production-128s is required."""
+    """Marked test-128f votes MUST be refused whenever production-128s is required."""
     proposed, votes, _vote_outsider = _base_quorum
+    assert votes[0]["signing_profile"] == SigningProfile.TEST_128F.value
+    assert votes[1]["signing_profile"] == SigningProfile.TEST_128F.value
+
+    with pytest.raises(SchemaError, match="signing_profile"):
+        validate_validator_vote_shape(votes[0], signing_profile=SigningProfile.PRODUCTION_128S)
 
     res = verify_quorum(
         votes[:2],
@@ -356,3 +364,37 @@ def test_test_profile_votes_rejected_under_production_profile(
     )
     assert res.finalized is False
     assert res.valid_count == 0
+    assert len(res.rejected) == 2
+
+
+@pytest.mark.crypto
+@pytest.mark.ledger
+def test_unmarked_128f_vote_is_refused(
+    pool_128f: ValidatorPool,
+    _base_quorum,
+) -> None:
+    """A 128f validator vote missing the ``signing_profile: test-128f`` marker MUST be refused."""
+    proposed, votes, _vote_outsider = _base_quorum
+    unmarked = copy.deepcopy(votes[0])
+    del unmarked["signing_profile"]
+
+    # Refused directly by the frozen contract and by validate_validator_vote_shape
+    with pytest.raises(SchemaError, match="128s"):
+        validate("validator.signature", unmarked)
+    with pytest.raises(SchemaError, match="128s"):
+        validate_validator_vote_shape(unmarked, signing_profile=SigningProfile.TEST_128F)
+    with pytest.raises(SchemaError, match="128s"):
+        validate_validator_vote_shape(unmarked, signing_profile=SigningProfile.PRODUCTION_128S)
+
+    # Counts for nothing in quorum verification even under TEST_128F
+    res = verify_quorum(
+        [unmarked, votes[1]],
+        body=proposed.body,
+        validator_set=pool_128f.validator_set,
+        key_records=pool_128f.key_records,
+        signing_profile=SigningProfile.TEST_128F,
+    )
+    assert res.finalized is False
+    assert res.valid_count == 1
+    assert len(res.rejected) == 1
+    assert "128s" in res.rejected[0].reason

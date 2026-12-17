@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from turnover_oracle.predicate import TurnoverInvariants
+
 ASSET_ID = "knc:fixture:wwaa-poc"
 ASSET_EXPONENT = 6
 
@@ -428,6 +430,7 @@ class ModuleSnapshot(BaseModel):
     module_title: str
     module_address: str
     predicate_version: str
+    invariants: TurnoverInvariants = Field(default_factory=TurnoverInvariants)
     consultation_fee: MoneyAmount | None = None
     licence_terms: LicenceTerms
     publication_status: Literal["UNPUBLISHED", "DRAFT", "PENDING", "PUBLISHED", "DENIED", "UNKNOWN"]

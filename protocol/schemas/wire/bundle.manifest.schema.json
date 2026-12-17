@@ -4,6 +4,77 @@
   "additionalProperties": false,
   "description": "Export manifest for an active-state bundle (spec p.370, appendix L.9).",
   "properties": {
+    "approval_digests": {
+      "items": {
+        "pattern": "^s512:[0-9a-f]{128}$",
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 0,
+      "type": "array"
+    },
+    "budget_state": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_id": {
+          "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+          "type": "string"
+        },
+        "budget_authority_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "exponent": {
+          "maximum": 18,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remaining_amount": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "spent_amount": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "budget_authority_id",
+        "asset_id",
+        "exponent",
+        "spent_amount",
+        "remaining_amount"
+      ],
+      "type": "object"
+    },
+    "carry_anchors": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "anchor_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "amount",
+          "anchor_digest"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "minItems": 0,
+      "type": "array"
+    },
     "chain_head": {
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
@@ -49,6 +120,62 @@
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
+    "mandate_digests": {
+      "items": {
+        "pattern": "^s512:[0-9a-f]{128}$",
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 0,
+      "type": "array"
+    },
+    "operations": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "idem_key": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "DRAFT",
+              "ELIGIBLE",
+              "RESERVED",
+              "DISPATCHED",
+              "UNKNOWN",
+              "CONFIRMED",
+              "SETTLED",
+              "DENIED",
+              "EXPIRED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "idem_key",
+          "stage"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "minItems": 0,
+      "type": "array"
+    },
+    "receipt_digests": {
+      "items": {
+        "pattern": "^s512:[0-9a-f]{128}$",
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 0,
+      "type": "array"
+    },
     "schema": {
       "const": "wwaa-poc/bundle.manifest/1"
     },
@@ -59,6 +186,15 @@
     "summary": {
       "additionalProperties": false,
       "properties": {
+        "approval_digests": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
         "balances": {
           "items": {
             "additionalProperties": false,
@@ -91,6 +227,68 @@
             "type": "object"
           },
           "maxItems": 256,
+          "minItems": 0,
+          "type": "array"
+        },
+        "budget_state": {
+          "additionalProperties": false,
+          "properties": {
+            "asset_id": {
+              "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+              "type": "string"
+            },
+            "budget_authority_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "exponent": {
+              "maximum": 18,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "remaining_amount": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "spent_amount": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "budget_authority_id",
+            "asset_id",
+            "exponent",
+            "spent_amount",
+            "remaining_amount"
+          ],
+          "type": "object"
+        },
+        "carry_anchors": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              "anchor_digest": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "hold_id": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "hold_id",
+              "amount",
+              "anchor_digest"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
           "minItems": 0,
           "type": "array"
         },
@@ -201,6 +399,53 @@
           "minItems": 0,
           "type": "array"
         },
+        "mandate_digests": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
+        "operations": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "idem_key": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "operation_id": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "DRAFT",
+                  "ELIGIBLE",
+                  "RESERVED",
+                  "DISPATCHED",
+                  "UNKNOWN",
+                  "CONFIRMED",
+                  "SETTLED",
+                  "DENIED",
+                  "EXPIRED"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation_id",
+              "idem_key",
+              "stage"
+            ],
+            "type": "object"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
         "pending_operation_ids": {
           "items": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
@@ -210,8 +455,26 @@
           "minItems": 0,
           "type": "array"
         },
+        "receipt_digests": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
+        },
         "schema": {
           "const": "wwaa-poc/active_state.summary/1"
+        },
+        "term_cids": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 0,
+          "type": "array"
         },
         "unknown_operation_ids": {
           "items": {
@@ -221,6 +484,10 @@
           "maxItems": 256,
           "minItems": 0,
           "type": "array"
+        },
+        "unresolved_effects_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
         },
         "watermark": {
           "pattern": "^(0|[1-9][0-9]{0,19})$",
@@ -238,6 +505,19 @@
         "watermark"
       ],
       "type": "object"
+    },
+    "term_cids": {
+      "items": {
+        "pattern": "^s512:[0-9a-f]{128}$",
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 0,
+      "type": "array"
+    },
+    "unresolved_effects_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
     },
     "writer_fence": {
       "anyOf": [

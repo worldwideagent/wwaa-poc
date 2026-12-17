@@ -3,5 +3,8 @@
 <h1>{{ title }}</h1>
 <article class="card">
   <p class="notice" role="alert">{{ message }}</p>
+  {% if retry_path %}
+    <a class="btn secondary touch" href="{{ retry_path }}">Try again</a>
+  {% endif %}
 </article>
 {% endblock %}

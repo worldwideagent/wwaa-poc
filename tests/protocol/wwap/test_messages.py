@@ -69,6 +69,7 @@ def test_constructors_return_unsigned_envelopes() -> None:
             subject_ref=D(70),
             role="poc:observer",
             kind="poc:mark",
+            observation_slot="poc:alpha",
             observed_at=15,
             measurements_digest=D(71),
         ),
