@@ -4,6 +4,12 @@ Serves a single phone-sized (360-430 px) server-rendered web page using Jinja2
 (autoescape enabled for every template), one vendored htmx file with Subresource
 Integrity, and hand-written mobile-first CSS. FastAPI's CDN-backed docs pages
 are switched off (`docs_url=None, redoc_url=None, openapi_url=None`).
+
+Ruling 6 compliance:
+- Every response sets `Referrer-Policy: same-origin` (never `no-referrer`).
+- State-changing requests validate both the `Origin` header (rejecting
+  `Origin: null` and any non-matching origin with HTTP 403) and the session-bound
+  CSRF token using constant-time `secrets.compare_digest`.
 """
 
 from __future__ import annotations
@@ -14,6 +20,7 @@ import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -29,7 +36,9 @@ from turnover_oracle.formatting import (
     sanitize_untrusted_text,
 )
 from turnover_oracle.handler import ConsultationHandlerLoop, publish_module_to_node
-from turnover_oracle.port import PublisherDataPort, SdkPublisherDataPort
+from turnover_oracle.models import NodeAuthError, NodePortError, NodeUnreachableError
+from turnover_oracle.port import PublisherDataPort
+from turnover_oracle.sdk_port import SdkPublisherDataPort
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
@@ -54,6 +63,7 @@ CSP_HEADER = (
 _FLASH_MESSAGES: dict[str, str] = {
     "published": "Unsigned module offer and SPINE-BOM draft submitted to Maya's node.",
     "polled": "Event feed checked for pending consultation requests.",
+    "reconciled": "Operation reconciled under its original operation id without re-dispatching.",
 }
 
 
@@ -79,19 +89,34 @@ def _build_jinja_env() -> Environment:
 def _resolve_port(port: PublisherDataPort | None, settings: AppSettings) -> PublisherDataPort:
     if port is not None:
         return port
-    if settings.node_url and settings.app_token:
+    if settings.is_node_mode:
+        base_url = settings.normalized_node_base_url
+        token = settings.resolve_app_token()
+        if not base_url or not token:
+            raise ValueError(
+                "Node mode requires WWAA_NODE_URL and WWAA_APP_TOKEN (or WWAA_APP_TOKEN_FILE)"
+            )
         return SdkPublisherDataPort(
-            node_url=settings.node_url,
-            app_token=settings.app_token,
+            node_url=base_url,
+            app_token=token,
+            poll_wait_ms=settings.poll_wait_ms,
         )
     fixture_state: FixtureStateName = settings.fixture_state  # type: ignore[assignment]
     return InMemoryPublisherPort.for_fixture_state(fixture_state)
 
 
 def _check_origin(request: Request, settings: AppSettings) -> None:
-    """Reject unsafe requests whose Origin differs from the configured public origin."""
+    """Reject `Origin: null` and any origin other than the page's public origin (Ruling 6)."""
     origin = request.headers.get("origin")
-    if origin is None or origin == settings.public_origin:
+    if origin is None:
+        return
+    cleaned = origin.strip()
+    if not cleaned or cleaned.lower() == "null":
+        raise HTTPException(status_code=403, detail="Null origin rejected")
+    normalized = cleaned.rstrip("/")
+    parsed_req = urlparse(str(request.url))
+    same_origin = f"{parsed_req.scheme}://{parsed_req.netloc}"
+    if normalized in settings.allowed_origins or normalized == same_origin:
         return
     raise HTTPException(status_code=403, detail="Cross-origin request rejected")
 
@@ -118,11 +143,13 @@ def create_app(
     port: PublisherDataPort | None = None,
     *,
     settings: AppSettings | None = None,
-    start_handler_loop: bool = False,
+    start_handler_loop: bool | None = None,
 ) -> FastAPI:
     """Build the turnover_oracle FastAPI application backed by `port`."""
     resolved_settings = settings or AppSettings()
     resolved_port = _resolve_port(port, resolved_settings)
+    is_node_port = isinstance(resolved_port, SdkPublisherDataPort)
+    should_start_loop = is_node_port if start_handler_loop is None else start_handler_loop
     handler_loop = ConsultationHandlerLoop(resolved_port)
     jinja_env = _build_jinja_env()
 
@@ -130,13 +157,16 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stop_event = asyncio.Event()
         task: asyncio.Task[None] | None = None
-        if start_handler_loop:
+        if should_start_loop:
+            poll_wait_s = max(0, resolved_settings.poll_wait_ms // 1000)
             task = asyncio.create_task(
                 handler_loop.run_forever(
                     stop_event=stop_event,
                     poll_interval_seconds=resolved_settings.poll_interval_seconds,
+                    poll_wait_seconds=poll_wait_s,
                 )
             )
+            _app.state.poller_task = task
         try:
             yield
         finally:
@@ -145,6 +175,7 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            resolved_port.close()
 
     app = FastAPI(
         title="WWAA-PoC Turnover Oracle Publisher",
@@ -157,6 +188,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.handler_loop = handler_loop
     app.state.jinja_env = jinja_env
+    app.state.poller_task = None
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -171,6 +203,43 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    def _render(template_name: str, context: dict[str, Any], status_code: int = 200) -> HTMLResponse:
+        html = jinja_env.get_template(template_name).render(**context)
+        return HTMLResponse(content=html, status_code=status_code)
+
+    def _render_node_error(
+        exc: NodePortError,
+        *,
+        csrf_token: str,
+        partial: bool = False,
+    ) -> HTMLResponse:
+        if isinstance(exc, NodeUnreachableError):
+            http_status = 503
+            error_heading = "Owner node unreachable"
+        elif isinstance(exc, NodeAuthError):
+            http_status = 502
+            error_heading = (
+                f"Owner node rejected authentication (HTTP {exc.status_code})"
+                if exc.status_code
+                else "Owner node rejected authentication"
+            )
+        else:
+            http_status = 502
+            error_heading = f"Owner node error ({exc.code})"
+
+        context = {
+            "csrf_token": csrf_token,
+            "htmx_integrity": HTMX_INTEGRITY,
+            "error_heading": error_heading,
+            "error_message": exc.message,
+            "error_code": exc.code,
+            "error_detail": exc.detail,
+            "error_status_code": exc.status_code,
+            "node_label": exc.node_label,
+        }
+        tpl = "partials/node_error_panel.html" if partial else "node_error.html"
+        return _render(tpl, context, status_code=http_status)
+
     def _template_context(
         *,
         csrf_token: str,
@@ -183,13 +252,10 @@ def create_app(
             "csrf_token": csrf_token,
             "htmx_integrity": HTMX_INTEGRITY,
             "operation_key": f"pub-{secrets.token_hex(8)}",
+            "reconcile_key": f"rec-{secrets.token_hex(8)}",
             "flash_message": flash_message,
             "handled_count": handled_count,
         }
-
-    def _render(template_name: str, context: dict[str, Any], status_code: int = 200) -> HTMLResponse:
-        html = jinja_env.get_template(template_name).render(**context)
-        return HTMLResponse(content=html, status_code=status_code)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -201,10 +267,11 @@ def create_app(
         """Render Maya's single phone-sized module publisher page."""
         csrf_token, is_new = _ensure_csrf_token(request)
         flash_message = _FLASH_MESSAGES.get(flash or "")
-        response = _render(
-            "publisher.html",
-            _template_context(csrf_token=csrf_token, flash_message=flash_message),
-        )
+        try:
+            ctx = _template_context(csrf_token=csrf_token, flash_message=flash_message)
+            response = _render("publisher.html", ctx)
+        except NodePortError as exc:
+            response = _render_node_error(exc, csrf_token=csrf_token, partial=False)
         if is_new:
             response.set_cookie(
                 key=CSRF_COOKIE_NAME,
@@ -218,14 +285,25 @@ def create_app(
     @app.get("/partials/live", response_class=HTMLResponse)
     def live_partial(request: Request, cursor: str | None = Query(default=None)) -> Response:
         """htmx polling endpoint returning updated module, BOM, uses and earnings sections."""
-        snapshot = resolved_port.get_module_snapshot()
-        if cursor is not None and cursor == snapshot.feed_cursor:
-            return Response(status_code=204)
         csrf_token, is_new = _ensure_csrf_token(request)
-        response = _render(
-            "partials/live_content.html",
-            _template_context(csrf_token=csrf_token),
-        )
+        try:
+            snapshot = resolved_port.get_module_snapshot()
+            if cursor is not None and cursor == snapshot.feed_cursor:
+                return Response(status_code=204)
+            response = _render(
+                "partials/live_content.html",
+                {
+                    "snapshot": snapshot,
+                    "csrf_token": csrf_token,
+                    "htmx_integrity": HTMX_INTEGRITY,
+                    "operation_key": f"pub-{secrets.token_hex(8)}",
+                    "reconcile_key": f"rec-{secrets.token_hex(8)}",
+                    "flash_message": None,
+                    "handled_count": None,
+                },
+            )
+        except NodePortError as exc:
+            response = _render_node_error(exc, csrf_token=csrf_token, partial=True)
         if is_new:
             response.set_cookie(
                 key=CSRF_COOKIE_NAME,
@@ -246,18 +324,22 @@ def create_app(
         _check_origin(request, resolved_settings)
         csrf_token = _check_csrf(request, csrf_field)
         op_key = operation_key.strip() or f"pub-{secrets.token_hex(8)}"
-        outcome = publish_module_to_node(resolved_port, operation_key=op_key)
-        flash_message = (
-            f"Submitted unsigned module and BOM drafts "
-            f"(decision: {outcome.draft_result.decision}, stage: {outcome.draft_result.stage}, "
-            f"op: {outcome.draft_result.operation_id})."
-        )
-        if request.headers.get("hx-request") == "true":
-            return _render(
-                "partials/live_content.html",
-                _template_context(csrf_token=csrf_token, flash_message=flash_message),
+        is_htmx = request.headers.get("hx-request") == "true"
+        try:
+            outcome = publish_module_to_node(resolved_port, operation_key=op_key)
+            flash_message = (
+                f"Submitted unsigned module and BOM drafts "
+                f"(decision: {outcome.draft_result.decision}, stage: {outcome.draft_result.stage}, "
+                f"op: {outcome.draft_result.operation_id})."
             )
-        return RedirectResponse(url="/?flash=published", status_code=303)
+            if is_htmx:
+                return _render(
+                    "partials/live_content.html",
+                    _template_context(csrf_token=csrf_token, flash_message=flash_message),
+                )
+            return RedirectResponse(url="/?flash=published", status_code=303)
+        except NodePortError as exc:
+            return _render_node_error(exc, csrf_token=csrf_token, partial=is_htmx)
 
     @app.post("/actions/poll-once", response_model=None)
     def action_poll_once(
@@ -267,21 +349,59 @@ def create_app(
         """Run one consultation event-feed poll tick and submit any unsigned predicate results."""
         _check_origin(request, resolved_settings)
         csrf_token = _check_csrf(request, csrf_field)
-        handled = handler_loop.process_once()
-        flash_message = (
-            f"Processed {len(handled)} consultation request(s) and submitted unsigned result draft(s)."
-            if handled
-            else "No new consultation requests on Maya's node event feed."
-        )
-        if request.headers.get("hx-request") == "true":
-            return _render(
-                "partials/live_content.html",
-                _template_context(
-                    csrf_token=csrf_token,
-                    flash_message=flash_message,
-                    handled_count=len(handled),
-                ),
+        is_htmx = request.headers.get("hx-request") == "true"
+        try:
+            handled = handler_loop.process_once()
+            flash_message = (
+                f"Processed {len(handled)} consultation request(s) and submitted unsigned result draft(s)."
+                if handled
+                else "No new consultation requests on Maya's node event feed."
             )
-        return RedirectResponse(url="/?flash=polled", status_code=303)
+            if is_htmx:
+                return _render(
+                    "partials/live_content.html",
+                    _template_context(
+                        csrf_token=csrf_token,
+                        flash_message=flash_message,
+                        handled_count=len(handled),
+                    ),
+                )
+            return RedirectResponse(url="/?flash=polled", status_code=303)
+        except NodePortError as exc:
+            return _render_node_error(exc, csrf_token=csrf_token, partial=is_htmx)
+
+    @app.post("/actions/reconcile", response_model=None)
+    def action_reconcile(
+        request: Request,
+        csrf_field: str | None = Form(default=None, alias="_csrf"),
+        operation_id: str = Form(...),
+        operation_key: str = Form(default=""),
+    ) -> Response:
+        """Reconcile an UNKNOWN operation under its original operation id without re-dispatching."""
+        _check_origin(request, resolved_settings)
+        csrf_token = _check_csrf(request, csrf_field)
+        op_id = operation_id.strip()
+        if not op_id:
+            raise HTTPException(status_code=400, detail="Missing operation_id")
+        idem_key = operation_key.strip() or f"rec-{secrets.token_hex(8)}"
+        is_htmx = request.headers.get("hx-request") == "true"
+        try:
+            reconciled = resolved_port.reconcile_operation(
+                op_id,
+                idempotency_key=idem_key,
+                note="reconcile unknown operation",
+            )
+            flash_message = (
+                f"Reconciled operation {reconciled.operation_id}: "
+                f"stage {reconciled.stage}, decision {reconciled.decision}."
+            )
+            if is_htmx:
+                return _render(
+                    "partials/live_content.html",
+                    _template_context(csrf_token=csrf_token, flash_message=flash_message),
+                )
+            return RedirectResponse(url="/?flash=reconciled", status_code=303)
+        except NodePortError as exc:
+            return _render_node_error(exc, csrf_token=csrf_token, partial=is_htmx)
 
     return app

@@ -23,7 +23,13 @@
     </div>
     <div class="kv-row">
       <dt>Consultation Fee</dt>
-      <dd class="amount-value">{{ snapshot.consultation_fee.amount | knc_display }} (test credit) / consultation</dd>
+      <dd class="amount-value">
+        {% if snapshot.consultation_fee %}
+          {{ snapshot.consultation_fee.amount | knc_display }} (test credit) / consultation
+        {% else %}
+          <span class="muted">Not yet pinned by node</span>
+        {% endif %}
+      </dd>
     </div>
     <div class="kv-row">
       <dt>Pinned Terms CID</dt>
@@ -35,6 +41,12 @@
         {% endif %}
       </dd>
     </div>
+    {% if snapshot.spine_status %}
+    <div class="kv-row">
+      <dt>SPINE Memory Status</dt>
+      <dd><strong>{{ snapshot.spine_status }}</strong></dd>
+    </div>
+    {% endif %}
     {% if snapshot.publish_operation_id %}
     <div class="kv-row">
       <dt>Publish Operation</dt>
@@ -42,6 +54,12 @@
         <code>{{ snapshot.publish_operation_id }}</code>
         {% if snapshot.publish_decision %}
           · Decision: <strong>{{ snapshot.publish_decision }}</strong>
+        {% endif %}
+        {% if snapshot.publish_sub_state %}
+          ({{ snapshot.publish_sub_state }})
+        {% endif %}
+        {% if snapshot.publish_reason_codes %}
+          · Reasons: <code>{{ snapshot.publish_reason_codes | join(", ") }}</code>
         {% endif %}
       </dd>
     </div>
@@ -101,75 +119,94 @@
 <section id="bom" class="card" aria-labelledby="bom-heading">
   <div class="card-header">
     <h2 id="bom-heading">Bill of Materials (SPINE-BOM)</h2>
-    <span class="status-pill status-bom">{{ snapshot.bom.completeness_label }}</span>
+    {% if snapshot.bom %}
+      <span class="status-pill status-bom">{{ snapshot.bom.completeness_label }}</span>
+    {% endif %}
   </div>
 
-  <p class="helper-text">
-    Royalty policy as reported by node:
-    <strong>{{ snapshot.bom.publisher_share_bp | bp_percent }}</strong> Maya ·
-    <strong>{{ snapshot.bom.upstream_pool_share_bp | bp_percent }}</strong> Upstream pool ·
-    <strong>{{ snapshot.bom.commons_share_bp | bp_percent }}</strong> Commons reserve
-    (cascade: <code>{{ snapshot.bom.cascade }}</code>).
-    A BOM edge alone pays nothing without a consented quote and utilization event.
-  </p>
+  {% if snapshot.bom %}
+    {% if snapshot.bom.publisher_share_bp and snapshot.bom.upstream_pool_share_bp and snapshot.bom.commons_share_bp %}
+    <p class="helper-text">
+      Royalty policy as reported by node:
+      <strong>{{ snapshot.bom.publisher_share_bp | bp_percent }}</strong> Maya ·
+      <strong>{{ snapshot.bom.upstream_pool_share_bp | bp_percent }}</strong> Upstream pool ·
+      <strong>{{ snapshot.bom.commons_share_bp | bp_percent }}</strong> Commons reserve
+      {% if snapshot.bom.cascade %}(cascade: <code>{{ snapshot.bom.cascade }}</code>){% endif %}.
+      A BOM edge alone pays nothing without a consented quote and utilization event.
+    </p>
+    {% else %}
+    <p class="helper-text">
+      SPINE-BOM manifest as reported by node. A BOM edge alone pays nothing without a consented
+      quote and utilization event.
+    </p>
+    {% endif %}
 
-  <dl class="kv-list">
-    <div class="kv-row">
-      <dt>BOM ID / Revision</dt>
-      <dd><code>{{ snapshot.bom.bom_id }}</code> · r{{ snapshot.bom.bom_revision }}</dd>
-    </div>
-    <div class="kv-row">
-      <dt>BOM Revision Digest</dt>
-      <dd>
-        {% if snapshot.bom.bom_revision_digest %}
-          <code class="digest">{{ snapshot.bom.bom_revision_digest }}</code>
-        {% else %}
-          <span class="muted">Pending node BOM submission</span>
-        {% endif %}
-      </dd>
-    </div>
-    <div class="kv-row">
-      <dt>Royalty Policy Digest</dt>
-      <dd>
-        {% if snapshot.bom.royalty_policy_digest %}
-          <code class="digest">{{ snapshot.bom.royalty_policy_digest }}</code>
-        {% else %}
-          <span class="muted">Pending node policy binding</span>
-        {% endif %}
-      </dd>
-    </div>
-    <div class="kv-row">
-      <dt>Closure Limits</dt>
-      <dd>
-        Depth {{ snapshot.bom.limits.max_depth }} ·
-        Nodes {{ snapshot.bom.limits.max_nodes }} ·
-        Edges {{ snapshot.bom.limits.max_edges }} ·
-        Unknown {{ snapshot.bom.unknown_dependencies | length }} ·
-        Revoked {{ snapshot.bom.revoked_dependencies | length }}
-      </dd>
-    </div>
-  </dl>
+    <dl class="kv-list">
+      <div class="kv-row">
+        <dt>BOM ID / Revision</dt>
+        <dd><code>{{ snapshot.bom.bom_id }}</code> · r{{ snapshot.bom.bom_revision }}</dd>
+      </div>
+      <div class="kv-row">
+        <dt>BOM Revision Digest</dt>
+        <dd>
+          {% if snapshot.bom.bom_revision_digest %}
+            <code class="digest">{{ snapshot.bom.bom_revision_digest }}</code>
+          {% else %}
+            <span class="muted">Pending node BOM submission</span>
+          {% endif %}
+        </dd>
+      </div>
+      <div class="kv-row">
+        <dt>Royalty Policy Digest</dt>
+        <dd>
+          {% if snapshot.bom.royalty_policy_digest %}
+            <code class="digest">{{ snapshot.bom.royalty_policy_digest }}</code>
+          {% else %}
+            <span class="muted">Not reported by node</span>
+          {% endif %}
+        </dd>
+      </div>
+      <div class="kv-row">
+        <dt>Closure Limits</dt>
+        <dd>
+          Depth {{ snapshot.bom.limits.max_depth }} ·
+          Nodes {{ snapshot.bom.limits.max_nodes }} ·
+          Edges {{ snapshot.bom.limits.max_edges }} ·
+          Unknown {{ snapshot.bom.unknown_dependencies | length }} ·
+          Revoked {{ snapshot.bom.revoked_dependencies | length }}
+        </dd>
+      </div>
+    </dl>
 
-  <h3 class="sub-heading">Upstream Contributors ({{ snapshot.bom.contributors | length }})</h3>
-  <ul class="contributor-list">
-    {% for contributor in snapshot.bom.contributors %}
-    <li class="contributor-item">
-      <div class="contributor-head">
-        <strong>{{ contributor.display_name }}</strong>
-        <span class="share-badge">{{ contributor.pool_share_bp | bp_percent }} of pool</span>
-      </div>
-      <div class="contributor-meta">
-        <span>Account: <code>{{ contributor.contributor_id }}</code></span>
-        {% if contributor.per_use_share %}
-          <span>Per consultation: <strong>{{ contributor.per_use_share.amount | knc_display }}</strong></span>
-        {% endif %}
-      </div>
-      <div class="contributor-meta">
-        <span>Edge: <code>{{ contributor.edge_type }}</code> ({{ contributor.materiality }})</span>
-      </div>
-    </li>
-    {% endfor %}
-  </ul>
+    <h3 class="sub-heading">Upstream Contributors ({{ snapshot.bom.contributors | length }})</h3>
+    {% if snapshot.bom.contributors %}
+    <ul class="contributor-list">
+      {% for contributor in snapshot.bom.contributors %}
+      <li class="contributor-item">
+        <div class="contributor-head">
+          <strong>{{ contributor.display_name }}</strong>
+          {% if contributor.pool_share_bp %}
+            <span class="share-badge">{{ contributor.pool_share_bp | bp_percent }} of pool</span>
+          {% endif %}
+        </div>
+        <div class="contributor-meta">
+          <span>Account: <code>{{ contributor.contributor_id }}</code></span>
+          {% if contributor.per_use_share %}
+            <span>Per consultation: <strong>{{ contributor.per_use_share.amount | knc_display }}</strong></span>
+          {% endif %}
+        </div>
+        <div class="contributor-meta">
+          <span>Edge: <code>{{ contributor.edge_type }}</code> ({{ contributor.materiality }})</span>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty-state">No upstream dependencies attached on this BOM revision.</p>
+    {% endif %}
+  {% else %}
+    <p class="empty-state">No SPINE-BOM manifest reported by the node yet.</p>
+  {% endif %}
 </section>
 
 <section id="uses" class="card" aria-labelledby="uses-heading">
@@ -212,13 +249,26 @@
             <dt>Utilization Event</dt>
             <dd><code>{{ use.utilization_event_id }}</code></dd>
           </div>
+          {% if use.decision %}
+          <div class="kv-row">
+            <dt>Gate Decision</dt>
+            <dd>
+              <strong>{{ use.decision }}</strong>
+              {% if use.sub_state %}({{ use.sub_state }}){% endif %}
+              {% if use.reason_codes %}· <code>{{ use.reason_codes | join(", ") }}</code>{% endif %}
+            </dd>
+          </div>
+          {% endif %}
+          {% if use.fee_charged or use.publisher_payout %}
           <div class="kv-row">
             <dt>Fee / Maya Payout</dt>
             <dd>
-              {{ use.fee_charged.amount | knc_display }} fee ·
-              <strong>{{ use.publisher_payout.amount | knc_display }}</strong> to Maya
+              {% if use.fee_charged %}{{ use.fee_charged.amount | knc_display }} fee{% endif %}
+              {% if use.fee_charged and use.publisher_payout %} · {% endif %}
+              {% if use.publisher_payout %}<strong>{{ use.publisher_payout.amount | knc_display }}</strong> to Maya{% endif %}
             </dd>
           </div>
+          {% endif %}
           {% if use.block_ref %}
           <div class="kv-row">
             <dt>Finality Block</dt>
@@ -229,6 +279,12 @@
           <div class="kv-row">
             <dt>Receipt Digest</dt>
             <dd><code class="digest">{{ use.receipt_digest }}</code></dd>
+          </div>
+          {% endif %}
+          {% if use.allocation_digest %}
+          <div class="kv-row">
+            <dt>Allocation Digest</dt>
+            <dd><code class="digest">{{ use.allocation_digest }}</code></dd>
           </div>
           {% endif %}
         </dl>
@@ -254,6 +310,52 @@
       No consultations recorded yet. Zero royalty postings exist until a consented consultation settles.
     </p>
   {% endif %}
+
+  {% if snapshot.operations %}
+  <h3 class="sub-heading">Node Operations ({{ snapshot.operations | length }})</h3>
+  <ul class="use-list">
+    {% for op in snapshot.operations %}
+    <li class="use-item">
+      <div class="use-head">
+        <span class="stage-pill">{{ op.stage }}</span>
+        <span class="count-badge">{{ op.decision }}{% if op.sub_state %} / {{ op.sub_state }}{% endif %}</span>
+        <span><code>{{ op.operation_id }}</code></span>
+      </div>
+      <dl class="kv-list compact">
+        {% if op.action_kind %}
+        <div class="kv-row">
+          <dt>Action</dt>
+          <dd><code>{{ op.action_kind }}</code>{% if op.reconciled %} · <strong>Reconciled</strong>{% endif %}</dd>
+        </div>
+        {% endif %}
+        {% if op.reason_codes %}
+        <div class="kv-row">
+          <dt>Reason Codes</dt>
+          <dd><code>{{ op.reason_codes | join(", ") }}</code></dd>
+        </div>
+        {% endif %}
+      </dl>
+      {% if op.stage == "UNKNOWN" %}
+      <form
+        method="post"
+        action="/actions/reconcile"
+        hx-post="/actions/reconcile"
+        hx-target="#live-region"
+        hx-swap="innerHTML"
+        class="reconcile-form"
+      >
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="operation_id" value="{{ op.operation_id }}">
+        <input type="hidden" name="operation_key" value="{{ reconcile_key }}">
+        <button type="submit" class="btn btn-secondary">
+          Reconcile {{ op.operation_id }} (no re-dispatch)
+        </button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 </section>
 
 <section id="earnings" class="card" aria-labelledby="earnings-heading">
@@ -263,38 +365,60 @@
   </div>
 
   <p class="helper-text">
-    Every figure below is read directly from Maya's node in micro-units (<code>{{ snapshot.earnings.spendable_live.asset_id }}</code>)
-    and formatted by string slicing only.
+    Every figure below is read directly from the owner node in micro-units and formatted by string
+    slicing only (zero arithmetic in application code).
   </p>
 
   <dl class="kv-list">
+    {% if snapshot.earnings.spendable_live %}
     <div class="kv-row highlight">
-      <dt>Maya Spendable Balance (live)</dt>
+      <dt>Spendable Balance (live)</dt>
       <dd class="amount-value">{{ snapshot.earnings.spendable_live.amount | knc_display }}</dd>
     </div>
+    {% endif %}
+    {% if snapshot.earnings.spendable_booked %}
     <div class="kv-row">
-      <dt>Maya Booked (ref epoch {{ snapshot.earnings.ref_epoch }})</dt>
+      <dt>Spendable Booked{% if snapshot.earnings.ref_epoch %} (ref epoch {{ snapshot.earnings.ref_epoch }}){% endif %}</dt>
       <dd>{{ snapshot.earnings.spendable_booked.amount | knc_display }}</dd>
     </div>
+    {% endif %}
+    {% for bal in snapshot.earnings.balances %}
+      {% if bal.kind != "spendable" %}
+      <div class="kv-row">
+        <dt>{{ bal.account_ref }} ({{ bal.kind }}, ref epoch {{ bal.ref_epoch }})</dt>
+        <dd>Live {{ bal.live.amount | knc_display }} · Booked {{ bal.booked.amount | knc_display }}</dd>
+      </div>
+      {% endif %}
+    {% endfor %}
+    {% if snapshot.earnings.publisher_total_earned %}
     <div class="kv-row">
       <dt>Maya Module Earnings (70%)</dt>
       <dd><strong>{{ snapshot.earnings.publisher_total_earned.amount | knc_display }}</strong></dd>
     </div>
+    {% endif %}
+    {% if snapshot.earnings.upstream_acoustic_paid %}
     <div class="kv-row">
       <dt>Upstream_Acoustic_Rubric_Lab (60% of 28%)</dt>
       <dd>{{ snapshot.earnings.upstream_acoustic_paid.amount | knc_display }}</dd>
     </div>
+    {% endif %}
+    {% if snapshot.earnings.upstream_hvac_paid %}
     <div class="kv-row">
       <dt>Upstream_ColdClimate_HVAC_Coop (40% of 28%)</dt>
       <dd>{{ snapshot.earnings.upstream_hvac_paid.amount | knc_display }}</dd>
     </div>
+    {% endif %}
+    {% if snapshot.earnings.commons_reserve_paid %}
     <div class="kv-row">
       <dt>VOUCH-COMMONS Reserve (net of demurrage)</dt>
       <dd>{{ snapshot.earnings.commons_reserve_paid.amount | knc_display }}</dd>
     </div>
+    {% endif %}
+    {% if snapshot.earnings.commons_collector_demurrage %}
     <div class="kv-row">
       <dt>VOUCH-COMMONS Collector (demurrage)</dt>
       <dd>{{ snapshot.earnings.commons_collector_demurrage.amount | knc_display }}</dd>
     </div>
+    {% endif %}
   </dl>
 </section>
