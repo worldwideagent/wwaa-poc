@@ -284,7 +284,8 @@
             "sdk",
             "tests/apps/openstay_host",
             "tests/stubnode",
-            "third_party/htmx"
+            "third_party/htmx",
+            "scenarios/narrative/act1.json"
           ],
           "pythonpath": [
             "apps/openstay_host",
@@ -313,7 +314,8 @@
             "sdk",
             "tests/apps/wwaaa_client",
             "tests/stubnode",
-            "third_party/htmx"
+            "third_party/htmx",
+            "scenarios/narrative/act1.json"
           ],
           "pythonpath": [
             "apps/wwaaa_client",
