@@ -12,17 +12,21 @@ import socket
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, loads_strict, parse_index
-from wwaa_core.errors import ReasonCode
+from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.types import SchemaError
 from wwaa_core.types.signing import SignerOp, SignerResult
 
 from wwaa_services.isolated_signer.daemon._pending_contract import (
-    decode_response_ext,
-    encode_request_ext,
+    encode_request_pending,
+    mandate_digest_compat,
 )
+from wwaa_services.isolated_signer.protocol import decode_response
+
+if TYPE_CHECKING:
+    from wwaa_core.broker.gate import GateEvaluation
 
 _DEFAULT_EVIDENCE: dict[str, Any] = {
     "mandate_chain": [],
@@ -177,7 +181,7 @@ class IsolatedSignerClient:
                 if declared == 0 or declared > MAX_FRAME_BODY:
                     raise SignerClientError(f"invalid signer response frame length: {declared}")
                 body = _recv_exact(sock, declared)
-                decoded, consumed = decode_response_ext(header + body)
+                decoded, consumed = decode_response(header + body)
                 if consumed != 4 + declared:
                     raise SignerClientError("trailing bytes in signer response frame")
                 return _result_from_dict(decoded)
@@ -188,7 +192,7 @@ class IsolatedSignerClient:
 
     def call(self, socket_name: str, request: Mapping[str, Any]) -> SignerCallResult:
         """Validate, frame, and execute one request on ``socket_name``."""
-        frame = encode_request_ext(request)
+        frame = encode_request_pending(request)
         return self.call_raw_frame(socket_name, frame)
 
     def get_public(
@@ -250,63 +254,81 @@ class IsolatedSignerClient:
         }
         return self.call("delegate", req)
 
-    def sign_dispatch(
+    def sign_gated_send(
         self,
+        evaluation: GateEvaluation,
         *,
-        account_id: str,
-        m: Mapping[str, Any] | bytes,
-        payload: Mapping[str, Any],
-        evidence: Mapping[str, Any] | None = None,
-        recheck_context: Mapping[str, Any] | None = None,
-        mandate_chain: Sequence[Any] | None = None,
+        account_id: str | None = None,
         public_keys: Mapping[str, Mapping[str, Any]] | None = None,
+        policy_head_digest: str | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
-        """Request a ``SIGN_DISPATCH`` signature over ``m`` bound to ``dispatch.envelope``."""
+        """Sign a gated outbound WWAP envelope directly from a gate ``ALLOW`` evaluation.
+
+        Accepts ONLY a ``GateEvaluation`` with ``decision is Decision.ALLOW`` and
+        populated ``signed_context_bytes``, ``effect_payload_type``,
+        ``effect_payload``, ``action_intent``, ``authorization``, and
+        ``verified_mandate_chain`` so the caller cannot assemble or mutate
+        outbound bytes or evidence between the gate and the signer (Ruling 14).
+        """
+        required_attrs = (
+            "decision",
+            "signed_context_bytes",
+            "effect_payload_type",
+            "effect_payload",
+            "action_intent",
+            "authorization",
+            "verified_mandate_chain",
+        )
+        if not all(hasattr(evaluation, attr) for attr in required_attrs):
+            raise TypeError("sign_gated_send requires a GateEvaluation")
+        if evaluation.decision is not Decision.ALLOW:
+            raise ValueError(
+                f"sign_gated_send requires Decision.ALLOW, got {evaluation.decision.value!r}"
+            )
+        if (
+            evaluation.signed_context_bytes is None
+            or evaluation.effect_payload_type is None
+            or evaluation.effect_payload is None
+            or evaluation.action_intent is None
+            or evaluation.authorization is None
+            or not evaluation.verified_mandate_chain
+        ):
+            raise ValueError(
+                "sign_gated_send requires signed_context_bytes, effect_payload_type, "
+                "effect_payload, action_intent, authorization, and verified_mandate_chain"
+            )
+
+        m = _normalize_signed_context(evaluation.signed_context_bytes)
+        resolved_account = account_id if account_id is not None else str(m["account_id"])
+        mandate_digests = [
+            mandate_digest_compat(sm.body) for sm in evaluation.verified_mandate_chain
+        ]
+        evidence: dict[str, Any] = {
+            "mandate_chain": mandate_digests,
+            "approval_digest": None,
+            "policy_head_digest": policy_head_digest,
+            "action_intent": dict(evaluation.action_intent),
+            "authorization": dict(evaluation.authorization),
+        }
+        recheck_ctx = _serialize_recheck_context(
+            mandate_chain=evaluation.verified_mandate_chain,
+            public_keys=public_keys,
+        )
         req: dict[str, Any] = {
             "schema": "wwaa-poc/signer.request/1",
             "v": 1,
             "req_id": req_id or _default_req_id(),
-            "type": SignerOp.SIGN_DISPATCH.value,
-            "account_id": account_id,
-            "m": _normalize_signed_context(m),
-            "kem_ciphertext": None,
-            "evidence": _normalize_evidence(evidence),
-            "payload_type": "dispatch.envelope",
-            "payload": dict(payload),
-        }
-        merged_ctx = _serialize_recheck_context(
-            recheck_context=recheck_context,
-            mandate_chain=mandate_chain,
-            public_keys=public_keys,
-        )
-        if merged_ctx is not None:
-            req["recheck_context"] = merged_ctx
-        return self.call("delegate", req)
-
-    def sign_wwap_envelope(
-        self,
-        *,
-        account_id: str,
-        m: Mapping[str, Any] | bytes,
-        payload_type: str,
-        payload: Mapping[str, Any],
-        evidence: Mapping[str, Any] | None = None,
-        req_id: str | None = None,
-    ) -> SignerCallResult:
-        """Request a ``SIGN_WWAP_ENVELOPE`` signature over ``m`` bound to ``payload``."""
-        req = {
-            "schema": "wwaa-poc/signer.request/1",
-            "v": 1,
-            "req_id": req_id or _default_req_id(),
             "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
-            "account_id": account_id,
-            "m": _normalize_signed_context(m),
+            "account_id": resolved_account,
+            "m": m,
             "kem_ciphertext": None,
-            "evidence": _normalize_evidence(evidence),
-            "payload_type": payload_type,
-            "payload": dict(payload),
+            "evidence": evidence,
+            "payload_type": evaluation.effect_payload_type,
+            "payload": dict(evaluation.effect_payload),
         }
+        if recheck_ctx is not None:
+            req["recheck_context"] = recheck_ctx
         return self.call("delegate", req)
 
     def sign_child_mandate(

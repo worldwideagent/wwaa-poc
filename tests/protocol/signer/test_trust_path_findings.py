@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps
+from wwaa_core.canonical import dumps, encode_frame
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.crypto_pq.secret import generate_sig_keypair
@@ -26,13 +26,14 @@ from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import (
     SignedMandate,
+    build_child_mandate,
     build_mandate_signed_context,
     build_root_mandate,
     make_key_record,
     mandate_digest,
 )
 from wwaa_core.types import example_for, record_digest
-from wwaa_core.types.signing import SignerResult, SignPurpose
+from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.bootstrap import (
     PublicKeyBundle,
@@ -365,20 +366,35 @@ def test_finding_6_lazy_genesis_pinning_and_wrong_genesis_refusal(
                 "ctx": rogue_ctx,
             },
         )
-        dispatch = example_for("dispatch.envelope")
-        disp_ctx = make_signed_context(
-            account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=digest_text(record_digest("dispatch.envelope", dispatch)),
-            authority_id=DELEGATE_A_ID,
-            policy_epoch="1",
-            not_before="1",
-            expires_at="200",
+        rogue_child = build_child_mandate(
+            rogue_root,
+            mandate_id="mandate-rogue-child-1",
+            delegate_id="sub-rogue-1",
+            issuer_key_id=del_pub.key_id,
+            allowed_actions=(ActionKind.PAY_HOLD,),
+            recipient_rules=("acct-counterparty",),
+            purpose_rules=("poc:spend",),
+            data_scope=("poc:summary",),
+            per_asset_limits={FIXTURE_ASSET_ID: 100_000_000},
+            fee_limits={FIXTURE_ASSET_ID: 1_000_000},
+            expires_at=150,
+            depth_remaining=0,
         )
-        res_rogue = client.sign_dispatch(
+        rogue_child_ctx = build_mandate_signed_context(
+            rogue_child,
+            execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+            policy_epoch=1,
+            authority_id=DELEGATE_A_ID,
+            operation_id="op-rogue-child-1",
+            nonce=secrets.token_hex(16),
+            not_before=1,
+            expires_at=150,
+            keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
+        )
+        res_rogue = client.sign_child_mandate(
             account_id=OWNER_A,
-            m=disp_ctx,
-            payload=dispatch,
+            m=rogue_child_ctx,
+            payload=rogue_child,
             evidence={
                 "mandate_chain": [mandate_digest(rogue_root)],
                 "approval_digest": None,
@@ -437,19 +453,21 @@ def test_finding_6_lazy_genesis_pinning_and_wrong_genesis_refusal(
         # 5. Once pinned, removing genesis.json still enforces the persisted pin
         # (a caller-supplied rogue 128s root is rejected with MANDATE_ISSUER_NOT_COLD_ROOT).
         genesis_path.unlink()
-        disp_ctx_e2 = make_signed_context(
-            account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=digest_text(record_digest("dispatch.envelope", dispatch)),
+        rogue_child_ctx_e2 = build_mandate_signed_context(
+            rogue_child,
+            execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+            policy_epoch=2,
             authority_id=DELEGATE_A_ID,
-            policy_epoch="2",
-            not_before="2",
-            expires_at="200",
+            operation_id="op-rogue-child-e2",
+            nonce=secrets.token_hex(16),
+            not_before=2,
+            expires_at=150,
+            keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
         )
-        res_rogue_after = client.sign_dispatch(
+        res_rogue_after = client.sign_child_mandate(
             account_id=OWNER_A,
-            m=disp_ctx_e2,
-            payload=dispatch,
+            m=rogue_child_ctx_e2,
+            payload=rogue_child,
             evidence={
                 "mandate_chain": [mandate_digest(rogue_root)],
                 "approval_digest": None,
@@ -625,7 +643,7 @@ def test_finding_10_procedures_promotion_verifies_subject_and_console_context(
 def test_finding_3_sign_dispatch_and_child_refuse_empty_mandate_chain(
     isolated_signer: IsolatedSignerHandle,
 ) -> None:
-    """SIGN_DISPATCH and SIGN_CHILD_MANDATE with an empty mandate chain must be refused (VERIFICATION_UNAVAILABLE)."""
+    """Retired SIGN_DISPATCH is refused (GRANT_RESTRICTED) and empty-chain SIGN_CHILD_MANDATE is refused."""
     client = isolated_signer.client
     dispatch = example_for("dispatch.envelope")
     disp_ctx = make_signed_context(
@@ -637,9 +655,21 @@ def test_finding_3_sign_dispatch_and_child_refuse_empty_mandate_chain(
         expires_at="200",
         operation_id="op-f3-empty-disp",
     )
-    res_disp = client.sign_dispatch(account_id=OWNER_A, m=disp_ctx, payload=dispatch)
+    disp_req = {
+        "schema": "wwaa-poc/signer.request/1",
+        "v": 1,
+        "req_id": "req-f3-empty-disp",
+        "type": SignerOp.SIGN_DISPATCH.value,
+        "account_id": OWNER_A,
+        "m": disp_ctx,
+        "kem_ciphertext": None,
+        "evidence": {"mandate_chain": [], "approval_digest": None, "policy_head_digest": None},
+        "payload_type": "dispatch.envelope",
+        "payload": dispatch,
+    }
+    res_disp = client.call_raw_frame("delegate", encode_frame(disp_req))
     assert res_disp.result is SignerResult.REFUSED
-    assert res_disp.code is ReasonCode.VERIFICATION_UNAVAILABLE
+    assert res_disp.code is ReasonCode.GRANT_RESTRICTED
     assert res_disp.signature is None
 
     child = example_for("auth.child_mandate")
@@ -665,31 +695,46 @@ def test_finding_3_caller_asserted_epoch_and_amount_not_used_in_decision(
 ) -> None:
     """Signer must use its own applied policy_epoch as clock and ignore caller-asserted epoch/amount/action_kind."""
     client = isolated_signer.client
+    del_pub = client.get_public("delegate", account_id=OWNER_A)
+    assert del_pub.ok and del_pub.key_id is not None
     root = cold_device.owner_a_root_mandate
     evidence = {
         "mandate_chain": [mandate_digest(root.body)],
         "approval_digest": None,
-        "policy_head_digest": CHECKPOINT_DIGEST,
+        "policy_head_digest": isolated_signer.genesis.ledger.genesis_checkpoint_digest,
     }
-    dispatch = example_for("dispatch.envelope")
-    disp_digest = digest_text(record_digest("dispatch.envelope", dispatch))
+    child = build_child_mandate(
+        root.body,
+        mandate_id="mandate-f3-child-1",
+        delegate_id="sub-f3-1",
+        issuer_key_id=del_pub.key_id,
+        allowed_actions=(ActionKind.OBSERVE,),
+        recipient_rules=("acct-counterparty",),
+        purpose_rules=("poc:observe",),
+        data_scope=("poc:schedule",),
+        per_asset_limits={FIXTURE_ASSET_ID: 25_000_000},
+        fee_limits={FIXTURE_ASSET_ID: 1_000_000},
+        expires_at=150,
+        depth_remaining=1,
+    )
 
     # Case A: signed context starts at not_before=10 while signer's applied policy_epoch is 1.
     # Passing caller-asserted current_epoch=10 in recheck_context must NOT make it valid.
-    future_ctx = make_signed_context(
-        account_id=OWNER_A,
-        purpose=SignPurpose.DISPATCH,
-        payload_digest=disp_digest,
+    future_ctx = build_mandate_signed_context(
+        child,
+        execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
+        policy_epoch=1,
         authority_id=DELEGATE_A_ID,
-        policy_epoch="1",
-        not_before="10",
-        expires_at="200",
         operation_id="op-f3-spoofed-clock",
+        nonce=secrets.token_hex(16),
+        not_before=10,
+        expires_at=150,
+        keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
     )
-    res_future = client.sign_dispatch(
+    res_future = client.sign_child_mandate(
         account_id=OWNER_A,
         m=future_ctx,
-        payload=dispatch,
+        payload=child,
         evidence=evidence,
         mandate_chain=(root,),
         recheck_context={"current_epoch": 10},
@@ -700,20 +745,21 @@ def test_finding_3_caller_asserted_epoch_and_amount_not_used_in_decision(
 
     # Case B: valid at signer's own applied policy_epoch=1; caller-asserted amount/action_kind
     # in recheck_context must not alter the signing decision.
-    valid_ctx = make_signed_context(
-        account_id=OWNER_A,
-        purpose=SignPurpose.DISPATCH,
-        payload_digest=disp_digest,
+    valid_ctx = build_mandate_signed_context(
+        child,
+        execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
+        policy_epoch=1,
         authority_id=DELEGATE_A_ID,
-        policy_epoch="1",
-        not_before="1",
-        expires_at="200",
         operation_id="op-f3-ignored-amount",
+        nonce=secrets.token_hex(16),
+        not_before=1,
+        expires_at=150,
+        keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
     )
-    res_valid = client.sign_dispatch(
+    res_valid = client.sign_child_mandate(
         account_id=OWNER_A,
         m=valid_ctx,
-        payload=dispatch,
+        payload=child,
         evidence=evidence,
         mandate_chain=(root,),
         recheck_context={

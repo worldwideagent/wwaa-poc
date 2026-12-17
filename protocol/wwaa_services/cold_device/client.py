@@ -19,10 +19,9 @@ from wwaa_core.types import SchemaError
 from wwaa_core.types.signing import SignerOp, SignerResult
 
 from wwaa_services.cold_device.daemon._pending_contract import (
-    decode_cold_response_ext,
-    encode_cold_request_ext,
+    encode_cold_request_pending,
 )
-from wwaa_services.cold_device.protocol import COLD_SOCKET
+from wwaa_services.cold_device.protocol import COLD_SOCKET, decode_response
 
 _DEFAULT_EVIDENCE: dict[str, Any] = {
     "mandate_chain": [],
@@ -127,7 +126,7 @@ class ColdDeviceClient:
                         f"invalid cold-device response frame length: {declared}"
                     )
                 body = _recv_exact(sock, declared)
-                decoded, consumed = decode_cold_response_ext(header + body)
+                decoded, consumed = decode_response(header + body)
                 if consumed != 4 + declared:
                     raise ColdDeviceClientError("trailing bytes in cold-device response frame")
                 return _result_from_dict(decoded)
@@ -140,7 +139,7 @@ class ColdDeviceClient:
 
     def call(self, request: Mapping[str, Any]) -> ColdCallResult:
         """Validate, frame, and execute one cold-device request."""
-        frame = encode_cold_request_ext(request)
+        frame = encode_cold_request_pending(request)
         return self.call_raw_frame(frame)
 
     def get_public(self, *, account_id: str, req_id: str | None = None) -> ColdCallResult:

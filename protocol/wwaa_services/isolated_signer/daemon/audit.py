@@ -73,6 +73,8 @@ class AuditLog:
         code: str | None,
         policy_epoch: str | None = None,
         approval_code_digest: str | None = None,
+        action_intent_digest: str | None = None,
+        mandate_digest: str | None = None,
     ) -> dict[str, Any]:
         """Append one hash-chained audit entry and flush it to disk."""
         next_seq = self.seq + 1
@@ -90,6 +92,8 @@ class AuditLog:
             "code": code,
             "policy_epoch": policy_epoch,
             "approval_code_digest": approval_code_digest,
+            "action_intent_digest": action_intent_digest,
+            "mandate_digest": mandate_digest,
             "prev_digest": self.prev_digest,
         }
         entry_digest = digest_text(digest(AUDIT_DOMAIN_TAG, dumps(body)))
