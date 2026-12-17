@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.errors import Decision, ReasonCode, Stage
+from wwaa_core.types.signing import SignerResult
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
     AppTermsObject,
@@ -98,7 +99,6 @@ def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str) -> str:
     return pinned.term_cid
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #13")
 def test_r2_f13_same_draft_new_idem_key_single_op_and_sig(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Same draft under a second Idempotency-Key returns stored op with 0 extra sigs."""
     real_cluster.ensure_alex_provider_mandate()
@@ -125,7 +125,6 @@ def test_r2_f13_same_draft_new_idem_key_single_op_and_sig(real_cluster: NodeTest
     assert real_cluster.sam.engine.allow_decision_count == allows_after_first
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #14 (crash after decision)")
 def test_r2_f14_crash_after_decision_restart_retry(fresh_real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Crash right after gate ALLOW+reservation (before signer) -> restart+retry signs ONCE."""
     real_cluster = fresh_real_cluster
@@ -143,7 +142,7 @@ def test_r2_f14_crash_after_decision_restart_retry(fresh_real_cluster: NodeTestC
     class _SimulatedCrash(RuntimeError):
         pass
 
-    signer_before = int(real_cluster.sam.signer_stats()["signed_count"])
+    signer_before = real_cluster.sam.delegate_sign_count()
     real_sign = real_cluster.sam.engine.signer.sign_wwap_envelope
 
     def _crash_before_sign(*args: Any, **kwargs: Any) -> Any:
@@ -164,18 +163,17 @@ def test_r2_f14_crash_after_decision_restart_retry(fresh_real_cluster: NodeTestC
     assert len(pay_ops) == 1
     assert pay_ops[0]["stage"] == Stage.RESERVED.value
     assert pay_ops[0]["budget_reservation"] is not None
-    assert int(real_cluster.sam.signer_stats()["signed_count"]) == signer_before
+    assert real_cluster.sam.delegate_sign_count() == signer_before
 
     # Restart Sam on the exact same data_dir and retry -> completes with EXACTLY 1 signature & 1 reservation!
     real_cluster.restart_node("sam")
     retried = real_cluster.sam.app_client.submit_draft(draft, idempotency_key="f14-crash-dec-1")
     assert retried.stage is Stage.CONFIRMED
     assert retried.operation_id == pay_ops[0]["operation_id"]
-    assert int(real_cluster.sam.signer_stats()["signed_count"]) - signer_before == 1
+    assert real_cluster.sam.delegate_sign_count() - signer_before == 1
     assert real_cluster.sam.engine.signer_accept_count == real_cluster.sam.engine.allow_decision_count
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #14 (crash after signature)")
 def test_r2_f14_crash_after_sign_restart_retry(fresh_real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Crash right after signer returns (before dispatch) -> restart+retry never re-signs."""
     real_cluster = fresh_real_cluster
@@ -193,7 +191,7 @@ def test_r2_f14_crash_after_sign_restart_retry(fresh_real_cluster: NodeTestClust
     class _SimulatedCrash(RuntimeError):
         pass
 
-    signer_before = int(real_cluster.sam.signer_stats()["signed_count"])
+    signer_before = real_cluster.sam.delegate_sign_count()
 
     def _crash_before_send(*args: Any, **kwargs: Any) -> Any:
         raise _SimulatedCrash("simulated power loss after signing before dispatch")
@@ -206,7 +204,7 @@ def test_r2_f14_crash_after_sign_restart_retry(fresh_real_cluster: NodeTestClust
             idempotency_key="f14-crash-sig-1",
         )
 
-    assert int(real_cluster.sam.signer_stats()["signed_count"]) - signer_before == 1
+    assert real_cluster.sam.delegate_sign_count() - signer_before == 1
     pay_ops = [
         o for o in real_cluster.sam.engine.store.list_operations(limit=50) if o["proposal_id"] == "f14-crash-sig"
     ]
@@ -223,10 +221,9 @@ def test_r2_f14_crash_after_sign_restart_retry(fresh_real_cluster: NodeTestClust
         assert retried_op.stage is Stage.CONFIRMED
     else:
         assert retried.stage is Stage.CONFIRMED
-    assert int(real_cluster.sam.signer_stats()["signed_count"]) - signer_before == 1
+    assert real_cluster.sam.delegate_sign_count() - signer_before == 1
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 findings #14, #16 (crash/drop after send)")
 def test_r2_f14_f16_crash_after_send_restart_retry(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer (drop-after-apply). Transport error after send -> UNKNOWN, restart+reconcile confirms with 0 extra sigs."""
     term_cid = _setup_terms_and_accept(cluster, suffix="crash-send")
@@ -240,14 +237,14 @@ def test_r2_f14_f16_crash_after_send_restart_retry(cluster: NodeTestCluster) -> 
         expires_at="200",
     )
 
-    signer_before = int(cluster.sam.signer_stats()["signed_count"])
+    signer_before = cluster.sam.delegate_sign_count()
     cluster.ledger_backend.drop_next_op_after_apply = True
 
     resp = cluster.sam.app_client.submit_draft(draft, idempotency_key="f14-crash-send-1")
     assert resp.stage is Stage.UNKNOWN
     assert resp.decision is Decision.INDETERMINATE
     assert ReasonCode.EFFECT_UNKNOWN in resp.reason_codes
-    assert int(cluster.sam.signer_stats()["signed_count"]) - signer_before == 1
+    assert cluster.sam.delegate_sign_count() - signer_before == 1
 
     # Restart Sam on same data_dir -> reconcile finds the applied op on ledger with 0 extra signatures!
     cluster.restart_node("sam")
@@ -256,10 +253,9 @@ def test_r2_f14_f16_crash_after_send_restart_retry(cluster: NodeTestCluster) -> 
     )
     assert reconciled.stage is Stage.CONFIRMED
     assert reconciled.reconciled is True
-    assert int(cluster.sam.signer_stats()["signed_count"]) - signer_before == 1
+    assert cluster.sam.delegate_sign_count() - signer_before == 1
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #15")
 def test_r2_f15_signer_refusal_releases_reservation(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Signer refusal releases budget reservation and caches idempotency response."""
     term_cid = _setup_terms_and_accept(cluster, suffix="f15")
@@ -276,7 +272,16 @@ def test_r2_f15_signer_refusal_releases_reservation(cluster: NodeTestCluster) ->
     real_sign = cluster.sam.engine.signer.sign_wwap_envelope
 
     def _refuse_once(*args: Any, **kwargs: Any) -> SignerCallResult:
-        return SignerCallResult(ok=False, code=ReasonCode.POLICY_EPOCH_SUPERSEDED)
+        return SignerCallResult(
+            req_id="f15-refuse",
+            result=SignerResult.REFUSED,
+            code=ReasonCode.POLICY_EPOCH_SUPERSEDED,
+            key_id=None,
+            signature=None,
+            audit_seq=0,
+            shared_secret=None,
+            public_key=None,
+        )
 
     cluster.sam.engine.signer.sign_wwap_envelope = _refuse_once  # type: ignore[method-assign]
     try:
@@ -297,7 +302,6 @@ def test_r2_f15_signer_refusal_releases_reservation(cluster: NodeTestCluster) ->
     assert int(cluster.sam.signer_stats()["signed_count"]) == signer_before_retry
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #21")
 def test_r2_f21_sealed_durability_and_future_valid_interval(fresh_real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Sealed delivery uses current ledger epoch for envelope ctx & persists op before dispatch."""
     real_cluster = fresh_real_cluster
@@ -342,7 +346,6 @@ def test_r2_f21_sealed_durability_and_future_valid_interval(fresh_real_cluster: 
     assert opened.plaintext == ACT1_SEALED_PLAINTEXT
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #23")
 def test_r2_f23_save_operation_forbids_stage_regression(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. NodeStore.save_operation refuses to regress a CONFIRMED op back to DRAFT/DENIED."""
     store = real_cluster.sam.engine.store

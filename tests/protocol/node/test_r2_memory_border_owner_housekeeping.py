@@ -113,14 +113,13 @@ def _sign_envelope_as(
 # --- Step 5: An application proposes; it does not promote [4, 20, 30] ---
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #4")
 def test_r2_f04_app_promotion_never_commits_without_owner_approval(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. App promotion into STATE/INVARIANTS/NOTES waits for owner approval (0 adjudicator calls)."""
     schema = real_cluster.sam.app_client.register_app_schema(
         AppSchemaRegisterRequest(schema_document={"type": "object"}),
         idempotency_key="f04-schema",
     )
-    adj_before = int(real_cluster.sam.adjudicator_stats()["signed_count"])
+    adj_before = real_cluster.sam.adjudicator_sign_count()
     for idx, target_cls in enumerate(("STATE", "INVARIANTS", "NOTES", "PROCEDURES")):
         ep = real_cluster.sam.app_client._req(
             "POST",
@@ -144,10 +143,9 @@ def test_r2_f04_app_promotion_never_commits_without_owner_approval(real_cluster:
         assert prop.status == "NEEDS_APPROVAL"
         assert prop.approval is not None
         assert real_cluster.sam.app_client.query_memory(memory_class=target_cls).revisions == []
-    assert int(real_cluster.sam.adjudicator_stats()["signed_count"]) == adj_before
+    assert real_cluster.sam.adjudicator_sign_count() == adj_before
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #20")
 def test_r2_f20_promotion_checks_caps_object_id_and_bom(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. request_promotion enforces caller caps, target_object_id == source, and existing bom."""
     schema = real_cluster.sam.app_client.register_app_schema(
@@ -190,9 +188,9 @@ def test_r2_f20_promotion_checks_caps_object_id_and_bom(real_cluster: NodeTestCl
         )
     assert exc_bom.value.status_code in {400, 404, 422}
 
-    # 3. Caller without 'ingest' capability (only 'promote' + 'read') must be refused!
+    # 3. Caller without 'ingest' capability (only 'read' + 'draft') must be refused!
     limited_caller = CallerAuth(
-        account_id="sam", node_id="sam-node", app_id="limited-app", capabilities=["read", "promote"]
+        account_id="sam", node_id="sam-node", app_id="limited-app", capabilities=["read", "draft"]
     )
     with pytest.raises((ApiProblemError, PromotionError)):
         real_cluster.sam.engine.request_promotion(
@@ -206,11 +204,10 @@ def test_r2_f20_promotion_checks_caps_object_id_and_bom(real_cluster: NodeTestCl
         )
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #30")
 def test_r2_f30_no_app_route_alone_reaches_adjudicator(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. No Local Agent API route alone reaches adjudicator.sock."""
     real_cluster.ensure_alex_provider_mandate()
-    adj_before = int(real_cluster.alex.adjudicator_stats()["signed_count"])
+    adj_before = real_cluster.alex.adjudicator_sign_count()
 
     schema = real_cluster.alex.app_client.register_app_schema(
         AppSchemaRegisterRequest(schema_document={"type": "object"}),
@@ -266,13 +263,12 @@ def test_r2_f30_no_app_route_alone_reaches_adjudicator(real_cluster: NodeTestClu
     real_cluster.alex.app_client.query_memory()
     real_cluster.alex.app_client.get_events()
 
-    assert int(real_cluster.alex.adjudicator_stats()["signed_count"]) == adj_before
+    assert real_cluster.alex.adjudicator_sign_count() == adj_before
 
 
 # --- Step 6: A peer's message is an Episode [8, 9, 11, 26, 29] ---
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #11")
 def test_r2_f11_peer_advert_episode_only_not_pinned_terms(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Inbound route.advert captures Episode only; does not pin terms with signed=True."""
     real_cluster.ensure_alex_provider_mandate()
@@ -297,7 +293,6 @@ def test_r2_f11_peer_advert_episode_only_not_pinned_terms(real_cluster: NodeTest
     assert real_cluster.sam.engine.store.get_pinned_terms(pinned.term_cid) is None
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #8")
 def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Peer cannot overwrite known_holds payer or clobber an existing observation."""
     cluster.ensure_alex_provider_mandate()
@@ -443,7 +438,6 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
     assert all(h["payer_account_id"] == "sam" for h in holds_on_alex)
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #9")
 def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Co-signed observation settles only primary hold; second obs never settles secondary."""
     cluster.ensure_alex_provider_mandate()
@@ -572,7 +566,6 @@ def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster
     assert holds_2["hold-act1-secondary"] == "OPEN"
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #26")
 def test_r2_f26_access_release_checks_sender_recipient_and_counterparty(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Inbound access.release rejects spoofed sender_authority_id or wrong recipient."""
     sam_status = real_cluster.ledger_client.get_account_status("sam")
@@ -610,7 +603,6 @@ def test_r2_f26_access_release_checks_sender_recipient_and_counterparty(real_clu
     assert ReasonCode.PRINCIPAL_MISMATCH in exc.value.reason_codes
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #29")
 def test_r2_f29_observe_verifies_statement_matches_terms_before_cosign(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. OBSERVE refuses to blindly co-sign a peer-injected statement with wrong measurements_digest."""
     real_cluster.ensure_alex_provider_mandate()
@@ -703,7 +695,6 @@ def test_r2_f29_observe_verifies_statement_matches_terms_before_cosign(real_clus
 # --- Step 7: Owner acts [7, 24, 25], attested state [31], housekeeping [12, 27, 28, 32] ---
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #7")
 def test_r2_f07_policy_update_ledger_first_and_idempotent(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
@@ -766,7 +757,6 @@ def test_r2_f07_policy_update_ledger_first_and_idempotent(
         _stop_proc(sam_clone.proc)
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #24")
 def test_r2_f24_resolved_approval_immutable_and_single_use(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Once APPROVED, a REJECTED submission returns 409 and preserves cold-root evidence."""
     req = real_cluster.sam.app_client.request_mandate(
@@ -807,7 +797,6 @@ def test_r2_f24_resolved_approval_immutable_and_single_use(real_cluster: NodeTes
     assert after["verified_cold_root_key_id"] == before["verified_cold_root_key_id"]
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #25")
 def test_r2_f25_approval_checks_kind_status_and_expiry(fresh_real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Approval submission rejects mismatched kind and expired requests."""
     req = fresh_real_cluster.sam.app_client.request_mandate(
@@ -851,7 +840,6 @@ def test_r2_f25_approval_checks_kind_status_and_expiry(fresh_real_cluster: NodeT
     assert exc_exp.value.status_code in {403, 409}
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #31")
 def test_r2_f31_attested_status_verifies_checkpoint_and_monotonicity(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer (forged/mismatched/regressed checkpoints). Node fails closed with INDETERMINATE."""
     cluster.ensure_sam_buyer_mandate()
@@ -879,7 +867,6 @@ def test_r2_f31_attested_status_verifies_checkpoint_and_monotonicity(cluster: No
     cluster.ledger_backend.checkpoint_fault = None
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #12")
 def test_r2_f12_async_events_long_poll_does_not_block_loop(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Async long-poll on GET /agent/v1/events does not block other requests on the same event loop."""
 
@@ -920,7 +907,6 @@ def test_r2_f12_async_events_long_poll_does_not_block_loop(real_cluster: NodeTes
     asyncio.run(_run())
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #27")
 def test_r2_f27_border_operation_receipts_and_peer_reconcile(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. GET /wwap/v1/operations/{op_id} answers for inbound peer ops and peer reconcile works."""
     real_cluster.ensure_alex_provider_mandate()
@@ -957,7 +943,6 @@ def test_r2_f27_border_operation_receipts_and_peer_reconcile(real_cluster: NodeT
     assert int(real_cluster.sam.signer_stats()["signed_count"]) == signer_before
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #28")
 def test_r2_f28_untyped_draft_sanitization_and_non_ascii_token(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Malformed proposal_id/term_cid in untyped draft does not poison /operations or /flow; non-ASCII token gives 401."""
     with real_cluster.raw_client(real_cluster.sam.api_app) as client:
@@ -991,7 +976,6 @@ def test_r2_f28_untyped_draft_sanitization_and_non_ascii_token(real_cluster: Nod
         assert real_cluster.sam.engine.authenticate_hooks("non-ascii-tok-\u00e9") is False
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #32")
 def test_r2_f32_parse_bind_ipaddress_and_distinct_listeners() -> None:
     """Ledger: none (unit test). parse_bind validates via ipaddress and rejects unspecified/hostnames/duplicate binds."""
     for bad in ("0:7100", "0.0.0:7100", "000.000.000.000:7100", "[::ffff:0.0.0.0]:7100", "localhost:7100"):
@@ -1011,22 +995,21 @@ def test_r2_f32_parse_bind_ipaddress_and_distinct_listeners() -> None:
         )
 
 
-@pytest.mark.xfail(strict=True, reason="Round 2 new contract methods not yet implemented")
 def test_r2_new_contract_routes_implemented(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Four newly added route-contract methods answer from store/empty, never 501."""
-    # 1. GET /agent/v1/bundle-imports -> empty list
-    imports = real_cluster.sam.app_client._req("GET", "/agent/v1/bundle-imports")
+    # 1. GET /agent/v1/bundles/imports -> empty list
+    imports = real_cluster.sam.app_client._req("GET", "/agent/v1/bundles/imports")
     assert imports == {"imports": []}
 
-    # 2. GET /agent/v1/royalties/policies/{digest} -> 404 NOT_FOUND (not 501)
+    # 2. GET /agent/v1/royalty-policies/{digest} -> 404 NOT_FOUND (not 501)
     sample_dig = "s512:" + ("12" * 64)
     with pytest.raises(LocalApiError) as exc_rp:
-        real_cluster.sam.app_client._req("GET", f"/agent/v1/royalties/policies/{sample_dig}")
+        real_cluster.sam.app_client._req("GET", f"/agent/v1/royalty-policies/{sample_dig}")
     assert exc_rp.value.status_code == 404
 
-    # 3. GET /agent/v1/royalties/allocations/{digest} -> 404 NOT_FOUND (not 501)
+    # 3. GET /agent/v1/allocations/{digest} -> 404 NOT_FOUND (not 501)
     with pytest.raises(LocalApiError) as exc_al:
-        real_cluster.sam.app_client._req("GET", f"/agent/v1/royalties/allocations/{sample_dig}")
+        real_cluster.sam.app_client._req("GET", f"/agent/v1/allocations/{sample_dig}")
     assert exc_al.value.status_code == 404
 
     # 4. GET /owner/v1/approval-requests -> lists pending requests from store

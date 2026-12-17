@@ -9,7 +9,6 @@ assertions are made.
 
 from __future__ import annotations
 
-import base64
 import os
 import secrets
 import shutil
@@ -25,13 +24,12 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, format_index, loads_strict
+from wwaa_core.canonical import dumps, format_index
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import KeyPair, generate_sig_keypair
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
-from wwaa_core.mandates import build_mandate_signed_context, make_key_record
-from wwaa_core.types import record_digest, validate
-from wwaa_core.types.signing import SignPurpose
+from wwaa_core.mandates import make_key_record
+from wwaa_core.types import record_digest
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node import (
     AgentNodeConfig,
@@ -57,7 +55,6 @@ from wwaa_services.agent_node.api_contract import (
     OperationsListResponse,
     PinnedTermsResponse,
     PrincipalResponse,
-    ProblemDetail,
     PromotionProposalRequest,
     PromotionProposalResponse,
     SealedCreateRequest,
@@ -71,7 +68,6 @@ from wwaa_services.agent_node.border_contract import BorderClient
 from wwaa_services.agent_node.hooks_contract import NodeHooksClient
 from wwaa_services.agent_node.mesh_contract import (
     InspectClient,
-    OwnerApprovalSubmission,
     OwnerClient,
 )
 from wwaa_services.bootstrap import (
@@ -93,7 +89,7 @@ from wwaa_services.owner_console.config import OwnerConsoleConfig
 from wwaa_services.owner_console.directory import GenesisDirectory
 from wwaa_services.owner_console.service import OwnerConsoleService
 
-from tests.protocol.node.fake_ledger import FakeLedgerSequencer
+from tests.protocol.node.fake_ledger import FakeLedgerSequencer, LocalApiError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SEED_PATH = REPO_ROOT / "deploy" / "seed" / "seed.v1.json"
@@ -458,21 +454,6 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
             _stop_proc(proc)
 
 
-class LocalApiError(Exception):
-    """Non-2xx response from the Local Agent API listener."""
-
-    def __init__(self, status_code: int, body: dict[str, Any] | str) -> None:
-        self.status_code = status_code
-        self.body = body
-        self.problem: ProblemDetail | None = None
-        if isinstance(body, dict):
-            try:
-                self.problem = ProblemDetail.model_validate(body)
-            except Exception:
-                self.problem = None
-        super().__init__(f"HTTP {status_code}: {body}")
-
-
 class LocalApiClient:
     """Typed HTTP client for the Local Agent API (``api_contract``) inside ``protocol-test``."""
 
@@ -711,6 +692,14 @@ class NodeHandle:
         res = self.signer_client.get_stats("adjudicator", account_id=self.account_id)
         assert res.stats is not None
         return dict(res.stats)
+
+    def delegate_sign_count(self) -> int:
+        """Exact count of ``SIGN_WWAP_ENVELOPE`` signatures issued on ``delegate.sock``."""
+        return int(self.signer_stats().get("ops", {}).get("SIGN_WWAP_ENVELOPE", 0))
+
+    def adjudicator_sign_count(self) -> int:
+        """Exact count of ``SIGN_SPINE_DECISION`` signatures issued on ``adjudicator.sock``."""
+        return int(self.adjudicator_stats().get("ops", {}).get("SIGN_SPINE_DECISION", 0))
 
     def close(self) -> None:
         self.app_client.close()
@@ -1017,131 +1006,12 @@ class NodeTestCluster:
         *,
         approval_code: str | None = None,
     ) -> Any:
-        """Complete an owner approval via ``mesh_app`` and the real ``cold_device`` subprocess."""
-        if approval_code is None:
-            approval_code = f"APPROVE-{secrets.token_hex(8)}"
-        card = node.owner_client.get_approval_request(approval_request_digest)
-        raw_payload = base64.b64decode(card.canonical_payload_b64)
-        payload = loads_strict(raw_payload, reject_noncanonical=True)
-        status = self.ledger_client.get_account_status(node.account_id)
-        cold_kid = status.keyset["cold_root_key_id"]
-        now_epoch = int(self.ledger_client.get_healthz().current_epoch)
-
-        if card.kind == "MANDATE_ISSUE":
-            record_type = "auth.mandate"
-            m_ctx = build_mandate_signed_context(
-                payload,
-                execution_domain_digest=status.execution_domain_digest,
-                policy_epoch=int(status.policy_state["policy_epoch"]),
-                keyset_commitment_digest=status.policy_state["keyset_commitment"],
-                authority_id=node.account_id,
-                operation_id=f"cold-mandate-{secrets.token_hex(6)}",
-                nonce=secrets.token_bytes(32).hex(),
-                not_before=now_epoch,
-                expires_at=int(payload["expires_at"]),
-            )
-            cold_res = self.crypto.cold.client.sign_root_mandate(
-                account_id=node.account_id,
-                m=m_ctx,
-                payload=payload,
-                approval_code=approval_code,
-            )
-        elif card.kind in {"EPOCH_BUMP", "CLIENT_REBIND"}:
-            record_type = "client.rebind" if card.kind == "CLIENT_REBIND" else "auth.policy_update"
-            purpose = (
-                SignPurpose.CLIENT_REBIND.value
-                if record_type == "client.rebind"
-                else SignPurpose.POLICY_UPDATE.value
-            )
-            m_ctx = validate(
-                "signed.context",
-                {
-                    "schema": "wwaa-poc/signed.context/1",
-                    "protocol_id": "wwaa-poc",
-                    "profile_version": "1",
-                    "suite_id": SUITE_SLH_DSA_128S,
-                    "execution_domain_digest": status.execution_domain_digest,
-                    "account_id": node.account_id,
-                    "policy_epoch": status.policy_state["policy_epoch"],
-                    "authority_id": node.account_id,
-                    "purpose": purpose,
-                    "audience": self.genesis.ledger.issuer,
-                    "operation_id": f"cold-polupd-{secrets.token_hex(6)}",
-                    "nonce": secrets.token_bytes(32).hex(),
-                    "validity_and_fence": {
-                        "not_before": format_index(now_epoch),
-                        "expires_at": format_index(now_epoch + 168),
-                        "writer_fence": payload.get("writer_fence"),
-                    },
-                    "keyset_commitment": status.policy_state["keyset_commitment"],
-                    "payload_digest": digest_text(record_digest(record_type, payload)),
-                },
-            )
-            cold_res = self.crypto.cold.client.sign_policy_update(
-                account_id=node.account_id,
-                m=m_ctx,
-                payload=payload,
-                approval_code=approval_code,
-                payload_type=record_type,
-            )
-        elif card.kind == "PROMOTION_APPROVAL":
-            record_type = "spine.owner_approval"
-            assert card.promotion_card is not None
-            m_ctx = validate(
-                "signed.context",
-                {
-                    "schema": "wwaa-poc/signed.context/1",
-                    "protocol_id": "wwaa-poc",
-                    "profile_version": "1",
-                    "suite_id": SUITE_SLH_DSA_128S,
-                    "execution_domain_digest": status.execution_domain_digest,
-                    "account_id": node.account_id,
-                    "policy_epoch": status.policy_state["policy_epoch"],
-                    "authority_id": node.node_id,
-                    "purpose": SignPurpose.APPROVAL.value,
-                    "audience": node.node_id,
-                    "operation_id": card.promotion_card.proposal_id,
-                    "nonce": secrets.token_bytes(32).hex(),
-                    "validity_and_fence": {
-                        "not_before": "0",
-                        "expires_at": format_index(max(168, int(card.expires_at))),
-                        "writer_fence": None,
-                    },
-                    "keyset_commitment": status.policy_state["keyset_commitment"],
-                    "payload_digest": digest_text(record_digest("spine.owner_approval", payload)),
-                },
-            )
-            cold_res = self.crypto.cold.client.sign_approval(
-                account_id=node.account_id,
-                m=m_ctx,
-                payload=payload,
-                approval_code=approval_code,
-            )
-        else:
-            raise AssertionError(f"unsupported approval card kind: {card.kind}")
-
-        assert cold_res.ok, f"cold device refused {card.kind}: {cold_res}"
-        assert cold_res.signature is not None
-        sig_block = validate(
-            "signature.block",
-            {
-                "schema": "wwaa-poc/signature.block/1",
-                "alg": SUITE_SLH_DSA_128S,
-                "key_id": cold_res.key_id or cold_kid,
-                "sig": cold_res.signature.hex(),
-                "ctx": m_ctx,
-            },
-        )
-        return node.owner_client.submit_owner_approval(
-            OwnerApprovalSubmission(
-                approval_request_digest=approval_request_digest,
-                kind=card.kind,
-                outcome="APPROVED",
-                signed_record_type=record_type,  # type: ignore[arg-type]
-                signed_record=payload,
-                signature=sig_block,
-            ),
-            idempotency_key=f"idem-approve-{approval_request_digest[:24]}",
+        """Complete an owner approval via the real ``OwnerConsoleService`` (no hand-built sigs)."""
+        return self.approve_via_owner_console(
+            node,
+            approval_request_digest,
+            approval_code=approval_code,
+            with_sequencer=True,
         )
 
     def ensure_alex_provider_mandate(self) -> None:

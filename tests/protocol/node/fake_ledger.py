@@ -58,6 +58,7 @@ from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.sql import SCHEMA_SQL
 from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import LedgerOp
+from wwaa_services.agent_node.api_contract import ProblemDetail
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
@@ -83,6 +84,21 @@ from wwaa_services.ledger_node.contract import (
 
 _STATUS_TAG = "wwaa-poc/v1/node.test.receipt"
 _MAX_STATUS_AGE = 24
+
+
+class LocalApiError(Exception):
+    """Non-2xx response from the Local Agent API listener (shared across pytest module identities)."""
+
+    def __init__(self, status_code: int, body: dict[str, Any] | str) -> None:
+        self.status_code = status_code
+        self.body = body
+        self.problem: ProblemDetail | None = None
+        if isinstance(body, dict):
+            try:
+                self.problem = ProblemDetail.model_validate(body)
+            except Exception:
+                self.problem = None
+        super().__init__(f"HTTP {status_code}: {body}")
 
 
 class FakeLedgerSequencer:
@@ -477,7 +493,7 @@ class FakeLedgerSequencer:
 
             if self.inject_next_op_status == "REJECTED":
                 self.inject_next_op_status = None
-                reasons = list(self.inject_next_op_reasons) or [ReasonCode.INSUFFICIENT_FUNDS]
+                reasons = list(self.inject_next_op_reasons) or [ReasonCode.BUDGET_EXCEEDED]
                 self.inject_next_op_reasons = []
                 self._operations[body.operation_id] = {
                     "status": "REJECTED",
@@ -655,7 +671,7 @@ class FakeLedgerSequencer:
                     supplement={"bond_account": bond_acct, "default_action": "release"},
                 )
             except JournalError as exc:
-                reason = exc.reason or ReasonCode.INSUFFICIENT_FUNDS
+                reason = exc.reason or ReasonCode.BUDGET_EXCEEDED
                 if self.return_200_rejected:
                     return self._rejected_op_response(operation_id, reason)
                 raise LedgerProblemError.from_reason(

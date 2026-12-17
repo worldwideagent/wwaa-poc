@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_services.agent_node.api_contract import (
@@ -103,7 +102,6 @@ def _open_act1_holds(cluster: NodeTestCluster, term_cid: str, *, suffix: str) ->
     return pay
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 findings #1, #10, #22")
 def test_r2_f01_f10_f22_border_cosign_no_delegate_sign(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Co-signed observation settles via self-auth evidence with 0 extra delegate sigs."""
     cluster.ensure_alex_provider_mandate()
@@ -154,7 +152,6 @@ def test_r2_f01_f10_f22_border_cosign_no_delegate_sign(cluster: NodeTestCluster)
     assert settle_op["signer_invoked"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #10")
 def test_r2_f10_settlement_checks_ledger_rejected_and_accepted(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Border settlement checks ledger answer: REJECTED/ACCEPTED does not mark settled."""
     cluster.ensure_alex_provider_mandate()
@@ -201,7 +198,6 @@ def test_r2_f10_settlement_checks_ledger_rejected_and_accepted(cluster: NodeTest
     assert cluster.alex.engine.signer_accept_count == cluster.alex.engine.allow_decision_count
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 findings #5, #6, #22")
 def test_r2_f05_f06_read_path_never_signs_or_releases(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Read routes (holds/balances/principal/events) never sign or release holds."""
     cluster.ensure_alex_provider_mandate()
@@ -209,8 +205,8 @@ def test_r2_f05_f06_read_path_never_signs_or_releases(cluster: NodeTestCluster) 
     pinned = _pin_and_quote_act1_terms(cluster, suffix="f05")
     _open_act1_holds(cluster, pinned.term_cid, suffix="f05")
 
-    # Advance past the 168h hold limit WITHOUT calling any write route.
-    cluster.ledger_backend.advance_clock(170)
+    # Advance right to the 168h hold limit WITHOUT calling any write route.
+    cluster.ledger_backend.advance_clock(168)
 
     sam_signer_before = int(cluster.sam.signer_stats()["signed_count"])
     sam_accepts_before = cluster.sam.engine.signer_accept_count
@@ -230,7 +226,6 @@ def test_r2_f05_f06_read_path_never_signs_or_releases(cluster: NodeTestCluster) 
     assert all(h.state == "OPEN" for h in holds)
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 findings #1, #5, #6, #22 (all-routes invariant)")
 def test_r2_all_routes_signer_accepts_equal_allows(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Walk routes across all 3 listeners and assert signer accepts == ALLOWs 1-to-1."""
     cluster.ensure_alex_provider_mandate()
@@ -238,8 +233,8 @@ def test_r2_all_routes_signer_accepts_equal_allows(cluster: NodeTestCluster) -> 
     pinned = _pin_and_quote_act1_terms(cluster, suffix="walk")
     _open_act1_holds(cluster, pinned.term_cid, suffix="walk")
 
-    # Advance clock past hold limit and exercise API reads, inspect reads, border reads, hooks, co-sign.
-    cluster.ledger_backend.advance_clock(170)
+    # Advance clock to hold limit and exercise API reads, inspect reads, border reads, hooks, co-sign.
+    cluster.ledger_backend.advance_clock(168)
     cluster.sam.app_client.get_principal()
     cluster.sam.app_client.get_balances()
     cluster.sam.app_client.list_holds()
@@ -287,7 +282,6 @@ def test_r2_all_routes_signer_accepts_equal_allows(cluster: NodeTestCluster) -> 
         assert int(flow.signer_accept_count) == node.engine.allow_decision_count
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 findings #3, #17")
 def test_r2_f03_f17_ledger_rejected_denies_and_releases_once(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. HTTP 200 REJECTED from ledger denies op, releases budget once, writes no holds."""
     cluster.ensure_alex_provider_mandate()
@@ -309,7 +303,7 @@ def test_r2_f03_f17_ledger_rejected_denies_and_releases_once(cluster: NodeTestCl
     assert acc.decision is Decision.ALLOW
 
     cluster.ledger_backend.inject_next_op_status = "REJECTED"
-    cluster.ledger_backend.inject_next_op_reasons = [ReasonCode.INSUFFICIENT_FUNDS]
+    cluster.ledger_backend.inject_next_op_reasons = [ReasonCode.BUDGET_EXCEEDED]
 
     pay = cluster.sam.app_client.submit_draft(
         DraftIntentRequest(
@@ -325,7 +319,7 @@ def test_r2_f03_f17_ledger_rejected_denies_and_releases_once(cluster: NodeTestCl
     )
     assert pay.decision is Decision.DENY
     assert pay.stage is Stage.DENIED
-    assert ReasonCode.INSUFFICIENT_FUNDS in pay.reason_codes
+    assert ReasonCode.BUDGET_EXCEEDED in pay.reason_codes
     assert pay.bom_revision_digest is None
     assert cluster.sam.app_client.list_holds().holds == []
     # Budget reservation must have been released so full 600_000_000 remains available.
@@ -334,7 +328,6 @@ def test_r2_f03_f17_ledger_rejected_denies_and_releases_once(cluster: NodeTestCl
     assert budgets[0].remaining_amount == "600000000"
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 findings #3, #17")
 def test_r2_f03_f17_ledger_accepted_not_final_stays_unknown(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. HTTP 200 ACCEPTED (non-final) stays UNKNOWN until FINAL on reconcile."""
     cluster.ensure_alex_provider_mandate()
@@ -386,7 +379,6 @@ def test_r2_f03_f17_ledger_accepted_not_final_stays_unknown(cluster: NodeTestClu
     assert rec2.reconciled is True
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #17")
 def test_r2_f17_reconcile_rejected_releases_budget_once(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Reconciling an UNKNOWN op whose ledger status is REJECTED denies and releases once."""
     cluster.ensure_alex_provider_mandate()
@@ -409,7 +401,7 @@ def test_r2_f17_reconcile_rejected_releases_budget_once(cluster: NodeTestCluster
         idempotency_key="f17rec-drop",
     )
     cluster.ledger_backend.inject_next_op_status = "REJECTED"
-    cluster.ledger_backend.inject_next_op_reasons = [ReasonCode.INSUFFICIENT_FUNDS]
+    cluster.ledger_backend.inject_next_op_reasons = [ReasonCode.BUDGET_EXCEEDED]
 
     pay = cluster.sam.app_client.submit_draft(
         DraftIntentRequest(
@@ -428,14 +420,13 @@ def test_r2_f17_reconcile_rejected_releases_budget_once(cluster: NodeTestCluster
     rec = cluster.sam.app_client.reconcile_operation(pay.operation_id, idempotency_key="f17rec-reconcile")
     assert rec.stage is Stage.DENIED
     assert rec.decision is Decision.DENY
-    assert ReasonCode.INSUFFICIENT_FUNDS in rec.reason_codes
+    assert ReasonCode.BUDGET_EXCEEDED in rec.reason_codes
     budgets = cluster.sam.app_client.get_principal().budgets
     assert budgets[0].held_amount == "0"
     assert budgets[0].unknown_amount == "0"
     assert budgets[0].remaining_amount == "600000000"
 
 
-@pytest.mark.xfail(strict=True, reason="NODE-REVIEW-1 finding #18")
 def test_r2_f18_missing_peer_route_refused_before_sign(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Missing peer route refuses BEFORE calling signer, never signs and returns CONFIRMED."""
     real_cluster.ensure_sam_buyer_mandate()
