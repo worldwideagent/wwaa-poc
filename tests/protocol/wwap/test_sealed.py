@@ -183,7 +183,6 @@ class _RendezvousNonceStore:
         return self._inner.remember(signer_key_id, nonce)
 
 
-@pytest.mark.xfail(strict=True, reason="finding 26")
 def test_finding_26_two_concurrent_opens_admit_exactly_one(world) -> None:
     decaps = _Decaps(world.kem_secret)
     store = _RendezvousNonceStore()

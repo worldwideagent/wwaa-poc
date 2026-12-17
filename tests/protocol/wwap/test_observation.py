@@ -24,6 +24,9 @@ def _check(world, payload: dict, slot: str | None = None, *, declared_slots: tup
         slot=world.slot if slot is None else slot,
         expected_key_ids=(world.sender_key_id, world.other_key_id),
         keys=world.cosign_keys,
+        ledger_epoch=world.ledger_epoch,
+        verifier_id=world.audience,
+        nonce_store=MemoryNonceStore(),
         declared_slots=declared_slots,
     )
 
@@ -67,7 +70,6 @@ def test_wrong_slot_is_refused_before_it_can_count_as_signed(world) -> None:
     assert report.present_key_ids == ()
 
 
-@pytest.mark.xfail(strict=True, reason="finding 17")
 def test_finding_17_window_audience_and_reuse_are_checked(world) -> None:
     """Whoever acts on a co-signature checks its window, audience and nonce."""
     slots = _pinned_slots()

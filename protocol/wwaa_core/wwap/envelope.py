@@ -300,9 +300,22 @@ def verify_envelope(
     keyset = validate("keyset", snapshot.keyset)
     if context["account_id"] != policy["account_id"]:
         return _deny(ReasonCode.PRINCIPAL_MISMATCH, operation_id)
-    if parse_index(context["policy_epoch"]) != parse_index(policy["policy_epoch"]):
+    # A higher epoch means this snapshot is behind the signer. That is not a
+    # final refusal. A lower epoch is a real supersession. The keyset record's
+    # own policy_epoch is not compared: an epoch bump can leave it behind
+    # while the keyset bytes remain the committed ones.
+    envelope_epoch = parse_index(context["policy_epoch"])
+    snapshot_epoch = parse_index(policy["policy_epoch"])
+    if envelope_epoch > snapshot_epoch:
+        return _stop(ReasonCode.STATUS_WATERMARK_STALE, operation_id)
+    if envelope_epoch < snapshot_epoch:
         return _deny(ReasonCode.POLICY_EPOCH_SUPERSEDED, operation_id)
-    if context["keyset_commitment"] != policy["keyset_commitment"]:
+    attested = keyset_commitment_for(keyset)
+    if (
+        attested != policy["keyset_commitment"]
+        or context["keyset_commitment"] != attested
+        or keyset["account_id"] != policy["account_id"]
+    ):
         return _deny(ReasonCode.KEY_NOT_IN_KEYSET, operation_id)
     if context["purpose"] != _WWAP_PURPOSE:
         return _deny(ReasonCode.GRANT_RESTRICTED, operation_id)

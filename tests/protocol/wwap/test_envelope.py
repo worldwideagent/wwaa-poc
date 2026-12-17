@@ -242,7 +242,6 @@ def test_stale_snapshot_is_indeterminate_and_does_not_consume_the_nonce(world) -
     assert _verify(world, store=store).decision is Decision.ALLOW
 
 
-@pytest.mark.xfail(strict=True, reason="finding 27")
 def test_finding_27_keyset_must_hash_to_the_attested_commitment(world) -> None:
     """An extra delegate under an unchanged commitment string is not that keyset."""
     keyset = copy.deepcopy(dict(world.snapshot.keyset))
@@ -255,7 +254,6 @@ def test_finding_27_keyset_must_hash_to_the_attested_commitment(world) -> None:
     assert result.envelope is None
 
 
-@pytest.mark.xfail(strict=True, reason="finding 28")
 def test_finding_28_epoch_above_the_snapshot_is_stale(world) -> None:
     """A higher policy epoch means this snapshot is behind, so the answer is not final."""
     policy = copy.deepcopy(dict(world.snapshot.policy_state))
