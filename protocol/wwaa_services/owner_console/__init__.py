@@ -11,6 +11,7 @@ from wwaa_services.owner_console.audit import (
     verify_outcome_log,
 )
 from wwaa_services.owner_console.cards import (
+    CLOCK_UNAVAILABLE,
     AmountView,
     CardVerificationError,
     KeyFingerprintView,
@@ -57,6 +58,7 @@ from wwaa_services.owner_console.service import (
 
 __all__ = [
     "APPROVAL_CSP",
+    "CLOCK_UNAVAILABLE",
     "CONSOLE_AUDIT_TAG",
     "DEFAULT_DATA_DIR",
     "DEFAULT_GENESIS_FILE",

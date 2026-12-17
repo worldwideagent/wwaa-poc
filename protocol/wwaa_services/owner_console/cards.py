@@ -61,6 +61,22 @@ ASSET_EXPONENTS: dict[str, int] = {
     FIXTURE_ASSET_ID: FIXTURE_ASSET_EXPONENT,
 }
 
+
+class _ClockUnavailableType:
+    """Explicit named sentinel passed when the ledger logical clock is unreachable.
+
+    Passing ``CLOCK_UNAVAILABLE`` explicitly opts out of logical-epoch expiry
+    comparison and forces ``VerifiedApprovalCard.clock_unavailable = True``
+    (``can_approve = False``), so callers can never skip the expiry check via a
+    default or bare ``None``.
+    """
+
+    def __repr__(self) -> str:
+        return "CLOCK_UNAVAILABLE"
+
+
+CLOCK_UNAVAILABLE = _ClockUnavailableType()
+
 # Mapping from approval kind to the cold-device operation and signed-context purpose.
 KIND_SIGNING_SPEC: dict[str, tuple[SignerOp, SignPurpose, str]] = {
     "MANDATE_ISSUE": (SignerOp.SIGN_ROOT_MANDATE, SignPurpose.ROOT_MANDATE, "auth.mandate"),
@@ -478,18 +494,49 @@ def verify_and_build_card(
     *,
     expected_request_digest: str,
     directory: GenesisDirectory,
-    current_epoch: int | None,
-    cold_root_key_id: str | None = None,
+    current_epoch: int | _ClockUnavailableType,
+    cold_root_key_id: str,
+    answering_node_id: str,
     active_delegate_key_ids: tuple[str, ...] = (),
     resolved_status: str | None = None,
-    answering_node_id: str | None = None,
 ) -> VerifiedApprovalCard:
     """Verify fetched node bytes and build a strictly typed ``VerifiedApprovalCard``.
+
+    Every check-bearing parameter is required with no fail-open default:
+    - ``answering_node_id``: required non-empty node id; enforces
+      ``resp.node_id == answering_node_id`` (omitting it previously skipped the
+      answering-node check).
+    - ``cold_root_key_id``: required ``s512:`` key digest; enforces presence of
+      the verified owner cold-root fingerprint row, consistency with the
+      genesis directory's pinned cold root (when present), and
+      ``attenuation.issuer_key_id == cold_root_key_id`` on ``MANDATE_ISSUE``.
+    - ``current_epoch``: required non-negative integer ledger epoch, OR the
+      explicit named sentinel ``CLOCK_UNAVAILABLE`` (bare ``None`` is rejected).
+      Passing ``CLOCK_UNAVAILABLE`` is used by ``OwnerConsoleService.fetch_verified_card``
+      when rendering a fail-closed read-only card while the ledger clock is
+      unreachable; it forces ``clock_unavailable=True`` and ``can_approve=False``.
 
     Refuses on any digest mismatch (including recomputed request digest),
     non-canonical encoding, schema error, answering-node mismatch, or unbound
     card-summary field. Ignores ``resp.untrusted_app_label`` completely.
     """
+    if not isinstance(answering_node_id, str) or not answering_node_id.strip():
+        raise TypeError("answering_node_id must be a non-empty node identifier string")
+    if not isinstance(cold_root_key_id, str) or not cold_root_key_id.strip():
+        raise TypeError("cold_root_key_id must be a non-empty s512 key digest string")
+    if current_epoch is not CLOCK_UNAVAILABLE and (
+        type(current_epoch) is not int or current_epoch < 0
+    ):
+        raise TypeError("current_epoch must be a non-negative int or CLOCK_UNAVAILABLE")
+
+    try:
+        parse_digest_text(cold_root_key_id)
+    except Exception as exc:
+        raise CardVerificationError(
+            f"invalid cold_root_key_id: {exc}",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
+        ) from exc
+
     try:
         parse_digest_text(expected_request_digest)
     except Exception as exc:
@@ -505,7 +552,7 @@ def verify_and_build_card(
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
-    if answering_node_id is not None and resp.node_id != answering_node_id:
+    if resp.node_id != answering_node_id:
         raise CardVerificationError(
             f"response node_id {resp.node_id!r} does not match answering node {answering_node_id!r}",
             reason_code=ReasonCode.PRINCIPAL_MISMATCH,
@@ -578,15 +625,23 @@ def verify_and_build_card(
     key_fps: list[KeyFingerprintView] = []
     owner_entry = directory.owner_for(resp.account_id)
     node_entry = directory.node_for(resp.node_id)
-    resolved_cold_kid = cold_root_key_id or (owner_entry.cold_root_key_id if owner_entry else None)
-    if resolved_cold_kid:
-        key_fps.append(
-            KeyFingerprintView(
-                role="Owner cold root",
-                full_digest=resolved_cold_kid,
-                fingerprint=format_fingerprint(resolved_cold_kid),
-            )
+    if (
+        owner_entry is not None
+        and owner_entry.cold_root_key_id is not None
+        and cold_root_key_id != owner_entry.cold_root_key_id
+    ):
+        raise CardVerificationError(
+            "cold_root_key_id does not match the genesis-pinned cold root for this owner",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
         )
+    resolved_cold_kid = cold_root_key_id
+    key_fps.append(
+        KeyFingerprintView(
+            role="Owner cold root",
+            full_digest=resolved_cold_kid,
+            fingerprint=format_fingerprint(resolved_cold_kid),
+        )
+    )
 
     known_delegates = active_delegate_key_ids or (node_entry.delegate_key_ids if node_entry else ())
 
@@ -645,12 +700,9 @@ def verify_and_build_card(
             )
         issuer_kid = validated_payload["attenuation"]["issuer_key_id"]
         if issuer_kid != resolved_cold_kid:
-            key_fps.append(
-                KeyFingerprintView(
-                    role="Mandate issuer key",
-                    full_digest=issuer_kid,
-                    fingerprint=format_fingerprint(issuer_kid),
-                )
+            raise CardVerificationError(
+                "mandate attenuation.issuer_key_id does not match the owner's cold_root_key_id",
+                reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
             )
         key_fps.append(
             KeyFingerprintView(
@@ -830,13 +882,15 @@ def verify_and_build_card(
             )
 
     expires_epoch_int = parse_index(resp.expires_at)
-    clock_unavailable = current_epoch is None
-    if current_epoch is not None:
+    clock_unavailable = current_epoch is CLOCK_UNAVAILABLE
+    if isinstance(current_epoch, int):
         remaining_hours: int | None = max(0, expires_epoch_int - current_epoch)
         is_expired = resp.status == "EXPIRED" or current_epoch >= expires_epoch_int
+        current_epoch_str: str | None = str(current_epoch)
     else:
         remaining_hours = None
         is_expired = resp.status == "EXPIRED"
+        current_epoch_str = None
 
     effective_status = resolved_status or resp.status
     if effective_status == "PENDING" and is_expired:
@@ -877,7 +931,7 @@ def verify_and_build_card(
         amounts=tuple(amounts),
         term_cid=term_cid,
         expires_at_epoch=resp.expires_at,
-        current_epoch=str(current_epoch) if current_epoch is not None else None,
+        current_epoch=current_epoch_str,
         remaining_hours=remaining_hours,
         window_hours=window_hours,
         is_expired=is_expired,
@@ -896,6 +950,7 @@ def verify_and_build_card(
 
 __all__ = [
     "ASSET_EXPONENTS",
+    "CLOCK_UNAVAILABLE",
     "KIND_SIGNING_SPEC",
     "KIND_TITLES",
     "AmountView",

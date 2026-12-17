@@ -340,11 +340,11 @@ def test_finding_1_swap_between_get_and_post_is_refused(
 
 
 @pytest.mark.unit
-def test_finding_1_approve_request_refetch_with_expected_card_refuses_swap(
+def test_finding_1_approve_request_mismatched_verified_card_digest_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
 ) -> None:
-    """If approve_request re-fetches with expected_card set, any card mismatch is refused before signing."""
+    """approve_request refuses if verified_card's digest does not match approval_request_digest."""
     mandate_resp, _ = make_mandate_card_response(
         cold_key_id=console_harness.cold_device.owner1_key_id,
         policy_digest=console_harness.primary_policy_root,
@@ -371,7 +371,7 @@ def test_finding_1_approve_request_refetch_with_expected_card_refuses_swap(
             svc.approve_request(
                 approval_request_digest=other_resp.approval_request_digest,
                 approval_code="AAAA-BBBB",
-                expected_card=card_a,
+                verified_card=card_a,
             )
         assert exc_info.value.status == 422
         assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in exc_info.value.reason_codes
@@ -1019,6 +1019,7 @@ def test_ruling_14_signed_context_fields_pinned_for_every_approval_kind(
             directory=console_harness.directory,
             current_epoch=10,
             cold_root_key_id=console_harness.cold_device.owner1_key_id,
+            answering_node_id=NODE_PRIMARY,
         )
         ctx = build_signed_context(card=card, acct_ctx=acct_ctx)
         expected_pdigest = digest_text(record_digest(card.signed_record_type, card.signed_record))

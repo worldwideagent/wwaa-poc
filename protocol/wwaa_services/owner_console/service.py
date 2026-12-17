@@ -49,6 +49,7 @@ from wwaa_services.ledger_node.contract import (
 )
 from wwaa_services.owner_console.audit import OutcomeAuditLog, OutcomeEntry
 from wwaa_services.owner_console.cards import (
+    CLOCK_UNAVAILABLE,
     CardVerificationError,
     VerifiedApprovalCard,
     verify_and_build_card,
@@ -601,7 +602,25 @@ class OwnerConsoleService:
         *,
         expected_owner: str | None = None,
     ) -> VerifiedApprovalCard:
-        """Fetch an approval request from its authorized owner node and verify all canonical bytes."""
+        """Fetch an approval request from its authorized owner node and verify all canonical bytes.
+
+        Owner-scoped path (``expected_owner="<account_id>"``): used by console pages
+        whenever the owner is known (filtered inbox, inbox card links, and POST
+        decisions bound to the session challenge); only that owner's candidate
+        nodes are contacted.
+
+        Unscoped path (``expected_owner=None``): used by direct digest deep links
+        (``GET /approve/{digest}`` with no ``?owner=``) and programmatic digest
+        lookups. Although every directory node may be queried to locate the digest,
+        the unscoped path is still protected by Finding 5 enforcement:
+        1. The answering node MUST equal ``resp.node_id`` (checked in both
+           ``_fetch_from_nodes`` and ``verify_and_build_card``).
+        2. The answering node MUST be bound to ``resp.account_id`` in attested
+           ledger state (active delegate keyset/bindings) or height-zero genesis.
+        3. Any unauthorized response is logged as ``REFUSED`` (``PRINCIPAL_MISMATCH``)
+           and skipped rather than shadowing a later authorized node; if no
+           authorized node answers, the request fails closed with HTTP 403.
+        """
         node_id, resp, status = self._fetch_from_nodes(
             approval_request_digest,
             expected_owner=expected_owner,
@@ -612,6 +631,15 @@ class OwnerConsoleService:
             if status is not None
             else self._cold_root_key_id_hint(resp.account_id)
         )
+        if cold_kid is None:
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Cold Root Key Unavailable",
+                detail=f"Cannot verify approval card for {resp.account_id} without a pinned cold_root_key_id.",
+                reason_codes=(ReasonCode.KEY_NOT_IN_KEYSET,),
+                retryable=True,
+            )
         delegates = (
             tuple(str(k) for k in status.keyset["delegate_key_ids"])
             if status is not None
@@ -625,11 +653,11 @@ class OwnerConsoleService:
                 resp,
                 expected_request_digest=approval_request_digest,
                 directory=self.directory,
-                current_epoch=current_epoch,
+                current_epoch=current_epoch if current_epoch is not None else CLOCK_UNAVAILABLE,
                 cold_root_key_id=cold_kid,
+                answering_node_id=node_id,
                 active_delegate_key_ids=delegates,
                 resolved_status=resolved_status,
-                answering_node_id=node_id,
             )
         except CardVerificationError as exc:
             self.audit_log.append(
@@ -708,57 +736,29 @@ class OwnerConsoleService:
         *,
         approval_request_digest: str,
         approval_code: str,
-        verified_card: VerifiedApprovalCard | None = None,
-        expected_card: VerifiedApprovalCard | None = None,
+        verified_card: VerifiedApprovalCard,
     ) -> ApprovalOutcomeResult:
-        """Verify, cold-sign, self-verify, deliver to node, and log an owner approval.
+        """Cold-sign, self-verify, deliver to node, and log an owner approval.
 
-        Finding 1 / Ruling 14: callers pass the ``verified_card`` that the owner
-        confirmed with ``approval_code`` so the cold root signs those exact bytes
-        without re-fetching. If ``verified_card`` is omitted and ``expected_card``
-        is given, the re-fetched card is refused unless kind, account, node, and
-        canonical payload digest match ``expected_card``.
+        Finding 1 / Ruling 14: ``verified_card`` is required and this method
+        never fetches from a node. The cold root signs ONLY the exact verified
+        card the caller holds and checked the approval code against.
 
         Finding 11: once the cold device signs, every outcome (``APPROVED``,
         ``SIGNATURE_VERIFY_FAILED``, ``SUBMISSION_FAILED``, ``DELIVERY_FAILED``)
         is recorded in the append-only outcome log without secrets or signature bytes.
         """
-        if verified_card is not None:
-            if verified_card.approval_request_digest != approval_request_digest:
-                raise ConsoleProblemError(
-                    status=422,
-                    code="SCHEMA_INVALID",
-                    title="Approval Card Digest Mismatch",
-                    detail="Verified card digest does not match the approval request digest.",
-                    reason_codes=(ReasonCode.PAYLOAD_DIGEST_MISMATCH,),
-                )
-            card = verified_card
-        else:
-            card = self.fetch_verified_card(approval_request_digest)
-
-        if expected_card is not None and (
-            card.kind != expected_card.kind
-            or card.account_id != expected_card.account_id
-            or card.node_id != expected_card.node_id
-            or card.canonical_payload_digest != expected_card.canonical_payload_digest
-        ):
-            self.audit_log.append(
-                approval_request_digest=approval_request_digest,
-                kind=card.kind,
-                account_id=card.account_id,
-                node_id=card.node_id,
-                outcome="REFUSED",
-                canonical_payload_digest=card.canonical_payload_digest,
-                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH.value,
-                logical_epoch=card.current_epoch,
-            )
+        if not isinstance(verified_card, VerifiedApprovalCard):
+            raise TypeError("approve_request requires a VerifiedApprovalCard instance")
+        if verified_card.approval_request_digest != approval_request_digest:
             raise ConsoleProblemError(
                 status=422,
                 code="SCHEMA_INVALID",
-                title="Approval Card Changed",
-                detail="Re-fetched approval card does not match the verified card confirmed by the owner.",
+                title="Approval Card Digest Mismatch",
+                detail="Verified card digest does not match the approval request digest.",
                 reason_codes=(ReasonCode.PAYLOAD_DIGEST_MISMATCH,),
             )
+        card = verified_card
 
         if self.audit_log.resolved_entry(approval_request_digest) is not None or card.status in {
             "APPROVED",

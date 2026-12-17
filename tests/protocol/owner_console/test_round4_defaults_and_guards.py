@@ -19,6 +19,8 @@ from wwaa_services.agent_node.mesh_contract import (
 )
 from wwaa_services.ledger_node.contract import SequencerClient, create_sequencer_app
 from wwaa_services.owner_console import (
+    CLOCK_UNAVAILABLE,
+    CardVerificationError,
     ConsoleProblemError,
     OutcomeAuditLog,
     OwnerConsoleService,
@@ -111,11 +113,7 @@ def _build_console(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.crypto
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 item 1: approve_request without verified_card re-fetches and signs with cold root",
-)
+@pytest.mark.unit
 def test_round4_item1_approve_request_without_card_refused_and_never_signs(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -148,11 +146,7 @@ def test_round4_item1_approve_request_without_card_refused_and_never_signs(
         seq_client.close()
 
 
-@pytest.mark.crypto
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 item 1: approve_request(verified_card=None) re-fetches and signs with cold root",
-)
+@pytest.mark.unit
 def test_round4_item1_approve_request_none_card_refused_and_never_signs(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -192,10 +186,6 @@ def test_round4_item1_approve_request_none_card_refused_and_never_signs(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 item 2: verify_and_build_card defaults answering_node_id=None and skips answering-node check",
-)
 def test_round4_item2_verify_and_build_card_requires_answering_node_id(
     console_harness: ConsoleHarness,
 ) -> None:
@@ -213,13 +203,18 @@ def test_round4_item2_verify_and_build_card_requires_answering_node_id(
             current_epoch=10,
             cold_root_key_id=console_harness.cold_device.owner1_key_id,
         )
+    with pytest.raises(TypeError):
+        verify_and_build_card(
+            mandate_resp,
+            expected_request_digest=mandate_resp.approval_request_digest,
+            directory=console_harness.directory,
+            current_epoch=10,
+            cold_root_key_id=console_harness.cold_device.owner1_key_id,
+            answering_node_id=None,  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 item 2: verify_and_build_card defaults cold_root_key_id=None and skips issuer-key check",
-)
 def test_round4_item2_verify_and_build_card_requires_cold_root_key_id(
     console_harness: ConsoleHarness,
 ) -> None:
@@ -237,17 +232,38 @@ def test_round4_item2_verify_and_build_card_requires_cold_root_key_id(
             current_epoch=10,
             answering_node_id=NODE_PRIMARY,
         )
+    with pytest.raises(TypeError):
+        verify_and_build_card(
+            mandate_resp,
+            expected_request_digest=mandate_resp.approval_request_digest,
+            directory=console_harness.directory,
+            current_epoch=10,
+            cold_root_key_id=None,  # type: ignore[arg-type]
+            answering_node_id=NODE_PRIMARY,
+        )
+    # Mandate claiming a foreign issuer_key_id must be refused against the owner's cold root.
+    wrong_issuer_resp, _ = make_mandate_card_response(
+        cold_key_id=console_harness.cold_device.owner2_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r4-item2-wrong-issuer",
+    )
+    with pytest.raises(CardVerificationError) as exc_info:
+        verify_and_build_card(
+            wrong_issuer_resp,
+            expected_request_digest=wrong_issuer_resp.approval_request_digest,
+            directory=console_harness.directory,
+            current_epoch=10,
+            cold_root_key_id=console_harness.cold_device.owner1_key_id,
+            answering_node_id=NODE_PRIMARY,
+        )
+    assert exc_info.value.reason_code is ReasonCode.KEY_NOT_IN_KEYSET
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 item 2: verify_and_build_card accepts bare current_epoch=None instead of explicit sentinel",
-)
 def test_round4_item2_verify_and_build_card_rejects_bare_none_current_epoch(
     console_harness: ConsoleHarness,
 ) -> None:
-    """Passing current_epoch=None directly must be rejected; skipping expiry requires an explicit sentinel."""
+    """Passing current_epoch=None directly must be rejected; CLOCK_UNAVAILABLE is the explicit sentinel."""
     mandate_resp, _ = make_mandate_card_response(
         cold_key_id=console_harness.cold_device.owner1_key_id,
         policy_digest=console_harness.primary_policy_root,
@@ -262,6 +278,18 @@ def test_round4_item2_verify_and_build_card_rejects_bare_none_current_epoch(
             cold_root_key_id=console_harness.cold_device.owner1_key_id,
             answering_node_id=NODE_PRIMARY,
         )
+    # Explicit named sentinel produces a fail-closed read-only card with can_approve=False.
+    card = verify_and_build_card(
+        mandate_resp,
+        expected_request_digest=mandate_resp.approval_request_digest,
+        directory=console_harness.directory,
+        current_epoch=CLOCK_UNAVAILABLE,
+        cold_root_key_id=console_harness.cold_device.owner1_key_id,
+        answering_node_id=NODE_PRIMARY,
+    )
+    assert card.clock_unavailable is True
+    assert card.can_approve is False
+    assert card.current_epoch is None
 
 
 # ---------------------------------------------------------------------------
@@ -270,10 +298,6 @@ def test_round4_item2_verify_and_build_card_rejects_bare_none_current_epoch(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 4 item 3: GET /approve/{digest} ignores owner scope from inbox and probes foreign nodes",
-)
 def test_round4_item3_pages_use_owner_scoped_fetch_without_contacting_foreign_node(
     tmp_path: Any,
     console_harness: ConsoleHarness,

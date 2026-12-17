@@ -161,19 +161,22 @@ def create_app(
                 reason_codes=(ReasonCode.GRANT_RESTRICTED,),
             )
 
+    def _validate_owner_filter(owner: str | None) -> str | None:
+        if owner is None or not owner.strip():
+            return None
+        candidate = owner.strip()
+        if candidate not in service.directory.all_owner_ids():
+            raise ConsoleProblemError(
+                status=400,
+                code="SCHEMA_INVALID",
+                title="Unknown Owner Filter",
+                detail="Owner filter must match a registered account in the genesis directory.",
+            )
+        return candidate
+
     def _render_inbox(request: Request, owner: str | None) -> Response:
         known_owners = service.directory.all_owner_ids()
-        selected_owner: str | None = None
-        if owner is not None and owner.strip():
-            candidate = owner.strip()
-            if candidate not in known_owners:
-                raise ConsoleProblemError(
-                    status=400,
-                    code="SCHEMA_INVALID",
-                    title="Unknown Owner Filter",
-                    detail="Owner filter must match a registered account in the genesis directory.",
-                )
-            selected_owner = candidate
+        selected_owner = _validate_owner_filter(owner)
 
         pending_items, recent_outcomes = service.list_inbox(owner_filter=selected_owner)
         current_epoch = service.current_logical_epoch()
@@ -224,7 +227,11 @@ def create_app(
         return ("application/json" in accept or PROBLEM_MEDIA_TYPE in accept) and "text/html" not in accept
 
     @app.get("/approve/{approval_request_digest}", include_in_schema=False)
-    async def get_approve_page(request: Request, approval_request_digest: str) -> Response:
+    async def get_approve_page(
+        request: Request,
+        approval_request_digest: str,
+        owner: str | None = None,
+    ) -> Response:
         try:
             parse_digest_text(approval_request_digest)
         except DigestError as exc:
@@ -235,8 +242,12 @@ def create_app(
                 detail="Approval request digest must have s512:<128 lower-case hex> format.",
             ) from exc
 
+        selected_owner = _validate_owner_filter(owner)
         try:
-            card = service.fetch_verified_card(approval_request_digest)
+            card = service.fetch_verified_card(
+                approval_request_digest,
+                expected_owner=selected_owner,
+            )
         except ConsoleProblemError as exc:
             if exc.status == 404 and exc.code == "NOT_FOUND":
                 if _prefers_json(request):
@@ -295,16 +306,31 @@ def create_app(
                 detail="Decision must be 'approve' or 'decline'.",
             )
 
+        expected_owner = store.challenge_owner(
+            session_id=request.state.session_id,
+            approval_request_digest=approval_request_digest,
+        )
+
         if decision == "decline":
             store.invalidate_challenge(
                 session_id=request.state.session_id,
                 approval_request_digest=approval_request_digest,
             )
-            outcome = service.decline_request(approval_request_digest=approval_request_digest)
+            decline_card = service.fetch_verified_card(
+                approval_request_digest,
+                expected_owner=expected_owner,
+            )
+            outcome = service.decline_request(
+                approval_request_digest=approval_request_digest,
+                verified_card=decline_card,
+            )
             return _render(request, "result.html", {"outcome": outcome})
 
         # Fetch and verify canonical bytes first before checking or consuming confirmation code.
-        card = service.fetch_verified_card(approval_request_digest)
+        card = service.fetch_verified_card(
+            approval_request_digest,
+            expected_owner=expected_owner,
+        )
         if not card.can_approve:
             if card.clock_unavailable:
                 raise ConsoleProblemError(

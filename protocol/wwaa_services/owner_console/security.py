@@ -188,6 +188,13 @@ class SessionSecurityStore:
         self._used_code_digests.add(challenge.code_digest)
         return True, "ok"
 
+    def challenge_owner(self, *, session_id: str, approval_request_digest: str) -> str | None:
+        """Return the owner ``account_id`` bound to an active challenge, if any."""
+        challenge = self._challenges.get((session_id, approval_request_digest))
+        if challenge is None or challenge.consumed:
+            return None
+        return challenge.account_id
+
     def invalidate_challenge(self, *, session_id: str, approval_request_digest: str) -> None:
         """Invalidate any open challenge for ``(session_id, approval_request_digest)``."""
         key = (session_id, approval_request_digest)

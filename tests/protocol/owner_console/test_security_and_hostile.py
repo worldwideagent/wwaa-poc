@@ -29,6 +29,7 @@ from wwaa_services.owner_console import (
 )
 
 from .conftest import (
+    NODE_PRIMARY,
     OWNER_PRIMARY,
     PUBLIC_ORIGIN,
     ConsoleHarness,
@@ -358,6 +359,7 @@ def test_hostile_text_fixture_leaves_card_structure_byte_identical_and_excludes_
         directory=console_harness.directory,
         current_epoch=10,
         cold_root_key_id=console_harness.cold_device.owner1_key_id,
+        answering_node_id=NODE_PRIMARY,
     )
     raw_hostile = '<script>alert(1)</script><div onclick="x=1">\u202eEVIL\u2066</div>' + ("X" * 400)
     sanitized_hostile, had_escaped = sanitize_display_text(raw_hostile)
