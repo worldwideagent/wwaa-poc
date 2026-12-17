@@ -17,7 +17,8 @@
       ],
       "cap_add": [
         "CHOWN",
-        "FOWNER"
+        "FOWNER",
+        "FSETID"
       ],
       "security_opt": [
         "no-new-privileges:true"
@@ -37,7 +38,7 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_CHOWN": "alex-node-data:10002:10002:0700,alex-signer-keys:10001:10001:0700,alex-signer-pub:10001:10020:0755,cold-device-keys:10006:10006:0700,cold-device-pub:10006:10021:0755,genesis:10009:10009:0755,ledger-sequencer-data:10003:10003:0700,maya-node-data:10002:10002:0700,maya-signer-keys:10001:10001:0700,maya-signer-pub:10001:10020:0755,nomad-client-app-data:20003:20003:0700,nomad-node-data:10002:10002:0700,nomad-signer-keys:10001:10001:0700,nomad-signer-pub:10001:10020:0755,openstay-host-app-data:20002:20002:0700,owner-console-data:10004:10004:0700,redteam-actor-keys:30003:30003:0700,redteam-actor-pub:30003:30003:0755,sam-node-data:10002:10002:0700,sam-signer-keys:10001:10001:0700,sam-signer-pub:10001:10020:0755,validator-1-data:10003:10003:0700,validator-1-keys:10003:10003:0700,validator-1-pub:10003:10003:0755,validator-2-data:10003:10003:0700,validator-2-keys:10003:10003:0700,validator-2-pub:10003:10003:0755,validator-3-data:10003:10003:0700,validator-3-keys:10003:10003:0700,validator-3-pub:10003:10003:0755,watchtower-data:10003:10003:0700,wwaaa-client-app-data:20001:20001:0700",
+        "WWAA_CHOWN": "alex-node-data:10002:10002:0700,alex-signer-keys:10001:10001:0700,alex-signer-pub:10001:10020:0755,alex-token:10002:10032:2750,cold-device-keys:10006:10006:0700,cold-device-pub:10006:10021:0755,genesis:10009:10009:0755,ledger-sequencer-data:10003:10003:0700,maya-node-data:10002:10002:0700,maya-signer-keys:10001:10001:0700,maya-signer-pub:10001:10020:0755,maya-token:10002:10034:2750,nomad-client-app-data:20003:20003:0700,nomad-node-data:10002:10002:0700,nomad-signer-keys:10001:10001:0700,nomad-signer-pub:10001:10020:0755,nomad-token:10002:10033:2750,openstay-host-app-data:20002:20002:0700,owner-console-data:10004:10004:0700,redteam-actor-keys:30003:30003:0700,redteam-actor-pub:30003:30003:0755,sam-node-data:10002:10002:0700,sam-signer-keys:10001:10001:0700,sam-signer-pub:10001:10020:0755,sam-token:10002:10031:2750,validator-1-data:10003:10003:0700,validator-1-keys:10003:10003:0700,validator-1-pub:10003:10003:0755,validator-2-data:10003:10003:0700,validator-2-keys:10003:10003:0700,validator-2-pub:10003:10003:0755,validator-3-data:10003:10003:0700,validator-3-keys:10003:10003:0700,validator-3-pub:10003:10003:0755,watchtower-data:10003:10003:0700,wwaaa-client-app-data:20001:20001:0700",
         "WWAA_SERVICE": "vol-init",
         "WWAA_UID": "0"
       },
@@ -56,6 +57,11 @@
           "type": "volume",
           "source": "alex-signer-pub",
           "target": "/mnt/alex-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "alex-token",
+          "target": "/mnt/alex-token"
         },
         {
           "type": "volume",
@@ -94,6 +100,11 @@
         },
         {
           "type": "volume",
+          "source": "maya-token",
+          "target": "/mnt/maya-token"
+        },
+        {
+          "type": "volume",
           "source": "nomad-client-app-data",
           "target": "/mnt/nomad-client-app-data"
         },
@@ -111,6 +122,11 @@
           "type": "volume",
           "source": "nomad-signer-pub",
           "target": "/mnt/nomad-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "nomad-token",
+          "target": "/mnt/nomad-token"
         },
         {
           "type": "volume",
@@ -146,6 +162,11 @@
           "type": "volume",
           "source": "sam-signer-pub",
           "target": "/mnt/sam-signer-pub"
+        },
+        {
+          "type": "volume",
+          "source": "sam-token",
+          "target": "/mnt/sam-token"
         },
         {
           "type": "volume",
@@ -906,6 +927,18 @@
       "driver": "local"
     },
     "nomad-client-app-data": {
+      "driver": "local"
+    },
+    "sam-token": {
+      "driver": "local"
+    },
+    "alex-token": {
+      "driver": "local"
+    },
+    "nomad-token": {
+      "driver": "local"
+    },
+    "maya-token": {
       "driver": "local"
     }
   }

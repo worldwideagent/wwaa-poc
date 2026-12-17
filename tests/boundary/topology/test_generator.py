@@ -70,3 +70,59 @@ def test_every_service_is_hardened_and_unpublished_except_the_proxy():
                 assert "networks" not in service
     assert "edge-proxy" in seen
     assert len(seen) == 28
+
+
+def test_real_signers_and_cold_device_use_signer_image_and_client_healthcheck():
+    generator = load_generator()
+    files = generator.render(generator.load_manifest(ROOT))
+    protocol = json.loads(files["deploy/compose.protocol.yml"])["services"]
+    for name in ("sam-signer", "nomad-signer", "alex-signer", "maya-signer"):
+        svc = protocol[name]
+        assert svc["image"] == "wwaa-poc/signer:local"
+        assert svc["command"] == ["python", "-m", "wwaa_services.isolated_signer"]
+        assert "WWAA_READY_FILE" in svc["environment"]
+        assert "WWAA_AUDIT_LOG" in svc["environment"]
+        assert "WWAA_ALLOWED_UIDS" in svc["environment"]
+        assert "WWAA_ACCOUNT_ID" in svc["environment"]
+        hc = " ".join(svc["healthcheck"]["test"])
+        assert "IsolatedSignerClient" in hc
+        assert "WWAA_READY_FILE" in hc
+    cold = protocol["cold-device"]
+    assert cold["image"] == "wwaa-poc/signer:local"
+    assert cold["command"] == ["python", "-m", "wwaa_services.cold_device"]
+    assert "WWAA_READY_FILE" in cold["environment"]
+    assert "ColdDeviceClient" in " ".join(cold["healthcheck"]["test"])
+
+
+def test_flipping_image_from_stub_switches_to_module_and_self_contained_healthcheck():
+    generator = load_generator()
+    doc = generator.load_manifest(ROOT)
+    doc["services"]["wwaaa-client-app"]["image"] = "wwaa-poc/app-wwaaa-client:local"
+    doc["services"]["sam-node"]["image"] = "wwaa-poc/protocol:local"
+    doc["services"]["scenario-runner"]["image"] = "wwaa-poc/harness:local"
+    files = generator.render(doc)
+
+    apps = json.loads(files["deploy/compose.apps.yml"])["services"]
+    guest = apps["wwaaa-client-app"]
+    assert guest["command"] == ["python", "-m", "wwaaa_client"]
+    assert "WWAA_LISTEN" not in guest["environment"]
+    assert "/opt/wwaa-probe/probe.py" not in " ".join(guest["healthcheck"]["test"])
+    assert "urllib.request" in " ".join(guest["healthcheck"]["test"])
+
+    proto = json.loads(files["deploy/compose.protocol.yml"])["services"]
+    sam = proto["sam-node"]
+    assert sam["command"] == ["python", "-m", "wwaa_services.agent_node"]
+    assert "WWAA_LISTEN" not in sam["environment"]
+
+    harness = json.loads(files["deploy/compose.harness.yml"])["services"]
+    runner = harness["scenario-runner"]
+    assert runner["command"] == ["python", "-m", "scenarios.control"]
+
+
+def test_optional_profiles_keep_rendering():
+    generator = load_generator()
+    files = generator.render(generator.load_manifest(ROOT))
+    edge = json.loads(files["deploy/compose.edge.yml"])["services"]
+    assert edge["edge-lan"]["profiles"] == ["lan"]
+    assert edge["ollama-gateway"]["profiles"] == ["ollama"]
+
