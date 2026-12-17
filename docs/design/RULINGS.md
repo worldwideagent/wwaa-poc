@@ -278,3 +278,78 @@ These were decided by the integrator when a merged package or a cross-check rais
     - Story identifiers follow the frozen grammars: hold ids are lowercase in every wire call
       and fixture (the story's capitalised names are display labels only); the export action
       kind is `EXPORT_STATE`.
+14. **Rules that follow from independent review 1 of the trust path**
+    (`docs/design/reviews/TRUST-PATH-REVIEW-1.md`; finding numbers in brackets).
+    - **What is signed is what the gate decided** [2, 3, 19]. A delegate key signs an outbound
+      message only for a draft the gate answered `ALLOW`, and signs exactly the context bytes
+      the gate returned. The outbound record is fixed before the decision and is an input to
+      it: the node hands the gate the record it proposes to send together with the draft, and
+      never builds or edits one afterwards. One closed table in the core library maps each
+      action kind to the wire record it produces, its audience, and whether and how it carries
+      value; the gate checks the proposed record field by field against the draft, the pinned
+      terms and its snapshot through that table (where the record is fully determined by them,
+      the table builds it and the gate compares bytes), and refuses a record the table does not
+      account for. The gate's
+      `action_intent` names that record (`effect_payload_type`, `effect_payload_digest`); the
+      signed context's `payload_digest` is the same digest, its purpose is `WWAP_ENVELOPE`, its
+      audience is the real recipient, and `mandate_digest` is the leaf mandate. Purpose
+      `DISPATCH` is no longer produced; the name stays registered and is accepted nowhere.
+    - **The signer never signs a gated message without its evidence** [2, 3, 6, 19]. The
+      request carries the context, the outbound record, the action intent, the authorization
+      and the mandate chain. The signer re-derives what it can without state: the digests link
+      (context to record, intent to record, authorization to intent and to the leaf mandate,
+      context to leaf mandate); the chain verifies up to the cold root the signer has pinned;
+      the leaf binds this signer's delegate key; the intent's action kind, recipient, limits and
+      expiry are inside the mandate; the record's own value, derived by the same closed table,
+      is inside the intent's limits. Amounts, action kinds and clocks asserted by the caller
+      are not inputs. A missing piece is a refusal (`VERIFICATION_UNAVAILABLE`), never a
+      signature. A signer pins the account's cold root from the genesis file the first time that
+      file exists, persists the pin, and refuses every request that depends on it until then.
+      Nothing else on the delegate socket signs an outbound message: a follow-up the node sends
+      on its own (settlement on a co-signed observation, a reconcile re-send) either re-sends
+      stored signed bytes or submits evidence that authenticates itself.
+    - **Who is paid** [9]. A pinned-terms entry records the payee the attested bond terms fix.
+      The gate refuses (`RECIPIENT_NOT_ALLOWED`) when that payee is absent, differs from the
+      draft's recipient, or is outside the mandate's recipient rules. Fee legs are bound by the
+      term id the owner's agent accepted and by the all-in limit, not by recipient rules.
+    - **What is charged** [18, 21, 30]. The closed table says which action kinds carry value.
+      Only those reserve budget; a zero-value kind that cites a term id has the term checked
+      and reserves nothing. `per_action_limits` in a mandate are enforced by the gate and may
+      only narrow down a chain. A draft key the gate does not check is refused, not passed.
+    - **Uncertain stays uncertain** [7]. Only a final ledger effect (or a peer's signed record
+      of one) confirms an operation. A rejection that is authenticated and final moves a
+      dispatched or unknown operation to `DENIED` and releases its reservation exactly once.
+      Anything else (accepted but not final, no answer, an answer that does not verify) leaves
+      it `UNKNOWN`. The node reads the ledger's answer before it confirms a dispatch.
+    - **Operation ids belong to their signer** [8]. The ledger refuses an operation whose
+      signed context names a different operation id from the request's, and does not record a
+      rejection under an id for an envelope whose signature did not verify.
+    - **The owner signs what the card showed** [1, 4, 5, 11, 22]. The console signs the card
+      the approval code was checked against; if it fetches again, kind, account, node and
+      payload digest must be equal or it refuses. Every field on a card comes from bytes the
+      console verified; a summary the node supplies is shown only if those bytes bind it, and
+      otherwise the request is refused. A request is accepted only from the node that the
+      genesis directory (or attested state, after a rebind) binds to that account, and the
+      answering node must be the node the record names. An approval code is bound to the
+      account and payload digest it was issued for. Every outcome after the cold device signed
+      is written to the console's log, including a failed submission or delivery.
+    - **Memory** [10, 12, 13, 14, 15, 16, 23, 24]. The store accepts the approval the console
+      actually signs (one definition of the signed fields, shared by both). Validity of
+      approvals and decisions is measured in ledger epochs. A promotion request against a
+      stale head is rejected with a recorded outcome and the Episode can be requested again. A
+      signer refuses a Procedures decision that lacks the owner's approval signature. An import
+      replays every promotion with its decision (and approval) verified against the key state
+      attested for that decision's epoch; a promoted revision without one is refused. A bill of
+      materials entry must be of the class its kind claims. The memory chain head is part of
+      the node's state digest and is shown by the inspector; until something outside the store
+      anchors it, truncation of the tail is a stated limitation.
+    - **Envelopes** [17, 26, 27, 28, 29]. A co-signature block is checked for validity window,
+      audience and reuse by whoever acts on it. The keyset an envelope is verified against is
+      recomputed and compared with the attested commitment. An envelope from a policy epoch
+      above the verifier's snapshot is `INDETERMINATE` (`STALE`), not a final refusal.
+      Constant fields compare by type and value. A sealed delivery's nonce is recorded
+      atomically with opening it.
+    - **Genesis acceptances** [25]. A payee account that the plan says accepts at seed signs
+      that acceptance with its cold root; the cold device produces those signatures at its
+      first start and bootstrap verifies them. Until then the documents say "recorded", not
+      "signed".
