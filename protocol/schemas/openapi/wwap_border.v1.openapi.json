@@ -353,7 +353,7 @@
         "type": "string"
       },
       "ReasonCode": {
-        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
+        "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.\n``OPERATION_ID_MISMATCH`` is the ledger refusal when a signed context\nnames a different operation id from the request.\n``APPROVAL_CONSUMED`` is the refusal when an approval was already used.\n``PAYLOAD_DIGEST_MISMATCH`` is the gate refusal when a proposed outbound\nrecord does not match the draft and pinned terms. A promotion whose\nexpected head moved is the API error ``REVISION_CONFLICT``, not a new\nreason code. ``HEAD_CONFLICT`` remains retired.",
         "enum": [
           "UNTYPED_PROPOSAL",
           "ACTION_NOT_IN_MANDATE",
@@ -393,7 +393,9 @@
           "COSIGN_SAME_KEY",
           "SLOT_MISMATCH",
           "EQUIVOCATION_PROVEN",
-          "EXTENSION_MISSING"
+          "EXTENSION_MISSING",
+          "OPERATION_ID_MISMATCH",
+          "APPROVAL_CONSUMED"
         ],
         "title": "ReasonCode",
         "type": "string"
@@ -401,7 +403,7 @@
       "ServiceProblemDetail": {
         "$defs": {
           "ReasonCode": {
-            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.",
+            "description": "Gate, border and ledger reason codes.\n\nThe first fifteen are C1's DENY row. The next six are the INDETERMINATE\nrow. The border block is C1's mesh/ledger list, then the seven amendment-1\nDENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.\n``EXTENSION_MISSING`` is a PoC addition. C1 retired\n``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.\n``OPERATION_ID_MISMATCH`` is the ledger refusal when a signed context\nnames a different operation id from the request.\n``APPROVAL_CONSUMED`` is the refusal when an approval was already used.\n``PAYLOAD_DIGEST_MISMATCH`` is the gate refusal when a proposed outbound\nrecord does not match the draft and pinned terms. A promotion whose\nexpected head moved is the API error ``REVISION_CONFLICT``, not a new\nreason code. ``HEAD_CONFLICT`` remains retired.",
             "enum": [
               "UNTYPED_PROPOSAL",
               "ACTION_NOT_IN_MANDATE",
@@ -441,7 +443,9 @@
               "COSIGN_SAME_KEY",
               "SLOT_MISMATCH",
               "EQUIVOCATION_PROVEN",
-              "EXTENSION_MISSING"
+              "EXTENSION_MISSING",
+              "OPERATION_ID_MISMATCH",
+              "APPROVAL_CONSUMED"
             ],
             "title": "ReasonCode",
             "type": "string"
