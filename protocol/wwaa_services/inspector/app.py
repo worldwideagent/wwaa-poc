@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
 from starlette.responses import FileResponse, RedirectResponse, Response
 from wwaa_core.canonical import parse_index
+from wwaa_core.errors import Decision
 
 from wwaa_services.agent_node.mesh_contract import InspectClient
 from wwaa_services.ledger_node.contract import SequencerClient
@@ -227,7 +228,7 @@ def create_app(
         if client is None:
             raise HTTPException(status_code=404, detail="Node reader is not configured")
         response = upstream(lambda: client.get_inspect_flow(limit=200))
-        allow_count = sum(entry.decision == "ALLOW" for entry in response.entries)
+        allow_count = sum(entry.decision is Decision.ALLOW for entry in response.entries)
         connections = parse_index(response.signer_accept_count) + parse_index(
             response.signer_refuse_count
         )
@@ -236,7 +237,7 @@ def create_app(
             "flow.html",
             "flow",
             {
-                "flow": response,
+                "flow": _wire(response),
                 "allow_count": allow_count,
                 "signer_connections": connections,
                 "counters_match": allow_count == connections,
@@ -267,6 +268,11 @@ def create_app(
             if not page.has_more or page.next_after_seq is None:
                 break
             after_seq = page.next_after_seq
+        if page.has_more:
+            raise HTTPException(
+                status_code=503,
+                detail="Journal scan limit reached before the fee split could be established",
+            )
         summary = summarize_journal(matches)
         return render(
             request,
