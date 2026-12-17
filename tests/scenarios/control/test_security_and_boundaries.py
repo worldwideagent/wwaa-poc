@@ -94,12 +94,85 @@ class _AssetAndLinkCollector(HTMLParser):
                 self.urls.append((tag, name, value))
 
 
-POST_CASES: list[tuple[str, dict[str, str]]] = [
+FORM_GROUP_CASES: list[tuple[str, dict[str, str]]] = [
     ("/v1/clock/advance", {"step": "plus_1h"}),
     ("/v1/faults", {"fault": "drop_ack_once", "target_node": "sam-node"}),
     ("/v1/drills/exit", {}),
-    *[(f"/v1/redteam/{aid}", {}) for aid in ATTACK_ORDER],
+    ("/v1/redteam/rt1", {}),
 ]
+
+POST_CASES: list[tuple[str, dict[str, str]]] = [
+    *FORM_GROUP_CASES,
+    *[(f"/v1/redteam/{aid}", {}) for aid in ATTACK_ORDER if aid != "rt1"],
+]
+
+
+@pytest.mark.parametrize(("path", "payload"), FORM_GROUP_CASES)
+def test_form_groups_accept_public_origin_and_refuse_null_or_foreign_origins(
+    path: str, payload: dict[str, str]
+) -> None:
+    """Each route group accepts its public Origin and refuses opaque or foreign Origins."""
+    port = InMemoryControlPort(controls_enabled=True)
+    client, _ = make_client(port=port)
+    csrf = fetch_csrf_token(client)
+    public_origin = client.app.state.settings.public_origin
+
+    accepted = client.post(
+        path,
+        data={**payload, "_csrf": csrf},
+        headers=auth_headers(origin=public_origin),
+        follow_redirects=False,
+    )
+    assert accepted.status_code == 303
+    assert len(port.recorded_calls) == 1
+
+    for refused_origin in ("null", "https://evil.example"):
+        refused = client.post(
+            path,
+            data={**payload, "_csrf": csrf},
+            headers=auth_headers(origin=refused_origin),
+        )
+        assert refused.status_code == 403
+
+    assert len(port.recorded_calls) == 1
+
+
+def test_all_responses_use_same_origin_referrer_policy() -> None:
+    """HTML in every state, form fragments, errors, and static files carry the browser-safe policy."""
+    html_responses = []
+    for state in ALL_FIXTURE_STATES:
+        client, _ = make_client(state)
+        html_responses.extend(client.get(path) for path in ("/", "/partials/board"))
+
+    client, _ = make_client("on")
+    csrf = fetch_csrf_token(client)
+    html_responses.extend(
+        client.post(
+            path,
+            data={**payload, "_csrf": csrf},
+            headers=auth_headers(hx_request=True),
+        )
+        for path, payload in FORM_GROUP_CASES
+    )
+    other_responses = [
+        client.get("/static/control.css"),
+        client.get("/static/vendor/htmx.min.js"),
+        client.get("/does-not-exist"),
+        client.post(
+            "/v1/faults",
+            data={"_csrf": csrf},
+            headers=auth_headers(origin="null"),
+        ),
+    ]
+
+    for response in html_responses:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/html")
+    for response in [*html_responses, *other_responses]:
+        request = response.request
+        assert response.headers["Referrer-Policy"] == "same-origin", (
+            f"Wrong Referrer-Policy for {request.method} {request.url.path}"
+        )
 
 
 @pytest.mark.parametrize(("path", "payload"), POST_CASES)

@@ -111,7 +111,7 @@ class ControlSecurityMiddleware(BaseHTTPMiddleware):
 
         response.headers.setdefault("Content-Security-Policy", STRICT_CSP)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
         response.headers.setdefault("X-Frame-Options", "DENY")
         if not request.url.path.startswith("/static/"):
             response.headers.setdefault("Cache-Control", "no-store")
