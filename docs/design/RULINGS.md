@@ -425,3 +425,26 @@ These were decided by the integrator when a merged package or a cross-check rais
     - **Fix rounds that depend on each other build on the integration branch.** While
       `integ/*` exists, a work package whose callers or callees changed merges that branch,
       not `main`; the package check measures the package's own changes against it.
+17. **Decisions on questions the runtime probes raised** (package PROBE, round 1).
+    - **An app shows the amount its node supplied, as the node wrote it.** Every amount-bearing
+      response of the Local Agent API carries, next to each integer amount, a display string
+      the node formats (`<field>_display`, for example `"500.391598 KNC"`: six decimals, the
+      asset's display label, no rounding). An app renders that string verbatim and never
+      formats, adds, subtracts or compares amounts itself (boundary rule 4). Each displayed
+      amount is wrapped in one element carrying `data-wwaa-amount` (the exact display string),
+      `data-wwaa-node-route` (the API route it came from, as in the committed snapshot) and
+      `data-wwaa-node-pointer` (a JSON pointer into that route's response). The rule 15 probe
+      compares those strings with the node's own response, fetched with the app's token from
+      inside the app's container.
+    - **Script on trusted pages.** The approval surface (the owner console) carries no script
+      at all: content security policy `script-src 'none'`. The inspector is read-only, not an
+      approval surface: it may load the one vendored same-origin htmx file and nothing else
+      (`script-src 'self'`, no inline script, no event-handler attributes, no `javascript:`
+      URLs, no other origin). Both forbid framing. This corrects the runtime-probe brief,
+      which asked for no script on the inspector too.
+    - **An unknown demo hook name answers 404**, not a request-validation error: the hooks
+      route accepts any identifier and the handler refuses names outside the closed list.
+    - **The optional `ollama` profile is outside every gate**, as the plan says. Its outbound
+      network is the one named exception to "only the edge network is non-internal"; the
+      probes report it as that exception when the profile is running and expect it absent
+      otherwise. No default target starts it.
