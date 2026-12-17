@@ -1,0 +1,7 @@
+# Planted boundary rule 3 violation: a protocol package copied into an application image.
+# Built only by `make images-check` as a negative canary and removed immediately after.
+FROM wwaa-poc/app-wwaaa-client:local
+USER 0:0
+COPY protocol/wwaa_core /opt/wwaa/app/wwaa_core
+RUN chmod -R a+rX /opt/wwaa/app/wwaa_core
+USER 20001:20001

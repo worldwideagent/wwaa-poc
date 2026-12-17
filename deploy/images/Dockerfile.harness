@@ -1,0 +1,24 @@
+# Harness image (demo control page, story fixtures and, when present, scripted narrative).
+# Built from the local app-base image with no network access; no protocol or application packages.
+FROM wwaa-poc/app-base:local AS harness-core
+
+COPY scenarios/__init__.py /opt/wwaa/scenarios/__init__.py
+COPY scenarios/control /opt/wwaa/scenarios/control
+COPY scenarios/fixtures /opt/wwaa/scenarios/fixtures
+
+RUN chmod -R a+rX /opt/wwaa
+
+ENV PYTHONPATH=/opt/wwaa \
+    HOME=/tmp \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /opt/wwaa
+USER 30002:30002
+CMD ["python", "-m", "scenarios.control"]
+
+# Selected automatically by deploy/images/build.py once scenarios/narrative lands.
+FROM harness-core AS harness-with-narrative
+USER 0:0
+COPY scenarios/narrative /opt/wwaa/scenarios/narrative
+RUN chmod -R a+rX /opt/wwaa/scenarios/narrative
+USER 30002:30002
+CMD ["python", "-m", "scenarios.control"]

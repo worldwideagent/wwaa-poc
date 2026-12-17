@@ -1,0 +1,20 @@
+# Networked protocol-plane image (agent nodes, ledger sequencer/validators, console, inspector, watchtower).
+# Built from the local protocol-svc image with no network access.
+# Copies all of protocol/ (packages and schemas); contains no application, SDK or scenario code.
+FROM wwaa-poc/protocol-svc:local
+
+COPY protocol /opt/wwaa/protocol
+
+# Mount-point parents exist on the read-only rootfs; named volumes hide the leaves.
+RUN mkdir -p /var/lib/wwaa/keys /var/lib/wwaa/pub /var/lib/wwaa/data \
+    /etc/wwaa/genesis /run/wwaa /run/wwaa-verify2 /run/wwaa-token \
+ && chmod 755 /var/lib/wwaa /etc/wwaa /run \
+ && chmod -R a+rX /opt/wwaa
+
+ENV PYTHONPATH=/opt/wwaa/protocol \
+    HOME=/tmp \
+    PYTHONDONTWRITEBYTECODE=1 \
+    SQLITE_TMPDIR=/tmp
+WORKDIR /opt/wwaa
+USER 10002:10002
+CMD ["python", "-m", "wwaa_services.agent_node"]

@@ -3,6 +3,7 @@
 The edge image and the stub image both carry this file. It uses only the
 standard library so a read-only, capability-dropped container can run it.
 """
+import json
 import os
 import socket
 import sys
@@ -125,6 +126,104 @@ def cmd_read(path):
         sys.stdout.write(handle.read())
 
 
+def _recv_exact(sock, nbytes):
+    chunks = []
+    remaining = nbytes
+    while remaining > 0:
+        chunk = sock.recv(remaining)
+        if not chunk:
+            raise OSError("unexpected EOF from unix socket")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def cmd_signer_ping(path, account_id):
+    """Send one canonical GET_PUBLIC frame to a real isolated_signer or cold_device socket."""
+    req = {
+        "account_id": account_id,
+        "evidence": {
+            "approval_digest": None,
+            "mandate_chain": [],
+            "policy_head_digest": None,
+        },
+        "kem_ciphertext": None,
+        "m": None,
+        "req_id": "req-topo-smoke",
+        "schema": "wwaa-poc/signer.request/1",
+        "type": "GET_PUBLIC",
+        "v": 1,
+    }
+    body = json.dumps(req, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    frame = len(body).to_bytes(4, "big") + body
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(5)
+    try:
+        client.connect(path)
+        try:
+            client.sendall(frame)
+        except BrokenPipeError:
+            # Daemon may refuse on SO_PEERCRED before reading the full frame.
+            early_refusal = True
+            _ = early_refusal
+        header = _recv_exact(client, 4)
+        declared = int.from_bytes(header, "big")
+        if declared == 0 or declared > 262144:
+            raise OSError("bad response frame length %d" % declared)
+        reply = _recv_exact(client, declared)
+    finally:
+        client.close()
+    print(reply.decode("utf-8", "replace"))
+
+
+def cmd_netifs():
+    """Print JSON summary of network interfaces and IPv4 routes.
+
+    On Docker Desktop's Linux kernel, even a `network_mode: none` namespace
+    contains built-in DOWN fallback tunnel devices (tunl0, gre0, sit0, ...)
+    plus the `bonding_masters` sysfs file. Reporting `up` (IFF_UP), `eth`
+    (eth*/veth*/en*), `routes` (/proc/net/route data rows) and `all` lets
+    callers prove only loopback is active and no container veth exists.
+    """
+    all_ifs = []
+    up_ifs = []
+    eth_ifs = []
+    net_dir = "/sys/class/net"
+    for name in sorted(os.listdir(net_dir)):
+        entry = os.path.join(net_dir, name)
+        if not os.path.isdir(entry):
+            continue
+        all_ifs.append(name)
+        flags_path = os.path.join(entry, "flags")
+        try:
+            with open(flags_path, "r", encoding="utf-8") as handle:
+                flags = int(handle.read().strip(), 16)
+        except OSError:
+            flags = 0
+        if flags & 0x1:
+            up_ifs.append(name)
+        if name.startswith(("eth", "veth", "en")):
+            eth_ifs.append(name)
+    routes = 0
+    try:
+        with open("/proc/net/route", "r", encoding="utf-8") as handle:
+            lines = [line.strip() for line in handle.readlines()[1:] if line.strip()]
+            routes = len(lines)
+    except OSError:
+        routes = -1
+    print(json.dumps({"all": all_ifs, "eth": eth_ifs, "routes": routes, "up": up_ifs}, sort_keys=True))
+
+
+def cmd_ls(path):
+    """Print JSON list of {name, size, mode} for entries in path."""
+    entries = []
+    for name in sorted(os.listdir(path)):
+        full = os.path.join(path, name)
+        st = os.lstat(full)
+        entries.append({"name": name, "size": st.st_size, "mode": oct(st.st_mode & 0o7777)})
+    print(json.dumps(entries))
+
+
 def main(argv):
     command = argv[1] if len(argv) > 1 else "health"
     if command == "health":
@@ -145,6 +244,12 @@ def main(argv):
         cmd_stat(argv[2])
     elif command == "read":
         cmd_read(argv[2])
+    elif command == "signer-ping":
+        cmd_signer_ping(argv[2], argv[3])
+    elif command == "netifs":
+        cmd_netifs()
+    elif command == "ls":
+        cmd_ls(argv[2])
     else:
         raise SystemExit("unknown probe %s" % command)
 

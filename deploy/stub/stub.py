@@ -20,6 +20,7 @@ import threading
 
 SECRET_MARKER = "stand-in-secret"
 PUBLIC_NAME = "stand-in-public.txt"
+PUBLIC_CANDIDATES = ("public_keys.json", "cold_public_keys.json", PUBLIC_NAME)
 SECRET_NAME = "stand-in-secret.txt"
 _STOP = threading.Event()
 
@@ -94,6 +95,14 @@ def write_standins(service, uid):
             os.path.join(pub, PUBLIC_NAME),
             "stand-in-public\nservice=%s\nuid=%s\n" % (service, uid),
             0o644,
+        )
+    token_file = os.environ.get("WWAA_APP_TOKEN_FILE")
+    if token_file and service.endswith("-node"):
+        runtime = os.environ.get("WWAA_RUNTIME", service)
+        _write_exact(
+            token_file,
+            "stub-token-%s\n" % runtime,
+            0o640,
         )
 
 
@@ -217,24 +226,34 @@ def serve():
 def assemble_genesis(publics):
     """Build the stand-in genesis document from public-file texts.
 
-    Rejects a public text that contains the secret marker. The result is a
-    catalogue, not a block and not a signature.
+    Rejects a public text that contains the secret marker or a secret_key field.
+    The result is a catalogue, not a block and not a signature.
     """
     clean = {}
     for name in sorted(publics):
         text = publics[name]
-        if SECRET_MARKER in text:
-            raise ValueError("public file %s contains the secret marker" % name)
+        if SECRET_MARKER in text or '"secret_key"' in text:
+            raise ValueError("public file %s contains secret material" % name)
         clean[name] = text
     body = {
         "kind": "stand-in-genesis",
         "note": (
-            "Catalogue of per-holder stand-in public files for the topology "
-            "smoke. Not a ledger genesis and not signatures."
+            "Catalogue of per-holder public key files (real and stand-in) for the "
+            "topology smoke. Not a ledger genesis and not signatures."
         ),
         "publics": clean,
     }
     return json.dumps(body, indent=2, sort_keys=True) + "\n"
+
+
+def _read_public_from_dir(path):
+    """Read the holder's public key export (real JSON or stand-in marker)."""
+    for candidate in PUBLIC_CANDIDATES:
+        full = os.path.join(path, candidate)
+        if os.path.isfile(full):
+            with open(full, "r", encoding="utf-8") as handle:
+                return handle.read()
+    raise FileNotFoundError("no public file in %s (checked %s)" % (path, ", ".join(PUBLIC_CANDIDATES)))
 
 
 def bootstrap():
@@ -243,8 +262,7 @@ def bootstrap():
     publics = {}
     for path in dirs:
         name = os.path.basename(path.rstrip("/"))
-        with open(os.path.join(path, PUBLIC_NAME), "r", encoding="utf-8") as handle:
-            publics[name] = handle.read()
+        publics[name] = _read_public_from_dir(path)
     encoded = assemble_genesis(publics)
     dest_dir = os.environ.get("WWAA_GENESIS_DIR", "/etc/wwaa/genesis")
     dest = os.path.join(dest_dir, "genesis.json")

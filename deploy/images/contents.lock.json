@@ -1,0 +1,255 @@
+{
+  "images": {
+    "app-nomad-client": {
+      "image": "wwaa-poc/app-nomad-client:local",
+      "liboqs_files": [],
+      "pip_freeze": [
+        "Jinja2==3.1.6",
+        "MarkupSafe==3.0.4",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "certifi==2026.11.20",
+        "click==8.5.1",
+        "fastapi==0.168.1",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.22",
+        "opentelemetry-api==1.46.2",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "python-multipart==0.0.36",
+        "starlette==1.10.0",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "uvicorn==0.58.0"
+      ],
+      "project_packages": [
+        "nomad_client",
+        "wwaa_app_sdk"
+      ],
+      "wwaa_services_subpackages": []
+    },
+    "app-openstay-host": {
+      "image": "wwaa-poc/app-openstay-host:local",
+      "liboqs_files": [],
+      "pip_freeze": [
+        "Jinja2==3.1.6",
+        "MarkupSafe==3.0.4",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "certifi==2026.11.20",
+        "click==8.5.1",
+        "fastapi==0.168.1",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.22",
+        "opentelemetry-api==1.46.2",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "python-multipart==0.0.36",
+        "starlette==1.10.0",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "uvicorn==0.58.0"
+      ],
+      "project_packages": [
+        "openstay_host",
+        "wwaa_app_sdk"
+      ],
+      "wwaa_services_subpackages": []
+    },
+    "app-turnover-oracle": {
+      "image": "wwaa-poc/app-turnover-oracle:local",
+      "liboqs_files": [],
+      "pip_freeze": [
+        "Jinja2==3.1.6",
+        "MarkupSafe==3.0.4",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "certifi==2026.11.20",
+        "click==8.5.1",
+        "fastapi==0.168.1",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.22",
+        "opentelemetry-api==1.46.2",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "python-multipart==0.0.36",
+        "starlette==1.10.0",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "uvicorn==0.58.0"
+      ],
+      "project_packages": [
+        "turnover_oracle",
+        "wwaa_app_sdk"
+      ],
+      "wwaa_services_subpackages": []
+    },
+    "app-wwaaa-client": {
+      "image": "wwaa-poc/app-wwaaa-client:local",
+      "liboqs_files": [],
+      "pip_freeze": [
+        "Jinja2==3.1.6",
+        "MarkupSafe==3.0.4",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "certifi==2026.11.20",
+        "click==8.5.1",
+        "fastapi==0.168.1",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.22",
+        "opentelemetry-api==1.46.2",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "python-multipart==0.0.36",
+        "starlette==1.10.0",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "uvicorn==0.58.0"
+      ],
+      "project_packages": [
+        "wwaa_app_sdk",
+        "wwaaa_client"
+      ],
+      "wwaa_services_subpackages": []
+    },
+    "edge": {
+      "image": "wwaa-poc/edge:local",
+      "liboqs_files": [],
+      "pip_freeze": [],
+      "project_packages": [],
+      "wwaa_services_subpackages": []
+    },
+    "harness": {
+      "image": "wwaa-poc/harness:local",
+      "liboqs_files": [],
+      "pip_freeze": [
+        "Jinja2==3.1.6",
+        "MarkupSafe==3.0.4",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "certifi==2026.11.20",
+        "click==8.5.1",
+        "fastapi==0.168.1",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.22",
+        "opentelemetry-api==1.46.2",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "python-multipart==0.0.36",
+        "starlette==1.10.0",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "uvicorn==0.58.0"
+      ],
+      "project_packages": [
+        "scenarios"
+      ],
+      "wwaa_services_subpackages": []
+    },
+    "protocol": {
+      "image": "wwaa-poc/protocol:local",
+      "liboqs_files": [
+        "/opt/oqs/lib/cmake/liboqs/liboqsConfig.cmake",
+        "/opt/oqs/lib/cmake/liboqs/liboqsConfigVersion.cmake",
+        "/opt/oqs/lib/cmake/liboqs/liboqsTargets-release.cmake",
+        "/opt/oqs/lib/cmake/liboqs/liboqsTargets.cmake",
+        "/opt/oqs/lib/liboqs.so",
+        "/opt/oqs/lib/liboqs.so.0.17.0",
+        "/opt/oqs/lib/liboqs.so.10",
+        "/opt/oqs/lib/pkgconfig/liboqs.pc"
+      ],
+      "pip_freeze": [
+        "Jinja2==3.1.6",
+        "MarkupSafe==3.0.4",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "certifi==2026.11.20",
+        "cffi==2.1.1",
+        "click==8.5.1",
+        "cryptography==51.0.1",
+        "fastapi==0.168.1",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.22",
+        "liboqs-python==0.17.0",
+        "opentelemetry-api==1.46.2",
+        "pycparser==3.12",
+        "pydantic==2.14.4",
+        "pydantic_core==2.50.5",
+        "python-multipart==0.0.36",
+        "rfc8785==0.1.4",
+        "starlette==1.10.0",
+        "typing-inspection==0.4.5",
+        "typing_extensions==4.16.0",
+        "uvicorn==0.58.0"
+      ],
+      "project_packages": [
+        "wwaa_core",
+        "wwaa_ledger",
+        "wwaa_services",
+        "wwaa_verify2"
+      ],
+      "wwaa_services_subpackages": [
+        "agent_node",
+        "cold_device",
+        "isolated_signer",
+        "ledger_node"
+      ]
+    },
+    "signer": {
+      "image": "wwaa-poc/signer:local",
+      "liboqs_files": [
+        "/opt/oqs/lib/cmake/liboqs/liboqsConfig.cmake",
+        "/opt/oqs/lib/cmake/liboqs/liboqsConfigVersion.cmake",
+        "/opt/oqs/lib/cmake/liboqs/liboqsTargets-release.cmake",
+        "/opt/oqs/lib/cmake/liboqs/liboqsTargets.cmake",
+        "/opt/oqs/lib/liboqs.so",
+        "/opt/oqs/lib/liboqs.so.0.17.0",
+        "/opt/oqs/lib/liboqs.so.10",
+        "/opt/oqs/lib/pkgconfig/liboqs.pc"
+      ],
+      "pip_freeze": [
+        "cffi==2.1.1",
+        "cryptography==51.0.1",
+        "liboqs-python==0.17.0",
+        "pycparser==3.12",
+        "rfc8785==0.1.4"
+      ],
+      "project_packages": [
+        "wwaa_core",
+        "wwaa_ledger",
+        "wwaa_services"
+      ],
+      "wwaa_services_subpackages": [
+        "cold_device",
+        "isolated_signer"
+      ]
+    },
+    "vol-init": {
+      "image": "wwaa-poc/vol-init:local",
+      "liboqs_files": [],
+      "pip_freeze": [],
+      "project_packages": [],
+      "wwaa_services_subpackages": []
+    }
+  },
+  "note": "Committed lock of importable top-level project packages, pip freeze, and liboqs files per built image (boundary rules 1 and 3). Regenerate via python3 tools/image_check.py --write-lock after intentional image changes.",
+  "schema": "wwaa-poc/image-contents-lock/v1"
+}
