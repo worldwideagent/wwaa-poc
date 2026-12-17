@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <div class="nm-chip-row">
+    <h1 class="nm-page-title">Search Stays</h1>
+    <span class="nm-badge nm-badge-ok">shared: region only</span>
+  </div>
+  <p class="nm-lead">
+    Coarse-region discovery shares only your selected metro region label
+    (<code>openstay:region.coarse</code>, WWAA v5.3 p.279). Host listings land in SPINE
+    Episodes and are shown as unverified.
+  </p>
+
+  <form class="nm-form" method="post" action="/search">
+    <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ operation_key }}">
+
+    <div class="nm-field">
+      <label for="region_coarse">Coarse region</label>
+      <input class="nm-input" id="region_coarse" name="region_coarse" type="text" value="{{ region_coarse }}" required>
+    </div>
+
+    <div class="nm-btn-row">
+      <div class="nm-field">
+        <label for="check_in">Check-in</label>
+        <input class="nm-input" id="check_in" name="check_in" type="date" value="{{ check_in }}" required>
+      </div>
+      <div class="nm-field">
+        <label for="check_out">Check-out</label>
+        <input class="nm-input" id="check_out" name="check_out" type="date" value="{{ check_out }}" required>
+      </div>
+    </div>
+
+    <button class="nm-btn" type="submit">Discover Offers (Unsigned Draft)</button>
+  </form>
+</section>
+
+{% if result %}
+  {% set draft_outcome = result.draft_outcome %}
+  {% include "partials/draft_outcome.html" %}
+
+  <section class="nm-card" aria-label="Discovered offers">
+    <div class="nm-chip-row">
+      <h2 class="nm-card-title">Offers in {{ result.region_coarse }}</h2>
+      <span class="nm-badge nm-badge-ok">{{ result.shared_scope_chip }}</span>
+    </div>
+
+    {% if result.offers %}
+      {% for offer in result.offers %}
+        <article class="nm-card nm-card-subtle">
+          <div class="nm-untrusted">
+            <span class="nm-untrusted-label">from host, unverified</span>
+            <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_title_untrusted | untrusted_cap }}</bdi></span>
+            <span class="nm-untrusted-body"><bdi hx-disable>{{ offer.listing_description_untrusted | untrusted_cap }}</bdi></span>
+          </div>
+
+          <dl class="nm-kv">
+            <div class="nm-kv-row">
+              <dt>Stay price</dt>
+              <dd class="nm-amount">{{ offer.stay_price_micro | knc_short }}</dd>
+            </div>
+            <div class="nm-kv-row">
+              <dt>Refundable damage hold</dt>
+              <dd class="nm-amount">{{ offer.damage_hold_micro | knc_short }}</dd>
+            </div>
+            <div class="nm-kv-row">
+              <dt>All-in lock (incl. carry)</dt>
+              <dd class="nm-amount">{{ offer.all_in_total_micro | knc_short }}</dd>
+            </div>
+            <div class="nm-kv-row">
+              <dt>Host fingerprint</dt>
+              <dd class="nm-mono">{{ offer.host_fingerprint }}</dd>
+            </div>
+          </dl>
+
+          <a class="nm-link-btn nm-btn-accent" href="/quote/{{ offer.offer_id }}">
+            Inspect Pinned Quote &amp; Book
+          </a>
+        </article>
+      {% endfor %}
+    {% else %}
+      <p class="nm-lead">No offers returned for that coarse region.</p>
+    {% endif %}
+  </section>
+{% endif %}
+{% endblock %}

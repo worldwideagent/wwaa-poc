@@ -1,0 +1,239 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Bring my stay from another app</h1>
+  <p class="nm-lead">
+    Submit an exported active-state bundle to your Nomad node. Import proceeds only when both
+    independent verifiers produce byte-identical reports and the previous client is fenced.
+  </p>
+
+  {% if import_error %}
+    <div class="nm-alert nm-alert-danger" role="alert">{{ import_error }}</div>
+  {% endif %}
+
+  <form class="nm-form" method="post" action="/import" enctype="multipart/form-data">
+    <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ operation_key }}">
+
+    <div class="nm-field">
+      <label for="bundle_file">Upload exported active-state bundle</label>
+      <input class="nm-input" id="bundle_file" name="bundle_file" type="file" accept=".json,application/json">
+    </div>
+
+    <div class="nm-field">
+      <label for="bundle_text">Or paste opaque bundle JSON</label>
+      <textarea
+        class="nm-textarea"
+        id="bundle_text"
+        name="bundle_text"
+        placeholder='{"bundle_id":"bundle-act3-w6","watermark_seq":6}'
+      ></textarea>
+    </div>
+
+    <button class="nm-btn nm-btn-accent" type="submit">Verify &amp; Import Active-State Bundle</button>
+  </form>
+</section>
+
+{% if bundle %}
+<section class="nm-card" aria-label="Dual verification verdict">
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">Independent Verification Reports</h2>
+    {% if bundle.reports_byte_identical %}
+      <span class="nm-badge nm-badge-ok">BYTE-IDENTICAL: YES</span>
+    {% else %}
+      <span class="nm-badge nm-badge-danger">BYTE-IDENTICAL: NO · IMPORT REFUSED</span>
+    {% endif %}
+    {% if bundle.read_only_mode %}
+      <span class="nm-badge nm-badge-danger">READ-ONLY MODE</span>
+    {% else %}
+      <span class="nm-badge nm-badge-ok">IMPORTED</span>
+    {% endif %}
+  </div>
+
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Bundle ID</dt>
+      <dd class="nm-mono">{{ bundle.bundle_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Import state</dt>
+      <dd class="nm-mono">{{ bundle.state }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Watermark sequence</dt>
+      <dd class="nm-mono">W={{ bundle.watermark_seq }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Unresolved effects digest</dt>
+      <dd class="nm-mono">{{ bundle.unresolved_effects_digest | short_digest }}</dd>
+    </div>
+  </dl>
+</section>
+
+{% for report in [bundle.report_primary, bundle.report_secondary] %}
+<section class="nm-card" aria-label="Verification report: {{ report.verifier_name }}">
+  <div class="nm-chip-row">
+    <h3 class="nm-card-title">{{ report.verifier_name }}</h3>
+    {% if report.verdict == 'ALLOW' %}
+      <span class="nm-badge nm-badge-ok">ALLOW</span>
+    {% else %}
+      <span class="nm-badge nm-badge-danger">DENY</span>
+    {% endif %}
+    <span class="nm-badge">{{ report.completeness_label }}</span>
+  </div>
+  <p class="nm-lead">{{ report.implementation_note }}</p>
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Canonical report digest</dt>
+      <dd class="nm-mono">{{ report.canonical_report_digest | short_digest }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Active-state summary digest</dt>
+      <dd class="nm-mono">{{ report.active_state_summary_digest | short_digest }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Signatures / Merkle roots</dt>
+      <dd class="nm-mono">{{ report.checked_signatures }} sigs · {{ report.checked_merkle_roots }} roots</dd>
+    </div>
+    {% if report.reason_codes %}
+    <div class="nm-kv-row">
+      <dt>Reason codes</dt>
+      <dd class="nm-mono">{{ report.reason_codes | join(", ") }}</dd>
+    </div>
+    {% endif %}
+  </dl>
+  <ul class="nm-checks">
+    {% for chk in report.checks %}
+      <li>
+        <strong>{{ "PASS" if chk.passed else "FAIL" }}:</strong> {{ chk.check_name }} — {{ chk.detail }}
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endfor %}
+
+<section class="nm-card" aria-label="Previous client writer fence">
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">Previous Client Fenced</h2>
+    {% if bundle.previous_client_fenced %}
+      <span class="nm-badge nm-badge-ok">FENCED AT BLOCK #{{ bundle.rebind_block_seq }}</span>
+    {% else %}
+      <span class="nm-badge nm-badge-warn">NOT FENCED</span>
+    {% endif %}
+  </div>
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Previous client</dt>
+      <dd class="nm-mono">{{ bundle.previous_client_name }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Fenced delegate key</dt>
+      <dd class="nm-mono">{{ bundle.previous_delegate_key_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Active Nomad delegate key</dt>
+      <dd class="nm-mono">{{ bundle.new_delegate_key_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Policy epoch transition</dt>
+      <dd class="nm-mono">E={{ bundle.previous_policy_epoch }} -> E={{ bundle.rebind_policy_epoch }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Exclusive writer fence</dt>
+      <dd>{{ "Active (Nomad sole writer)" if bundle.writer_fence_active else "Inactive (read-only)" }}</dd>
+    </div>
+  </dl>
+</section>
+
+<section class="nm-card" aria-label="Budget carried over">
+  <h2 class="nm-card-title">Budget Carried Over</h2>
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Mandate cap</dt>
+      <dd class="nm-amount">{{ bundle.carried_budget.cap_micro | knc }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Active holds</dt>
+      <dd class="nm-amount">{{ bundle.carried_budget.active_holds_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Carry buffers</dt>
+      <dd class="nm-amount">{{ bundle.carried_budget.carry_buffers_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Settled</dt>
+      <dd class="nm-amount">{{ bundle.carried_budget.settled_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Remaining budget</dt>
+      <dd class="nm-amount">{{ bundle.carried_budget.remaining_micro | knc_short }}</dd>
+    </div>
+  </dl>
+</section>
+
+<section class="nm-card" aria-label="Holds carried over">
+  <h2 class="nm-card-title">Holds Carried Over</h2>
+  {% for hold in bundle.carried_holds %}
+    <dl class="nm-kv">
+      <div class="nm-kv-row">
+        <dt>Hold ID</dt>
+        <dd class="nm-mono">{{ hold.hold_id }} ({{ hold.state }})</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Pinned term_cid</dt>
+        <dd class="nm-mono">{{ hold.term_cid | short_digest }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Total locked (P + carry)</dt>
+        <dd class="nm-amount">{{ hold.total_locked_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Live value at watermark</dt>
+        <dd class="nm-amount">{{ hold.live_value_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Undisputed part</dt>
+        <dd class="nm-amount">{{ hold.undisputed_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Frozen dispute slice</dt>
+        <dd class="nm-amount">{{ hold.frozen_slice_micro | knc_short }}</dd>
+      </div>
+    </dl>
+  {% endfor %}
+</section>
+
+<section class="nm-card" aria-label="Liabilities and unresolved effects carried over">
+  <h2 class="nm-card-title">Liabilities &amp; Unresolved Effects Carried Over</h2>
+  <dl class="nm-kv">
+    {% for liab in bundle.carried_liabilities %}
+      <div class="nm-kv-row">
+        <dt>{{ liab.label }} ({{ liab.reference_id }})</dt>
+        <dd>
+          <span class="nm-badge">{{ liab.status }}</span>
+          {% if liab.amount_micro %}
+            <span class="nm-amount">{{ liab.amount_micro | knc_short }}</span>
+          {% endif %}
+        </dd>
+      </div>
+    {% endfor %}
+  </dl>
+
+  {% if bundle.residual_notes %}
+    <ul class="nm-checks">
+      {% for note in bundle.residual_notes %}
+        <li>{{ note }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <div class="nm-alert nm-alert-warn">
+    <strong>Honest independence note:</strong> {{ bundle.honesty_disclosure }}
+  </div>
+
+  {% if not bundle.read_only_mode %}
+    <a class="nm-link-btn" href="/stay">Continue to Trip Timeline</a>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

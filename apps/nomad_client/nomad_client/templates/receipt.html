@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Receipt &amp; Bill of Materials</h1>
+  {% if receipt %}
+    <div class="nm-chip-row">
+      <span class="nm-badge nm-badge-ok">Block #{{ receipt.block_seq }}</span>
+      <span class="nm-badge">{{ receipt.status_label }}</span>
+    </div>
+
+    <dl class="nm-kv">
+      <div class="nm-kv-row">
+        <dt>Receipt ID</dt>
+        <dd class="nm-mono">{{ receipt.receipt_id }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Pinned term_cid</dt>
+        <dd class="nm-mono">{{ receipt.term_cid | short_digest }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Total locked</dt>
+        <dd class="nm-amount">{{ receipt.total_locked_micro | knc }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Paid to host</dt>
+        <dd class="nm-amount">{{ receipt.payout_to_host_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Returned / refunded to guest</dt>
+        <dd class="nm-amount">{{ receipt.refund_to_guest_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Demurrage to commons</dt>
+        <dd class="nm-amount">{{ receipt.demurrage_to_commons_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Net guest cost</dt>
+        <dd class="nm-amount">{{ receipt.net_guest_cost_micro | knc_short }}</dd>
+      </div>
+    </dl>
+
+    <h2 class="nm-card-title">Settlement Postings</h2>
+    <dl class="nm-kv">
+      {% for item in receipt.line_items %}
+        <div class="nm-kv-row">
+          <dt>{{ item.label }} · {{ item.party }}</dt>
+          <dd class="nm-amount">{{ item.amount_micro | knc_short }}</dd>
+        </div>
+      {% endfor %}
+    </dl>
+  {% else %}
+    <p class="nm-lead">No finalised receipt yet. Settle checkout and any open dispute to view the receipt and SPINE-BOM.</p>
+    <a class="nm-link-btn nm-btn-secondary" href="/stay">Back to Trip Timeline</a>
+  {% endif %}
+</section>
+
+{% if receipt and receipt.bom %}
+<section class="nm-card" aria-label="SPINE-BOM Bill of Materials">
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">SPINE-BOM (Bill of Materials)</h2>
+    <span class="nm-badge nm-badge-ok">{{ receipt.bom.completeness_label }}</span>
+  </div>
+  <p class="nm-lead">
+    Immutable provenance manifest declaring what the booking and settlement decisions relied on
+    (WWAA v5.3 pp.224, 416). A BOM edge alone creates no royalty obligation (p.108).
+  </p>
+
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>BOM revision CID</dt>
+      <dd class="nm-mono">{{ receipt.bom.bom_revision_cid | short_digest }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Answer digest</dt>
+      <dd class="nm-mono">{{ receipt.bom.answer_digest | short_digest }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Manifest digest</dt>
+      <dd class="nm-mono">{{ receipt.bom.manifest_digest | short_digest }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Evidence graph root</dt>
+      <dd class="nm-mono">{{ receipt.bom.evidence_graph_root | short_digest }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Evidence timestamp</dt>
+      <dd class="nm-mono">{{ receipt.bom.evidence_timestamp }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Closure limits (depth / nodes / edges)</dt>
+      <dd class="nm-mono">{{ receipt.bom.depth_limit }} / {{ receipt.bom.node_limit }} / {{ receipt.bom.edge_limit }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Unknown / revoked dependencies</dt>
+      <dd class="nm-mono">
+        {{ receipt.bom.unknown_dependencies | length }} unknown · {{ receipt.bom.revoked_dependencies | length }} revoked
+      </dd>
+    </div>
+    {% if receipt.bom.royalty_policy_digest %}
+    <div class="nm-kv-row">
+      <dt>Royalty policy digest</dt>
+      <dd class="nm-mono">{{ receipt.bom.royalty_policy_digest | short_digest }}</dd>
+    </div>
+    {% endif %}
+  </dl>
+
+  {% if receipt.bom.cited_revisions %}
+    <h3 class="nm-card-title">Cited Revisions</h3>
+    <ul class="nm-checks">
+      {% for rev in receipt.bom.cited_revisions %}
+        <li class="nm-mono">{{ rev }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

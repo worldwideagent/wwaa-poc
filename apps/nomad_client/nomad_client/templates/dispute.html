@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Open Partial Dispute</h1>
+  {% if dispute %}
+    <div class="nm-chip-row">
+      <span class="nm-badge nm-badge-warn">Reason: {{ dispute.reason }}</span>
+      {% if dispute.status == 'RESOLVED' %}
+        <span class="nm-badge nm-badge-ok">RESOLVED (Block #{{ dispute.resolved_block_seq }})</span>
+      {% else %}
+        <span class="nm-badge nm-badge-accent">{{ dispute.status }}</span>
+      {% endif %}
+      {% if dispute.within_pinned_limits %}
+        <span class="nm-badge nm-badge-ok">Within pinned terms limits</span>
+      {% else %}
+        <span class="nm-badge nm-badge-danger">Exceeds pinned terms</span>
+      {% endif %}
+    </div>
+
+    <dl class="nm-kv">
+      <div class="nm-kv-row">
+        <dt>Dispute ID</dt>
+        <dd class="nm-mono">{{ dispute.dispute_id }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Pinned term_cid</dt>
+        <dd class="nm-mono">{{ dispute.term_cid | short_digest }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Frozen dispute slice</dt>
+        <dd class="nm-amount">{{ dispute.frozen_slice_micro | knc }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Total hold</dt>
+        <dd class="nm-amount">{{ dispute.total_hold_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Undisputed part (unaffected)</dt>
+        <dd class="nm-amount">{{ dispute.undisputed_micro | knc_short }}</dd>
+      </div>
+    </dl>
+
+    <div class="nm-card nm-card-subtle" aria-label="Pinned terms limits">
+      <h2 class="nm-card-title">Limits Allowed by Pinned Terms</h2>
+      <p class="nm-lead">{{ dispute.pinned_rule_summary }}</p>
+      <dl class="nm-kv">
+        <div class="nm-kv-row">
+          <dt>Minimum allowed refund</dt>
+          <dd class="nm-amount">{{ dispute.pinned_min_refund_micro | knc_short }}</dd>
+        </div>
+        <div class="nm-kv-row">
+          <dt>Maximum allowed refund</dt>
+          <dd class="nm-amount">{{ dispute.pinned_max_refund_micro | knc_short }}</dd>
+        </div>
+      </dl>
+    </div>
+
+    <div class="nm-card nm-card-subtle" aria-label="Proposed disposition">
+      <h2 class="nm-card-title">Proposed Disposition</h2>
+      <dl class="nm-kv">
+        <div class="nm-kv-row">
+          <dt>Principal slice refunded to guest</dt>
+          <dd class="nm-amount">{{ dispute.proposed_refund_principal_micro | knc_short }}</dd>
+        </div>
+        <div class="nm-kv-row">
+          <dt>Live refund (principal + unused carry)</dt>
+          <dd class="nm-amount">{{ dispute.proposed_refund_live_micro | knc_short }}</dd>
+        </div>
+        <div class="nm-kv-row">
+          <dt>Payout to host from disputed slice</dt>
+          <dd class="nm-amount">{{ dispute.proposed_host_award_micro | knc_short }}</dd>
+        </div>
+        <div class="nm-kv-row">
+          <dt>Demurrage on disputed slice</dt>
+          <dd class="nm-amount">{{ dispute.proposed_demurrage_micro | knc_short }}</dd>
+        </div>
+      </dl>
+    </div>
+
+    <div class="nm-untrusted">
+      <span class="nm-untrusted-label">from host, unverified</span>
+      <span class="nm-untrusted-body"><bdi hx-disable>{{ dispute.counterparty_statement_untrusted | untrusted_cap }}</bdi></span>
+    </div>
+
+    {% if dispute.status != 'RESOLVED' %}
+      <form class="nm-form" method="post" action="/stay/dispute/accept">
+        <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+        <input type="hidden" name="operation_key" value="{{ operation_key }}">
+        <input type="hidden" name="dispute_id" value="{{ dispute.dispute_id }}">
+        <input type="hidden" name="term_cid" value="{{ dispute.term_cid }}">
+        <input type="hidden" name="hold_id" value="{{ dispute.hold_id }}">
+        <button class="nm-btn nm-btn-accent" type="submit">
+          Accept Disposition (Submit Unsigned Draft to Node)
+        </button>
+      </form>
+    {% else %}
+      <div class="nm-alert nm-alert-ok" role="status">
+        Dispute resolved under pinned terms in Block #{{ dispute.resolved_block_seq }}.
+      </div>
+      <a class="nm-link-btn" href="/stay/receipt">View Final Receipt &amp; Bill of Materials</a>
+    {% endif %}
+  {% else %}
+    <p class="nm-lead">No open partial dispute on Nomad.</p>
+    <a class="nm-link-btn nm-btn-secondary" href="/stay">Back to Trip Timeline</a>
+  {% endif %}
+</section>
+
+{% include "partials/draft_outcome.html" %}
+{% endblock %}

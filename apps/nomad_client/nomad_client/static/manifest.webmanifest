@@ -1,0 +1,8 @@
+{
+  "name": "Nomad — WWAA Rival Guest App (PoC)",
+  "short_name": "Nomad",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f2ea",
+  "theme_color": "#1e353d"
+}
