@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import secrets
 import socket
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, parse_index
+from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, loads_strict, parse_index
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import SchemaError
 from wwaa_core.types.signing import SignerOp, SignerResult
@@ -68,6 +68,62 @@ def _normalize_evidence(evidence: Mapping[str, Any] | None) -> dict[str, Any]:
         "approval_digest": evidence.get("approval_digest"),
         "policy_head_digest": evidence.get("policy_head_digest"),
     }
+
+
+def _normalize_signed_context(m: Mapping[str, Any] | bytes) -> dict[str, Any]:
+    """Accept either a signed-context mapping or its exact canonical JCS bytes."""
+    if isinstance(m, bytes):
+        parsed = loads_strict(m, reject_noncanonical=True)
+        if type(parsed) is not dict:
+            raise CanonicalError("signed.context bytes must decode to a JSON object")
+        return parsed
+    return dict(m)
+
+
+def _serialize_recheck_context(
+    *,
+    recheck_context: Mapping[str, Any] | None = None,
+    mandate_chain: Sequence[Any] | None = None,
+    public_keys: Mapping[str, Mapping[str, Any]] | None = None,
+    current_epoch: int | None = None,
+    amount: int | None = None,
+    fee_amount: int | None = None,
+    asset_id: str | None = None,
+    action_kind: str | None = None,
+    per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
+) -> dict[str, Any] | None:
+    ctx: dict[str, Any] = dict(recheck_context) if recheck_context is not None else {}
+    if mandate_chain is not None:
+        serialized_chain: list[dict[str, Any]] = []
+        for item in mandate_chain:
+            if hasattr(item, "body") and hasattr(item, "signature"):
+                serialized_chain.append(
+                    {"body": dict(item.body), "signature": dict(item.signature)}
+                )
+            else:
+                serialized_chain.append(dict(item))
+        ctx["mandate_chain"] = serialized_chain
+    if public_keys is not None:
+        ctx["public_keys"] = {kid: dict(rec) for kid, rec in public_keys.items()}
+    if current_epoch is not None:
+        ctx["current_epoch"] = current_epoch
+    if amount is not None:
+        ctx["amount"] = amount
+    if fee_amount is not None:
+        ctx["fee_amount"] = fee_amount
+    if asset_id is not None:
+        ctx["asset_id"] = asset_id
+    if action_kind is not None:
+        ctx["action_kind"] = action_kind
+    if per_action_limits is not None:
+        ctx["per_action_limits"] = {
+            digest_key: [
+                {"action_kind": act, "asset_id": asset, "max_amount": cap}
+                for (act, asset), cap in sorted(caps.items())
+            ]
+            for digest_key, caps in per_action_limits.items()
+        }
+    return ctx or None
 
 
 def _recv_exact(sock: socket.socket, nbytes: int) -> bytes:
@@ -222,10 +278,18 @@ class IsolatedSignerClient:
         self,
         *,
         account_id: str,
-        m: Mapping[str, Any],
+        m: Mapping[str, Any] | bytes,
         payload: Mapping[str, Any],
         evidence: Mapping[str, Any] | None = None,
         recheck_context: Mapping[str, Any] | None = None,
+        mandate_chain: Sequence[Any] | None = None,
+        public_keys: Mapping[str, Mapping[str, Any]] | None = None,
+        current_epoch: int | None = None,
+        amount: int | None = None,
+        fee_amount: int | None = None,
+        asset_id: str | None = None,
+        action_kind: str | None = None,
+        per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
         """Request a ``SIGN_DISPATCH`` signature over ``m`` bound to ``dispatch.envelope``."""
@@ -235,21 +299,32 @@ class IsolatedSignerClient:
             "req_id": req_id or _default_req_id(),
             "type": SignerOp.SIGN_DISPATCH.value,
             "account_id": account_id,
-            "m": dict(m),
+            "m": _normalize_signed_context(m),
             "kem_ciphertext": None,
             "evidence": _normalize_evidence(evidence),
             "payload_type": "dispatch.envelope",
             "payload": dict(payload),
         }
-        if recheck_context is not None:
-            req["recheck_context"] = dict(recheck_context)
+        merged_ctx = _serialize_recheck_context(
+            recheck_context=recheck_context,
+            mandate_chain=mandate_chain,
+            public_keys=public_keys,
+            current_epoch=current_epoch,
+            amount=amount,
+            fee_amount=fee_amount,
+            asset_id=asset_id,
+            action_kind=action_kind,
+            per_action_limits=per_action_limits,
+        )
+        if merged_ctx is not None:
+            req["recheck_context"] = merged_ctx
         return self.call("delegate", req)
 
     def sign_wwap_envelope(
         self,
         *,
         account_id: str,
-        m: Mapping[str, Any],
+        m: Mapping[str, Any] | bytes,
         payload_type: str,
         payload: Mapping[str, Any],
         evidence: Mapping[str, Any] | None = None,
@@ -262,7 +337,7 @@ class IsolatedSignerClient:
             "req_id": req_id or _default_req_id(),
             "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
             "account_id": account_id,
-            "m": dict(m),
+            "m": _normalize_signed_context(m),
             "kem_ciphertext": None,
             "evidence": _normalize_evidence(evidence),
             "payload_type": payload_type,
@@ -274,10 +349,18 @@ class IsolatedSignerClient:
         self,
         *,
         account_id: str,
-        m: Mapping[str, Any],
+        m: Mapping[str, Any] | bytes,
         payload: Mapping[str, Any],
         evidence: Mapping[str, Any] | None = None,
         recheck_context: Mapping[str, Any] | None = None,
+        mandate_chain: Sequence[Any] | None = None,
+        public_keys: Mapping[str, Mapping[str, Any]] | None = None,
+        current_epoch: int | None = None,
+        amount: int | None = None,
+        fee_amount: int | None = None,
+        asset_id: str | None = None,
+        action_kind: str | None = None,
+        per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
         """Request a ``SIGN_CHILD_MANDATE`` signature over ``m`` bound to ``auth.child_mandate``."""
@@ -287,14 +370,25 @@ class IsolatedSignerClient:
             "req_id": req_id or _default_req_id(),
             "type": SignerOp.SIGN_CHILD_MANDATE.value,
             "account_id": account_id,
-            "m": dict(m),
+            "m": _normalize_signed_context(m),
             "kem_ciphertext": None,
             "evidence": _normalize_evidence(evidence),
             "payload_type": "auth.child_mandate",
             "payload": dict(payload),
         }
-        if recheck_context is not None:
-            req["recheck_context"] = dict(recheck_context)
+        merged_ctx = _serialize_recheck_context(
+            recheck_context=recheck_context,
+            mandate_chain=mandate_chain,
+            public_keys=public_keys,
+            current_epoch=current_epoch,
+            amount=amount,
+            fee_amount=fee_amount,
+            asset_id=asset_id,
+            action_kind=action_kind,
+            per_action_limits=per_action_limits,
+        )
+        if merged_ctx is not None:
+            req["recheck_context"] = merged_ctx
         return self.call("delegate", req)
 
     def sign_spine_decision(
