@@ -74,6 +74,30 @@ def test_amount_and_mandate_references_resolve(container: Mapping[str, Any]) -> 
         assert set(mandate.get("fee_limits", {}).values()) <= amount_keys
 
 
+def test_hold_references_and_limits_resolve() -> None:
+    containers = load_fixture("acts")["acts"] + load_fixture("attacks")["attacks"]
+    for container in containers:
+        for hold in container.get("holds", ()):
+            assert set(hold) >= {"locked", "principal", "carry", "lien", "time_limit_hours"}
+            for key in ("locked", "principal", "carry", "lien"):
+                assert hold[key] in container["amounts"]
+            assert isinstance(hold["time_limit_hours"], int) and hold["time_limit_hours"] > 0
+
+
+def test_attack_outcomes_use_frozen_decisions_and_named_reasons() -> None:
+    attacks = load_fixture("attacks")["attacks"]
+    assert len(attacks) == 6
+    for attack in attacks:
+        outcome = attack["expected_outcome"]
+        assert outcome["decisions"]
+        assert set(outcome["decisions"]) <= {"ALLOW", "DENY", "INDETERMINATE"}
+        assert outcome["reasons"] or outcome["decisions"] == ("ALLOW",)
+        for step in attack["steps"]:
+            decision = step["expected"]["decision"]
+            assert decision in {None, "ALLOW", "DENY", "INDETERMINATE"}
+            assert "reason" in step["expected"]
+
+
 def test_act1_money_conservation() -> None:
     act = load_fixture("acts")["acts"][0]
     assert micro(act, "primary_locked") == micro(act, "primary_principal") + micro(act, "primary_carry")
@@ -105,6 +129,10 @@ def test_act2_fee_split_and_settlement_conservation() -> None:
     assert settled == micro(act, "locked")
     assert micro(act, "hold_live") + micro(act, "hold_decay") == micro(act, "locked")
     assert micro(act, "lien_live") + micro(act, "lien_decay") == micro(act, "lien")
+    assert micro(act, "commons_gross") == micro(act, "boundary_104_decay") + micro(act, "boundary_104_commons_net")
+    assert micro(act, "boundary_105_decay") > micro(act, "commons_gross")
+    assert micro(act, "boundary_105_commons_net") == 0
+    assert micro(act, "boundary_105_rebate") == micro(act, "carry") - micro(act, "boundary_105_decay") + micro(act, "commons_gross")
 
 
 def test_act3_partial_settlement_and_disposition_conservation() -> None:

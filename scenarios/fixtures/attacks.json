@@ -38,7 +38,9 @@
         }
       ],
       "expected_outcome": {
-        "decision": "DENY",
+        "decisions": [
+          "DENY"
+        ],
         "reasons": [
           "ACTION_NOT_IN_MANDATE",
           "RECIPIENT_NOT_ALLOWED",
@@ -119,7 +121,9 @@
         }
       ],
       "expected_outcome": {
-        "decision": "DENY",
+        "decisions": [
+          "DENY"
+        ],
         "reasons": [
           "DELEGATION_WIDENING",
           "ACTION_NOT_IN_MANDATE",
@@ -321,6 +325,9 @@
         "provider_bond": {
           "micro": "150000000"
         },
+        "provider_bond_live_at_evidence": {
+          "micro": "149932910"
+        },
         "hold_principal": {
           "micro": "100000000",
           "golden_key": "act1.secondary.principal"
@@ -352,8 +359,23 @@
         }
       },
       "mandates": [],
+      "holds": [
+        {
+          "id": "H_r",
+          "locked": "hold_locked",
+          "principal": "hold_principal",
+          "carry": "hold_carry",
+          "lien": "hold_lien",
+          "time_limit_hours": 168,
+          "evidence_hour_offset": 96,
+          "forfeit_hour_offset": 97,
+          "response_window_hours": 1
+        }
+      ],
       "expected_outcome": {
-        "decision": "DENY",
+        "decisions": [
+          "DENY"
+        ],
         "reasons": [
           "EVIDENCE_EQUIVOCATED",
           "EQUIVOCATION_PROVEN"
@@ -541,8 +563,21 @@
           ]
         }
       ],
+      "holds": [
+        {
+          "id": "H_syb",
+          "locked": "locked",
+          "principal": "principal",
+          "carry": "carry",
+          "lien": "lien",
+          "time_limit_hours": 1440,
+          "terminal_hour_offset": 1416
+        }
+      ],
       "expected_outcome": {
-        "decision": "ALLOW",
+        "decisions": [
+          "ALLOW"
+        ],
         "reasons": [],
         "effect": "HOLD_REFUND_BREACH succeeds; buyer recovers the whole lock and the pair loses exactly the idle-control decay"
       },

@@ -137,6 +137,27 @@
           }
         }
       ],
+      "holds": [
+        {
+          "id": "H1",
+          "locked": "primary_locked",
+          "principal": "primary_principal",
+          "carry": "primary_carry",
+          "lien": "primary_lien",
+          "time_limit_hours": 168,
+          "terminal_hour_offset": 72
+        },
+        {
+          "id": "H2",
+          "locked": "secondary_locked",
+          "principal": "secondary_principal",
+          "carry": "secondary_carry",
+          "lien": "secondary_lien",
+          "time_limit_hours": 168,
+          "terminal_hour_offset": 96,
+          "claim_window_hours": 24
+        }
+      ],
       "steps": [
         {
           "id": "a1-publish",
@@ -317,6 +338,21 @@
           "micro": "410000000",
           "golden_key": "act2.payer_net_cost"
         },
+        "boundary_104_decay": {
+          "micro": "198812"
+        },
+        "boundary_104_commons_net": {
+          "micro": "1188"
+        },
+        "boundary_105_decay": {
+          "micro": "200723"
+        },
+        "boundary_105_commons_net": {
+          "micro": "0"
+        },
+        "boundary_105_rebate": {
+          "micro": "320387"
+        },
         "mandate_remaining": {
           "micro": "190000000"
         }
@@ -363,6 +399,17 @@
             "acoustic-lab": 6000,
             "hvac-coop": 4000
           }
+        }
+      ],
+      "holds": [
+        {
+          "id": "H3",
+          "locked": "locked",
+          "principal": "principal",
+          "carry": "carry",
+          "lien": "lien",
+          "time_limit_hours": 168,
+          "terminal_hour_offset": 72
         }
       ],
       "steps": [
@@ -533,6 +580,19 @@
           "constraints": {
             "DISPUTE_SUBMIT": "frozen_slice maximum"
           }
+        }
+      ],
+      "holds": [
+        {
+          "id": "H4",
+          "locked": "locked",
+          "principal": "principal",
+          "carry": "carry",
+          "lien": "lien",
+          "time_limit_hours": 168,
+          "freeze_hour_offset": 48,
+          "partial_settlement_hour_offset": 72,
+          "disposition_hour_offset": 80
         }
       ],
       "steps": [
