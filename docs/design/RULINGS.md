@@ -282,10 +282,14 @@ These were decided by the integrator when a merged package or a cross-check rais
     (`docs/design/reviews/TRUST-PATH-REVIEW-1.md`; finding numbers in brackets).
     - **What is signed is what the gate decided** [2, 3, 19]. A delegate key signs an outbound
       message only for a draft the gate answered `ALLOW`, and signs exactly the context bytes
-      the gate returned. The node never builds or edits an outbound record after the decision.
-      The gate builds the outbound record itself from the draft, the pinned terms and its
-      snapshot, through one closed table in the core library that maps each action kind to the
-      wire record it produces, its audience, and whether and how it carries value. The gate's
+      the gate returned. The outbound record is fixed before the decision and is an input to
+      it: the node hands the gate the record it proposes to send together with the draft, and
+      never builds or edits one afterwards. One closed table in the core library maps each
+      action kind to the wire record it produces, its audience, and whether and how it carries
+      value; the gate checks the proposed record field by field against the draft, the pinned
+      terms and its snapshot through that table (where the record is fully determined by them,
+      the table builds it and the gate compares bytes), and refuses a record the table does not
+      account for. The gate's
       `action_intent` names that record (`effect_payload_type`, `effect_payload_digest`); the
       signed context's `payload_digest` is the same digest, its purpose is `WWAP_ENVELOPE`, its
       audience is the real recipient, and `mandate_digest` is the leaf mandate. Purpose
