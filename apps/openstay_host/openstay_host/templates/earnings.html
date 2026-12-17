@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Earnings and bond{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <p class="eyebrow">Node read model</p>
+    <h1>Earnings &amp; bond</h1>
+    <p>Every value below is an integer micro-unit amount supplied by the node and formatted here as text.</p>
+  </section>
+  <section class="metric-grid" aria-label="Balance summary">
+    <div class="metric"><span>Spendable</span><strong>{{ money(earnings.spendable) }}</strong></div>
+    <div class="metric"><span>Bond</span><strong>{{ money(earnings.bond) }}</strong></div>
+    <div class="metric"><span>Settled earnings</span><strong>{{ money(earnings.settled_total) }}</strong></div>
+  </section>
+  <section class="card" aria-labelledby="holds-title">
+    <h2 id="holds-title">Holds</h2>
+    {% if earnings.holds %}
+      {% for hold in earnings.holds %}
+        <article class="ledger-row">
+          <h3>{{ hold.hold_id }}</h3>
+          <p class="amount">{{ money(hold.amount) }}</p>
+          <p>{{ hold.state }} · {{ hold.release_label }}</p>
+          <code>{{ hold.term_cid }}</code>
+        </article>
+      {% endfor %}
+    {% else %}<p>No holds reported in this fixture state.</p>{% endif %}
+  </section>
+  <section class="card" aria-labelledby="liens-title">
+    <h2 id="liens-title">Bond liens</h2>
+    {% if earnings.liens %}
+      <dl class="amount-list">
+        {% for lien in earnings.liens %}
+          <div><dt>{{ lien.lien_id }} · {{ lien.state }}</dt><dd>{{ money(lien.amount) }}</dd></div>
+        {% endfor %}
+      </dl>
+    {% else %}<p>No liens reported in this fixture state.</p>{% endif %}
+  </section>
+  <section class="card" aria-labelledby="postings-title">
+    <h2 id="postings-title">Settled amounts</h2>
+    {% if earnings.postings %}
+      <dl class="amount-list">
+        {% for posting in earnings.postings %}
+          <div><dt>{{ posting.label }} · {{ posting.state }}</dt><dd>{{ money(posting.amount) }}</dd></div>
+        {% endfor %}
+      </dl>
+    {% else %}<p>No settled amounts yet.</p>{% endif %}
+  </section>
+{% endblock %}

@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Move your live stay, keep your guarantees</h1>
+  <p class="nm-lead">
+    Nomad is an independent guest app on WWAA. Bring a live stay from another client mid-trip
+    or search and book directly through your own agent node.
+  </p>
+
+  <a class="nm-link-btn nm-btn-accent" href="/import">
+    Bring my stay from another app
+  </a>
+  <a class="nm-link-btn nm-btn-secondary" href="/search">
+    Search &amp; book a new stay
+  </a>
+</section>
+
+{% if stay %}
+<section class="nm-card" aria-label="Active stay summary">
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">Active Stay</h2>
+    <span class="nm-badge nm-badge-ok">{{ stay.source_kind }}</span>
+    {% if stay.dispute_open %}
+      <span class="nm-badge nm-badge-warn">Partial dispute open</span>
+    {% endif %}
+  </div>
+
+  <div class="nm-untrusted">
+    <span class="nm-untrusted-label">from host, unverified</span>
+    <span class="nm-untrusted-body"><bdi hx-disable>{{ stay.listing_title_untrusted | untrusted_cap }}</bdi></span>
+  </div>
+
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Status</dt>
+      <dd>{{ stay.status_label }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Total locked</dt>
+      <dd class="nm-amount">{{ stay.total_locked_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Undisputed part</dt>
+      <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Frozen dispute slice</dt>
+      <dd class="nm-amount">{{ stay.frozen_slice_micro | knc_short }}</dd>
+    </div>
+  </dl>
+
+  <div class="nm-btn-row">
+    <a class="nm-link-btn" href="/stay">Trip timeline</a>
+    <a class="nm-link-btn nm-btn-secondary" href="/stay/access">Access code</a>
+  </div>
+</section>
+{% endif %}
+
+<section class="nm-card nm-card-subtle" aria-label="Node status">
+  <h2 class="nm-card-title">Node Snapshot</h2>
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Account</dt>
+      <dd class="nm-mono">{{ principal.account_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Policy epoch</dt>
+      <dd class="nm-mono">E={{ principal.policy_epoch }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Previous client fenced</dt>
+      <dd>{{ "Yes (writer fence active)" if principal.previous_client_fenced else "No active transfer" }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Mandate budget remaining</dt>
+      <dd class="nm-amount">{{ principal.budget.remaining_micro | knc_short }}</dd>
+    </div>
+    {% for bal in balances %}
+    <div class="nm-kv-row">
+      <dt>Balance ({{ bal.kind }})</dt>
+      <dd class="nm-amount">{{ bal.live_micro | knc_short }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+</section>
+{% endblock %}

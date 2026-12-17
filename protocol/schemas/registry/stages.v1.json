@@ -1,0 +1,11 @@
+[
+  "DRAFT",
+  "ELIGIBLE",
+  "RESERVED",
+  "DISPATCHED",
+  "UNKNOWN",
+  "CONFIRMED",
+  "SETTLED",
+  "DENIED",
+  "EXPIRED"
+]

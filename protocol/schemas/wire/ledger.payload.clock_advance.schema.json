@@ -1,0 +1,26 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.clock_advance",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Advance the logical clock by one epoch. Zero postings.",
+  "properties": {
+    "from_epoch": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.clock_advance/1"
+    },
+    "to_epoch": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "from_epoch",
+    "to_epoch"
+  ],
+  "title": "ledger.payload.clock_advance",
+  "type": "object"
+}

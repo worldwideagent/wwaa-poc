@@ -1,0 +1,121 @@
+{
+  "$id": "wwaa-poc/v1/spine.revision",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One immutable SPINE revision header. The payload is a digest, not embedded bytes.",
+  "properties": {
+    "author_principal": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "compartment": {
+      "enum": [
+        "PRIVATE",
+        "MESH",
+        "PUBLIC_ADVISORY"
+      ],
+      "type": "string"
+    },
+    "license_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "object_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "payload_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "policy_revision": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "purpose": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/spine.revision/1"
+    },
+    "source_episode_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "spine_class": {
+      "enum": [
+        "STATE",
+        "PROCEDURES",
+        "INVARIANTS",
+        "NOTES",
+        "EPISODES"
+      ],
+      "type": "string"
+    },
+    "supersedes": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "valid_from": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "valid_to": {
+      "anyOf": [
+        {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "object_id",
+    "spine_class",
+    "compartment",
+    "purpose",
+    "author_principal",
+    "license_digest",
+    "policy_revision",
+    "supersedes",
+    "valid_from",
+    "valid_to",
+    "payload_digest",
+    "source_episode_digest"
+  ],
+  "title": "spine.revision",
+  "type": "object"
+}

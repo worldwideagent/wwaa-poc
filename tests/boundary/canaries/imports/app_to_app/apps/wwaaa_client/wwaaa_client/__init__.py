@@ -1,0 +1,1 @@
+"""Other application fixture."""

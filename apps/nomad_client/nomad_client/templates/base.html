@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"selfRequestsOnly":true}'>
+  <title>{{ page_title }}</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/css/nomad.css">
+  <script src="/static/vendor/htmx.min.js" integrity="{{ htmx_sri }}" defer></script>
+</head>
+<body hx-headers='{"{{ csrf_header_name }}":"{{ csrf_token }}"}'{% block body_attrs %}{% endblock %}>
+  <header class="nm-header" role="banner">
+    <div class="nm-brand">
+      <p class="nm-brand-title">Nomad</p>
+      <span class="nm-brand-sub">Rival Guest App · {{ principal.owner_label }}</span>
+    </div>
+    <span class="nm-epoch-pill" aria-label="Policy epoch">Epoch E={{ principal.policy_epoch }}</span>
+  </header>
+
+  <main class="nm-main" role="main">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="nm-footer" role="contentinfo">
+    <p>
+      <strong>Unofficial proof of concept</strong> of ideas from the draft WWAA v5.3
+      specification. Not reviewed or endorsed by the spec publisher; no affiliation with
+      Airbnb, Mozilla or NIST.
+    </p>
+    <p>
+      All balances and prices use <strong>KNC (valueless test credit)</strong>, not real
+      money. Nomad holds no private keys; every action is submitted as an unsigned draft to
+      your agent node.
+    </p>
+  </footer>
+
+  <nav class="nm-bottom-nav" aria-label="Primary navigation">
+    <a class="nm-nav-item" href="/" {% if active_tab == 'home' %}aria-current="page"{% endif %}>Home</a>
+    <a class="nm-nav-item" href="/import" {% if active_tab == 'import' %}aria-current="page"{% endif %}>Import</a>
+    <a class="nm-nav-item" href="/stay" {% if active_tab == 'stay' %}aria-current="page"{% endif %}>Stay</a>
+    <a class="nm-nav-item" href="/search" {% if active_tab == 'search' %}aria-current="page"{% endif %}>Search</a>
+    <a class="nm-nav-item" href="/mandate" {% if active_tab == 'mandate' %}aria-current="page"{% endif %}>Mandate</a>
+  </nav>
+</body>
+</html>

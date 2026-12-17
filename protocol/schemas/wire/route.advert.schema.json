@@ -1,0 +1,41 @@
+{
+  "$id": "wwaa-poc/v1/route.advert",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Discovery offer. Catalogue row ``route.advert`` (spec p.249).",
+  "properties": {
+    "app_synopsis": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    },
+    "availability_hint": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "coarse_scope": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "revision": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/route.advert/1"
+    },
+    "topic": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "revision",
+    "topic",
+    "coarse_scope",
+    "availability_hint",
+    "app_synopsis"
+  ],
+  "title": "route.advert",
+  "type": "object"
+}

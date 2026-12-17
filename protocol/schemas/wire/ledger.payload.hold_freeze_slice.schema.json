@@ -1,0 +1,56 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.hold_freeze_slice",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Freeze a slice of a hold. The plan's name; appendix C.3's HOLD_FREEZE lost.",
+  "properties": {
+    "amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "frozen_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "hold_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "hold_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.hold_freeze_slice/1"
+    },
+    "slice_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "hold_id",
+    "slice_id",
+    "hold_account",
+    "frozen_account",
+    "amount"
+  ],
+  "title": "ledger.payload.hold_freeze_slice",
+  "type": "object"
+}

@@ -1,0 +1,193 @@
+{
+  "$id": "wwaa-poc/v1/terms",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Closed protocol terms plus opaque ``app_terms``. The object digest is ``term_cid``.",
+  "properties": {
+    "app_terms": {
+      "additionalProperties": false,
+      "properties": {
+        "app_schema_cid": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "body": {
+          "description": "Opaque to protocol code. It is hashed and never interpreted.",
+          "type": "object"
+        },
+        "schema": {
+          "const": "wwaa-poc/app_terms/1"
+        }
+      },
+      "required": [
+        "schema",
+        "app_schema_cid",
+        "body"
+      ],
+      "type": "object"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "bond_ref": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "completion_predicate_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "dispute_policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "fees": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "fee_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fee_id",
+          "payee_account_id",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "hash_suite": {
+      "const": "shake256-512"
+    },
+    "holds": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "max_hold_epochs": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "release_rule_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "amount",
+          "release_rule_digest",
+          "max_hold_epochs"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "observation_slots": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "price": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "rights_dependencies": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "bom_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "fee": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "license_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "payer_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "royalty_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "license_digest",
+          "royalty_policy_digest",
+          "bom_revision_digest",
+          "fee",
+          "payer_account_id"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "schema": {
+      "const": "wwaa-poc/terms/1"
+    }
+  },
+  "required": [
+    "schema",
+    "hash_suite",
+    "asset_id",
+    "exponent",
+    "price",
+    "fees",
+    "holds",
+    "completion_predicate_digest",
+    "dispute_policy_digest",
+    "rights_dependencies",
+    "observation_slots",
+    "bond_ref",
+    "app_terms"
+  ],
+  "title": "terms",
+  "type": "object"
+}

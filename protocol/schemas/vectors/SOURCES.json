@@ -1,0 +1,47 @@
+{
+  "schema_version": "wwaa-poc.vector-sources/1",
+  "notice": "Known-answer test (KAT) vectors for cross-implementation verification and regression testing. Passing these vectors is NOT NIST FIPS 140-3 or ACVP validation.",
+  "raw_files": [
+    {
+      "id": "nist-acvp-fips205-sigver",
+      "repository": "usnistgov/ACVP-Server",
+      "tag": "v1.1.0.42",
+      "path": "gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json",
+      "sha256": "a013fc2104f4ed4799d96d51141f65b965969b2cf10646626a021b6d456ce792",
+      "licence": "US Government work, public domain (17 U.S.C. 105)",
+      "vendored_into": "fips205_sigver.v1.json",
+      "selection": "External-interface pure (non-prehash) groups for SLH-DSA-SHAKE-128s (tg25, 10 cases) and SLH-DSA-SHAKE-128f (tg7, 10 cases), including both passing cases and every failure reason."
+    }
+  ],
+  "vendored_files": {
+    "fips205_sigver.v1.json": {
+      "format": "wwaa-poc.fips205-sigver/1",
+      "sha256": "0d99a34125f9800b94e1429ac9a8dd962298261684d6dbf99d5b034cf22f02cb",
+      "origin_summary": "Subset of NIST ACVP-Server v1.1.0.42 FIPS 205 SLH-DSA sigVer vectors (external/pure SHAKE-128s and SHAKE-128f).",
+      "licence": "US Government work, public domain (17 U.S.C. 105)"
+    },
+    "jcs.v1.json": {
+      "format": "wwaa-poc.jcs-vectors/1",
+      "sha256": "135555e7b5463a6b9ecb01c4e5f388572eec0c84a2fda700923bb189ba077997",
+      "origin_summary": "Per-case origin marked: 'rfc8785' (RFC 8785 examples) and 'verify2' (wwaa-poc integer-only profile cases).",
+      "licence": "Apache-2.0 (wwaa-poc); RFC 8785 examples from IETF RFC 8785"
+    },
+    "digest.v1.json": {
+      "format": "wwaa-poc.digest-vectors/1",
+      "sha256": "08342ff7e87b037c7248acb685de6b1ebaac7d165577f76bd4c704abe05d6cb1",
+      "origin_summary": "Per-case origin marked: 'fips202' (published NIST SHAKE256 test vectors) and 'verify2' (wwaa-poc tagged H(tag, x) and s512 parser cases).",
+      "licence": "US Government work, public domain (FIPS 202 values); Apache-2.0 (wwaa-poc tagged cases)"
+    },
+    "merkle.v1.json": {
+      "format": "wwaa-poc.merkle-vectors/1",
+      "sha256": "4c37284029df9e55f0904b027d0f5ba2059e36cf3d98decc550f887bafaba400",
+      "origin_summary": "Per-case origin marked: 'verify2' (count-bound SHAKE256-512 Merkle trees for n=0..5, 7, 8 and 3-vs-4 non-duplication).",
+      "licence": "Apache-2.0 (wwaa-poc)"
+    }
+  },
+  "standards": [
+    "NIST FIPS 205 (2024-08-13): Stateless Hash-Based Digital Signature Standard (SLH-DSA)",
+    "NIST FIPS 202 (2015-08): SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions",
+    "IETF RFC 8785 (2020-06): JSON Canonicalization Scheme (JCS)"
+  ]
+}

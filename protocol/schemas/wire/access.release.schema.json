@@ -1,0 +1,83 @@
+{
+  "$id": "wwaa-poc/v1/access.release",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Sealed delivery. Ciphertext lengths are the frozen suite sizes (review U-12).",
+  "properties": {
+    "aead_ciphertext": {
+      "pattern": "^(?:[0-9a-f]{2}){16,20000}$",
+      "type": "string"
+    },
+    "aead_nonce": {
+      "pattern": "^(?:[0-9a-f]{2}){12}$",
+      "type": "string"
+    },
+    "aead_suite": {
+      "const": "chacha20-poly1305"
+    },
+    "kem_ciphertext": {
+      "pattern": "^(?:[0-9a-f]{2}){9752}$",
+      "type": "string"
+    },
+    "kem_suite": {
+      "const": "frodokem-640-shake-salted"
+    },
+    "order_ref": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "recipient_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "resource_ref": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "revocation_rule_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/access.release/1"
+    },
+    "sender_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "valid_interval": {
+      "additionalProperties": false,
+      "properties": {
+        "expires_at": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "not_before": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "not_before",
+        "expires_at"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "order_ref",
+    "sender_authority_id",
+    "recipient_authority_id",
+    "resource_ref",
+    "valid_interval",
+    "revocation_rule_digest",
+    "kem_suite",
+    "kem_ciphertext",
+    "aead_suite",
+    "aead_nonce",
+    "aead_ciphertext"
+  ],
+  "title": "access.release",
+  "type": "object"
+}

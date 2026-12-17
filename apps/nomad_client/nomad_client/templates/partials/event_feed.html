@@ -1,0 +1,44 @@
+<section
+  id="nomad-event-feed"
+  class="nm-card"
+  aria-live="polite"
+  {% if not stream_complete %}
+  hx-get="/stay/events?cursor={{ next_cursor }}"
+  hx-trigger="every 2s"
+  hx-swap="outerHTML"
+  {% endif %}
+>
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">Node Event Feed</h2>
+    {% if stream_complete %}
+      <span class="nm-badge nm-badge-ok">Settled · Polling stopped</span>
+    {% else %}
+      <span class="nm-badge">Live poll · cursor {{ next_cursor }}</span>
+    {% endif %}
+  </div>
+
+  {% if events %}
+    <ol class="nm-timeline">
+      {% for ev in events %}
+        <li class="nm-timeline-item">
+          <div class="nm-timeline-meta">
+            <span>#{{ ev.seq }} · {{ ev.kind }}</span>
+            <span>{{ ev.recorded_at }}</span>
+          </div>
+          <div>{{ ev.summary }}</div>
+          {% if ev.operation_id %}
+            <div class="nm-mono">op: {{ ev.operation_id }}</div>
+          {% endif %}
+          {% if ev.counterparty_text %}
+            <div class="nm-untrusted">
+              <span class="nm-untrusted-label">{{ ev.counterparty_label }}</span>
+              <span class="nm-untrusted-body"><bdi hx-disable>{{ ev.counterparty_text | untrusted_cap }}</bdi></span>
+            </div>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ol>
+  {% else %}
+    <p class="nm-lead">No events recorded on your node yet.</p>
+  {% endif %}
+</section>

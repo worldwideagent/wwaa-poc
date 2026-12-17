@@ -1,0 +1,96 @@
+{
+  "$id": "wwaa-poc/v1/dispute.disposition",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Bilateral disposition. Awards, case cost and release sum to the held amount.",
+  "properties": {
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "awards": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payee_account_id",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "basis_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "case_cost": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "case_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "claimant_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "held_amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "hold_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "release_amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "respondent_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/dispute.disposition/1"
+    },
+    "term_cid": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "case_id",
+    "term_cid",
+    "hold_id",
+    "held_amount",
+    "claimant_authority_id",
+    "respondent_authority_id",
+    "awards",
+    "case_cost",
+    "release_amount",
+    "basis_digest"
+  ],
+  "title": "dispute.disposition",
+  "type": "object"
+}

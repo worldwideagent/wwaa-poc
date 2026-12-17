@@ -1,0 +1,21 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.policy_update",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Point a zero-posting transaction at an ``auth.policy_update`` digest.",
+  "properties": {
+    "policy_update_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.policy_update/1"
+    }
+  },
+  "required": [
+    "schema",
+    "policy_update_digest"
+  ],
+  "title": "ledger.payload.policy_update",
+  "type": "object"
+}

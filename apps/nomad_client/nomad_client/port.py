@@ -1,0 +1,593 @@
+"""Data port contract between Nomad's web layer and the owner's agent node.
+
+Shaped after the Local Agent API v1 (docs/design/notes/appendix-A and
+reference-C3) so the upcoming `wwaa_app_sdk`-backed adapter (`SdkNomadPort`)
+is a thin translation layer with zero protocol logic, zero cryptography, and
+zero monetary arithmetic.
+
+Spec references (not copied; cited by page from the design notes):
+- WWAA v5.3 p.366 (CLI-001/003): untrusted app submits unsigned DraftIntents.
+- WWAA v5.3 p.368 (CLI-008): owner approvals render only on the owner console.
+- WWAA v5.3 p.370-371 (CLI-017/018/020/024): active-state bundle import and
+  completeness reporting.
+- WWAA v5.3 p.279: coarse-region discovery and static (not person-bound) codes.
+- WWAA v5.3 p.224 & p.416: SPINE-BOM manifest and completeness labels.
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
+
+DecisionKind = Literal["ALLOW", "DENY", "INDETERMINATE"]
+DecisionSubState = Literal["NONE", "DISPATCHED", "CONFIRMED", "NEEDS_APPROVAL", "PENDING", "STALE"]
+OperationStage = Literal[
+    "DRAFT",
+    "ELIGIBLE",
+    "RESERVED",
+    "DISPATCHED",
+    "UNKNOWN",
+    "CONFIRMED",
+    "SETTLED",
+    "DENIED",
+    "EXPIRED",
+]
+CompletenessLabel = Literal[
+    "COMPLETE_FOR_DECLARED_CLOSURE",
+    "TRUNCATED",
+    "MISSING_WITNESS",
+    "UNKNOWN_SOURCE",
+]
+
+
+class NodeMeta(BaseModel):
+    """Response shape for GET /agent/v1/meta."""
+
+    model_config = ConfigDict(frozen=True)
+
+    api_version: str = "v1"
+    runtime_id: str
+    openapi_digest: str
+    action_kinds: list[str]
+    capabilities: list[str]
+
+
+class BudgetBreakdown(BaseModel):
+    """Node-computed mandate budget breakdown; every figure is a micro-unit string."""
+
+    model_config = ConfigDict(frozen=True)
+
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    cap_micro: str
+    settled_micro: str
+    active_holds_micro: str
+    carry_buffers_micro: str
+    fees_micro: str
+    unknown_reserved_micro: str
+    remaining_micro: str
+
+
+class MandateView(BaseModel):
+    """Active mandate summary reported by GET /agent/v1/principal."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mandate_id: str
+    policy_epoch: int
+    delegate_key_id: str
+    allowed_actions: list[str]
+    denied_actions: list[str]
+    allowed_purposes: list[str]
+    allowed_data_scopes: list[str]
+    max_budget_micro: str
+    max_dispute_slice_micro: str | None = None
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    expires_at: str
+    status: str = "ACTIVE"
+
+
+class PrincipalState(BaseModel):
+    """Response shape for GET /agent/v1/principal."""
+
+    model_config = ConfigDict(frozen=True)
+
+    account_id: str
+    owner_label: str
+    delegate_key_id: str
+    kem_key_id: str
+    policy_epoch: int
+    watermark_seq: int
+    writer_fence_active: bool
+    previous_client_fenced: bool
+    previous_delegate_key_id: str | None = None
+    mandates: list[MandateView]
+    budget: BudgetBreakdown
+
+
+class BalanceView(BaseModel):
+    """Account balance entry from GET /agent/v1/balances."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    booked_micro: str
+    ref_epoch: int
+    live_micro: str
+
+
+class HoldView(BaseModel):
+    """Escrow hold entry from GET /agent/v1/holds."""
+
+    model_config = ConfigDict(frozen=True)
+
+    hold_id: str
+    term_cid: str
+    counterparty_id: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    principal_micro: str
+    carry_buffer_micro: str
+    total_locked_micro: str
+    live_value_micro: str
+    undisputed_micro: str
+    frozen_slice_micro: str
+    lien_micro: str
+    state: str
+    max_hold_epochs: int
+    dispute_id: str | None = None
+
+
+class ApprovalHandoff(BaseModel):
+    """Link-only handoff to the owner's trusted approval console (port 8088)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    approval_request_digest: str
+    approval_url: str
+    kind: str
+    expires_at: str
+
+
+class DraftIntentInput(BaseModel):
+    """Unsigned DraftIntent submitted to POST /agent/v1/drafts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    suggested_action: str
+    purpose: str
+    data_scope: list[str] = Field(default_factory=list)
+    counterparty_authority_id: str | None = None
+    proposed_params: dict[str, object] = Field(default_factory=dict)
+
+
+class DraftOutcome(BaseModel):
+    """Broker evaluation result from POST /agent/v1/drafts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    operation_id: str
+    decision: DecisionKind
+    sub_state: DecisionSubState = "NONE"
+    reason_codes: list[str] = Field(default_factory=list)
+    stage: OperationStage
+    action_intent_digest: str
+    approval: ApprovalHandoff | None = None
+    signer_invoked: bool
+    signer_call_count: int
+    summary: str = ""
+
+
+class OperationView(BaseModel):
+    """Operation state returned by GET /agent/v1/operations/{id} and reconcile."""
+
+    model_config = ConfigDict(frozen=True)
+
+    operation_id: str
+    original_operation_id: str
+    action_kind: str
+    stage: OperationStage
+    decision: DecisionKind
+    sub_state: DecisionSubState = "NONE"
+    reason_codes: list[str] = Field(default_factory=list)
+    term_cid: str | None = None
+    action_intent_digest: str
+    exposure_micro: str | None = None
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    receipt_digests: list[str] = Field(default_factory=list)
+    summary: str = ""
+    reconcilable: bool = False
+
+
+class EventItem(BaseModel):
+    """Single item from GET /agent/v1/events."""
+
+    model_config = ConfigDict(frozen=True)
+
+    seq: int
+    event_id: str
+    kind: str
+    operation_id: str | None = None
+    episode_id: str | None = None
+    verification: str = "VERIFIED"
+    recorded_at: str
+    summary: str
+    counterparty_text: str | None = None
+    counterparty_label: str = "from host, unverified"
+
+
+class EventFeedPage(BaseModel):
+    """Durable-cursor event page from GET /agent/v1/events."""
+
+    model_config = ConfigDict(frozen=True)
+
+    events: list[EventItem]
+    next_cursor: str
+    has_more: bool = False
+    stream_complete: bool = False
+
+
+class VerifierCheckItem(BaseModel):
+    """One check line inside a bundle import verification report."""
+
+    model_config = ConfigDict(frozen=True)
+
+    check_name: str
+    passed: bool
+    detail: str
+
+
+class VerifierReportView(BaseModel):
+    """Independent verification report from either nomad-node or nomad-verify2."""
+
+    model_config = ConfigDict(frozen=True)
+
+    verifier_name: str
+    implementation_note: str
+    verdict: Literal["ALLOW", "DENY"]
+    canonical_report_digest: str
+    active_state_summary_digest: str
+    checked_signatures: int
+    checked_merkle_roots: int
+    completeness_label: CompletenessLabel
+    reason_codes: list[str] = Field(default_factory=list)
+    checks: list[VerifierCheckItem] = Field(default_factory=list)
+
+
+class LiabilityView(BaseModel):
+    """Liability or unresolved effect carried over in an imported active-state bundle."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    kind: str
+    reference_id: str
+    amount_micro: str | None = None
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    status: str
+    note: str = ""
+
+
+class BundleImportView(BaseModel):
+    """Node report for GET /agent/v1/bundles/{id} after import."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bundle_id: str
+    state: Literal["NONE", "PENDING", "IMPORTED", "REFUSED_MISMATCH", "REFUSED_INVALID"]
+    read_only_mode: bool
+    writer_fence_active: bool
+    previous_client_fenced: bool
+    previous_client_name: str
+    previous_delegate_key_id: str
+    new_delegate_key_id: str
+    rebind_block_seq: int
+    rebind_policy_epoch: int
+    previous_policy_epoch: int
+    watermark_seq: int
+    unresolved_effects_digest: str
+    report_primary: VerifierReportView
+    report_secondary: VerifierReportView
+    reports_byte_identical: bool
+    carried_budget: BudgetBreakdown
+    carried_holds: list[HoldView]
+    carried_liabilities: list[LiabilityView]
+    carried_unknown_ops: list[str] = Field(default_factory=list)
+    residual_notes: list[str] = Field(default_factory=list)
+    honesty_disclosure: str
+
+
+class SealedDeliveryRef(BaseModel):
+    """Metadata reference for a sealed delivery (plaintext is never stored in lists)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sealed_id: str
+    term_cid: str
+    sender_authority_id: str
+    status: Literal["READABLE", "UNREADABLE_OLD_KEY", "REVOKED"]
+    access_label: str = "static, not person-bound"
+    note: str
+    received_at: str
+
+
+class SealedPlaintext(BaseModel):
+    """Plaintext returned by POST /agent/v1/sealed/{id}/open (no-store)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    sealed_id: str
+    term_cid: str
+    plaintext: str
+    access_label: str = "static, not person-bound"
+    valid_window: str
+    note: str = ""
+
+
+class SpineBomView(BaseModel):
+    """SPINE-BOM manifest from GET /agent/v1/spine/boms/{bom_revision_digest}."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bom_revision_cid: str
+    answer_digest: str
+    manifest_digest: str
+    observer_policy_digest: str
+    evidence_graph_root: str
+    evidence_timestamp: str
+    depth_limit: int
+    node_limit: int
+    edge_limit: int
+    unknown_dependencies: list[str] = Field(default_factory=list)
+    revoked_dependencies: list[str] = Field(default_factory=list)
+    completeness_label: CompletenessLabel
+    royalty_policy_digest: str | None = None
+    use_receipt_digests: list[str] = Field(default_factory=list)
+    cited_revisions: list[str] = Field(default_factory=list)
+
+
+class ReceiptLineItem(BaseModel):
+    """One settlement posting line returned by the node."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    party: str
+    amount_micro: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+
+
+class ReceiptView(BaseModel):
+    """Finalised or partial settlement receipt plus its SPINE-BOM."""
+
+    model_config = ConfigDict(frozen=True)
+
+    receipt_id: str
+    stay_id: str
+    term_cid: str
+    block_seq: int
+    finalized: bool
+    status_label: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    total_locked_micro: str
+    payout_to_host_micro: str
+    refund_to_guest_micro: str
+    demurrage_to_commons_micro: str
+    net_guest_cost_micro: str
+    line_items: list[ReceiptLineItem]
+    bom: SpineBomView
+
+
+class StayView(BaseModel):
+    """Active stay view assembled from node holds, SPINE Episodes/State, and operations."""
+
+    model_config = ConfigDict(frozen=True)
+
+    stay_id: str
+    source_kind: Literal["IMPORTED", "DIRECT_BOOKING"]
+    term_cid: str
+    hold_id: str
+    host_authority_id: str
+    host_fingerprint: str
+    listing_title_untrusted: str
+    listing_notes_untrusted: str
+    region_coarse: str
+    check_in: str
+    check_out: str
+    nights_label: str
+    status_label: str
+    undisputed_settled: bool
+    dispute_open: bool
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    principal_micro: str
+    carry_buffer_micro: str
+    total_locked_micro: str
+    undisputed_micro: str
+    frozen_slice_micro: str
+    remaining_hold_after_checkout_micro: str | None = None
+    checkout_demurrage_micro: str | None = None
+    checkout_block_seq: int | None = None
+    sealed_id: str | None = None
+    receipt_id: str | None = None
+
+
+class DisputeView(BaseModel):
+    """Partial dispute state bound to pinned terms."""
+
+    model_config = ConfigDict(frozen=True)
+
+    dispute_id: str
+    stay_id: str
+    hold_id: str
+    term_cid: str
+    reason: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    total_hold_micro: str
+    undisputed_micro: str
+    frozen_slice_micro: str
+    pinned_rule_summary: str
+    pinned_min_refund_micro: str
+    pinned_max_refund_micro: str
+    proposed_refund_principal_micro: str
+    proposed_refund_live_micro: str
+    proposed_host_award_micro: str
+    proposed_demurrage_micro: str
+    within_pinned_limits: bool
+    counterparty_statement_untrusted: str
+    status: Literal["OPEN", "PROPOSED", "ACCEPTED_DRAFT_SUBMITTED", "RESOLVED"]
+    resolved_block_seq: int | None = None
+    last_draft: DraftOutcome | None = None
+
+
+class OfferView(BaseModel):
+    """Unverified listing offer discovered from a host node Episode."""
+
+    model_config = ConfigDict(frozen=True)
+
+    offer_id: str
+    term_cid: str
+    host_authority_id: str
+    host_fingerprint: str
+    region_coarse: str
+    listing_title_untrusted: str
+    listing_description_untrusted: str
+    check_in: str
+    check_out: str
+    nights_label: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+    stay_price_micro: str
+    damage_hold_micro: str
+    carry_buffer_micro: str
+    all_in_total_micro: str
+    lien_micro: str
+    release_rule_summary: str
+    expires_at: str
+
+
+class SearchResultView(BaseModel):
+    """Discovery draft outcome and matching unverified offers."""
+
+    model_config = ConfigDict(frozen=True)
+
+    region_coarse: str
+    check_in: str
+    check_out: str
+    shared_scope_chip: str = "shared: region only"
+    draft_outcome: DraftOutcome
+    offers: list[OfferView]
+
+
+class MandateRequestInput(BaseModel):
+    """Request shape for POST /agent/v1/mandate-requests."""
+
+    model_config = ConfigDict(frozen=True)
+
+    actions: list[str]
+    purposes: list[str]
+    data_scope: list[str]
+    max_budget_micro: str
+    duration_days: int
+    deny_ai_training: bool = True
+
+
+class TermsDraftInput(BaseModel):
+    """Request shape for POST /agent/v1/terms-drafts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    protocol_terms: dict[str, object]
+    app_schema_cid: str
+    app_terms: dict[str, object]
+
+
+class TermsDraftResult(BaseModel):
+    """Response shape for POST /agent/v1/terms-drafts."""
+
+    model_config = ConfigDict(frozen=True)
+
+    term_cid: str
+    all_in_total_micro: str
+    asset_id: str = "knc:fixture:wwaa-poc"
+    exponent: int = 6
+
+
+@runtime_checkable
+class NomadNodePort(Protocol):
+    """Minimal data port of Local Agent API calls needed by Nomad's screens.
+
+    Implementations:
+    - `InMemoryNomadPort` (`fixture_port.py`): stateful fixture for tests and
+      standalone demo mode.
+    - `SdkNomadPort` (`sdk_port.py`): adapter slot for `wwaa_app_sdk` once the
+      Local Agent API contract package merges.
+    """
+
+    def get_meta(self) -> NodeMeta: ...
+
+    def get_principal(self) -> PrincipalState: ...
+
+    def get_balances(self) -> list[BalanceView]: ...
+
+    def list_holds(self) -> list[HoldView]: ...
+
+    def request_mandate(
+        self, req: MandateRequestInput, *, idempotency_key: str
+    ) -> ApprovalHandoff: ...
+
+    def create_terms_draft(
+        self, req: TermsDraftInput, *, idempotency_key: str
+    ) -> TermsDraftResult: ...
+
+    def submit_draft(
+        self, draft: DraftIntentInput, *, idempotency_key: str
+    ) -> DraftOutcome: ...
+
+    def list_operations(self) -> list[OperationView]: ...
+
+    def get_operation(self, operation_id: str) -> OperationView | None: ...
+
+    def reconcile_operation(
+        self, operation_id: str, *, idempotency_key: str
+    ) -> OperationView: ...
+
+    def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage: ...
+
+    def submit_bundle_import(
+        self, bundle_payload: str, *, idempotency_key: str
+    ) -> BundleImportView: ...
+
+    def get_latest_bundle_import(self) -> BundleImportView | None: ...
+
+    def list_sealed_deliveries(self) -> list[SealedDeliveryRef]: ...
+
+    def open_sealed(self, sealed_id: str, *, idempotency_key: str) -> SealedPlaintext: ...
+
+    def get_bom(self, bom_revision_cid: str) -> SpineBomView | None: ...
+
+    def get_active_stay(self) -> StayView | None: ...
+
+    def get_active_dispute(self) -> DisputeView | None: ...
+
+    def get_receipt(self, receipt_id: str | None = None) -> ReceiptView | None: ...
+
+    def search_offers(
+        self,
+        *,
+        region_coarse: str,
+        check_in: str,
+        check_out: str,
+        idempotency_key: str,
+    ) -> SearchResultView: ...
+
+    def get_offer(self, offer_id: str) -> OfferView | None: ...

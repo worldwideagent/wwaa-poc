@@ -1,0 +1,21 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.decision_record",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Point a zero-posting transaction at a ``decision.record`` digest.",
+  "properties": {
+    "decision_record_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.decision_record/1"
+    }
+  },
+  "required": [
+    "schema",
+    "decision_record_digest"
+  ],
+  "title": "ledger.payload.decision_record",
+  "type": "object"
+}

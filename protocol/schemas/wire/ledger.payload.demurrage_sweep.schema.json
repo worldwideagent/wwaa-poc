@@ -1,0 +1,66 @@
+{
+  "$id": "wwaa-poc/v1/ledger.payload.demurrage_sweep",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Sweep decay from a spendable account to the collector (spec p.159).",
+  "properties": {
+    "accrual_key": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "balance_version": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "collector_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "interval_epochs": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.payload.demurrage_sweep/1"
+    },
+    "source_account": {
+      "maxLength": 256,
+      "minLength": 0,
+      "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "source_account",
+    "collector_account",
+    "amount",
+    "policy_digest",
+    "interval_epochs",
+    "balance_version",
+    "accrual_key"
+  ],
+  "title": "ledger.payload.demurrage_sweep",
+  "type": "object"
+}

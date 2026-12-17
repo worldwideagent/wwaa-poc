@@ -44,7 +44,6 @@
     "0S": {
       "title": "Local Agent API contract, OpenAPI snapshot, generated SDK models, SDK client, event poller, stub node",
       "plane": "bridge",
-      "base": "wp/0B",
       "owns": [
         "protocol/wwaa_services/agent_node/api_contract.py",
         "protocol/schemas/openapi/",
@@ -237,11 +236,8 @@
     "ACC": {
       "title": "Executable Act 1 acceptance test (expected to fail until M1) and a read-only walk of the four acts against the contracts",
       "plane": "test",
-      "base": "wp/0S",
       "owns": [
         "tests/e2e/",
-        "scenarios/fixtures/",
-        "scenarios/__init__.py",
         "docs/design/ACT-WALK.md",
         "mk/ACC.mk"
       ],
@@ -314,6 +310,342 @@
           ],
           "pytest": [
             "tests/apps/wwaaa_client"
+          ]
+        }
+      ]
+    },
+    "A3": {
+      "title": "Rival guest app (nomad_client): a deliberately separate codebase for the exit drill, on a data port",
+      "plane": "application",
+      "owns": [
+        "apps/nomad_client/",
+        "tests/apps/nomad_client/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "apps/nomad_client",
+            "sdk",
+            "tests/apps/nomad_client",
+            "tests/stubnode",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "apps/nomad_client",
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/apps/nomad_client"
+          ]
+        }
+      ]
+    },
+    "A4": {
+      "title": "Module publisher app (turnover_oracle): predicate computation and a one-screen publisher page, on a data port",
+      "plane": "application",
+      "owns": [
+        "apps/turnover_oracle/",
+        "tests/apps/turnover_oracle/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "apps/turnover_oracle",
+            "sdk",
+            "tests/apps/turnover_oracle",
+            "tests/stubnode",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "apps/turnover_oracle",
+            "sdk",
+            "."
+          ],
+          "pytest": [
+            "tests/apps/turnover_oracle"
+          ]
+        }
+      ]
+    },
+    "DOCS": {
+      "title": "Reviewer-facing documents, the POC-DEC reconciliation register and the documentation honesty check",
+      "plane": "documents",
+      "owns": [
+        "README.md",
+        "ARCHITECTURE.md",
+        "LIMITATIONS_AND_RECONCILIATION.md",
+        "SECURITY.md",
+        "docs/register/",
+        "tools/docs_check.py",
+        "tests/docs/",
+        "mk/DOCS.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "tools",
+            "tests/docs"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/docs"
+          ]
+        }
+      ]
+    },
+    "FIX": {
+      "title": "Story fixtures: the cast, the design brief's exact strings, amounts and timelines as data, and a check that every copy of those strings is exact",
+      "plane": "harness",
+      "owns": [
+        "scenarios/__init__.py",
+        "scenarios/fixtures/",
+        "tests/scenarios/fixtures/",
+        "tools/strings_check.py",
+        "mk/FIX.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "scenarios",
+            "tests/scenarios",
+            "tests/fixtures/contract",
+            "tools"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/scenarios/fixtures"
+          ]
+        }
+      ]
+    },
+    "CTRL": {
+      "title": "Demo control page (harness): clock, fault injection, exit drill and attack buttons, on a control port",
+      "plane": "harness",
+      "owns": [
+        "scenarios/control/",
+        "tests/scenarios/control/",
+        "mk/CTRL.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "scenarios/control",
+            "tests/scenarios/control",
+            "third_party/htmx"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/scenarios/control"
+          ]
+        }
+      ]
+    },
+    "INTEG": {
+      "title": "Integrator: repository tooling, base images, design documents, ownership, and cross-package checks",
+      "plane": "integration",
+      "owns": [
+        "Makefile",
+        "pyproject.toml",
+        "OWNERS.json",
+        "LICENSE",
+        ".gitignore",
+        ".dockerignore",
+        "tools/wp_check.py",
+        "tools/make_locks.py",
+        "deploy/base/",
+        "deploy/versions.env",
+        "docs/design/PLAN.md",
+        "docs/design/RULINGS.md",
+        "docs/design/notes/",
+        "third_party/",
+        "tests/protocol/crosscheck/",
+        "protocol/wwaa_core/__init__.py",
+        "protocol/wwaa_ledger/__init__.py",
+        "protocol/wwaa_services/__init__.py",
+        "mk/INTEG.mk"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/crosscheck"
+          ]
+        }
+      ]
+    },
+    "GATE": {
+      "title": "Mandates, mandate chains and the deterministic gate (broker)",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/mandates/",
+        "protocol/wwaa_core/broker/",
+        "mk/GATE.mk",
+        "tests/protocol/gate/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/gate"
+          ]
+        }
+      ]
+    },
+    "SPINE": {
+      "title": "SPINE governed memory store and the SPINE-BOM bill of materials",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/spine/",
+        "protocol/wwaa_core/spine_bom/",
+        "mk/SPINE.mk",
+        "tests/protocol/spine/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/spine"
+          ]
+        }
+      ]
+    },
+    "SIGNER": {
+      "title": "Isolated signer daemon and the simulated cold device, over Unix sockets",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_services/isolated_signer/daemon/",
+        "protocol/wwaa_services/isolated_signer/__main__.py",
+        "protocol/wwaa_services/isolated_signer/client.py",
+        "protocol/wwaa_services/cold_device/daemon/",
+        "protocol/wwaa_services/cold_device/__main__.py",
+        "protocol/wwaa_services/cold_device/client.py",
+        "mk/SIGNER.mk",
+        "tests/protocol/signer/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/signer"
+          ]
+        }
+      ]
+    },
+    "JOURNAL": {
+      "title": "Double-entry SQLite journal and deterministic application of ledger operations",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_ledger/journal.py",
+        "protocol/wwaa_ledger/apply.py",
+        "protocol/wwaa_ledger/handlers/",
+        "protocol/wwaa_ledger/sql/",
+        "protocol/wwaa_ledger/state.py",
+        "mk/JOURNAL.mk",
+        "tests/protocol/journal/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/journal"
+          ]
+        }
+      ]
+    },
+    "CHAIN": {
+      "title": "Merkle trees, checkpoint blocks, validator signatures, quorum and equivocation evidence",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/merkle.py",
+        "protocol/wwaa_ledger/checkpoint.py",
+        "protocol/wwaa_ledger/quorum.py",
+        "protocol/wwaa_ledger/evidence.py",
+        "mk/CHAIN.mk",
+        "tests/protocol/chain/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/chain"
+          ]
+        }
+      ]
+    },
+    "WWAP": {
+      "title": "WWAP envelopes, pinned terms, operation state machine, sealed delivery and co-signed observations",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_core/wwap/",
+        "mk/WWAP.mk",
+        "tests/protocol/wwap/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/wwap"
           ]
         }
       ]

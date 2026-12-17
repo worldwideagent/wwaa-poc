@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nomad-client"
+version = "0.1.0"
+description = "Rival guest mobile web app for the wwaa-poc exit drill (application plane only; no protocol code or keys)."
+readme = "../../README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168.0",
+    "starlette>=1.10.0",
+    "uvicorn>=0.58.0",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.0",
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+sdk = ["wwaa-app-sdk"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nomad_client*"]
+
+[tool.setuptools.package-data]
+nomad_client = [
+    "templates/*.html",
+    "templates/**/*.html",
+    "static/**/*",
+    "static/*",
+]

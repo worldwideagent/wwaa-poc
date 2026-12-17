@@ -1,0 +1,81 @@
+{
+  "$id": "wwaa-poc/v1/spine.promotion_decision",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Promote or reject one revision. Procedures require an owner approval to promote.",
+  "properties": {
+    "bom_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "expected_head_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "outcome": {
+      "enum": [
+        "PROMOTE",
+        "REJECT"
+      ],
+      "type": "string"
+    },
+    "owner_approval_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": "wwaa-poc/spine.promotion_decision/1"
+    },
+    "spine_class": {
+      "enum": [
+        "STATE",
+        "PROCEDURES",
+        "INVARIANTS",
+        "NOTES",
+        "EPISODES"
+      ],
+      "type": "string"
+    },
+    "target_revision_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "decision_id",
+    "target_revision_digest",
+    "expected_head_digest",
+    "spine_class",
+    "outcome",
+    "owner_approval_digest",
+    "bom_digest"
+  ],
+  "title": "spine.promotion_decision",
+  "type": "object"
+}

@@ -1,0 +1,136 @@
+{
+  "$id": "wwaa-poc/v1/draft_intent",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Unsigned draft an application submits. Nine fields; no signature field.",
+  "properties": {
+    "action_kind": {
+      "enum": [
+        "DISCOVER",
+        "QUOTE_ACCEPT",
+        "PAY_HOLD",
+        "CONSULT_EXECUTE",
+        "DISPUTE_SUBMIT",
+        "AI_TRAINING",
+        "REDISTRIBUTE",
+        "OBSERVE",
+        "TRANSFER",
+        "QUOTE_OFFER",
+        "DELIVER_SEALED",
+        "HOLD_RELEASE",
+        "ATTEST",
+        "PUBLISH",
+        "EXPORT_STATE",
+        "DELEGATE"
+      ],
+      "type": "string"
+    },
+    "data_scope": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "expires_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "proposal_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "proposed_params": {
+      "additionalProperties": false,
+      "properties": {
+        "app_terms": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "app_schema_cid": {
+                  "pattern": "^s512:[0-9a-f]{128}$",
+                  "type": "string"
+                },
+                "body": {
+                  "description": "Opaque to protocol code. It is hashed and never interpreted.",
+                  "type": "object"
+                },
+                "schema": {
+                  "const": "wwaa-poc/app_terms/1"
+                }
+              },
+              "required": [
+                "schema",
+                "app_schema_cid",
+                "body"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "in_reply_to": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "term_cid": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "term_cid",
+        "in_reply_to",
+        "app_terms"
+      ],
+      "type": "object"
+    },
+    "purpose": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "recipient_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/draft_intent/1"
+    },
+    "source_manifest_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "proposal_id",
+    "action_kind",
+    "purpose",
+    "data_scope",
+    "recipient_authority_id",
+    "proposed_params",
+    "expires_at",
+    "source_manifest_digest"
+  ],
+  "title": "draft_intent",
+  "type": "object"
+}

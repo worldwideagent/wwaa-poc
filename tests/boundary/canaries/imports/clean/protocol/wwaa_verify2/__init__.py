@@ -1,0 +1,1 @@
+"""Clean independent verifier fixture."""

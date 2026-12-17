@@ -1,0 +1,271 @@
+{
+  "$id": "wwaa-poc/v1/auth.mandate",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Root mandate. The nineteen p.555 fields plus the attenuation extension.",
+  "properties": {
+    "allowed_actions": {
+      "items": {
+        "enum": [
+          "DISCOVER",
+          "QUOTE_ACCEPT",
+          "PAY_HOLD",
+          "CONSULT_EXECUTE",
+          "DISPUTE_SUBMIT",
+          "AI_TRAINING",
+          "REDISTRIBUTE",
+          "OBSERVE",
+          "TRANSFER",
+          "QUOTE_OFFER",
+          "DELIVER_SEALED",
+          "HOLD_RELEASE",
+          "ATTEST",
+          "PUBLISH",
+          "EXPORT_STATE",
+          "DELEGATE"
+        ],
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "attenuation": {
+      "additionalProperties": false,
+      "properties": {
+        "depth_remaining": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "issuer_key_id": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "parent_mandate_digest": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "parent_mandate_digest",
+        "depth_remaining",
+        "issuer_key_id"
+      ],
+      "type": "object"
+    },
+    "audience": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "budget_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "budget_window_and_refund_rule": {
+      "additionalProperties": false,
+      "properties": {
+        "refund_rule_digest": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window_epochs": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "window_epochs",
+        "refund_rule_digest"
+      ],
+      "type": "object"
+    },
+    "challenge_policy": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "data_scope": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "delegate_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "expires_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "fee_limits": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "max_amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "mandate_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "per_asset_limits": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "max_amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "principal_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "procedure_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "purpose_rules": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "recipient_rules": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "runtime_profile_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": "wwaa-poc/auth.mandate/1"
+    },
+    "status_reference": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tool_bindings": {
+      "items": {
+        "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "mandate_id",
+    "principal_id",
+    "delegate_id",
+    "audience",
+    "policy_digest",
+    "allowed_actions",
+    "recipient_rules",
+    "purpose_rules",
+    "data_scope",
+    "procedure_digest",
+    "runtime_profile_digest",
+    "tool_bindings",
+    "per_asset_limits",
+    "fee_limits",
+    "budget_window_and_refund_rule",
+    "budget_authority_id",
+    "challenge_policy",
+    "expires_at",
+    "status_reference",
+    "attenuation"
+  ],
+  "title": "auth.mandate",
+  "type": "object"
+}

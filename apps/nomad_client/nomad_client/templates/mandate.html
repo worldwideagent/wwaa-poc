@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Mandate &amp; Budget</h1>
+  <p class="nm-lead">
+    Mandates are signed only by your cold root on the owner approval console (port 8088).
+    Nomad displays your node's active mandate state and provides handoff links only.
+  </p>
+
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Account</dt>
+      <dd class="nm-mono">{{ principal.account_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Delegate key</dt>
+      <dd class="nm-mono">{{ principal.delegate_key_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Policy epoch</dt>
+      <dd class="nm-mono">E={{ principal.policy_epoch }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Budget cap</dt>
+      <dd class="nm-amount">{{ principal.budget.cap_micro | knc }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Settled</dt>
+      <dd class="nm-amount">{{ principal.budget.settled_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Active holds</dt>
+      <dd class="nm-amount">{{ principal.budget.active_holds_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Carry buffers</dt>
+      <dd class="nm-amount">{{ principal.budget.carry_buffers_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Unknown reserved</dt>
+      <dd class="nm-amount">{{ principal.budget.unknown_reserved_micro | knc_short }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Remaining budget</dt>
+      <dd class="nm-amount">{{ principal.budget.remaining_micro | knc_short }}</dd>
+    </div>
+  </dl>
+</section>
+
+{% for m in principal.mandates %}
+<section class="nm-card" aria-label="Active mandate {{ m.mandate_id }}">
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">{{ m.mandate_id }}</h2>
+    <span class="nm-badge nm-badge-ok">{{ m.status }}</span>
+    <span class="nm-badge">Epoch E={{ m.policy_epoch }}</span>
+  </div>
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Cap</dt>
+      <dd class="nm-amount">{{ m.max_budget_micro | knc_short }}</dd>
+    </div>
+    {% if m.max_dispute_slice_micro %}
+    <div class="nm-kv-row">
+      <dt>Max dispute slice</dt>
+      <dd class="nm-amount">{{ m.max_dispute_slice_micro | knc_short }}</dd>
+    </div>
+    {% endif %}
+    <div class="nm-kv-row">
+      <dt>Allowed actions</dt>
+      <dd class="nm-mono">{{ m.allowed_actions | join(", ") }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Denied actions</dt>
+      <dd class="nm-mono">{{ m.denied_actions | join(", ") }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Allowed scopes</dt>
+      <dd class="nm-mono">{{ m.allowed_data_scopes | join(", ") }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Expires at</dt>
+      <dd class="nm-mono">{{ m.expires_at }}</dd>
+    </div>
+  </dl>
+</section>
+{% endfor %}
+
+<section class="nm-card" aria-label="Request a new mandate">
+  <h2 class="nm-card-title">Request New Mandate</h2>
+  <p class="nm-lead">
+    Submitting a mandate request creates an approval request on your node and returns a link
+    to the owner approval console. Nomad never renders an approval card.
+  </p>
+
+  {% if approval_handoff %}
+    <div class="nm-alert nm-alert-warn" role="status">
+      <p><strong>Handoff ready ({{ approval_handoff.kind }})</strong></p>
+      <p class="nm-mono">Digest: {{ approval_handoff.approval_request_digest | short_digest }}</p>
+      <p class="nm-mono">Expires: {{ approval_handoff.expires_at }}</p>
+      <a class="nm-link-btn nm-btn-accent" href="{{ approval_handoff.approval_url }}" rel="noopener">
+        Review &amp; Sign on Owner Approval Console
+      </a>
+    </div>
+  {% endif %}
+
+  <form class="nm-form" method="post" action="/mandate/request">
+    <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ operation_key }}">
+
+    <div class="nm-field">
+      <label for="max_budget_micro">Mandate cap (micro-KNC integer string)</label>
+      <input class="nm-input nm-mono" id="max_budget_micro" name="max_budget_micro" type="text" value="600000000" required>
+    </div>
+
+    <div class="nm-field">
+      <label for="duration_days">Duration (days)</label>
+      <input class="nm-input" id="duration_days" name="duration_days" type="number" min="1" max="30" value="7" required>
+    </div>
+
+    <button class="nm-btn" type="submit">Request Mandate (Link to Owner Console)</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,46 @@
+{
+  "$id": "wwaa-poc/v1/rights.use_receipt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Admitted use of a licensed result (spec p.566). Quantity is a count, not an amount.",
+  "properties": {
+    "bom_revision_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "quantity": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "result_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "royalty_policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/rights.use_receipt/1"
+    },
+    "usage_policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "utilization_event_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "utilization_event_digest",
+    "usage_policy_digest",
+    "result_digest",
+    "bom_revision_digest",
+    "royalty_policy_digest",
+    "quantity"
+  ],
+  "title": "rights.use_receipt",
+  "type": "object"
+}

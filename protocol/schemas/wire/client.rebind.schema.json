@@ -1,0 +1,53 @@
+{
+  "$id": "wwaa-poc/v1/client.rebind",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Rebind an account to a new delegate and writer fence. PoC record for the exit drill.",
+  "properties": {
+    "account_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "expected_policy_epoch": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "new_delegate_key_id": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "policy_epoch": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "predecessor_update_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": "wwaa-poc/client.rebind/1"
+    },
+    "writer_fence": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "account_id",
+    "expected_policy_epoch",
+    "policy_epoch",
+    "new_delegate_key_id",
+    "writer_fence",
+    "predecessor_update_digest"
+  ],
+  "title": "client.rebind",
+  "type": "object"
+}

@@ -1,0 +1,85 @@
+{
+  "$id": "wwaa-poc/v1/royalty_policy",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Fee split that pins one BOM revision (spec p.416, appendix L.8).",
+  "properties": {
+    "bom_revision_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "cascade": {
+      "const": "NONE"
+    },
+    "fee_split": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "basis_points": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payee_account_id",
+          "basis_points"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array"
+    },
+    "license_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "pool_account_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "pool_split": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "basis_points": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payee_account_id",
+          "basis_points"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array"
+    },
+    "schema": {
+      "const": "wwaa-poc/royalty_policy/1"
+    }
+  },
+  "required": [
+    "schema",
+    "bom_revision_digest",
+    "license_digest",
+    "fee_split",
+    "pool_account_id",
+    "pool_split",
+    "cascade"
+  ],
+  "title": "royalty_policy",
+  "type": "object"
+}
