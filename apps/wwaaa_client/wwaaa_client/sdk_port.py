@@ -211,7 +211,10 @@ class NodeInbox:
                     if self._port._client is None:
                         return
                     page = poller.poll_once()
+                    self._port._node_contact_succeeded = True
             except (AgentApiError, httpx.HTTPError):
+                with self._port._lock:
+                    self._port._node_contact_succeeded = False
                 if self._stop.wait(0.05):
                     return
                 continue
@@ -242,6 +245,7 @@ class SdkLocalAgentPort:
         self._unconfigured = unconfigured
         self._lock = threading.Lock()
         self._schema_cid: str | None = None
+        self._node_contact_succeeded = False
         self._drafts: dict[str, dict[str, Any]] = {}
         self._opened: dict[str, str] = {}
         self._client: AgentClient | None
@@ -251,6 +255,12 @@ class SdkLocalAgentPort:
             return
         self._client = AgentClient(node_url, token, transport=transport, timeout=5.0)
         self.inbox = NodeInbox(self)
+
+    @property
+    def node_contact_succeeded(self) -> bool:
+        """Whether the latest guarded call or poll completed without a node error."""
+        with self._lock:
+            return self._node_contact_succeeded
 
     def close(self) -> None:
         """Close the owned client. Safe to call more than once."""
@@ -268,15 +278,22 @@ class SdkLocalAgentPort:
             try:
                 yield
             except NodeAccessError:
+                self._node_contact_succeeded = False
                 raise
             except TokenInvalidError as exc:
+                self._node_contact_succeeded = False
                 raise NodeAccessError(401, REFUSED_TOKEN) from exc
             except CapabilityMissingError as exc:
+                self._node_contact_succeeded = False
                 raise NodeAccessError(403, REFUSED_APP) from exc
             except IdempotencyKeyReusedError as exc:
+                self._node_contact_succeeded = False
                 raise PortConflict(exc.detail) from exc
             except httpx.HTTPError as exc:
+                self._node_contact_succeeded = False
                 raise NodeAccessError(503, UNREACHABLE) from exc
+            else:
+                self._node_contact_succeeded = True
 
     def _api(self) -> AgentClient:
         if self._client is None:
