@@ -14,7 +14,6 @@ import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -90,14 +89,9 @@ def _resolve_port(port: PublisherDataPort | None, settings: AppSettings) -> Publ
 
 
 def _check_origin(request: Request, settings: AppSettings) -> None:
-    """Reject cross-origin unsafe requests (Appendix G.6 / Review S S-03)."""
+    """Reject unsafe requests whose Origin differs from the configured public origin."""
     origin = request.headers.get("origin")
-    if not origin:
-        return
-    normalized = origin.rstrip("/")
-    parsed_req = urlparse(str(request.url))
-    same_origin = f"{parsed_req.scheme}://{parsed_req.netloc}"
-    if normalized == same_origin or normalized in settings.allowed_origins:
+    if origin is None or origin == settings.public_origin:
         return
     raise HTTPException(status_code=403, detail="Cross-origin request rejected")
 
@@ -171,7 +165,7 @@ def create_app(
         response: Response = await call_next(request)
         response.headers["Content-Security-Policy"] = CSP_HEADER
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
         if not request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store"
