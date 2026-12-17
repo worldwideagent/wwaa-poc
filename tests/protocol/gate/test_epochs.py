@@ -8,8 +8,10 @@ from wwaa_core.broker import (
     BudgetLedger,
     GateSnapshot,
     PinnedTermsEntry,
+    ProposedEffect,
     SignerKeyRecord,
     evaluate,
+    recheck_gated_send,
     recheck_stateless,
 )
 from wwaa_core.dst import FIXTURE_ASSET_ID
@@ -106,9 +108,17 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         mandate_chain=(mandate_e2,),
         budget_ledger=BudgetLedger.empty(),
         execution_domain_digest=EXECUTION_DOMAIN,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=1300, carry_amount=391_598)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(
+                terms=terms,
+                expires_at=1300,
+                carry_amount=391_598,
+                payee_account_id="acct-provider",
+            )
+        },
         audience="aud:market",
         node_writer_fence=WRITER_FENCE_2,
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     assert snap.ledger_epoch == 1000
     assert snap.current_epoch == 1000
@@ -116,7 +126,11 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
     ev = evaluate(draft, snap)
     assert ev.decision is Decision.ALLOW
     assert ev.signed_context is not None
-    assert ev.dispatch_envelope is not None
+    assert ev.signed_context_bytes is not None
+    assert ev.dispatch_envelope is None
+    assert ev.effect_payload_bytes is not None
+    assert ev.action_intent is not None
+    assert ev.authorization is not None
     # policy_epoch in signed_context is the small counter "2"; validity window is ledger clock [1000, 1300)
     assert ev.signed_context["policy_epoch"] == "2"
     assert ev.signed_context["validity_and_fence"]["not_before"] == "1000"
@@ -134,12 +148,42 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
             execution_domain_digest=EXECUTION_DOMAIN,
         )
 
-    # 3. recheck_stateless keeps ledger_epoch=1000 and policy_epoch=2 completely separate
+    # 3. recheck_gated_send and recheck_stateless keep ledger_epoch=1000 and policy_epoch=2 separate
+    assert (
+        recheck_gated_send(
+            signed_context=ev.signed_context_bytes,
+            payload_type="terms",
+            payload=ev.effect_payload_bytes,
+            action_intent=ev.action_intent,
+            authorization=ev.authorization,
+            mandate_chain=ev.verified_mandate_chain,
+            public_keys=keyring.account_state_e2.keys,
+            cold_root_key_id=keyring.cold_key_id,
+            signer_delegate_key_id=keyring.delegate_key_id,
+            signer_policy_epoch=2,
+            delegate_bindings=keyring.account_state_e2.delegate_bindings,
+        )
+        == []
+    )
+    assert ReasonCode.POLICY_EPOCH_SUPERSEDED in recheck_gated_send(
+        signed_context=ev.signed_context_bytes,
+        payload_type="terms",
+        payload=ev.effect_payload_bytes,
+        action_intent=ev.action_intent,
+        authorization=ev.authorization,
+        mandate_chain=ev.verified_mandate_chain,
+        public_keys=keyring.account_state_e2.keys,
+        cold_root_key_id=keyring.cold_key_id,
+        signer_delegate_key_id=keyring.delegate_key_id,
+        signer_policy_epoch=3,
+        delegate_bindings=keyring.account_state_e2.delegate_bindings,
+    )
+
     sign_req = {
         "schema": "wwaa-poc/signer.request/1",
         "v": 1,
         "req_id": "req-epoch-sep-1",
-        "type": SignerOp.SIGN_DISPATCH.value,
+        "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
         "account_id": "acct-owner",
         "m": ev.signed_context,
         "kem_ciphertext": None,
@@ -152,7 +196,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
     key_info = SignerKeyRecord(
         keyring.delegate_record,
         KeyRole.DELEGATE,
-        frozenset({SignerOp.SIGN_DISPATCH}),
+        frozenset({SignerOp.SIGN_WWAP_ENVELOPE}),
     )
 
     # Matching ledger_epoch=1000 and policy_epoch=2 -> passes
@@ -162,8 +206,8 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
             key_info,
             ledger_epoch=1000,
             policy_epoch=2,
-            payload_type="dispatch.envelope",
-            payload_body=ev.dispatch_envelope,
+            payload_type="terms",
+            payload_body=terms,
             mandate_chain=(mandate_e2,),
             public_keys=keyring.account_state_e2.keys,
             cold_root_key_id=keyring.cold_key_id,
@@ -180,8 +224,8 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
             key_info,
             current_epoch=1000,
             policy_epoch=2,
-            payload_type="dispatch.envelope",
-            payload_body=ev.dispatch_envelope,
+            payload_type="terms",
+            payload_body=terms,
             mandate_chain=(mandate_e2,),
             public_keys=keyring.account_state_e2.keys,
             cold_root_key_id=keyring.cold_key_id,
@@ -197,8 +241,8 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         key_info,
         ledger_epoch=1000,
         policy_epoch=3,
-        payload_type="dispatch.envelope",
-        payload_body=ev.dispatch_envelope,
+        payload_type="terms",
+        payload_body=terms,
         mandate_chain=(mandate_e2,),
         public_keys=keyring.account_state_e2.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -214,8 +258,8 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         key_info,
         ledger_epoch=1000,
         policy_epoch=1,
-        payload_type="dispatch.envelope",
-        payload_body=ev.dispatch_envelope,
+        payload_type="terms",
+        payload_body=terms,
         mandate_chain=(mandate_e2,),
         public_keys=keyring.account_state_e2.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -231,8 +275,8 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         key_info,
         ledger_epoch=1500,
         policy_epoch=2,
-        payload_type="dispatch.envelope",
-        payload_body=ev.dispatch_envelope,
+        payload_type="terms",
+        payload_body=terms,
         mandate_chain=(mandate_e2,),
         public_keys=keyring.account_state_e2.keys,
         cold_root_key_id=keyring.cold_key_id,

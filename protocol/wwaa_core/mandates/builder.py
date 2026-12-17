@@ -142,6 +142,31 @@ def _normalize_limits(
     return items
 
 
+def _normalize_per_action_limits(
+    limits: Sequence[Mapping[str, Any]] | Mapping[tuple[str, str], int | str],
+) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    if isinstance(limits, Mapping):
+        for (action_kind, asset_id), amount in sorted(limits.items()):
+            act = action_kind.value if isinstance(action_kind, ActionKind) else action_kind
+            max_amount = amount if isinstance(amount, str) else format_amount(amount)
+            items.append({"action_kind": act, "asset_id": asset_id, "max_amount": max_amount})
+        return items
+    for row in limits:
+        raw_act = row["action_kind"]
+        act = raw_act.value if isinstance(raw_act, ActionKind) else raw_act
+        asset_id = row["asset_id"]
+        pair = (act, asset_id)
+        if pair in seen:
+            raise ValueError(f"duplicate per_action_limits entry for {pair!r}")
+        seen.add(pair)
+        raw_amount = row["max_amount"]
+        max_amount = raw_amount if isinstance(raw_amount, str) else format_amount(raw_amount)
+        items.append({"action_kind": act, "asset_id": asset_id, "max_amount": max_amount})
+    return items
+
+
 def _to_index_str(value: int | str) -> str:
     if isinstance(value, str):
         parse_index(value)
@@ -173,6 +198,7 @@ def build_root_mandate(
     tool_bindings: Sequence[str] = (),
     challenge_policy: str | None = None,
     status_reference: str | None = None,
+    per_action_limits: Sequence[Mapping[str, Any]] | Mapping[tuple[str, str], int | str] | None = None,
     allow_ai_training: bool = False,
     allow_redistribution: bool = False,
 ) -> dict[str, Any]:
@@ -217,6 +243,8 @@ def build_root_mandate(
             "issuer_key_id": issuer_key_id,
         },
     }
+    if per_action_limits is not None:
+        body["per_action_limits"] = _normalize_per_action_limits(per_action_limits)
     return validate(ROOT_MANDATE_TYPE, body)
 
 
@@ -245,6 +273,7 @@ def build_child_mandate(
     challenge_policy: str | None = None,
     status_reference: str | None = None,
     principal_id: str | None = None,
+    per_action_limits: Sequence[Mapping[str, Any]] | Mapping[tuple[str, str], int | str] | None = None,
     allow_ai_training: bool = False,
     allow_redistribution: bool = False,
     validate_attenuation: bool = True,
@@ -352,6 +381,16 @@ def build_child_mandate(
             "issuer_key_id": issuer_key_id,
         },
     }
+    if per_action_limits is not None:
+        body["per_action_limits"] = _normalize_per_action_limits(per_action_limits)
+    elif "per_action_limits" in validated_parent:
+        child_action_set = set(body["allowed_actions"])
+        child_asset_set = {row["asset_id"] for row in body["per_asset_limits"]}
+        body["per_action_limits"] = [
+            dict(row)
+            for row in validated_parent["per_action_limits"]
+            if row["action_kind"] in child_action_set and row["asset_id"] in child_asset_set
+        ]
     validated_child = validate(CHILD_MANDATE_TYPE, body)
     if validate_attenuation:
         reasons = check_attenuation(validated_parent, validated_child)

@@ -11,6 +11,7 @@ import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker import (
     PinnedTermsEntry,
+    ProposedEffect,
     SignerKeyRecord,
     StatelessSignRequest,
     evaluate,
@@ -44,17 +45,26 @@ def _allow_sign_request(keyring: GateKeyRing) -> tuple[dict[str, Any], dict[str,
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
     snap = make_snapshot(
         keyring,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(
+                terms=terms,
+                expires_at=200,
+                carry_amount=391_598,
+                payee_account_id="acct-provider",
+            )
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     ev = evaluate(draft, snap)
     assert ev.decision is Decision.ALLOW
     assert ev.signed_context is not None
-    assert ev.dispatch_envelope is not None
+    assert ev.dispatch_envelope is None
+    assert ev.effect_payload is not None
     req = {
         "schema": "wwaa-poc/signer.request/1",
         "v": 1,
-        "req_id": "req-dispatch-1",
-        "type": SignerOp.SIGN_DISPATCH.value,
+        "req_id": "req-wwap-1",
+        "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
         "account_id": "acct-owner",
         "m": ev.signed_context,
         "kem_ciphertext": None,
@@ -64,23 +74,23 @@ def _allow_sign_request(keyring: GateKeyRing) -> tuple[dict[str, Any], dict[str,
             "policy_head_digest": keyring.policy_state_e1["checkpoint_digest"],
         },
     }
-    return req, ev.dispatch_envelope, term_cid
+    return req, ev.effect_payload, term_cid
 
 
 @pytest.mark.crypto
 @pytest.mark.slow
 def test_recheck_stateless_accepts_valid_gate_output(keyring: GateKeyRing) -> None:
-    req, dispatch_env, _ = _allow_sign_request(keyring)
+    req, terms_payload, _ = _allow_sign_request(keyring)
     key_info = SignerKeyRecord(
         key_record=keyring.delegate_record,
         role=KeyRole.DELEGATE,
-        allowed_ops=frozenset({SignerOp.SIGN_DISPATCH, SignerOp.SIGN_WWAP_ENVELOPE}),
+        allowed_ops=frozenset({SignerOp.SIGN_WWAP_ENVELOPE}),
     )
     wrapped = StatelessSignRequest(
         request=dumps(req),
         current_epoch=10,
-        payload_type="dispatch.envelope",
-        payload_body=dispatch_env,
+        payload_type="terms",
+        payload_body=terms_payload,
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -112,17 +122,17 @@ def test_recheck_stateless_catches_bad_structure_and_disallowed_purpose(keyring:
 @pytest.mark.crypto
 @pytest.mark.slow
 def test_recheck_stateless_catches_payload_digest_mismatch(keyring: GateKeyRing) -> None:
-    req, dispatch_env, _ = _allow_sign_request(keyring)
-    tampered_env = copy.deepcopy(dispatch_env)
-    tampered_env["dispatch_expiry"] = "999"
+    req, terms_payload, _ = _allow_sign_request(keyring)
+    tampered_terms = copy.deepcopy(terms_payload)
+    tampered_terms["price"] = "999000000"
 
     reasons = recheck_stateless(
         req,
         keyring.delegate_record,
         key_role=KeyRole.DELEGATE,
         current_epoch=10,
-        payload_type="dispatch.envelope",
-        payload_body=tampered_env,
+        payload_type="terms",
+        payload_body=tampered_terms,
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -134,7 +144,7 @@ def test_recheck_stateless_catches_payload_digest_mismatch(keyring: GateKeyRing)
 @pytest.mark.crypto
 @pytest.mark.slow
 def test_recheck_stateless_catches_tampered_mandate_signature(keyring: GateKeyRing) -> None:
-    req, dispatch_env, _ = _allow_sign_request(keyring)
+    req, terms_payload, _ = _allow_sign_request(keyring)
     bad_sig = copy.deepcopy(dict(keyring.root_mandate_standard.signature))
     bad_sig["sig"] = ("12" if bad_sig["sig"][:2] != "12" else "34") + bad_sig["sig"][2:]
     bad_mandate = SignedMandate(body=keyring.root_mandate_standard.body, signature=bad_sig)
@@ -144,8 +154,8 @@ def test_recheck_stateless_catches_tampered_mandate_signature(keyring: GateKeyRi
         keyring.delegate_record,
         key_role=KeyRole.DELEGATE,
         current_epoch=10,
-        payload_type="dispatch.envelope",
-        payload_body=dispatch_env,
+        payload_type="terms",
+        payload_body=terms_payload,
         mandate_chain=(bad_mandate,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -157,7 +167,7 @@ def test_recheck_stateless_catches_tampered_mandate_signature(keyring: GateKeyRi
 @pytest.mark.crypto
 @pytest.mark.slow
 def test_recheck_stateless_catches_amount_and_expiry(keyring: GateKeyRing) -> None:
-    req, dispatch_env, _ = _allow_sign_request(keyring)
+    req, terms_payload, _ = _allow_sign_request(keyring)
 
     # Amount exceeds mandate's 600 KNC limit
     reasons_amt = recheck_stateless(
@@ -165,8 +175,8 @@ def test_recheck_stateless_catches_amount_and_expiry(keyring: GateKeyRing) -> No
         keyring.delegate_record,
         key_role=KeyRole.DELEGATE,
         current_epoch=10,
-        payload_type="dispatch.envelope",
-        payload_body=dispatch_env,
+        payload_type="terms",
+        payload_body=terms_payload,
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -180,8 +190,8 @@ def test_recheck_stateless_catches_amount_and_expiry(keyring: GateKeyRing) -> No
         keyring.delegate_record,
         key_role=KeyRole.DELEGATE,
         current_epoch=10,
-        payload_type="dispatch.envelope",
-        payload_body=dispatch_env,
+        payload_type="terms",
+        payload_body=terms_payload,
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
@@ -196,8 +206,8 @@ def test_recheck_stateless_catches_amount_and_expiry(keyring: GateKeyRing) -> No
         keyring.delegate_record,
         key_role=KeyRole.DELEGATE,
         current_epoch=500,
-        payload_type="dispatch.envelope",
-        payload_body=dispatch_env,
+        payload_type="terms",
+        payload_body=terms_payload,
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,

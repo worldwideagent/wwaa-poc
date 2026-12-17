@@ -11,8 +11,9 @@ from wwaa_core.broker import (
     BudgetLedger,
     GateSnapshot,
     PinnedTermsEntry,
+    ProposedEffect,
 )
-from wwaa_core.canonical import dumps, format_hex
+from wwaa_core.canonical import dumps, format_amount, format_hex, parse_amount
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import KeyPair, generate_sig_keypair, sign
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, HASH_SUITE, digest, digest_text
@@ -26,7 +27,7 @@ from wwaa_core.mandates import (
     keyset_commitment,
     make_key_record,
 )
-from wwaa_core.types import record_digest, validate
+from wwaa_core.types import example_for, record_digest, validate
 
 EXECUTION_DOMAIN = "s512:" + f"{101:0128x}"
 POLICY_ROOT_E1 = "s512:" + f"{201:0128x}"
@@ -47,6 +48,7 @@ MODULE_BOM_DIGEST = "s512:" + f"{501:0128x}"
 MODULE_LICENSE_DIGEST = "s512:" + f"{502:0128x}"
 ROYALTY_POLICY_DIGEST = "s512:" + f"{503:0128x}"
 CONSENTED_QUOTE_DIGEST = "s512:" + f"{504:0128x}"
+DUMMY_BINDING_DIGEST = "s512:" + f"{505:0128x}"
 NONCE_1 = "11" * 16
 NONCE_2 = "22" * 16
 
@@ -144,8 +146,16 @@ def make_draft(
     app_terms: dict[str, Any] | None = None,
     expires_at: str = "400",
     source_manifest_digest: str = SOURCE_MANIFEST,
+    extra_params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a validated ``draft_intent`` record."""
+    params: dict[str, Any] = {
+        "term_cid": term_cid,
+        "in_reply_to": in_reply_to,
+        "app_terms": copy.deepcopy(app_terms) if app_terms is not None else None,
+    }
+    if extra_params:
+        params.update(extra_params)
     return validate(
         "draft_intent",
         {
@@ -155,15 +165,237 @@ def make_draft(
             "purpose": purpose,
             "data_scope": ["poc:summary"] if data_scope is None else data_scope,
             "recipient_authority_id": recipient_authority_id,
-            "proposed_params": {
-                "term_cid": term_cid,
-                "in_reply_to": in_reply_to,
-                "app_terms": copy.deepcopy(app_terms) if app_terms is not None else None,
-            },
+            "proposed_params": params,
             "expires_at": expires_at,
             "source_manifest_digest": source_manifest_digest,
         },
     )
+
+
+def make_effect_for_draft(
+    draft: dict[str, Any],
+    *,
+    terms: dict[str, Any] | None = None,
+    carry_amount: int = 0,
+    ledger_issuer: str = "ledger",
+    principal_id: str = "acct-owner",
+    transfer_amount: int = 100_000_000,
+    hold_id: str | None = None,
+    quote_digest: str = CONSENTED_QUOTE_DIGEST,
+) -> ProposedEffect | None:
+    """Build a valid ``ProposedEffect`` matching ``draft`` and ``terms``."""
+    kind = ActionKind(draft["action_kind"])
+    recipient = draft["recipient_authority_id"]
+    term_cid = draft["proposed_params"].get("term_cid")
+
+    if kind is ActionKind.PAY_HOLD:
+        assert terms is not None
+        return ProposedEffect(payload_type="terms", payload=terms, audience=ledger_issuer)
+
+    if kind is ActionKind.DISCOVER:
+        payload = validate(
+            "route.interest",
+            {
+                "schema": "wwaa-poc/route.interest/1",
+                "topic_prefix": "offer",
+                "coarse_scope": draft["purpose"],
+                "max_results": "10",
+            },
+        )
+        return ProposedEffect(payload_type="route.interest", payload=payload, audience=recipient)
+
+    if kind is ActionKind.PUBLISH:
+        payload = validate(
+            "route.advert",
+            {
+                "schema": "wwaa-poc/route.advert/1",
+                "revision": "1",
+                "topic": "offer-1",
+                "coarse_scope": draft["purpose"],
+                "availability_hint": "open",
+                "app_synopsis": {"term_cid": term_cid} if term_cid else {"marker": "poc"},
+            },
+        )
+        return ProposedEffect(payload_type="route.advert", payload=payload, audience=recipient)
+
+    if kind is ActionKind.QUOTE_OFFER:
+        assert terms is not None and term_cid is not None
+        base = (
+            sum(parse_amount(h["amount"]) for h in terms["holds"])
+            if terms["holds"]
+            else parse_amount(terms["price"])
+        )
+        payload = validate(
+            "commerce.quote",
+            {
+                "schema": "wwaa-poc/commerce.quote/1",
+                "asset_id": terms["asset_id"],
+                "exponent": terms["exponent"],
+                "lines": [{"line_id": "line-0", "label": draft["purpose"], "amount": format_amount(base)}],
+                "total": format_amount(base),
+                "amount_breakdown_digest": term_cid,
+                "term_cid": term_cid,
+                "reservation_ref": None,
+                "expires_at": draft["expires_at"],
+            },
+        )
+        return ProposedEffect(payload_type="commerce.quote", payload=payload, audience=recipient)
+
+    if kind is ActionKind.QUOTE_ACCEPT:
+        assert terms is not None
+        base = (
+            sum(parse_amount(h["amount"]) for h in terms["holds"])
+            if terms["holds"]
+            else parse_amount(terms["price"])
+        )
+        payload = validate(
+            "commerce.acceptance",
+            {
+                "schema": "wwaa-poc/commerce.acceptance/1",
+                "asset_id": terms["asset_id"],
+                "exponent": terms["exponent"],
+                "action_intent_digest": DUMMY_BINDING_DIGEST,
+                "authorization_digest": DUMMY_BINDING_DIGEST,
+                "dispatch_envelope_digest": DUMMY_BINDING_DIGEST,
+                "quote_digest": quote_digest,
+                "max_total": format_amount(base + carry_amount),
+            },
+        )
+        return ProposedEffect(payload_type="commerce.acceptance", payload=payload, audience=recipient)
+
+    if kind is ActionKind.HOLD_RELEASE:
+        assert terms is not None and terms["holds"]
+        chosen_id = hold_id or draft["proposed_params"].get("hold_id") or terms["holds"][0]["hold_id"]
+        line = next(h for h in terms["holds"] if h["hold_id"] == chosen_id)
+        payload = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": terms["asset_id"],
+                "exponent": terms["exponent"],
+                "hold_id": line["hold_id"],
+                "op": "HOLD_RELEASE",
+                "amount": line["amount"],
+                "basis_digest": line["release_rule_digest"],
+            },
+        )
+        return ProposedEffect(payload_type="vouch.instruction", payload=payload, audience=ledger_issuer)
+
+    if kind is ActionKind.CONSULT_EXECUTE:
+        assert terms is not None
+        if terms["rights_dependencies"]:
+            dep = terms["rights_dependencies"][0]
+            payload = validate(
+                "rights.use_receipt",
+                {
+                    "schema": "wwaa-poc/rights.use_receipt/1",
+                    "utilization_event_digest": EXECUTION_DOMAIN,
+                    "usage_policy_digest": dep["license_digest"],
+                    "result_digest": COMPLETION_PRED,
+                    "bom_revision_digest": dep["bom_revision_digest"],
+                    "royalty_policy_digest": dep["royalty_policy_digest"],
+                    "quantity": "1",
+                },
+            )
+            return ProposedEffect(payload_type="rights.use_receipt", payload=payload, audience=recipient)
+        payload = validate(
+            "completion.attestation",
+            {
+                "schema": "wwaa-poc/completion.attestation/1",
+                "predicate_digest": terms["completion_predicate_digest"],
+                "inputs_digest": EXECUTION_DOMAIN,
+                "procedure_digest": None,
+                "result": "SATISFIED",
+                "authority_id": principal_id,
+            },
+        )
+        return ProposedEffect(payload_type="completion.attestation", payload=payload, audience=recipient)
+
+    if kind is ActionKind.OBSERVE:
+        slot = (
+            terms["observation_slots"][0]
+            if terms is not None and terms.get("observation_slots")
+            else "poc:slot-1"
+        )
+        payload = validate(
+            "obs.statement",
+            {
+                "schema": "wwaa-poc/obs.statement/1",
+                "subject_ref": term_cid or EXECUTION_DOMAIN,
+                "role": draft["purpose"],
+                "kind": slot,
+                "observed_at": "10",
+                "measurements_digest": COMPLETION_PRED,
+                "previous_digest": None,
+                "observation_slot": slot,
+            },
+        )
+        return ProposedEffect(payload_type="obs.statement", payload=payload, audience=recipient)
+
+    if kind is ActionKind.DISPUTE_SUBMIT:
+        assert terms is not None and term_cid is not None and terms["holds"]
+        chosen_id = hold_id or draft["proposed_params"].get("hold_id") or terms["holds"][0]["hold_id"]
+        line = next(h for h in terms["holds"] if h["hold_id"] == chosen_id)
+        payload = validate(
+            "dispute.case_intent",
+            {
+                "schema": "wwaa-poc/dispute.case_intent/1",
+                "case_id": "case-1",
+                "term_cid": term_cid,
+                "hold_id": line["hold_id"],
+                "held_amount": draft["proposed_params"].get("amount") or line["amount"],
+                "alleged_rule": "poc:breach",
+                "claimant_authority_id": principal_id,
+                "respondent_authority_id": recipient,
+                "asset_id": terms["asset_id"],
+                "exponent": terms["exponent"],
+                "evidence_digest": draft["proposed_params"].get("evidence_digest") or EXECUTION_DOMAIN,
+                "opened_at": "10",
+            },
+        )
+        return ProposedEffect(payload_type="dispute.case_intent", payload=payload, audience=ledger_issuer)
+
+    if kind is ActionKind.TRANSFER:
+        amt = draft["proposed_params"].get("amount") or format_amount(transfer_amount)
+        payload = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "transfer-1",
+                "op": "HOLD_SETTLE",
+                "amount": amt,
+                "basis_digest": EXECUTION_DOMAIN,
+            },
+        )
+        return ProposedEffect(payload_type="vouch.instruction", payload=payload, audience=ledger_issuer)
+
+    if kind is ActionKind.DELIVER_SEALED:
+        assert term_cid is not None
+        base_rel = example_for("access.release")
+        base_rel["order_ref"] = term_cid
+        base_rel["sender_authority_id"] = principal_id
+        base_rel["recipient_authority_id"] = recipient
+        base_rel["valid_interval"] = {"not_before": "0", "expires_at": draft["expires_at"]}
+        payload = validate("access.release", base_rel)
+        return ProposedEffect(payload_type="access.release", payload=payload, audience=recipient)
+
+    if kind is ActionKind.ATTEST:
+        payload = validate(
+            "completion.attestation",
+            {
+                "schema": "wwaa-poc/completion.attestation/1",
+                "predicate_digest": terms["completion_predicate_digest"] if terms else COMPLETION_PRED,
+                "inputs_digest": EXECUTION_DOMAIN,
+                "procedure_digest": None,
+                "result": "SATISFIED",
+                "authority_id": principal_id,
+            },
+        )
+        return ProposedEffect(payload_type="completion.attestation", payload=payload, audience=recipient)
+
+    return None
 
 
 @dataclass(frozen=True)
@@ -208,6 +440,12 @@ class GateKeyRing:
     root_mandate_cleaner: SignedMandate
     root_mandate_rights: SignedMandate
     root_mandate_epoch2_high_clock: SignedMandate
+    root_mandate_body_action_cap: SignedMandate
+    root_mandate_small_zero_val: SignedMandate
+    root_mandate_hex_delegate: SignedMandate
+
+    def __repr__(self) -> str:
+        return f"<GateKeyRing cold={self.cold_key_id[:16]}>"
 
 
 def build_keyring() -> GateKeyRing:
@@ -428,7 +666,7 @@ def build_keyring() -> GateKeyRing:
     )
     root_rights = _sign_root(rights_body, kp=cold_kp, kid=cold_id, op_id="op-root-rights")
 
-    # 4. Epoch-2 root mandate with widely divergent ledger clock (not_before=900, expires_at=1500, policy_epoch=2)
+    # Epoch-2 root mandate with widely divergent ledger clock (not_before=900, expires_at=1500, policy_epoch=2)
     e2_high_clock_body = build_root_mandate(
         mandate_id="mandate-e2-clock-1000",
         principal_id="acct-owner",
@@ -463,6 +701,88 @@ def build_keyring() -> GateKeyRing:
         not_before="900",
     )
 
+    # Root mandate with signed body per_action_limits (Finding 18)
+    body_act_cap = build_root_mandate(
+        mandate_id="mandate-body-action-cap",
+        principal_id="acct-owner",
+        delegate_id="delegate-main",
+        audience="aud:market",
+        policy_digest=POLICY_ROOT_E1,
+        allowed_actions=[ActionKind.DISCOVER, ActionKind.PAY_HOLD],
+        recipient_rules=["acct-provider"],
+        purpose_rules=["poc:commerce"],
+        data_scope=["poc:summary"],
+        per_asset_limits={FIXTURE_ASSET_ID: 600_000_000},
+        fee_limits={FIXTURE_ASSET_ID: 10_000_000},
+        per_action_limits={(ActionKind.PAY_HOLD, FIXTURE_ASSET_ID): 100_000_000},
+        budget_authority_id="budget-act-cap-1",
+        expires_at=500,
+        issuer_key_id=cold_id,
+        depth_remaining=2,
+        window_epochs=168,
+        refund_rule_digest=REFUND_RULE,
+    )
+    root_body_action_cap = _sign_root(body_act_cap, kp=cold_kp, kid=cold_id, op_id="op-root-act-cap")
+
+    # Small-cap root mandate covering zero-value actions & PAY_HOLD (Finding 21)
+    small_zero_val_body = build_root_mandate(
+        mandate_id="mandate-small-zero-val",
+        principal_id="acct-owner",
+        delegate_id="delegate-main",
+        audience="aud:market",
+        policy_digest=POLICY_ROOT_E1,
+        allowed_actions=[
+            ActionKind.QUOTE_ACCEPT,
+            ActionKind.HOLD_RELEASE,
+            ActionKind.DISPUTE_SUBMIT,
+            ActionKind.PAY_HOLD,
+        ],
+        recipient_rules=["acct-provider"],
+        purpose_rules=["poc:commerce"],
+        data_scope=["poc:summary"],
+        per_asset_limits={FIXTURE_ASSET_ID: 150_000_000},
+        fee_limits={FIXTURE_ASSET_ID: 0},
+        budget_authority_id="budget-small-1",
+        expires_at=500,
+        issuer_key_id=cold_id,
+        depth_remaining=1,
+        window_epochs=168,
+        refund_rule_digest=REFUND_RULE,
+    )
+    root_small_zero_val = _sign_root(
+        small_zero_val_body, kp=cold_kp, kid=cold_id, op_id="op-root-small-zv"
+    )
+
+    # Root mandate whose delegate_id is the 128-hex digest of delegate_key_id (direct key binding)
+    hex_delegate_body = build_root_mandate(
+        mandate_id="mandate-hex-delegate-1",
+        principal_id="acct-owner",
+        delegate_id=delegate_id.removeprefix("s512:"),
+        audience="aud:market",
+        policy_digest=POLICY_ROOT_E1,
+        allowed_actions=[
+            ActionKind.DISCOVER,
+            ActionKind.QUOTE_ACCEPT,
+            ActionKind.PAY_HOLD,
+            ActionKind.HOLD_RELEASE,
+            ActionKind.OBSERVE,
+            ActionKind.TRANSFER,
+        ],
+        recipient_rules=["acct-provider", "acct-provider-2"],
+        purpose_rules=["poc:commerce", "poc:observe"],
+        data_scope=["poc:summary", "poc:detail"],
+        per_asset_limits={FIXTURE_ASSET_ID: 600_000_000},
+        fee_limits={FIXTURE_ASSET_ID: 10_000_000},
+        per_action_limits={(ActionKind.TRANSFER, FIXTURE_ASSET_ID): 200_000_000},
+        budget_authority_id="budget-hex-1",
+        expires_at=500,
+        issuer_key_id=cold_id,
+        depth_remaining=2,
+        window_epochs=168,
+        refund_rule_digest=REFUND_RULE,
+    )
+    root_hex_delegate = _sign_root(hex_delegate_body, kp=cold_kp, kid=cold_id, op_id="op-root-hex")
+
     return GateKeyRing(
         cold_kp=cold_kp,
         cold_record=cold_rec,
@@ -494,6 +814,9 @@ def build_keyring() -> GateKeyRing:
         root_mandate_cleaner=root_cleaner,
         root_mandate_rights=root_rights,
         root_mandate_epoch2_high_clock=root_e2_high_clock,
+        root_mandate_body_action_cap=root_body_action_cap,
+        root_mandate_small_zero_val=root_small_zero_val,
+        root_mandate_hex_delegate=root_hex_delegate,
     )
 
 
@@ -510,6 +833,7 @@ def make_snapshot(
     pinned_terms: dict[str, PinnedTermsEntry] | None = None,
     audience: str = "aud:market",
     node_writer_fence: str | None = WRITER_FENCE_1,
+    proposed_effect: ProposedEffect | None = None,
     **kwargs: Any,
 ) -> GateSnapshot:
     """Build a valid default ``GateSnapshot`` that tests can selectively perturb."""
@@ -542,5 +866,6 @@ def make_snapshot(
         pinned_terms={} if pinned_terms is None else pinned_terms,
         audience=audience,
         node_writer_fence=node_writer_fence,
+        proposed_effect=proposed_effect,
         **kwargs,
     )

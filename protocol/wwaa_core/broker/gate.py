@@ -1,4 +1,4 @@
-"""Deterministic broker gate: ``evaluate(draft, snapshot) -> GateEvaluation``.
+"""Deterministic broker gate: ``evaluate(draft, snapshot, *, proposed_effect=None) -> GateEvaluation``.
 
 Pure and deterministic:
 - Zero I/O, zero wall-clock reads (time is ``snapshot.ledger_epoch``), zero
@@ -8,14 +8,21 @@ Pure and deterministic:
 - Malformed input returns ``DENY`` (``UNTYPED_PROPOSAL``). Missing or stale
   evidence returns ``INDETERMINATE`` (``STALE`` / ``PENDING`` / ``NEEDS_APPROVAL``).
   Any unexpected exception fails closed.
-- On ``ALLOW`` only, builds and returns the frozen ``action_intent``,
-  ``authorization``, ``dispatch.envelope``, exact canonical ``signed.context``
-  bytes to pass to the isolated signer, and the ``BudgetReservation`` to record.
+- Ruling 14 ("What is signed is what the gate decided"): the outbound wire
+  record is fixed before evaluation and verified field-by-field (or byte-for-byte
+  when deterministic) through the closed ``EFFECT_SPECS`` table. On ``ALLOW``
+  only, returns everything the isolated signer needs: canonical ``signed.context``
+  bytes (purpose ``WWAP_ENVELOPE``, real recipient audience, ``payload_digest``
+  equal to the outbound record's digest, ``mandate_digest`` equal to the leaf
+  mandate), canonical outbound record bytes, ``action_intent`` binding
+  ``effect_payload_type`` and ``effect_payload_digest``, ``authorization``, the
+  verified mandate chain, and (for value-carrying actions only) the
+  ``BudgetReservation``. Purpose ``DISPATCH`` is retired and never produced.
 
 Spec alignment and PoC departures:
 - Three-way outcome (``ALLOW | DENY | INDETERMINATE``) follows WWAA v5.3
   RGT-012 (p.110); both non-ALLOW outcomes stop execution (p.107).
-- Gate flow follows the broker outline on p.555 and Appendix D.4.
+- Gate flow follows the broker outline on p.555, Appendix D.4, and Ruling 14.
 - Opaque ``app_terms`` isolation follows CLI-015 (p.369) and Boundary Rule 6:
   this module never reads or branches on keys inside ``app_terms.body``.
 - Stale watermark returning ``INDETERMINATE (STALE)`` follows spec p.111 and
@@ -31,8 +38,30 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.broker._pending_contract import PinnedTermsEntry, RightsGrant
-from wwaa_core.broker.budget import BudgetKey, BudgetLedger, BudgetReservation, remaining_for
+from wwaa_core.broker._pending_contract import (
+    PinnedTermsEntry,
+    RightsGrant,
+    action_intent_digest_with_effect,
+    validate_action_intent_with_effect,
+    validate_signed_context_with_mandate,
+)
+from wwaa_core.broker.budget import (
+    BudgetKey,
+    BudgetLedger,
+    BudgetReservation,
+    is_term_funded,
+    remaining_for,
+)
+from wwaa_core.broker.effects import (
+    ALLOWED_OPTIONAL_PARAMS_BY_ACTION,
+    EFFECT_SPECS,
+    OPTIONAL_PROPOSED_PARAM_KEYS,
+    EffectSpec,
+    ProposedEffect,
+    effect_spec_for,
+    extract_effect_value,
+    verify_proposed_effect,
+)
 from wwaa_core.canonical import (
     CanonicalError,
     dumps,
@@ -56,7 +85,13 @@ from wwaa_core.errors import (
 from wwaa_core.mandates._pending_contract import normalize_per_action_limits
 from wwaa_core.mandates.builder import CHILD_SIGN_SUITE, DEFAULT_DENIED_RIGHTS_ACTIONS
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark, SignedMandate
-from wwaa_core.mandates.verify import asset_limits_map, audience_permits, verify_mandate_chain
+from wwaa_core.mandates.verify import (
+    _merge_per_action_caps,
+    asset_limits_map,
+    audience_permits,
+    mandate_per_action_limits,
+    verify_mandate_chain,
+)
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 
@@ -75,13 +110,7 @@ CHECK_ORDER: tuple[str, ...] = (
 )
 
 TERMS_REQUIRED_ACTIONS: frozenset[str] = frozenset(
-    {
-        ActionKind.QUOTE_ACCEPT.value,
-        ActionKind.PAY_HOLD.value,
-        ActionKind.CONSULT_EXECUTE.value,
-        ActionKind.DISPUTE_SUBMIT.value,
-        ActionKind.HOLD_RELEASE.value,
-    }
+    kind.value for kind, spec in EFFECT_SPECS.items() if spec.requires_pinned_terms
 )
 
 _DENY_CLASS: frozenset[ReasonCode] = DENY_REASONS | BORDER_REASONS | POC_REASONS
@@ -127,8 +156,10 @@ class GateSnapshot:
     effect_unknown: bool = False
     request_nonce: str | None = None
     per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] = field(default_factory=dict)
-    signer_purpose: SignPurpose = SignPurpose.DISPATCH
+    signer_purpose: SignPurpose = SignPurpose.WWAP_ENVELOPE
     signing_suite_id: str = CHILD_SIGN_SUITE
+    proposed_effect: ProposedEffect | None = None
+    ledger_issuer: str = "ledger"
 
     def __init__(
         self,
@@ -155,8 +186,10 @@ class GateSnapshot:
         effect_unknown: bool = False,
         request_nonce: str | None = None,
         per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
-        signer_purpose: SignPurpose = SignPurpose.DISPATCH,
+        signer_purpose: SignPurpose = SignPurpose.WWAP_ENVELOPE,
         signing_suite_id: str = CHILD_SIGN_SUITE,
+        proposed_effect: ProposedEffect | None = None,
+        ledger_issuer: str = "ledger",
         *,
         current_epoch: int | None = None,
     ) -> None:
@@ -194,6 +227,8 @@ class GateSnapshot:
         )
         object.__setattr__(self, "signer_purpose", signer_purpose)
         object.__setattr__(self, "signing_suite_id", signing_suite_id)
+        object.__setattr__(self, "proposed_effect", proposed_effect)
+        object.__setattr__(self, "ledger_issuer", ledger_issuer)
 
     @property
     def current_epoch(self) -> int:
@@ -203,12 +238,15 @@ class GateSnapshot:
 
 @dataclass(frozen=True)
 class GateEvaluation:
-    """Deterministic output of ``evaluate(draft, snapshot)``.
+    """Deterministic output of ``evaluate(draft, snapshot, *, proposed_effect=None)``.
 
     ``decision_record`` is always a validated ``gate.decision`` dict and
     ``decision_bytes`` is its exact RFC 8785 canonical JSON encoding.
-    ``signed_context_bytes`` and ``budget_reservation`` are populated ONLY when
-    ``decision is Decision.ALLOW``.
+    ``signed_context_bytes``, ``effect_payload_bytes``, ``action_intent``,
+    ``authorization``, and ``verified_mandate_chain`` are populated ONLY when
+    ``decision is Decision.ALLOW`` (Ruling 14). ``budget_reservation`` is
+    populated ONLY on ``ALLOW`` for value-carrying action kinds.
+    ``dispatch_envelope`` is always ``None`` (purpose ``DISPATCH`` is retired).
     """
 
     decision: Decision
@@ -223,6 +261,10 @@ class GateEvaluation:
     signed_context_bytes: bytes | None = None
     budget_reservation: BudgetReservation | None = None
     effective_term_cid: str | None = None
+    effect_payload_type: str | None = None
+    effect_payload: dict[str, Any] | None = None
+    effect_payload_bytes: bytes | None = None
+    verified_mandate_chain: tuple[SignedMandate, ...] = ()
 
 
 def protocol_terms_amounts(entry: PinnedTermsEntry) -> tuple[str, int, int]:
@@ -327,14 +369,19 @@ def _finalize_stop(
     )
 
 
-def evaluate(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) -> GateEvaluation:
-    """Evaluate an unsigned ``draft_intent`` against a pure ``GateSnapshot``.
+def evaluate(
+    draft: Mapping[str, Any] | bytes,
+    snapshot: GateSnapshot,
+    *,
+    proposed_effect: ProposedEffect | None = None,
+) -> GateEvaluation:
+    """Evaluate an unsigned ``draft_intent`` and proposed outbound record against a pure ``GateSnapshot``.
 
     Never performs I/O, never accesses wall-clock time or randomness, and never
     touches secret key material. Fails closed on any unexpected exception.
     """
     try:
-        return _evaluate_inner(draft, snapshot)
+        return _evaluate_inner(draft, snapshot, proposed_effect=proposed_effect)
     except Exception:
         safe_op = "op-fail-closed"
         if isinstance(snapshot, GateSnapshot) and snapshot.operation_id:
@@ -346,7 +393,12 @@ def evaluate(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) -> GateEv
         )
 
 
-def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) -> GateEvaluation:
+def _evaluate_inner(
+    draft: Mapping[str, Any] | bytes,
+    snapshot: GateSnapshot,
+    *,
+    proposed_effect: ProposedEffect | None,
+) -> GateEvaluation:
     if not isinstance(snapshot, GateSnapshot):
         return _finalize_stop(
             operation_id="op-invalid-snapshot",
@@ -387,6 +439,30 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
 
     if snapshot.has_unknown_critical_extension:
         _append_unique(reasons, ReasonCode.UNKNOWN_CRITICAL_EXTENSION)
+
+    # Purpose DISPATCH is retired per Ruling 14: only WWAP_ENVELOPE is accepted.
+    if snapshot.signer_purpose is not SignPurpose.WWAP_ENVELOPE:
+        _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
+
+    if (
+        proposed_effect is not None
+        and snapshot.proposed_effect is not None
+        and proposed_effect != snapshot.proposed_effect
+    ):
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+    effective_proposed = proposed_effect if proposed_effect is not None else snapshot.proposed_effect
+
+    action_kind: str = validated_draft["action_kind"]
+    spec: EffectSpec | None = effect_spec_for(action_kind)
+    if spec is None:
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+    else:
+        # Finding 30: any optional proposed_params key not checked for this action kind is refused.
+        allowed_opt = ALLOWED_OPTIONAL_PARAMS_BY_ACTION.get(spec.action_kind, frozenset())
+        pp = validated_draft["proposed_params"]
+        for opt_key in OPTIONAL_PROPOSED_PARAM_KEYS:
+            if opt_key in pp and pp[opt_key] is not None and opt_key not in allowed_opt:
+                _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
 
     # Step 2: watermark_and_policy_epoch
     watermark_stale = False
@@ -460,7 +536,6 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
             leaf_mandate_digest = chain_result.mandate_digests[-1]
         leaf_delegate_key_id = chain_result.leaf_delegate_key_id
 
-    action_kind: str = validated_draft["action_kind"]
     target_audience = snapshot.audience or validated_draft["recipient_authority_id"]
 
     # Step 5: action_kind
@@ -482,16 +557,17 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
         if not audience_permits(effective_mandate["audience"], target_audience):
             _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
 
-    # Step 8: pinned_terms_and_amounts (never reads app_terms.body)
+    # Step 8: pinned_terms_and_amounts + proposed outbound effect verification (never reads app_terms.body)
+    carries_value = bool(spec is not None and spec.carries_value)
+    requires_terms = bool(spec is not None and spec.requires_pinned_terms)
+
     term_cid: str | None = validated_draft["proposed_params"]["term_cid"]
     pinned_entry: PinnedTermsEntry | None = None
     validated_terms: dict[str, Any] | None = None
-    resolved_asset_id = snapshot.proposed_asset_id
-    resolved_amount = snapshot.proposed_amount or 0
-    resolved_fee = snapshot.proposed_fee_amount or 0
+    terms_cid_ok = False
 
     if term_cid is None:
-        if action_kind in TERMS_REQUIRED_ACTIONS:
+        if requires_terms:
             _append_unique(reasons, ReasonCode.TERMS_NOT_PINNED)
     else:
         pinned_entry = snapshot.pinned_terms.get(term_cid)
@@ -508,17 +584,71 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
                 if computed_cid != term_cid:
                     _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
                 else:
-                    resolved_asset_id, resolved_amount, resolved_fee = protocol_terms_amounts(pinned_entry)
-                    if snapshot.proposed_amount is not None and snapshot.proposed_amount != resolved_amount:
-                        _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
-                    if snapshot.proposed_fee_amount is not None and snapshot.proposed_fee_amount != resolved_fee:
-                        _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+                    terms_cid_ok = True
                     draft_app_terms = validated_draft["proposed_params"]["app_terms"]
                     if draft_app_terms is not None:
                         if record_digest("app_terms", draft_app_terms) != record_digest(
                             "app_terms", validated_terms["app_terms"]
                         ):
                             _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+
+                    # Finding 9 / Ruling 14: payee fixed by attested bond terms must be present,
+                    # match the draft's recipient, and satisfy recipient_rules for value-carrying kinds.
+                    # Fee legs are bound by term_cid and all-in/fee limits, NOT recipient_rules.
+                    if carries_value:
+                        bond_payee = pinned_entry.payee_account_id
+                        if bond_payee is None or bond_payee != validated_draft["recipient_authority_id"]:
+                            _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
+                        elif (
+                            effective_mandate is not None
+                            and bond_payee not in effective_mandate["recipient_rules"]
+                        ):
+                            _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
+
+    validated_effect: dict[str, Any] | None = None
+    effect_bytes: bytes | None = None
+    effect_digest: str | None = None
+    if spec is not None:
+        validated_effect, effect_bytes, effect_digest, effect_reasons = verify_proposed_effect(
+            action_kind=spec.action_kind,
+            draft=validated_draft,
+            proposed=effective_proposed,
+            pinned_entry=pinned_entry if terms_cid_ok else None,
+            validated_terms=validated_terms if terms_cid_ok else None,
+            term_cid=term_cid,
+            principal_id=(
+                effective_mandate["principal_id"] if effective_mandate is not None else None
+            ),
+            ledger_issuer=snapshot.ledger_issuer,
+        )
+        for code in effect_reasons:
+            _append_unique(reasons, code)
+
+    # Finding 21 / Ruling 14: only value-carrying action kinds charge / reserve mandate budget.
+    resolved_asset_id = snapshot.proposed_asset_id
+    resolved_amount = 0
+    resolved_fee = 0
+    if not carries_value:
+        if validated_terms is not None and terms_cid_ok:
+            resolved_asset_id = validated_terms["asset_id"]
+    elif terms_cid_ok and pinned_entry is not None:
+        resolved_asset_id, resolved_amount, resolved_fee = protocol_terms_amounts(pinned_entry)
+        if snapshot.proposed_amount is not None and snapshot.proposed_amount != resolved_amount:
+            _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        if snapshot.proposed_fee_amount is not None and snapshot.proposed_fee_amount != resolved_fee:
+            _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+    elif validated_effect is not None and effective_proposed is not None and spec is not None:
+        eff_val = extract_effect_value(spec.action_kind, effective_proposed.payload_type, validated_effect)
+        resolved_asset_id = eff_val.asset_id or snapshot.proposed_asset_id
+        resolved_amount = eff_val.amount
+        resolved_fee = eff_val.fee
+        if snapshot.proposed_amount is not None and snapshot.proposed_amount != resolved_amount:
+            _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        if snapshot.proposed_fee_amount is not None and snapshot.proposed_fee_amount != resolved_fee:
+            _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+    else:
+        resolved_amount = snapshot.proposed_amount or 0
+        resolved_fee = snapshot.proposed_fee_amount or 0
 
     # Step 9: budget_and_fees
     budget_key: BudgetKey | None = None
@@ -530,9 +660,20 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
         )
         asset_caps = asset_limits_map(effective_mandate["per_asset_limits"])
         fee_caps = asset_limits_map(effective_mandate["fee_limits"])
-        if asset_caps is None or fee_caps is None:
+        body_action_caps = mandate_per_action_limits(effective_mandate)
+        if asset_caps is None or fee_caps is None or body_action_caps is None:
             _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
         else:
+            side_action_caps: dict[tuple[str, str], int] = {}
+            if leaf_mandate_digest is not None and leaf_mandate_digest in snapshot.per_action_limits:
+                try:
+                    side_action_caps = normalize_per_action_limits(
+                        snapshot.per_action_limits[leaf_mandate_digest]
+                    )
+                except (ValueError, CanonicalError):
+                    _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+            merged_action_caps = _merge_per_action_caps(body_action_caps, side_action_caps)
+
             if resolved_amount < 0 or resolved_fee < 0:
                 _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
             if resolved_amount > 0:
@@ -543,17 +684,18 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
                     rem = remaining_for(snapshot.budget_ledger, budget_key, asset_limit)
                     if resolved_amount > rem:
                         _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)
-                if leaf_mandate_digest is not None and leaf_mandate_digest in snapshot.per_action_limits:
-                    action_caps = normalize_per_action_limits(
-                        snapshot.per_action_limits[leaf_mandate_digest]
-                    )
-                    action_cap = action_caps.get((action_kind, resolved_asset_id))
-                    if action_cap is not None and resolved_amount > action_cap:
-                        _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)
+                action_cap = merged_action_caps.get((action_kind, resolved_asset_id))
+                if action_cap is not None and resolved_amount > action_cap:
+                    _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)
             if resolved_fee > 0:
                 fee_limit = fee_caps.get(resolved_asset_id)
                 if fee_limit is None or resolved_fee > fee_limit:
                     _append_unique(reasons, ReasonCode.FEE_LIMIT_EXCEEDED)
+
+            # Finding 21: PAY_HOLD reserves once per accepted term_cid.
+            if spec is not None and spec.action_kind is ActionKind.PAY_HOLD and term_cid is not None:
+                if is_term_funded(snapshot.budget_ledger, budget_key, term_cid):
+                    _append_unique(reasons, ReasonCode.NONCE_REPLAY)
 
     # Step 10: expiry (against ledger logical clock, never policy_epoch)
     draft_expires_at = parse_index(validated_draft["expires_at"])
@@ -585,12 +727,14 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
             effective_term_cid=term_cid,
         )
 
+    assert spec is not None
     assert effective_mandate is not None
     assert policy_state is not None
     assert leaf_mandate_digest is not None
     assert budget_key is not None
 
     return _finalize_allow(
+        spec=spec,
         draft=validated_draft,
         draft_digest=draft_digest,
         snapshot=snapshot,
@@ -607,6 +751,10 @@ def _evaluate_inner(draft: Mapping[str, Any] | bytes, snapshot: GateSnapshot) ->
         resolved_asset_id=resolved_asset_id,
         resolved_amount=resolved_amount,
         resolved_fee=resolved_fee,
+        proposed_effect=effective_proposed,
+        validated_effect=validated_effect,
+        effect_bytes=effect_bytes,
+        effect_digest=effect_digest,
     )
 
 
@@ -675,6 +823,7 @@ def _check_rights(
 
 def _finalize_allow(
     *,
+    spec: EffectSpec,
     draft: dict[str, Any],
     draft_digest: str,
     snapshot: GateSnapshot,
@@ -691,6 +840,10 @@ def _finalize_allow(
     resolved_asset_id: str,
     resolved_amount: int,
     resolved_fee: int,
+    proposed_effect: ProposedEffect | None,
+    validated_effect: dict[str, Any] | None,
+    effect_bytes: bytes | None,
+    effect_digest: str | None,
 ) -> GateEvaluation:
     nonce = snapshot.request_nonce or _deterministic_nonce(
         operation_id=operation_id,
@@ -707,41 +860,54 @@ def _finalize_allow(
         expiry_candidates.append(pinned_entry.expires_at)
     effective_expiry = format_index(min(expiry_candidates))
 
+    wire_audience = (
+        proposed_effect.audience
+        if (spec.sends_outbound and proposed_effect is not None)
+        else target_audience
+    )
     data_scope_digest = digest_text(digest(_NONCE_DOMAIN_TAG, dumps(draft["data_scope"])))
-    execution_params_digest = term_cid if (term_cid is not None and validated_terms is not None) else draft_digest
+    execution_params_digest = (
+        term_cid if (term_cid is not None and validated_terms is not None) else draft_digest
+    )
     all_in_limits = (
         [{"asset_id": resolved_asset_id, "max_amount": format_amount(resolved_amount)}]
-        if resolved_amount > 0
+        if (spec.carries_value and resolved_amount > 0)
         else []
     )
 
-    action_intent = validate(
-        "action_intent",
-        {
-            "schema": "wwaa-poc/action_intent/1",
-            "client_profile": "WWAAA-CLIENT/1.0",
-            "original_operation_id": operation_id,
-            "principal_id": effective_mandate["principal_id"],
-            "delegate_id": effective_mandate["delegate_id"],
-            "recipient_authority_id": draft["recipient_authority_id"],
-            "endpoint_binding": snapshot.endpoint_binding,
-            "action_kind": draft["action_kind"],
-            "purpose": draft["purpose"],
-            "data_scope_digest": data_scope_digest,
-            "payload_digest": draft_digest,
-            "procedure_digest": effective_mandate["procedure_digest"],
-            "runtime_profile_digest": effective_mandate["runtime_profile_digest"],
-            "execution_params_digest": execution_params_digest,
-            "term_cid": term_cid,
-            "prior_binding_digest": draft["proposed_params"]["in_reply_to"],
-            "all_in_asset_limits": all_in_limits,
-            "source_manifest_digest": draft["source_manifest_digest"],
-            "audience": target_audience,
-            "nonce": nonce,
-            "expires_at": effective_expiry,
-        },
+    action_intent_data: dict[str, Any] = {
+        "schema": "wwaa-poc/action_intent/1",
+        "client_profile": "WWAAA-CLIENT/1.0",
+        "original_operation_id": operation_id,
+        "principal_id": effective_mandate["principal_id"],
+        "delegate_id": effective_mandate["delegate_id"],
+        "recipient_authority_id": draft["recipient_authority_id"],
+        "endpoint_binding": snapshot.endpoint_binding,
+        "action_kind": draft["action_kind"],
+        "purpose": draft["purpose"],
+        "data_scope_digest": data_scope_digest,
+        "payload_digest": draft_digest,
+        "procedure_digest": effective_mandate["procedure_digest"],
+        "runtime_profile_digest": effective_mandate["runtime_profile_digest"],
+        "execution_params_digest": execution_params_digest,
+        "term_cid": term_cid,
+        "prior_binding_digest": draft["proposed_params"]["in_reply_to"],
+        "all_in_asset_limits": all_in_limits,
+        "source_manifest_digest": draft["source_manifest_digest"],
+        "audience": wire_audience,
+        "nonce": nonce,
+        "expires_at": effective_expiry,
+    }
+    if spec.sends_outbound:
+        assert proposed_effect is not None and effect_digest is not None
+        action_intent_data["effect_payload_type"] = proposed_effect.payload_type
+        action_intent_data["effect_payload_digest"] = effect_digest
+
+    action_intent = validate_action_intent_with_effect(
+        action_intent_data,
+        require_effect_binding=spec.sends_outbound,
     )
-    action_intent_digest = digest_text(record_digest("action_intent", action_intent))
+    action_intent_digest = action_intent_digest_with_effect(action_intent)
 
     authorization = validate(
         "authorization",
@@ -752,20 +918,6 @@ def _finalize_allow(
             "binding_digest": leaf_mandate_digest,
         },
     )
-    authorization_digest = digest_text(record_digest("authorization", authorization))
-
-    dispatch_envelope = validate(
-        "dispatch.envelope",
-        {
-            "schema": "wwaa-poc/dispatch.envelope/1",
-            "action_intent_digest": action_intent_digest,
-            "authorization_digest": authorization_digest,
-            "reservation_ack_digests": [],
-            "policy_fence_digest": policy_state["keyset_commitment"],
-            "dispatch_expiry": effective_expiry,
-        },
-    )
-    dispatch_envelope_digest = digest_text(record_digest("dispatch.envelope", dispatch_envelope))
 
     suite_id = snapshot.signing_suite_id
     if (
@@ -775,8 +927,8 @@ def _finalize_allow(
     ):
         suite_id = snapshot.account_state.keys[leaf_delegate_key_id]["suite_id"]
 
-    signed_context = validate(
-        "signed.context",
+    ctx_payload_digest = effect_digest if (spec.sends_outbound and effect_digest is not None) else action_intent_digest
+    signed_context = validate_signed_context_with_mandate(
         {
             "schema": "wwaa-poc/signed.context/1",
             "protocol_id": "wwaa-poc",
@@ -786,8 +938,8 @@ def _finalize_allow(
             "account_id": effective_mandate["principal_id"],
             "policy_epoch": policy_state["policy_epoch"],
             "authority_id": effective_mandate["delegate_id"],
-            "purpose": snapshot.signer_purpose.value,
-            "audience": target_audience,
+            "purpose": SignPurpose.WWAP_ENVELOPE.value,
+            "audience": wire_audience,
             "operation_id": operation_id,
             "nonce": nonce,
             "validity_and_fence": {
@@ -800,18 +952,31 @@ def _finalize_allow(
                 ),
             },
             "keyset_commitment": policy_state["keyset_commitment"],
-            "payload_digest": dispatch_envelope_digest,
+            "payload_digest": ctx_payload_digest,
+            "mandate_digest": leaf_mandate_digest,
         },
+        require_mandate_digest=True,
     )
     signed_context_bytes = dumps(signed_context)
 
-    reservation = BudgetReservation(
-        reservation_id=f"res:{operation_id}:{budget_key.budget_authority_id}",
-        key=budget_key,
-        operation_id=operation_id,
-        amount=resolved_amount,
-        fee_amount=resolved_fee,
-    )
+    reservation: BudgetReservation | None = None
+    if spec.carries_value and (
+        resolved_amount > 0 or (spec.action_kind is ActionKind.PAY_HOLD and term_cid is not None)
+    ):
+        if spec.action_kind is ActionKind.PAY_HOLD and term_cid is not None:
+            res_id = f"res:pay_hold:{budget_key.budget_authority_id}:{term_cid}"
+            res_term_cid: str | None = term_cid
+        else:
+            res_id = f"res:{operation_id}:{budget_key.budget_authority_id}"
+            res_term_cid = None
+        reservation = BudgetReservation(
+            reservation_id=res_id,
+            key=budget_key,
+            operation_id=operation_id,
+            amount=resolved_amount,
+            fee_amount=resolved_fee,
+            term_cid=res_term_cid,
+        )
 
     decision_record = validate(
         "gate.decision",
@@ -834,9 +999,13 @@ def _finalize_allow(
         decision_bytes=dumps(decision_record),
         action_intent=action_intent,
         authorization=authorization,
-        dispatch_envelope=dispatch_envelope,
+        dispatch_envelope=None,
         signed_context=signed_context,
         signed_context_bytes=signed_context_bytes,
         budget_reservation=reservation,
         effective_term_cid=term_cid,
+        effect_payload_type=(proposed_effect.payload_type if spec.sends_outbound and proposed_effect is not None else None),
+        effect_payload=validated_effect if spec.sends_outbound else None,
+        effect_payload_bytes=effect_bytes if spec.sends_outbound else None,
+        verified_mandate_chain=tuple(snapshot.mandate_chain),
     )

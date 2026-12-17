@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.broker import PinnedTermsEntry, RightsGrant, evaluate
+from wwaa_core.broker import PinnedTermsEntry, ProposedEffect, RightsGrant, evaluate
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F
 from wwaa_core.crypto_pq.secret import get_sign_counts
 from wwaa_core.dst import FIXTURE_ASSET_ID
@@ -215,7 +215,10 @@ def test_attack_4_2_sub_agent_child_widening_and_valid_narrower_child(keyring: G
         keyring,
         audience="aud:market:sub",
         mandate_chain=(keyring.root_mandate_standard, SignedMandate(body=narrow_child, signature=sig_ok)),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=180)},
+        pinned_terms={
+            term_cid: PinnedTermsEntry(terms=terms, expires_at=180, payee_account_id="acct-provider")
+        },
+        proposed_effect=ProposedEffect(payload_type="terms", payload=terms, audience="ledger"),
     )
     ev_ok = evaluate(draft_ok, snap_ok)
     assert ev_ok.decision is Decision.ALLOW
@@ -231,13 +234,19 @@ def test_attack_4_3_old_policy_epoch_rejected_and_lagging_watermark_indeterminat
     terms, term_cid = make_terms()
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
 
+    eff_terms = ProposedEffect(payload_type="terms", payload=terms, audience="ledger")
+    pinned = {
+        term_cid: PinnedTermsEntry(terms=terms, expires_at=200, payee_account_id="acct-provider")
+    }
+
     # 1. Fresh epoch-2 snapshot rejects validly signed epoch-1 mandate chain
     snap_e2 = make_snapshot(
         keyring,
         account_state=keyring.account_state_e2,
         node_writer_fence=WRITER_FENCE_2,
         mandate_chain=(keyring.root_mandate_standard,),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms=pinned,
+        proposed_effect=eff_terms,
     )
     res_old = evaluate(draft, snap_e2)
     assert res_old.decision is Decision.DENY
@@ -256,7 +265,8 @@ def test_attack_4_3_old_policy_epoch_rejected_and_lagging_watermark_indeterminat
             checkpoint_digest=CHECKPOINT_E1,
         ),
         mandate_chain=(keyring.root_mandate_standard,),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms=pinned,
+        proposed_effect=eff_terms,
     )
     res_lag = evaluate(draft, snap_lag)
     assert res_lag.decision is Decision.INDETERMINATE
@@ -275,7 +285,8 @@ def test_attack_4_3_old_policy_epoch_rejected_and_lagging_watermark_indeterminat
             checkpoint_digest=CHECKPOINT_E1,
         ),
         mandate_chain=(keyring.root_mandate_standard,),
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200)},
+        pinned_terms=pinned,
+        proposed_effect=eff_terms,
     )
     res_lag_e2 = evaluate(draft, snap_lag_e2)
     assert res_lag_e2.decision is Decision.INDETERMINATE
