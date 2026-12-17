@@ -17,6 +17,7 @@ import httpx
 from wwaa_app_sdk.api import GeneratedApi
 from wwaa_app_sdk.errors import error_from_response
 from wwaa_app_sdk.models import (
+    AllocationResponse,
     ApprovalHandoff,
     AppSchemaRegisterRequest,
     AppSchemaRegisterResponse,
@@ -25,6 +26,7 @@ from wwaa_app_sdk.models import (
     BomResponse,
     BundleExportRequest,
     BundleImportRequest,
+    BundleImportsListResponse,
     BundleResponse,
     DraftDecisionResponse,
     DraftIntentRequest,
@@ -43,6 +45,7 @@ from wwaa_app_sdk.models import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
     SealedOpenRequest,
@@ -177,6 +180,32 @@ class AgentClient:
     ) -> DraftDecisionResponse:
         """Submit an unsigned ``DraftIntent`` to the node's deterministic gate."""
         return self.api.submit_draft(body, idempotency_key=idempotency_key)
+
+    def submit_draft_raw(
+        self,
+        body: bytes,
+        *,
+        idempotency_key: str,
+    ) -> DraftDecisionResponse:
+        """Forward raw proposal bytes verbatim to ``POST /agent/v1/drafts``.
+
+        Does not parse, canonicalise, or alter ``body`` so the node's strict
+        parser is what refuses malformed, duplicate-key, or float-bearing
+        AI-proposer payloads.
+        """
+        if not isinstance(body, (bytes, bytearray)):
+            raise TypeError("body must be bytes")
+        response = self._http.post(
+            "/agent/v1/drafts",
+            content=bytes(body),
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": idempotency_key,
+            },
+        )
+        if response.status_code not in (200, 202):
+            raise error_from_response(response)
+        return DraftDecisionResponse.model_validate(response.json())
 
     def list_operations(
         self,
@@ -322,9 +351,21 @@ class AgentClient:
         """Request an active-state bundle import from opaque bundle bytes."""
         return self.api.request_bundle_import(body, idempotency_key=idempotency_key)
 
+    def list_bundle_imports(self, *, limit: int = 50) -> BundleImportsListResponse:
+        """List active-state bundle import reports held by this node, newest first."""
+        return self.api.list_bundle_imports(limit=limit)
+
     def get_bundle(self, bundle_id: str) -> BundleResponse:
         """Read bundle export/import status and verification report."""
         return self.api.get_bundle(bundle_id)
+
+    def get_royalty_policy(self, royalty_policy_digest: str) -> RoyaltyPolicyResponse:
+        """Read a signed royalty policy's basis-point split weights from the node."""
+        return self.api.get_royalty_policy(royalty_policy_digest)
+
+    def get_allocation(self, allocation_digest: str) -> AllocationResponse:
+        """Read finalised ledger allocation payout legs from the node."""
+        return self.api.get_allocation(allocation_digest)
 
 
 __all__ = ["AgentClient"]

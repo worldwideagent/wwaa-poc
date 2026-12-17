@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
-from conftest import EVENT_ID, HOSTILE_TEXT, HTML_PAGE_PATHS, PAGE_PATHS, FakeLedger, FakeNode
+from conftest import EVENT_ID, HOSTILE_TEXT, HTML_PAGE_PATHS, PAGE_PATHS, FakeLedger, FakeNode, ProtocolState
 from fastapi.testclient import TestClient
+from wwaa_services.inspector import create_app
 from wwaa_services.ledger_node.contract import JournalEntryView, LedgerJournalPageResponse
 
 
@@ -17,12 +20,15 @@ def test_every_page_renders(client: TestClient, path: str) -> None:
 
 
 @pytest.mark.unit
-def test_honest_chain_and_test_credit_labels(client: TestClient) -> None:
+def test_honest_chain_and_test_credit_labels(client: TestClient, protocol_state: ProtocolState) -> None:
     text = client.get("/").text
     assert "local, permissioned chain: one operator, one machine" in text
     assert "valueless test credit" in text
     assert "test-128f" in text
     assert "unofficial" in text
+    assert protocol_state.genesis.digest_text in text
+    assert protocol_state.anchors.validator_set_digest in text
+    assert "recomputed by the inspector from the genesis file it loaded" in text
 
 
 @pytest.mark.unit
@@ -30,7 +36,7 @@ def test_sum_zero_badge_turns_red_on_planted_unbalanced_row(
     client: TestClient,
     ledger: FakeLedger,
 ) -> None:
-    entry = ledger.state.entries[0].model_dump(mode="json")
+    entry = ledger.entries()[0].model_dump(mode="json")
     transaction = dict(entry["transaction"])
     postings = [dict(posting) for posting in transaction["postings"]]
     postings[0]["amount"] = "10000001"
@@ -53,10 +59,11 @@ def test_fee_split_comes_from_named_transaction_postings(client: TestClient) -> 
     response = client.get(f"/royalty/{EVENT_ID}")
     assert response.status_code == 200
     assert "spendable:publisher" in response.text
-    assert "7.000000" in response.text
-    assert "1.680000" in response.text
-    assert "1.120000" in response.text
-    assert "0.200000" in response.text
+    assert "9.800000" in response.text
+    assert "0.140000" in response.text
+    assert "0.033600" in response.text
+    assert "0.022400" in response.text
+    assert "0.004000" in response.text
     assert "POSTINGS BALANCE · PASS" in response.text
 
 
@@ -130,10 +137,19 @@ def test_memory_effects_and_hook_log_render(client: TestClient) -> None:
 
 
 @pytest.mark.unit
-def test_hook_partial_clears_banner_when_hooks_turn_off(client: TestClient, node: FakeNode) -> None:
+def test_hook_partial_tracks_genesis_and_node_flags(
+    client: TestClient,
+    protocol_state: ProtocolState,
+    ledger: FakeLedger,
+    node: FakeNode,
+) -> None:
     assert "DEMO HOOKS ENABLED" in client.get("/partials/head").text
     node.hooks = node.hooks.model_copy(update={"hooks_enabled": False})
-    partial = client.get("/partials/head")
+    assert "DEMO HOOKS ENABLED" in client.get("/partials/head").text
+    disabled_anchors = replace(protocol_state.anchors, demo_hooks_enabled=False)
+    app = create_app(ledger, {"node-a": node}, anchors=disabled_anchors)
+    with TestClient(app) as disabled_client:
+        partial = disabled_client.get("/partials/head")
     assert "DEMO HOOKS ENABLED" not in partial.text
     assert "DEMO-HOOK STATE INDETERMINATE" not in partial.text
     assert "latest checkpoint" in partial.text

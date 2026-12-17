@@ -35,6 +35,7 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 
 | Method | Path | Network & Port | Caller | Body | Result | First Milestone |
 |---|---|---|---|---|---|---|
+| `GET` | `/owner/v1/approval-requests` | `mesh:7000` | `owner-console` | Query: optional `status` (`PENDING\|APPROVED\|DENIED\|EXPIRED`) | `ApprovalRequestsListResponse` (`requests[]` of `ApprovalRequestSummary`: digest, kind, `account_id`, `status`) | M1 |
 | `GET` | `/owner/v1/approval-requests/{approval_request_digest}` | `mesh:7000` | `owner-console` | — | `ApprovalRequestCardResponse` (`canonical_payload_b64`, `canonical_payload_digest`, typed `mandate_card` / `promotion_card` / `policy_card` / `action_card`, separated `untrusted_app_label`) | M1 |
 | `POST` | `/owner/v1/approvals` | `mesh:7000` | `owner-console` | Header `Idempotency-Key`; `OwnerApprovalSubmission` (`outcome`, validated `signed_record` + `signature.block` when `APPROVED`) | `OwnerApprovalAck` (`accepted`, `status`, `verified_cold_root_key_id`, `reason_codes`) | M1 |
 
@@ -138,3 +139,35 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 - **Unix domain socket protocols (`delegate.sock`, `adjudicator.sock`, `kem.sock`, `cold.sock`, `verify2.sock`).** C3 §5 socket framing is already frozen in `wwaa_services.isolated_signer.protocol`, `wwaa_services.cold_device.protocol`, and the `verify2` package; HTTP OpenAPI snapshots do not apply to Unix sockets.
 - **Per-envelope-type border payload allowlists.** C3 §3 lists envelope types (such as `commerce.quote_request`, `commerce.order_ack`, `vouch.hold_request`, `vouch.hold_ack`, `vouch.allocation`, `auth.status`, `access.reseal_request`, `completion.decision`, `rights.terms`, `rights.grant`, `rights.utilization_event`, `dispute.evidence`, `dispute.provisional_hold`, `bond.evidence`, `op.status`) that do not exist as separate `wwaa_core.dst.RECORD_TYPES` entries in frozen package 0B. The border contract validates against `wwaa_core.dst.RECORD_TYPES` (via `wwaa_core.types.validate("wwap.envelope", ...)`), and routing a specific record type to a specific border path is enforced by the node implementation (not hard-coded per path in the schema) so additive record-type updates stay backwards-compatible.
 - **Exact `app_terms` / `payload` JSON Schema inside OpenAPI.** Because `wwaa_core.types.validate` is the Python authority (including the RFC 8785 float ban and cross-field checks), embedded frozen wire records appear in the OpenAPI snapshots as documented `type: object` schemas while full structural enforcement happens at runtime through `wwaa_core.types.validate` and `loads_strict`.
+
+---
+
+## 9. Additions in round 4
+
+All round 4 contract updates are strictly **additive** (no existing route, model field, method name, or `Protocol` signature changed or was removed; new fields are optional with defaults; new backend methods return HTTP 501 `application/problem+json` on `Unimplemented*Backend`).
+
+### 9a. Local Agent API (`wwaa_services.agent_node.api_contract`, snapshot `local_agent_api.v1.openapi.json`)
+
+- **Strict raw-bytes JSON parsing on every `POST` route (`_StrictJsonAPIRoute`, `parse_strict_api_json`).** Before FastAPI/Pydantic parses or validates any `POST` body (and before any backend method is called), raw request bytes are parsed with `wwaa_core.canonical.loads_strict` plus a `-0` token check. Duplicate keys, floats, `-0`, exponents, leading zeros, `NaN`/`Infinity`, or out-of-range integers are refused with HTTP `400` `application/problem+json`, `code="SCHEMA_INVALID"`, and `reason_codes=["UNTYPED_PROPOSAL"]`. `ProblemDetail` gained optional `reason_codes: list[ReasonCode] = []`.
+- **New `GET` routes (capability `read`):**
+  - `GET /agent/v1/royalty-policies/{royalty_policy_digest}` (`operationId=get_royalty_policy`) -> `RoyaltyPolicyResponse` (`royalty_policy_digest`, `bom_revision_digest`, `license_digest`, `asset_id`, `exponent`, `fee_split[]` & `pool_split[]` of `RoyaltySplitWeight` with `payee_account_id` and `basis_points` integer strings, `pool_account_id`, `cascade="NONE"`). Backend: `NodeBackend.get_royalty_policy(caller, royalty_policy_digest)`.
+  - `GET /agent/v1/allocations/{allocation_digest}` (`operationId=get_allocation`) -> `AllocationResponse` (`allocation_digest`, `royalty_policy_digest`, `bom_revision_digest`, optional `use_receipt_digest`, `utilization_event_digest`, `term_cid`, `checkpoint_seq`, `asset_id`, `exponent`, `gross_amount`, `legs[]` of `AllocationLeg` with micro-unit integer strings, `finalized=True`). Backend: `NodeBackend.get_allocation(caller, allocation_digest)`.
+  - `GET /agent/v1/bundles/imports` (`operationId=list_bundle_imports`, optional query `limit: int = 50`) -> `BundleImportsListResponse` (`imports[]` of `BundleResponse`, newest first). Registered before `/agent/v1/bundles/{bundle_id}`. Backend: `NodeBackend.list_bundle_imports(caller, *, limit=50)`.
+- **Additive model fields (all optional with defaults):**
+  - `MandateRequestInput.per_action_limits: list[ActionLimitView] = []` and `MandateSummary.per_action_limits: list[ActionLimitView] = []`, matching amended `auth.mandate.per_action_limits` (`action_kind`, `asset_id`, `max_amount` integer string).
+  - `MandateSummary.mandate_digest: DigestStr | None = None` so receipts can display the mandate digest referenced by a BOM.
+  - `AgentEvent.dispute: DisputeNoticeProjection | None = None` carrying structured typed fields for `notice.dispute` (`case_id`, `hold_id`, `asset_id`, `exponent`, `disputed_amount`, `state: OPEN|EVIDENCE_SUBMITTED|RESOLVED|TIMED_OUT`, `deadline_epoch`, optional `alleged_rule`, optional `disposition_digest`).
+
+### 9b. Owner Mesh Surface (`wwaa_services.agent_node.mesh_contract`, snapshot `owner.v1.openapi.json`)
+
+- **New route:** `GET /owner/v1/approval-requests` (`operationId=list_approval_requests`), optional query `status: ApprovalStatusName | None = None`, returning `ApprovalRequestsListResponse` (`requests[]` of `ApprovalRequestSummary`: `approval_request_digest`, `kind`, `account_id`, `status` only — full approval cards remain fetched by digest).
+- **New backend & client methods:** `OwnerBackend.list_approval_requests(*, status=None)` (501 on `UnimplementedOwnerBackend`) and `OwnerClient.list_approval_requests(*, status=None)`.
+
+### 9c. SDK (`sdk/wwaa_app_sdk`) & Stub Node (`tests/stubnode`)
+
+- **SDK:** Regenerated `models.py`, `api.py`, and snapshot copy; added `AgentClient.submit_draft_raw(body: bytes, *, idempotency_key: str) -> DraftDecisionResponse` (sends raw bytes unparsed so the node refuses malformed proposals), `AgentClient.get_royalty_policy`, `AgentClient.get_allocation`, `AgentClient.list_bundle_imports`, and `AgentApiError.reason_codes: tuple[ReasonCode, ...]`.
+- **Stub node:** Strict stdlib raw-bytes JSON parser on all `POST` routes; named personas (`payer` default, `provider`, `publisher`, or custom `StubPersona` / field overrides) plus `build_act1_provider_stub_node()` scripting Act 1 from the provider side (`request.quote`, `PUBLISH`, `QUOTE_OFFER`, `notice.acceptance`, `hold.updated`, `request.sealed_delivery`, `DELIVER_SEALED`, `OBSERVE`, `HOLD_RELEASE`); public `StubNode.push_event(...)`, `register_royalty_policy(...)`, and `register_allocation(...)`; verbatim preservation of caller-supplied `<namespace>:<label>` values such as `observation_slots`.
+
+### 9d. Amendment 1 Validator Vote Enforcement (`tests/protocol/service_contracts/test_ledger_contracts.py`)
+
+- Updated test-profile `validator.signature` fixtures to include `signing_profile="test-128f"` per Ruling 7 / Amendment 1, and added a negative test verifying that an unmarked `slh-dsa-shake-128f` vote is refused by `FinalizedCheckpointView`, `ValidatorProposalResponse`, and `POST /validator/v1/finals`.

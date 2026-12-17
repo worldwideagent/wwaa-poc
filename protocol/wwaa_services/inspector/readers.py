@@ -24,16 +24,25 @@ class HookSummary:
     """Fail-closed banner state and per-node demo-hook audit responses."""
 
     states: tuple[HookNodeState, ...]
+    genesis_hooks_enabled: bool = False
 
     @property
     def enabled(self) -> bool | None:
-        """True only when observed enabled; None means state is indeterminate."""
+        """True when genesis or a node reports enabled; None means indeterminate."""
+        if self.genesis_hooks_enabled or any(
+            state.response is not None and state.response.hooks_enabled for state in self.states
+        ):
+            return True
         if not self.states or any(state.error is not None for state in self.states):
             return None
-        return any(state.response.hooks_enabled for state in self.states if state.response is not None)
+        return False
 
 
-def collect_hooks(nodes: dict[str, InspectClient]) -> HookSummary:
+def collect_hooks(
+    nodes: dict[str, InspectClient],
+    *,
+    genesis_hooks_enabled: bool = False,
+) -> HookSummary:
     """Read every configured node and retain failures beside successful responses."""
     states: list[HookNodeState] = []
     for node_id, client in sorted(nodes.items()):
@@ -43,7 +52,7 @@ def collect_hooks(nodes: dict[str, InspectClient]) -> HookSummary:
             states.append(HookNodeState(node_id, None, type(exc).__name__))
         else:
             states.append(HookNodeState(node_id, response, None))
-    return HookSummary(tuple(states))
+    return HookSummary(tuple(states), genesis_hooks_enabled)
 
 
 def unavailable_status(exc: Exception) -> int:

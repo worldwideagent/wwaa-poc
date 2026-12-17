@@ -65,15 +65,24 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    readers = nodes or {}
     app.state.ledger = ledger
-    app.state.nodes = readers
     if anchors is None:
         try:
             anchors = VerificationAnchors.load(genesis_path)
         except ValueError:
             anchors = None
     app.state.anchors = anchors
+    if nodes is None:
+        endpoints = dict(anchors.node_urls) if anchors is not None else {}
+        readers = {node_id: InspectClient(url, timeout=5.0) for node_id, url in endpoints.items()}
+    else:
+        readers = nodes
+        endpoints = {
+            node_id: anchors.node_urls.get(node_id, "in-process") if anchors else "in-process"
+            for node_id in readers
+        }
+    app.state.nodes = readers
+    app.state.node_urls = endpoints
     install_security(app, public_origin)
     templates = _templates()
 
@@ -84,16 +93,30 @@ def create_app(
             raise
         except Exception as exc:
             status = unavailable_status(exc)
-            detail = "Upstream record was not found" if status == 404 else "Upstream read is unavailable"
+            detail = (
+                "Upstream record was not found"
+                if status == 404
+                else f"Upstream read is unavailable ({type(exc).__name__})"
+            )
             raise HTTPException(status_code=status, detail=detail) from exc
+
+    def genesis_context() -> dict[str, Any]:
+        return {
+            "genesis_digest": anchors.genesis_digest if anchors else None,
+            "validator_set_digest": anchors.validator_set_digest if anchors else None,
+        }
 
     def common(request: Request, active_nav: str) -> dict[str, Any]:
         return {
             "request": request,
             "active_nav": active_nav,
             "health": upstream(ledger.get_healthz),
-            "hook_summary": collect_hooks(readers),
+            "hook_summary": collect_hooks(
+                readers,
+                genesis_hooks_enabled=anchors.demo_hooks_enabled if anchors else False,
+            ),
             "nodes": sorted(readers),
+            **genesis_context(),
         }
 
     def render(
@@ -139,6 +162,7 @@ def create_app(
             "service": "inspector",
             "latest_checkpoint_seq": health.latest_checkpoint_seq,
             "verification_anchors": "available" if app.state.anchors is not None else "unavailable",
+            **genesis_context(),
         }
 
     @app.get("/partials/head", include_in_schema=False)
@@ -149,7 +173,11 @@ def create_app(
             context={
                 "request": request,
                 "health": upstream(ledger.get_healthz),
-                "hook_summary": collect_hooks(readers),
+                "hook_summary": collect_hooks(
+                    readers,
+                    genesis_hooks_enabled=anchors.demo_hooks_enabled if anchors else False,
+                ),
+                **genesis_context(),
             },
         )
 
