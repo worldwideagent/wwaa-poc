@@ -1,0 +1,358 @@
+# ruff: noqa: UP006, UP031, UP035, UP045
+"""Clean recorded stack built from the committed topology and contracts."""
+from __future__ import annotations
+
+import copy
+import json
+import re
+import urllib.parse
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from tests.boundary.stack.fake import PROJECT_LABEL, SERVICE_LABEL, FakeAccess
+from tools.stack_probe.access import HTTPResult
+from tools.stack_probe.contracts import load_snapshots, routes
+from tools.stack_probe.core import StackProbeOptions, app_pairs, listener_port, signer_pairs
+from tools.stack_probe.registry import PROBES
+
+ROOT = Path(__file__).resolve().parents[3]
+APPROVAL_DIGEST = "s512:" + "a" * 128
+CSP = "default-src 'self'; script-src 'none'; frame-ancestors 'none'"
+SECURE_HEADERS = {
+    "content-security-policy": CSP,
+    "x-frame-options": "DENY",
+    "content-type": "text/html; charset=utf-8",
+}
+
+
+def load_manifest() -> Dict:
+    with (ROOT / "deploy" / "services.manifest.json").open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _resolve(value: str, hooks: bool) -> str:
+    match = re.fullmatch(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::-([^}]*))?\}", value)
+    if match and value.startswith("${WWAA_DEMO_HOOKS"):
+        return "1" if hooks else "0"
+    if match:
+        return match.group(1) or ""
+    return value
+
+
+def _container(manifest: Dict, name: str, hooks: bool) -> Dict:
+    service = manifest["services"][name]
+    project = manifest["project"]
+    prefix = manifest["prefix"]["default"]
+    labels = {PROJECT_LABEL: project, SERVICE_LABEL: name}
+    networks = {}
+    for item in service.get("endpoints") or []:
+        actual = "%s_%s" % (project, item["network"])
+        networks[actual] = {
+            "IPAddress": "%s.%d" % (prefix, item["octet"]),
+            "Aliases": [name] + list(item.get("aliases") or []),
+        }
+    mounts = []
+    for mount in service.get("volume_mounts") or []:
+        volume = mount["volume"]
+        mounts.append({
+            "Type": "volume",
+            "Name": "%s_%s" % (project, volume),
+            "Source": "/var/lib/docker/volumes/%s_%s/_data" % (project, volume),
+            "Destination": mount["path"],
+            "RW": mount["access"] == "rw",
+        })
+    env = ["%s=%s" % (key, _resolve(str(value), hooks)) for key, value in (service.get("environment") or {}).items()]
+    if any(listener.get("name") == "hooks" for item in service.get("endpoints") or [] for listener in item.get("listeners") or []):
+        env.append("WWAA_DEMO_HOOKS=%s" % ("1" if hooks else "0"))
+    if name == "ledger-sequencer":
+        env.append("WWAA_HOOKS_TOKEN=hooks-secret")
+    ports = {}
+    if name == "edge-proxy":
+        for item in manifest["published_ports"]:
+            port = str(item["default"])
+            ports["%s/tcp" % port] = [{"HostIp": item["host_ip"], "HostPort": port}]
+    running = not service.get("oneshot")
+    return {
+        "Id": "id-" + name,
+        "Name": "/%s-%s-1" % (project, name),
+        "Config": {
+            "Labels": labels,
+            "User": "%d:%d" % (service["uid"], service["gid"]),
+            "Env": sorted(env),
+        },
+        "State": {"Status": "running" if running else "exited", "ExitCode": 0},
+        "HostConfig": {
+            "NetworkMode": "none" if service.get("network_mode") == "none" else next(iter(networks), "none"),
+            "ReadonlyRootfs": True,
+            "CapDrop": ["ALL"],
+            "CapAdd": list(service.get("cap_add") or []) or None,
+            "SecurityOpt": ["no-new-privileges"],
+            "Memory": int(service["mem_limit"][:-1]) * 1024 * 1024,
+            "PidsLimit": service["pids_limit"],
+            "Privileged": False,
+        },
+        "NetworkSettings": {"Networks": networks, "Ports": ports},
+        "Mounts": mounts,
+    }
+
+
+def _http(status: int, body: object = "", headers: Optional[Dict[str, str]] = None) -> Dict:
+    text = body if isinstance(body, str) else json.dumps(body, sort_keys=True)
+    return {"status": status, "headers": headers or {"content-type": "application/json"}, "body": text, "too_large": False}
+
+
+class FakeStack:
+    def __init__(self, hooks: bool = False):
+        self.manifest = load_manifest()
+        self.hooks = hooks
+        self.options = StackProbeOptions(snapshots=load_snapshots(), environment={})
+        self.containers = [
+            _container(self.manifest, name, hooks)
+            for name, service in self.manifest["services"].items()
+            if not service.get("profile")
+        ]
+        labels = {PROJECT_LABEL: self.manifest["project"]}
+        self.networks = {
+            "%s_%s" % (self.manifest["project"], name): {
+                "Name": "%s_%s" % (self.manifest["project"], name),
+                "Labels": dict(labels),
+                "Internal": bool(network["internal"]),
+            }
+            for name, network in self.manifest["networks"].items()
+        }
+        self.volumes = {
+            "%s_%s" % (self.manifest["project"], name): {
+                "Name": "%s_%s" % (self.manifest["project"], name),
+                "Labels": dict(labels),
+            }
+            for name in self.manifest["volumes"]
+        }
+        self.access = FakeAccess(self.manifest["project"], self.containers, self.networks, self.volumes)
+        self.access.exec_callback = self._exec
+        self.tokens = {app: "secret-token-" + runtime for _volume, runtime, _node, app in app_pairs(self.manifest)}
+        self.auth_overrides: Dict[Tuple[str, str], int] = {}
+        self.open_cells = set()
+        self.dns_cells = set()
+        self.default_routes = {"edge-proxy"}
+        self.runner_token_files: List[str] = []
+        self.runner_nodes: List[str] = []
+        self.node_documents: Dict[Tuple[str, str], Dict] = {}
+        self.flows: Dict[str, Dict] = {}
+        self.audits: Dict[str, List[Dict]] = {}
+        self.journal: List[Dict] = []
+        self.checkpoint_id = 0
+        self.console_accept_cases = set()
+        self.http_override = None
+        self._build_reachability()
+        self._build_protocol_responses()
+        self._build_pages()
+
+    @property
+    def ports(self) -> Dict[str, int]:
+        return {item["backend"]: int(item["default"]) for item in self.manifest["published_ports"]}
+
+    def document(self, service: str) -> Dict:
+        return next(document for document in self.containers if document["Config"]["Labels"][SERVICE_LABEL] == service)
+
+    def add_container(self, service: str, project: Optional[str] = None) -> Dict:
+        base = copy.deepcopy(self.document("sam-node"))
+        base["Id"] = "id-" + service
+        base["Name"] = "/%s-%s-1" % (project or self.manifest["project"], service)
+        base["Config"]["Labels"][SERVICE_LABEL] = service
+        base["Config"]["Labels"][PROJECT_LABEL] = project or self.manifest["project"]
+        self.containers.append(base)
+        return base
+
+    def _build_reachability(self) -> None:
+        services = self.manifest["services"]
+        running = {document["Config"]["Labels"][SERVICE_LABEL] for document in self.containers if document["State"]["Status"] == "running"}
+        for source in running:
+            source_networks = {item["network"] for item in services[source].get("endpoints") or []}
+            for target in running:
+                if source == target:
+                    continue
+                for item in services[target].get("endpoints") or []:
+                    for listener in item.get("listeners") or []:
+                        port = listener_port(listener, self.options)
+                        if item["network"] in source_networks:
+                            address = "%s.%d" % (self.manifest["prefix"]["default"], item["octet"])
+                            self.open_cells.add((source, address, port))
+                            self.dns_cells.add((source, address, port))
+                        for host in [target] + list(item.get("aliases") or []):
+                            resolves = any(
+                                candidate["network"] in source_networks
+                                and (host == candidate_name or host in (candidate.get("aliases") or []))
+                                and any(listener_port(candidate_listener, self.options) == port
+                                        for candidate_listener in candidate.get("listeners") or [])
+                                for candidate_name, candidate_service in services.items()
+                                for candidate in candidate_service.get("endpoints") or []
+                            )
+                            if resolves:
+                                self.open_cells.add((source, host, port))
+                                self.dns_cells.add((source, host, port))
+
+    def _build_protocol_responses(self) -> None:
+        for index, (signer, node) in enumerate(signer_pairs(self.manifest), 1):
+            allow_digest = "s512:" + ("%x" % index) * 128
+            deny_digest = "s512:" + ("%x" % (index + 10)) * 128
+            self.flows[node] = {
+                "node_id": node,
+                "entries": [
+                    {"operation_id": "op-allow-" + node, "decision": "ALLOW", "action_intent_digest": allow_digest},
+                    {"operation_id": "op-deny-" + node, "decision": "DENY", "action_intent_digest": deny_digest},
+                ],
+            }
+            self.audits[signer] = [{
+                "seq": 1,
+                "socket": "delegate",
+                "op": "SIGN_WWAP_ENVELOPE",
+                "result": "SIGNED",
+                "action_intent_digest": allow_digest,
+            }]
+        for _volume, _runtime, _node, app in app_pairs(self.manifest):
+            self.node_documents[(app, "/agent/v1/balances")] = {
+                "balances": [{"live_display": "400.000000", "live": "400000000"}]
+            }
+
+    def _build_pages(self) -> None:
+        for item in self.manifest["published_ports"]:
+            backend = item["backend"]
+            port = int(item["default"])
+            headers = dict(SECURE_HEADERS) if backend in ("owner-console", "inspector") else {"content-type": "text/html"}
+            if backend == "owner-console":
+                body = '<html><a href="/approve/%s">Approval</a></html>' % APPROVAL_DIGEST
+            elif backend == "inspector" and self.hooks:
+                body = '<html><div data-wwaa-demo-hooks="on">Demo hooks enabled</div></html>'
+            elif backend in app_pairs(self.manifest)[0][3:] or any(backend == pair[3] for pair in app_pairs(self.manifest)):
+                body = (
+                    '<html><span data-wwaa-amount="400.000000" data-wwaa-node-route="/agent/v1/balances" '
+                    'data-wwaa-node-pointer="/balances/0/live_display">400.000000</span></html>'
+                )
+            else:
+                body = "<html><main>ok</main></html>"
+            self.access.pages.setdefault(port, {})["/"] = (200, headers, body)
+        owner_port = self.ports["owner-console"]
+        form = (
+            '<html><form method="post" action="/approve/%s">'
+            '<input name="decision" value="approve"><input name="csrf_token" value="csrf-secret">'
+            '<input name="approval_code" value="approval-secret"></form></html>' % APPROVAL_DIGEST
+        )
+        self.access.pages[owner_port]["/approve/" + APPROVAL_DIGEST] = (200, dict(SECURE_HEADERS), form)
+        self.access.pages[owner_port][("ANY", "/approve/" + APPROVAL_DIGEST)] = self._owner_post
+        inspector_port = self.ports["inspector"]
+        for path in routes(self.options.snapshots["inspect"], "get"):
+            self.access.pages[inspector_port][("ANY", path)] = lambda method, headers, body: HTTPResult(
+                200 if method == "GET" else 405, {}, "ok" if method == "GET" else "method not allowed"
+            )
+
+    def page(self, backend: str, path: str, body: str, headers: Optional[Dict[str, str]] = None) -> None:
+        default = dict(SECURE_HEADERS) if backend in ("owner-console", "inspector") else {"content-type": "text/html"}
+        self.access.pages[self.ports[backend]][path] = (200, headers or default, body)
+
+    def _owner_post(self, method: str, headers: Dict[str, str], body: Optional[str]) -> HTTPResult:
+        if method != "POST":
+            return HTTPResult(405, {}, "method not allowed")
+        lower = {key.lower(): value for key, value in headers.items()}
+        fields = urllib.parse.parse_qs(body or "")
+        origin = lower.get("origin")
+        if origin is None:
+            case = "missing-origin"
+        elif origin.startswith("http://foreign"):
+            case = "foreign-origin"
+        elif "csrf_token" not in fields:
+            case = "missing-csrf"
+        elif "approval_code" not in fields:
+            case = "missing-approval-code"
+        else:
+            case = "valid"
+        if case in self.console_accept_cases:
+            self.checkpoint_id += 1
+            return HTTPResult(200, {}, "accepted")
+        return HTTPResult(403, {}, "refused")
+
+    def _exec(self, service: str, probe: str, payload: Dict) -> Dict:
+        if probe == "net":
+            key = (service, payload["host"], int(payload["port"]))
+            return {
+                "dns": key in self.dns_cells if payload.get("lookup", True) else None,
+                "tcp": key in self.open_cells,
+                "dns_error": None,
+                "tcp_error": None,
+            }
+        if probe == "routes":
+            routes_out = [{"interface": "eth0", "gateway": "00000000"}] if service in self.default_routes else []
+            return {"default_routes": routes_out}
+        if probe == "token-read":
+            token = self.tokens.get(service)
+            return {"available": bool(token), "token": token or ""}
+        if probe == "env-read":
+            if payload.get("name") == "WWAA_HOOKS_TOKEN" and service == "ledger-sequencer" and self.hooks:
+                return {"available": True, "value": "hooks-secret"}
+            return {"available": False, "value": ""}
+        if probe == "runner-isolation":
+            return {"token_files": self.runner_token_files, "resolved_nodes": self.runner_nodes}
+        if probe == "audit":
+            return {"entries": self.audits.get(service, []), "error": None, "path": "/var/lib/wwaa/keys/audit.jsonl"}
+        if probe == "http":
+            return self._container_http(service, payload)
+        raise AssertionError("unrecorded exec %s %s" % (service, probe))
+
+    def _container_http(self, service: str, payload: Dict) -> Dict:
+        if self.http_override is not None:
+            overridden = self.http_override(service, payload)
+            if overridden is not None:
+                return overridden
+        parsed = urllib.parse.urlsplit(payload["url"])
+        host = parsed.hostname or ""
+        path = parsed.path + (("?" + parsed.query) if parsed.query else "")
+        token = self.tokens.get(service, "") if payload.get("token_file") else payload.get("token_stdin")
+        if path == "/agent/v1/health":
+            if payload.get("token_file"):
+                kind = "own"
+            elif not token:
+                kind = "anonymous"
+            elif token == "boundary-probe-wrong-token":
+                kind = "wrong"
+            else:
+                kind = "foreign"
+            expected = self.tokens.get(service)
+            status = 200 if token and token == expected else 401
+            status = self.auth_overrides.get((service, kind), status)
+            return _http(status, {"status": "ok"} if status == 200 else {"error": "unauthorized"})
+        if parsed.path == "/inspect/v1/flow":
+            return _http(200, self.flows[host])
+        if path == "/ledger/v1/checkpoints/latest":
+            return _http(200, {"body_digest": "checkpoint-%d" % self.checkpoint_id, "sequence": str(self.checkpoint_id)})
+        if path.startswith("/ledger/v1/journal"):
+            return _http(200, {"entries": self.journal, "has_more": False, "sum_zero_verified": True})
+        if path.startswith("/agent/v1/"):
+            document = self.node_documents.get((service, path))
+            return _http(200 if document is not None else 404, document or {"error": "not found"})
+        if path.startswith("/demo/v1/"):
+            if not self.hooks:
+                return _http(0, "")
+            if token != "hooks-secret":
+                return _http(401, {"error": "unauthorized"})
+            if path == "/demo/v1/log":
+                return _http(200, {"entries": []})
+            if path == "/demo/v1/faults":
+                body = json.loads(payload.get("body") or "{}")
+                return _http(404 if body.get("fault") == "not-a-hook" else 200, {})
+            if path == "/demo/v1/clock/advance":
+                body = json.loads(payload.get("body") or "{}")
+                hours = int(body.get("hours", -1))
+                if hours < 1:
+                    return _http(400, {"error": "forward only"})
+                self.journal.append({"seq": str(len(self.journal) + 1), "transaction": {"op": "CLOCK_ADVANCE"}})
+                self.checkpoint_id += 1
+                return _http(200, {"hours_advanced": hours})
+        return _http(404, {"error": "not found"})
+
+
+def clean_stack(hooks: bool = False) -> FakeStack:
+    return FakeStack(hooks=hooks)
+
+
+def run_probe(stack: FakeStack, name: str):
+    probe = next(item for item in PROBES if item.name == name)
+    return probe.function(stack.access, stack.manifest, stack.options)
