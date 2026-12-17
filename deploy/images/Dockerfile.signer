@@ -25,6 +25,10 @@ CMD ["python", "-m", "wwaa_services.isolated_signer"]
 FROM signer-core AS signer-with-bootstrap
 USER 0:0
 COPY protocol/wwaa_services/bootstrap /opt/wwaa/protocol/wwaa_services/bootstrap
-RUN chmod -R a+rX /opt/wwaa/protocol/wwaa_services/bootstrap
+COPY deploy/seed/seed.v1.json /etc/wwaa/seed/seed.v1.json
+COPY deploy/seed/peers.v1.json /etc/wwaa/seed/peers.v1.json
+RUN chmod -R a+rX /opt/wwaa/protocol/wwaa_services/bootstrap \
+ && chmod 755 /etc/wwaa/seed \
+ && chmod 444 /etc/wwaa/seed/seed.v1.json /etc/wwaa/seed/peers.v1.json
 USER 10001:10020
 CMD ["python", "-m", "wwaa_services.isolated_signer"]

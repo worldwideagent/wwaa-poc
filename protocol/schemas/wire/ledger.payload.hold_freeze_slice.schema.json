@@ -2,7 +2,7 @@
   "$id": "wwaa-poc/v1/ledger.payload.hold_freeze_slice",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Freeze a slice of a hold. The plan's name; appendix C.3's HOLD_FREEZE lost.",
+  "description": "Name the slice a freeze records. The plan's name; appendix C.3's HOLD_FREEZE lost.",
   "properties": {
     "amount": {
       "pattern": "^(0|[1-9][0-9]{0,19})$",

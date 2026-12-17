@@ -285,6 +285,10 @@
       ],
       "type": "object"
     },
+    "mandate_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
     "mandate_id": {
       "anyOf": [
         {
