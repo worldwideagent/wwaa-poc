@@ -1,0 +1,53 @@
+{
+  "$id": "wwaa-poc/v1/completion.attestation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Evaluator result against a completion predicate (spec p.377 and p.559).",
+  "properties": {
+    "authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "inputs_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "predicate_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "procedure_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "result": {
+      "enum": [
+        "SATISFIED",
+        "PARTIAL",
+        "NOT_SATISFIED",
+        "INDETERMINATE"
+      ],
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/completion.attestation/1"
+    }
+  },
+  "required": [
+    "schema",
+    "predicate_digest",
+    "inputs_digest",
+    "procedure_digest",
+    "result",
+    "authority_id"
+  ],
+  "title": "completion.attestation",
+  "type": "object"
+}

@@ -1,0 +1,46 @@
+{
+  "$id": "wwaa-poc/v1/dispatch.envelope",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What the node sends to the signer after ALLOW. Spec p.555.",
+  "properties": {
+    "action_intent_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "authorization_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "dispatch_expiry": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "policy_fence_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "reservation_ack_digests": {
+      "items": {
+        "pattern": "^s512:[0-9a-f]{128}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "schema": {
+      "const": "wwaa-poc/dispatch.envelope/1"
+    }
+  },
+  "required": [
+    "schema",
+    "action_intent_digest",
+    "authorization_digest",
+    "reservation_ack_digests",
+    "policy_fence_digest",
+    "dispatch_expiry"
+  ],
+  "title": "dispatch.envelope",
+  "type": "object"
+}

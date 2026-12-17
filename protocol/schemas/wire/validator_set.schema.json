@@ -1,0 +1,33 @@
+{
+  "$id": "wwaa-poc/v1/validator_set",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The validator keys and threshold a checkpoint binds by digest.",
+  "properties": {
+    "key_ids": {
+      "items": {
+        "pattern": "^s512:[0-9a-f]{128}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "schema": {
+      "const": "wwaa-poc/validator_set/1"
+    },
+    "threshold": {
+      "maximum": 64,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "threshold",
+    "key_ids"
+  ],
+  "title": "validator_set",
+  "type": "object"
+}

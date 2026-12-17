@@ -1,0 +1,357 @@
+{
+  "$id": "wwaa-poc/v1/spine.bom",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "SPINE-BOM manifest (spec p.224, appendix L.7).",
+  "properties": {
+    "artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "ANSWER",
+            "PROCEDURE"
+          ],
+          "type": "string"
+        },
+        "object_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        "revision_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "object_id",
+        "revision_id",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "bom_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "bom_revision": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "completeness_label": {
+      "enum": [
+        "COMPLETE_FOR_DECLARED_CLOSURE",
+        "TRUNCATED",
+        "MISSING_WITNESS",
+        "UNKNOWN_SOURCE"
+      ],
+      "type": "string"
+    },
+    "dependencies": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_type": {
+            "enum": [
+              "DERIVED_FROM",
+              "SUPPORTS",
+              "CONTRADICTS",
+              "SUPERSEDES",
+              "INVALIDATES"
+            ],
+            "type": "string"
+          },
+          "materiality": {
+            "enum": [
+              "ESSENTIAL",
+              "CORROBORATING",
+              "BACKGROUND",
+              "EXECUTION_ONLY"
+            ],
+            "type": "string"
+          },
+          "ordinal": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "ref": {
+            "additionalProperties": false,
+            "properties": {
+              "digest": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "issuer": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "revision_id": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "issuer",
+              "revision_id",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "rights": {
+            "additionalProperties": false,
+            "properties": {
+              "actions": {
+                "items": {
+                  "enum": [
+                    "DISCOVER",
+                    "QUOTE_ACCEPT",
+                    "PAY_HOLD",
+                    "CONSULT_EXECUTE",
+                    "DISPUTE_SUBMIT",
+                    "AI_TRAINING",
+                    "REDISTRIBUTE",
+                    "OBSERVE",
+                    "TRANSFER",
+                    "QUOTE_OFFER",
+                    "DELIVER_SEALED",
+                    "HOLD_RELEASE",
+                    "ATTEST",
+                    "PUBLISH",
+                    "EXPORT_STATE",
+                    "DELEGATE"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 256,
+                "minItems": 0,
+                "type": "array"
+              },
+              "grant_digest": {
+                "anyOf": [
+                  {
+                    "pattern": "^s512:[0-9a-f]{128}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "license_digest": {
+                "anyOf": [
+                  {
+                    "pattern": "^s512:[0-9a-f]{128}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "grant_digest",
+              "license_digest",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "royalty": {
+            "additionalProperties": false,
+            "properties": {
+              "obligation_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "royalty_policy_digest": {
+                "anyOf": [
+                  {
+                    "pattern": "^s512:[0-9a-f]{128}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "royalty_policy_digest",
+              "obligation_id"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "ordinal",
+          "ref",
+          "edge_type",
+          "materiality",
+          "rights",
+          "royalty"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "evidence_as_of_position": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "evidence_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "evidence_graph_root": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "limits": {
+      "additionalProperties": false,
+      "properties": {
+        "cycle_rule": {
+          "const": "REJECT"
+        },
+        "max_depth": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "max_edges": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        "max_nodes": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_depth",
+        "max_nodes",
+        "max_edges",
+        "cycle_rule"
+      ],
+      "type": "object"
+    },
+    "observer_policy_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "revoked_dependencies": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "additionalProperties": false,
+            "properties": {
+              "digest": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "issuer": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              "revision_id": {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "issuer",
+              "revision_id",
+              "digest"
+            ],
+            "type": "object"
+          },
+          "withdrawal_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "withdrawal_digest"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "schema": {
+      "const": "wwaa-poc/spine.bom/1"
+    },
+    "supersedes_manifest_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tenant": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "unknown_dependencies": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "hint_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "reason": {
+            "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hint_digest",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "tenant",
+    "bom_id",
+    "bom_revision",
+    "supersedes_manifest_digest",
+    "artifact",
+    "observer_policy_digest",
+    "evidence_graph_root",
+    "evidence_as_of_position",
+    "evidence_at",
+    "limits",
+    "dependencies",
+    "unknown_dependencies",
+    "revoked_dependencies",
+    "completeness_label"
+  ],
+  "title": "spine.bom",
+  "type": "object"
+}

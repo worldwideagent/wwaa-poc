@@ -1,0 +1,187 @@
+{
+  "$id": "wwaa-poc/v1/active_state.summary",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Domain-agnostic reading of balances, holds and unfinished operations.",
+  "properties": {
+    "balances": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "account_ref": {
+            "maxLength": 256,
+            "minLength": 0,
+            "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          },
+          "booked": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "ref_epoch": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_ref",
+          "asset_id",
+          "booked",
+          "ref_epoch"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "frozen_slices": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "slice_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slice_id",
+          "hold_id",
+          "asset_id",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "holds": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "FROZEN",
+              "SETTLED",
+              "RELEASED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "asset_id",
+          "exponent",
+          "amount",
+          "state"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "liabilities": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "account_ref": {
+            "maxLength": 256,
+            "minLength": 0,
+            "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+            "type": "string"
+          },
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_ref",
+          "asset_id",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "pending_operation_ids": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "schema": {
+      "const": "wwaa-poc/active_state.summary/1"
+    },
+    "unknown_operation_ids": {
+      "items": {
+        "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "watermark": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "balances",
+    "holds",
+    "frozen_slices",
+    "liabilities",
+    "pending_operation_ids",
+    "unknown_operation_ids",
+    "watermark"
+  ],
+  "title": "active_state.summary",
+  "type": "object"
+}

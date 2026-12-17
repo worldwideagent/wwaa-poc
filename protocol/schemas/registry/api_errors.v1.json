@@ -1,0 +1,38 @@
+[
+  {
+    "code": "SCHEMA_INVALID",
+    "status": 400
+  },
+  {
+    "code": "TOKEN_INVALID",
+    "status": 401
+  },
+  {
+    "code": "CAPABILITY_MISSING",
+    "status": 403
+  },
+  {
+    "code": "IDEMPOTENCY_KEY_REUSED",
+    "status": 409
+  },
+  {
+    "code": "REVISION_CONFLICT",
+    "status": 409
+  },
+  {
+    "code": "PROPOSAL_TOO_LARGE",
+    "status": 413
+  },
+  {
+    "code": "UNSUPPORTED_APP_SCHEMA",
+    "status": 422
+  },
+  {
+    "code": "QUOTA_LIMIT",
+    "status": 429
+  },
+  {
+    "code": "VERIFICATION_UNAVAILABLE",
+    "status": 503
+  }
+]

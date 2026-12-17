@@ -1,0 +1,26 @@
+{
+  "$id": "wwaa-poc/v1/app_terms",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Opaque application terms. Protocol code hashes the object and does not read ``body``.",
+  "properties": {
+    "app_schema_cid": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "body": {
+      "description": "Opaque to protocol code. It is hashed and never interpreted.",
+      "type": "object"
+    },
+    "schema": {
+      "const": "wwaa-poc/app_terms/1"
+    }
+  },
+  "required": [
+    "schema",
+    "app_schema_cid",
+    "body"
+  ],
+  "title": "app_terms",
+  "type": "object"
+}

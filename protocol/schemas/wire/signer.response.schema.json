@@ -1,0 +1,128 @@
+{
+  "$id": "wwaa-poc/v1/signer.response",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Socket response. A shared secret is returned only to the node (review U, K2-04).",
+  "properties": {
+    "audit_seq": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "code": {
+      "anyOf": [
+        {
+          "enum": [
+            "UNTYPED_PROPOSAL",
+            "ACTION_NOT_IN_MANDATE",
+            "RECIPIENT_NOT_ALLOWED",
+            "DATA_SCOPE_EXCEEDED",
+            "BUDGET_EXCEEDED",
+            "FEE_LIMIT_EXCEEDED",
+            "MANDATE_EXPIRED",
+            "POLICY_EPOCH_SUPERSEDED",
+            "KEY_NOT_IN_KEYSET",
+            "TERMS_NOT_PINNED",
+            "TERM_CID_MISMATCH",
+            "UNKNOWN_CRITICAL_EXTENSION",
+            "GRANT_RESTRICTED",
+            "DELEGATION_WIDENING",
+            "WRITER_FENCED",
+            "APPROVAL_REQUIRED",
+            "RESERVATION_PENDING",
+            "EFFECT_UNKNOWN",
+            "STATUS_WATERMARK_STALE",
+            "VERIFICATION_UNAVAILABLE",
+            "PROCEDURE_NOT_CURRENT",
+            "MANDATE_ISSUER_NOT_COLD_ROOT",
+            "PRINCIPAL_MISMATCH",
+            "POLICY_UPDATE_NOT_COLD_ROOT",
+            "POLICY_EPOCH_CAS_CONFLICT",
+            "ROYALTY_NO_UTILIZATION_EVENT",
+            "EVIDENCE_SIGNATURE_INVALID",
+            "NOT_MECHANICAL",
+            "COORDINATE_ALREADY_SIGNED",
+            "EVIDENCE_EQUIVOCATED",
+            "EQUIVOCATION_PROVEN",
+            "EXTENSION_MISSING"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "key_id": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "public_key": {
+      "anyOf": [
+        {
+          "pattern": "^(?:[0-9a-f]{2}){1,20000}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "req_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "result": {
+      "enum": [
+        "SIGNED",
+        "REFUSED",
+        "INDETERMINATE"
+      ],
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/signer.response/1"
+    },
+    "shared_secret": {
+      "anyOf": [
+        {
+          "pattern": "^(?:[0-9a-f]{2}){1,20000}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signature": {
+      "anyOf": [
+        {
+          "pattern": "^(?:[0-9a-f]{2}){1,20000}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "req_id",
+    "result",
+    "code",
+    "key_id",
+    "signature",
+    "audit_seq",
+    "shared_secret",
+    "public_key"
+  ],
+  "title": "signer.response",
+  "type": "object"
+}

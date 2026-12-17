@@ -1,0 +1,52 @@
+{
+  "$id": "wwaa-poc/v1/token",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Claims an app token carries. The node mints the token; this is the body.",
+  "properties": {
+    "account_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "audience": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "capabilities": {
+      "items": {
+        "enum": [
+          "read",
+          "draft",
+          "ingest",
+          "sealed.open"
+        ],
+        "type": "string"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "expires_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "node_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/token/1"
+    }
+  },
+  "required": [
+    "schema",
+    "account_id",
+    "node_id",
+    "capabilities",
+    "expires_at",
+    "audience"
+  ],
+  "title": "token",
+  "type": "object"
+}

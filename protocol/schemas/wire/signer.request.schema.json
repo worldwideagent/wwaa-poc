@@ -1,0 +1,232 @@
+{
+  "$id": "wwaa-poc/v1/signer.request",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One socket request. ``m`` is a signed context, never raw bytes to sign.",
+  "properties": {
+    "account_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_digest": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mandate_chain": {
+          "items": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 0,
+          "type": "array"
+        },
+        "policy_head_digest": {
+          "anyOf": [
+            {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mandate_chain",
+        "approval_digest",
+        "policy_head_digest"
+      ],
+      "type": "object"
+    },
+    "kem_ciphertext": {
+      "anyOf": [
+        {
+          "pattern": "^(?:[0-9a-f]{2}){1,20000}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "m": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "audience": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "authority_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "execution_domain_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "keyset_commitment": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "nonce": {
+              "pattern": "^(?:[0-9a-f]{2}){16,64}$",
+              "type": "string"
+            },
+            "operation_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "payload_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "policy_epoch": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "profile_version": {
+              "const": "1"
+            },
+            "protocol_id": {
+              "const": "wwaa-poc"
+            },
+            "purpose": {
+              "enum": [
+                "DISPATCH",
+                "WWAP_ENVELOPE",
+                "CHILD_MANDATE",
+                "POLICY_ACK",
+                "SPINE_DECISION",
+                "ROOT_MANDATE",
+                "POLICY_UPDATE",
+                "APPROVAL",
+                "CHECKPOINT"
+              ],
+              "type": "string"
+            },
+            "schema": {
+              "const": "wwaa-poc/signed.context/1"
+            },
+            "suite_id": {
+              "enum": [
+                "slh-dsa-shake-128s",
+                "slh-dsa-shake-128f"
+              ],
+              "type": "string"
+            },
+            "validity_and_fence": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                },
+                "not_before": {
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "type": "string"
+                },
+                "writer_fence": {
+                  "anyOf": [
+                    {
+                      "pattern": "^s512:[0-9a-f]{128}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "not_before",
+                "expires_at",
+                "writer_fence"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "schema",
+            "protocol_id",
+            "profile_version",
+            "suite_id",
+            "execution_domain_digest",
+            "account_id",
+            "policy_epoch",
+            "authority_id",
+            "purpose",
+            "audience",
+            "operation_id",
+            "nonce",
+            "validity_and_fence",
+            "keyset_commitment",
+            "payload_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "req_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/signer.request/1"
+    },
+    "type": {
+      "enum": [
+        "SIGN_DISPATCH",
+        "SIGN_WWAP_ENVELOPE",
+        "SIGN_CHILD_MANDATE",
+        "PREPARE_ROTATION",
+        "APPLY_POLICY_UPDATE",
+        "GET_PUBLIC",
+        "GET_STATS",
+        "SIGN_SPINE_DECISION",
+        "KEM_DECAPSULATE",
+        "SIGN_ROOT_MANDATE",
+        "SIGN_POLICY_UPDATE",
+        "SIGN_APPROVAL"
+      ],
+      "type": "string"
+    },
+    "v": {
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "v",
+    "req_id",
+    "type",
+    "account_id",
+    "m",
+    "kem_ciphertext",
+    "evidence"
+  ],
+  "title": "signer.request",
+  "type": "object"
+}

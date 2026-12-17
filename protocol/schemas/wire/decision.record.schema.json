@@ -1,0 +1,64 @@
+{
+  "$id": "wwaa-poc/v1/decision.record",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Recorded finding. ``EQUIVOCATION_PROVEN`` is a finding, not a gate denial.",
+  "properties": {
+    "amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "appeal": {
+      "const": "RECORDED_NO_PROCESS"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "duty": {
+      "const": "ONE_STATEMENT_PER_COORDINATE"
+    },
+    "evidence_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "finding": {
+      "const": "EQUIVOCATION_PROVEN"
+    },
+    "remaining_cap": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/decision.record/1"
+    },
+    "subject_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "duty",
+    "evidence_digest",
+    "finding",
+    "subject_authority_id",
+    "authority_id",
+    "amount",
+    "remaining_cap",
+    "appeal"
+  ],
+  "title": "decision.record",
+  "type": "object"
+}

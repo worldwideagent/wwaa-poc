@@ -1,0 +1,179 @@
+{
+  "$id": "wwaa-poc/v1/action_intent",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Frozen action intent. No signature field: the signature is a separate block.",
+  "properties": {
+    "action_kind": {
+      "enum": [
+        "DISCOVER",
+        "QUOTE_ACCEPT",
+        "PAY_HOLD",
+        "CONSULT_EXECUTE",
+        "DISPUTE_SUBMIT",
+        "AI_TRAINING",
+        "REDISTRIBUTE",
+        "OBSERVE",
+        "TRANSFER",
+        "QUOTE_OFFER",
+        "DELIVER_SEALED",
+        "HOLD_RELEASE",
+        "ATTEST",
+        "PUBLISH",
+        "EXPORT_STATE",
+        "DELEGATE"
+      ],
+      "type": "string"
+    },
+    "all_in_asset_limits": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "max_amount"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
+    },
+    "audience": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "client_profile": {
+      "const": "WWAAA-CLIENT/1.0"
+    },
+    "data_scope_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "delegate_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "endpoint_binding": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "execution_params_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "expires_at": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "nonce": {
+      "pattern": "^(?:[0-9a-f]{2}){16,64}$",
+      "type": "string"
+    },
+    "original_operation_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "payload_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "principal_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "prior_binding_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "procedure_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "purpose": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "recipient_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "runtime_profile_digest": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": "wwaa-poc/action_intent/1"
+    },
+    "source_manifest_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "term_cid": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "client_profile",
+    "original_operation_id",
+    "principal_id",
+    "delegate_id",
+    "recipient_authority_id",
+    "endpoint_binding",
+    "action_kind",
+    "purpose",
+    "data_scope_digest",
+    "payload_digest",
+    "procedure_digest",
+    "runtime_profile_digest",
+    "execution_params_digest",
+    "term_cid",
+    "prior_binding_digest",
+    "all_in_asset_limits",
+    "source_manifest_digest",
+    "audience",
+    "nonce",
+    "expires_at"
+  ],
+  "title": "action_intent",
+  "type": "object"
+}

@@ -1,0 +1,59 @@
+{
+  "$id": "wwaa-poc/v1/bond.terms",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Bond terms with a quadratic loss schedule. This record does not evaluate it.",
+  "properties": {
+    "appeal": {
+      "const": "RECORDED_NO_PROCESS"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "base_amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "cap_amount": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "claimant": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "duty": {
+      "const": "ONE_STATEMENT_PER_COORDINATE"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "response_window_epochs": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schedule": {
+      "const": "QUADRATIC"
+    },
+    "schema": {
+      "const": "wwaa-poc/bond.terms/1"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "duty",
+    "schedule",
+    "base_amount",
+    "cap_amount",
+    "claimant",
+    "response_window_epochs",
+    "appeal"
+  ],
+  "title": "bond.terms",
+  "type": "object"
+}

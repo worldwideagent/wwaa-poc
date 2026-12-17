@@ -1,0 +1,31 @@
+{
+  "$id": "wwaa-poc/v1/route.interest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Discovery request. Catalogue row ``route.interest`` (spec p.101).",
+  "properties": {
+    "coarse_scope": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "max_results": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/route.interest/1"
+    },
+    "topic_prefix": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "topic_prefix",
+    "coarse_scope",
+    "max_results"
+  ],
+  "title": "route.interest",
+  "type": "object"
+}

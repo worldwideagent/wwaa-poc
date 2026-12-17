@@ -1,0 +1,30 @@
+{
+  "$id": "wwaa-poc/v1/key",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Public key record. Its object digest is the key id.",
+  "properties": {
+    "public_key": {
+      "pattern": "^(?:[0-9a-f]{2}){1,20000}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/key/1"
+    },
+    "suite_id": {
+      "enum": [
+        "slh-dsa-shake-128s",
+        "slh-dsa-shake-128f",
+        "frodokem-640-shake-salted"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "suite_id",
+    "public_key"
+  ],
+  "title": "key",
+  "type": "object"
+}

@@ -1,0 +1,52 @@
+{
+  "$id": "wwaa-poc/v1/commerce.acceptance",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Acceptance of one quote. The three authority objects are bound by digest.",
+  "properties": {
+    "action_intent_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "asset_id": {
+      "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+      "type": "string"
+    },
+    "authorization_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "dispatch_envelope_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "exponent": {
+      "maximum": 18,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_total": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "quote_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/commerce.acceptance/1"
+    }
+  },
+  "required": [
+    "schema",
+    "asset_id",
+    "exponent",
+    "action_intent_digest",
+    "authorization_digest",
+    "dispatch_envelope_digest",
+    "quote_digest",
+    "max_total"
+  ],
+  "title": "commerce.acceptance",
+  "type": "object"
+}
