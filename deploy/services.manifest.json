@@ -9,8 +9,9 @@
     "spec": "The public draft separates the signing process from the networked process (pp. 330, 366). This file does not copy that text. Socket paths, ports, images and subnets come from the PoC brief.",
     "brief": "PLAN.md Architecture containers table; boundary rules 7, 8, 9 and 14.",
     "simplifications": [
-      "Services whose code is not yet merged (nodes, ledger, console, inspector, watchtower, bootstrap, nomad-verify2, apps and harness) still run wwaa-poc/stub:local; wwaa.intended-image and the manifest module field name the final image and entrypoint so switching a service flips image only.",
-      "The four isolated signers and cold-device run the real wwaa-poc/signer:local image and generate real SLH-DSA-128f/128s and FrodoKEM-640-SHAKE keys on first start; remaining key holders (validators and redteam-actor) still write stand-in markers until their services land, and stub bootstrap catalogues both real public_keys.json/cold_public_keys.json and stand-in files.",
+      "Services whose code is not yet merged (agent nodes, watchtower, nomad-verify2, redteam-actor, apps, scenario-runner) and inspector (pending CR-0D-INSPECTOR-01: uvicorn.run positional args TypeError in __main__.py:58) still run wwaa-poc/stub:local; wwaa.intended-image and the manifest module field name the final image and entrypoint so switching a service flips image only.",
+      "The four isolated signers, cold-device, bootstrap, ledger-sequencer, validator-1..3 and owner-console run their real images (wwaa-poc/signer:local and wwaa-poc/protocol:local) with real SLH-DSA-128s/128f and FrodoKEM-640-SHAKE keys, real genesis assembly, and real 128s-signed Block 0 finality.",
+      "redteam-actor is optional in deploy/seed/seed.v1.json and leaves its public directory empty while on the stub so real bootstrap skips it cleanly.",
       "vol-init chowns key, data, public, genesis and app-token volumes (uid 0, CAP_CHOWN, CAP_FOWNER and CAP_FSETID only; FSETID is needed for setgid 2750 on token volumes).",
       "Milestone is a label, not a compose profile. All 24 unprofiled services start together so bootstrap can read every public file.",
       "ui-publisher was added so the publisher page has the same shape as the other pages.",
@@ -1233,11 +1234,11 @@
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "intended_image": "wwaa-poc/protocol:local",
       "uid": 10003,
       "gid": 10003,
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "1.0",
       "endpoints": [
@@ -1282,26 +1283,31 @@
         }
       ],
       "environment": {
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_VALIDATOR_ID": "validator-1"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "validator"
       ],
-      "module": "wwaa_services.ledger_node"
+      "module": "wwaa_services.ledger_node",
+      "module_args": [
+        "validator"
+      ]
     },
     "validator-2": {
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "intended_image": "wwaa-poc/protocol:local",
       "uid": 10003,
       "gid": 10003,
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "1.0",
       "endpoints": [
@@ -1346,26 +1352,31 @@
         }
       ],
       "environment": {
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_VALIDATOR_ID": "validator-2"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "validator"
       ],
-      "module": "wwaa_services.ledger_node"
+      "module": "wwaa_services.ledger_node",
+      "module_args": [
+        "validator"
+      ]
     },
     "validator-3": {
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "intended_image": "wwaa-poc/protocol:local",
       "uid": 10003,
       "gid": 10003,
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "1.0",
       "endpoints": [
@@ -1410,16 +1421,21 @@
         }
       ],
       "environment": {
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_SIGNING_PROFILE": "production-128s",
         "WWAA_VALIDATOR_ID": "validator-3"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "validator"
       ],
-      "module": "wwaa_services.ledger_node"
+      "module": "wwaa_services.ledger_node",
+      "module_args": [
+        "validator"
+      ]
     },
     "nomad-verify2": {
       "plane": "protocol",
@@ -1531,11 +1547,11 @@
       "plane": "protocol",
       "milestone": "M0",
       "oneshot": true,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/signer:local",
       "intended_image": "wwaa-poc/signer:local",
       "uid": 10009,
       "gid": 10009,
-      "mem_limit": "64m",
+      "mem_limit": "128m",
       "pids_limit": 32,
       "cpus": "0.5",
       "network_mode": "none",
@@ -1631,17 +1647,22 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "bootstrap"
+        "-m",
+        "wwaa_services.bootstrap"
       ],
-      "module": "wwaa_services.bootstrap"
+      "module": "wwaa_services.bootstrap",
+      "environment": {
+        "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
+        "WWAA_PEERS_FILE": "/etc/wwaa/seed/peers.v1.json",
+        "WWAA_SEED_FILE": "/etc/wwaa/seed/seed.v1.json",
+        "WWAA_SIGNING_PROFILE": "production-128s"
+      }
     },
     "ledger-sequencer": {
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "intended_image": "wwaa-poc/protocol:local",
       "uid": 10003,
       "gid": 10003,
@@ -1708,11 +1729,22 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.ledger_node",
+        "sequencer"
       ],
-      "module": "wwaa_services.ledger_node"
+      "module": "wwaa_services.ledger_node",
+      "module_args": [
+        "sequencer"
+      ],
+      "environment": {
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_HOOKS_TOKEN": "${WWAA_HOOKS_TOKEN:-}",
+        "WWAA_LINGER_MS": "150",
+        "WWAA_QUORUM_TIMEOUT_MS": "20000"
+      }
     },
     "sam-node": {
       "plane": "protocol",
@@ -2165,16 +2197,16 @@
       "plane": "protocol",
       "milestone": "M1",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "intended_image": "wwaa-poc/protocol:local",
       "uid": 10004,
       "gid": 10004,
       "group_add": [
         "10021"
       ],
-      "mem_limit": "192m",
+      "mem_limit": "256m",
       "pids_limit": 64,
-      "cpus": "0.5",
+      "cpus": "1.0",
       "endpoints": [
         {
           "network": "mesh",
@@ -2224,14 +2256,16 @@
         }
       ],
       "environment": {
+        "WWAA_COLD_SOCKET": "/run/wwaa/cold.sock",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_GENESIS_FILE": "/etc/wwaa/genesis/genesis.json",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
         "WWAA_PUBLIC_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.owner_console"
       ],
       "module": "wwaa_services.owner_console"
     },
@@ -2290,7 +2324,8 @@
         "/opt/wwaa-stub/stub.py",
         "serve"
       ],
-      "module": "wwaa_services.inspector"
+      "module": "wwaa_services.inspector",
+      "stub_reason": "CR-0D-INSPECTOR-01: protocol/wwaa_services/inspector/__main__.py:58 calls uvicorn.run(app, address, port, log_config=None), raising TypeError in uvicorn 0.58.0."
     },
     "scenario-runner": {
       "plane": "harness",

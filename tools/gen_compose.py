@@ -56,45 +56,35 @@ _SERVICE_KEYS = (
 )
 
 # Self-contained health probes for non-stub images (no /opt/wwaa-probe/probe.py needed).
+# Ruling 10: signer and cold-device health checks NEVER connect to their sockets
+# (connecting increments accepted_connections and appends PEER_UID_REJECTED to audit.jsonl).
+# They verify only the daemon's ready file and that every socket path exists and is a socket.
 _SIGNER_HEALTH_PY = (
-    "import os; "
-    "from pathlib import Path; "
-    "from wwaa_core.errors import ReasonCode; "
-    "from wwaa_core.types.signing import SignerResult; "
-    "from wwaa_services.isolated_signer.client import IsolatedSignerClient; "
+    "import os, stat; "
     "rf = os.environ['WWAA_READY_FILE']; "
-    "assert Path(rf).is_file(), 'ready file missing'; "
-    "c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); "
-    "acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); "
-    "res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; "
-    "ok = all("
-    "r.result is SignerResult.SIGNED or "
-    "(r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) "
-    "for r in res); "
-    "assert ok, res"
+    "assert os.path.isfile(rf), 'ready file missing'; "
+    "d = os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'); "
+    "assert all("
+    "stat.S_ISSOCK(os.stat(os.path.join(d, n)).st_mode) "
+    "for n in ('delegate.sock', 'adjudicator.sock', 'kem.sock'))"
 )
 
 _COLD_HEALTH_PY = (
-    "import os; "
-    "from pathlib import Path; "
-    "from wwaa_core.errors import ReasonCode; "
-    "from wwaa_core.types.signing import SignerResult; "
-    "from wwaa_services.cold_device.client import ColdDeviceClient; "
+    "import os, stat; "
     "rf = os.environ['WWAA_READY_FILE']; "
-    "assert Path(rf).is_file(), 'ready file missing'; "
-    "c = ColdDeviceClient(os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'), timeout=3.0); "
-    "acct = os.environ.get('WWAA_COLD_OWNERS', 'sam').split(',')[0]; "
-    "r = c.get_public(account_id=acct); "
-    "ok = r.result is SignerResult.SIGNED or "
-    "(r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED); "
-    "assert ok, r"
+    "assert os.path.isfile(rf), 'ready file missing'; "
+    "p = os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'); "
+    "assert stat.S_ISSOCK(os.stat(p).st_mode)"
 )
 
 _HTTP_HEALTH_PY = (
-    "import os, urllib.request; "
+    "import os, urllib.parse, urllib.request; "
     "urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; "
     "assert urls, 'WWAA_HEALTH empty'; "
-    "[urllib.request.urlopen(u, timeout=3).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
+    "po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); "
+    "hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; "
+    "[urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 "
+    "or (_ for _ in ()).throw(OSError(u)) for u in urls]"
 )
 
 _UNIX_HEALTH_PY = (
@@ -209,6 +199,7 @@ def _listen_and_health(manifest, service):
     """Listener env for the stub, and health targets for stub, relay or real HTTP services."""
     command = service_command(service)
     relay = any(part.endswith("relay.py") for part in command)
+    stub = is_stub(service)
     listen = []
     health = []
     derived = {}
@@ -216,12 +207,14 @@ def _listen_and_health(manifest, service):
         ip = ip_expr(manifest, endpoint["octet"])
         for listener in endpoint.get("listeners") or []:
             port = port_expr(listener)
+            name = listener.get("name")
             listen.append("tcp:%s:%s" % (ip, port))
             if relay:
                 health.append("tcp://%s:%s" % (ip, port))
-            else:
+            elif stub or name != "hooks":
+                # Real hooks listeners mount zero routes when disabled (boundary rule 14)
+                # and never serve /healthz.
                 health.append("http://%s:%s/healthz" % (ip, port))
-            name = listener.get("name")
             bind = "%s:%s" % (ip, port)
             if name == "wwap":
                 derived["WWAA_BORDER_BIND"] = bind
@@ -231,6 +224,11 @@ def _listen_and_health(manifest, service):
                 derived["WWAA_HOOKS_BIND"] = bind
             elif name == "ui":
                 derived["WWAA_UI_BIND"] = bind
+            elif name == "sequencer":
+                derived["WWAA_SEQUENCER_BIND"] = bind
+            elif name == "ledger":
+                derived["WWAA_BIND_ADDRESS"] = ip
+                derived["WWAA_PORT"] = port
     for sock in service.get("sockets") or []:
         listen.append("unix:" + sock["path"])
         health.append("unix:" + sock["path"])
@@ -243,9 +241,9 @@ def _healthcheck_test(service):
         return ["CMD", "python", "-S", "/opt/wwaa-probe/probe.py", "health"]
     module = service.get("module")
     if module == "wwaa_services.isolated_signer":
-        return ["CMD", "python", "-c", _SIGNER_HEALTH_PY]
+        return ["CMD", "python", "-S", "-c", _SIGNER_HEALTH_PY]
     if module == "wwaa_services.cold_device":
-        return ["CMD", "python", "-c", _COLD_HEALTH_PY]
+        return ["CMD", "python", "-S", "-c", _COLD_HEALTH_PY]
     if service.get("sockets") and not service.get("endpoints"):
         return ["CMD", "python", "-S", "-c", _UNIX_HEALTH_PY]
     return ["CMD", "python", "-S", "-c", _HTTP_HEALTH_PY]
