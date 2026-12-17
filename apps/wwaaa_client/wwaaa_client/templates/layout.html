@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body{% if hx_history %} hx-history="false"{% endif %}>
+  <header><p>{{ title }}</p></header>
+  <main>
+    {% block body %}{% endblock %}
+  </main>
+  <footer>
+    <p>Unofficial proof of concept. KNC on this page is valueless test credit.</p>
+  </footer>
+  <nav class="bottom-nav">
+    <a href="/search">Search</a>
+    <a href="/trips">Trips</a>
+    <a href="/agent">Agent</a>
+    <a href="/wallet">Wallet</a>
+    <a href="/mandate">Me</a>
+  </nav>
+  <script src="/static/vendor/htmx.min.js" integrity="{{ htmx_integrity }}" crossorigin="anonymous"></script>
+  <script src="/static/htmx-config.js"></script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Mandate</h1>
+<p>Limit {{ show_money(principal.limit) }}</p>
+<p>Remaining budget {{ show_money(principal.remaining) }}</p>
+<p>Expiry {{ principal.expiry_label }}</p>
+<p>AI training {{ principal.ai_training }}</p>
+<h2>Allowed actions</h2>
+<ul>
+  {% for action in principal.actions %}
+    <li>{{ action }}</li>
+  {% endfor %}
+</ul>
+<p>Mandate {{ principal.mandate_id }}</p>
+{% endblock %}

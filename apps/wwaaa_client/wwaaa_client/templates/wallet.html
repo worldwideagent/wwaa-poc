@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Wallet</h1>
+<p>Spendable balance, as the node reported it. This app does not recompute it.</p>
+{% for row in balances %}
+  <section>
+    <h2>{{ row.kind }}</h2>
+    <p>Booked {{ show_money(row.booked) }}</p>
+    <p>Live {{ show_money(row.live) }}</p>
+    <p>Reference epoch {{ row.ref_epoch }}</p>
+  </section>
+{% endfor %}
+<h2>Holds</h2>
+{% for hold in holds %}
+  <p>{{ hold.note }} {{ show_money(hold.amount) }} {{ hold.state }}</p>
+{% else %}
+  <p>The node has no holds.</p>
+{% endfor %}
+{% endblock %}

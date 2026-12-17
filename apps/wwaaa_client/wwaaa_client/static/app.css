@@ -1,0 +1,87 @@
+/* Mobile-first layout for screens about 360 to 430 px wide.
+   Touch targets are at least 44 px. Hidden inputs are left out of that rule. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 16px;
+}
+
+body {
+  max-width: 430px;
+  margin: 0 auto;
+  padding: 1rem 1rem 6rem;
+  background: #fff;
+  color: #111;
+  font-family: sans-serif;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+button,
+input:not([type="hidden"]),
+.bottom-nav a,
+a.touch {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+button {
+  display: block;
+  width: 100%;
+  margin-top: 0.75rem;
+  font-size: 16px;
+}
+
+input:not([type="hidden"]) {
+  display: block;
+  width: 100%;
+  font-size: 16px;
+}
+
+a.touch {
+  display: flex;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+
+.bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  max-width: 430px;
+  margin: 0 auto;
+  background: #fff;
+  border-top: 1px solid #ccc;
+}
+
+.bottom-nav a {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #111;
+  text-decoration: none;
+}
+
+.untrusted {
+  border: 1px solid #444;
+  padding: 0.75rem;
+  margin: 1rem 0;
+}
+
+.untrusted bdi,
+pre {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+pre {
+  white-space: pre-wrap;
+}

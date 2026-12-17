@@ -1,0 +1,21 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Trips</h1>
+<ol>
+  {% for row in rows %}
+    <li>
+      <span>{{ row.kind }}</span>
+      {% if row.stage %}
+        <span>{{ row.stage }}</span>
+      {% endif %}
+      {% if row.operation_id %}
+        <a href="/trips/{{ row.operation_id }}">{{ row.operation_id }}</a>
+      {% endif %}
+      {% if row.sealed_id %}
+        <a href="/access/{{ row.sealed_id }}">{{ row.sealed_id }}</a>
+      {% endif %}
+      <span>{{ row.summary }}</span>
+    </li>
+  {% endfor %}
+</ol>
+{% endblock %}

@@ -1,0 +1,49 @@
+<div id="{{ panel_id }}" class="panel" data-booking="{{ booking_flag }}" hx-get="{{ live_path }}cursor={{ cursor }}" hx-trigger="every 2s" hx-swap="outerHTML"{% if operation %} data-operation-id="{{ operation.operation_id }}"{% endif %}>
+  {% if not operation %}
+    <p>The node has no operation yet.</p>
+  {% else %}
+    <p>Decision {{ operation.decision }}</p>
+    <p>Stage {{ operation.stage }}</p>
+    {% if operation.sub_state %}
+      <p>Sub-state {{ operation.sub_state }}</p>
+    {% endif %}
+    <p>Action {{ operation.action }}</p>
+    <h2>Reason codes</h2>
+    <ul>
+      {% for code in operation.reason_codes %}
+        <li>{{ code }}</li>
+      {% endfor %}
+    </ul>
+    <p>Signer calls {{ operation.signer_call_count }}</p>
+    <p>Node intent reference {{ operation.intent_ref }}</p>
+    {% if operation.amount %}
+      <p>Amount {{ show_money(operation.amount) }}</p>
+    {% endif %}
+    <h2>Unsigned draft</h2>
+    <p>UNSIGNED</p>
+    <pre>{{ draft_text }}</pre>
+    {% if operation.stage == "UNKNOWN" %}
+      <p>Status unknown: checking, not retrying</p>
+      <form method="post" action="/trips/{{ operation.operation_id }}/reconcile">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+        <button type="submit">Check the operation again</button>
+      </form>
+    {% endif %}
+    {% if operation.action == "PAY_HOLD" %}
+      {% if operation.stage == "CONFIRMED" %}
+        <p>Booked once</p>
+      {% endif %}
+      {% if operation.stage == "SETTLED" %}
+        <p>Booked once</p>
+      {% endif %}
+    {% endif %}
+    {% if operation.approval_url %}
+      <p>The node asked the owner to decide. This app does not show or collect that approval.</p>
+      <a class="touch" href="{{ operation.approval_url }}">Hand off to the owner's approval console</a>
+    {% endif %}
+    {% if show_trip_link %}
+      <a class="touch" href="/trips/{{ operation.operation_id }}">Trip timeline</a>
+    {% endif %}
+  {% endif %}
+</div>

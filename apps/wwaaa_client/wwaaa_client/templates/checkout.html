@@ -1,0 +1,14 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Checkout</h1>
+<p>This checkout does not start another booking.</p>
+{% if not ready %}
+  <p>Checkout waits until the booking is confirmed.</p>
+{% else %}
+  <form method="post" action="/checkout/{{ operation.operation_id }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <button type="submit">Check out</button>
+  </form>
+{% endif %}
+{% endblock %}
