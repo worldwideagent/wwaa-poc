@@ -1,8 +1,11 @@
 {
   "domains": {
     "app_schema": "wwaa-poc/v1/app_schema",
+    "cold.approval_code": "wwaa-poc/v1/cold.approval_code",
     "merkle.root": "wwaa-poc/v1/merkle.root",
-    "sealed.kdf": "wwaa-poc/v1/sealed.kdf"
+    "sealed.kdf": "wwaa-poc/v1/sealed.kdf",
+    "signer.audit": "wwaa-poc/v1/signer.audit",
+    "spine.payload": "wwaa-poc/v1/spine.payload"
   },
   "records": {
     "access.release": "wwaa-poc/v1/access.release",
@@ -19,6 +22,7 @@
     "client.rebind": "wwaa-poc/v1/client.rebind",
     "commerce.acceptance": "wwaa-poc/v1/commerce.acceptance",
     "commerce.quote": "wwaa-poc/v1/commerce.quote",
+    "compartment.manifest": "wwaa-poc/v1/compartment.manifest",
     "completion.attestation": "wwaa-poc/v1/completion.attestation",
     "decision.record": "wwaa-poc/v1/decision.record",
     "dispatch.envelope": "wwaa-poc/v1/dispatch.envelope",
@@ -26,6 +30,7 @@
     "dispute.disposition": "wwaa-poc/v1/dispute.disposition",
     "draft_intent": "wwaa-poc/v1/draft_intent",
     "equivocation.evidence": "wwaa-poc/v1/equivocation.evidence",
+    "finalized.checkpoint": "wwaa-poc/v1/finalized.checkpoint",
     "gate.decision": "wwaa-poc/v1/gate.decision",
     "key": "wwaa-poc/v1/key",
     "keyset": "wwaa-poc/v1/keyset",
@@ -50,6 +55,7 @@
     "ledger.transaction": "wwaa-poc/v1/ledger.transaction",
     "obs.cosigned": "wwaa-poc/v1/obs.cosigned",
     "obs.statement": "wwaa-poc/v1/obs.statement",
+    "rights.grant": "wwaa-poc/v1/rights.grant",
     "rights.use_receipt": "wwaa-poc/v1/rights.use_receipt",
     "route.advert": "wwaa-poc/v1/route.advert",
     "route.interest": "wwaa-poc/v1/route.interest",

@@ -52,7 +52,11 @@ code { overflow-wrap: anywhere; word-break: break-word; }
   text-transform: uppercase;
 }
 .act-chip { border: 1px solid white; border-radius: 999px; padding: 0.25rem 0.6rem; }
+.header-status { display: grid; gap: 0.25rem; justify-items: end; }
+.node-chip { font-size: 0.75rem; overflow-wrap: anywhere; }
 .fixture-banner { margin: 0; padding: 0.6rem 1rem; background: var(--warning); color: #3e2b00; }
+.node-error { padding: 0.75rem 1rem; background: #fde7e4; color: #7d241b; }
+.node-error a { display: inline-block; min-height: 44px; padding: 0.5rem; color: #7d241b; font-weight: 700; }
 main { padding: 1rem 1rem 2rem; }
 .page-heading { margin-bottom: 1rem; }
 .page-heading p { color: var(--muted); }

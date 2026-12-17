@@ -2,11 +2,18 @@
   "$id": "wwaa-poc/v1/equivocation.evidence",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Two conflicting signatures at one coordinate (spec p.104, appendix C.6).",
+  "description": "Two conflicting signatures at one declared slot (spec p.104, appendix C.6).",
   "properties": {
     "branch_id": {
-      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
-      "type": "string"
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "first_body_digest": {
       "pattern": "^s512:[0-9a-f]{128}$",
@@ -163,15 +170,37 @@
       "type": "object"
     },
     "issuer": {
-      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
-      "type": "string"
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "key_id": {
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
+    "kind": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
     "log_namespace": {
-      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "role": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
       "type": "string"
     },
     "schema": {
@@ -332,7 +361,32 @@
       "type": "object"
     },
     "sequence": {
-      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "anyOf": [
+        {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "signing_profile": {
+      "enum": [
+        "production-128s",
+        "test-128f"
+      ],
+      "type": "string"
+    },
+    "slot_type": {
+      "enum": [
+        "checkpoint",
+        "observation"
+      ],
+      "type": "string"
+    },
+    "subject_ref": {
+      "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     }
   },

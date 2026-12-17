@@ -6,11 +6,18 @@ compose` can load: the root file only includes the four plane files, and
 the edge file holds networks and volumes. JSON is valid input for Compose,
 so a drift check is a byte comparison.
 
+When a service's `image` is not `wwaa-poc/stub:local` and its manifest entry
+sets `module`, the generator switches its command to `python -m <module>` and
+emits a self-contained healthcheck so switching a service from stub to real
+only requires flipping `image` in the manifest.
+
 Host tool: Python 3.9 standard library only.
 """
 import json
 import os
 import sys
+
+STUB_IMAGE = "wwaa-poc/stub:local"
 
 PLANE_FILE = {
     "protocol": "deploy/compose.protocol.yml",
@@ -48,6 +55,55 @@ _SERVICE_KEYS = (
     "logging",
 )
 
+# Self-contained health probes for non-stub images (no /opt/wwaa-probe/probe.py needed).
+_SIGNER_HEALTH_PY = (
+    "import os; "
+    "from pathlib import Path; "
+    "from wwaa_core.errors import ReasonCode; "
+    "from wwaa_core.types.signing import SignerResult; "
+    "from wwaa_services.isolated_signer.client import IsolatedSignerClient; "
+    "rf = os.environ['WWAA_READY_FILE']; "
+    "assert Path(rf).is_file(), 'ready file missing'; "
+    "c = IsolatedSignerClient(os.environ.get('WWAA_SOCKET_DIR', '/run/wwaa'), timeout=3.0); "
+    "acct = os.environ.get('WWAA_ACCOUNT_ID', 'sam'); "
+    "res = [c.get_public(s, account_id=acct) for s in ('delegate', 'adjudicator', 'kem')]; "
+    "ok = all("
+    "r.result is SignerResult.SIGNED or "
+    "(r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED) "
+    "for r in res); "
+    "assert ok, res"
+)
+
+_COLD_HEALTH_PY = (
+    "import os; "
+    "from pathlib import Path; "
+    "from wwaa_core.errors import ReasonCode; "
+    "from wwaa_core.types.signing import SignerResult; "
+    "from wwaa_services.cold_device.client import ColdDeviceClient; "
+    "rf = os.environ['WWAA_READY_FILE']; "
+    "assert Path(rf).is_file(), 'ready file missing'; "
+    "c = ColdDeviceClient(os.environ.get('WWAA_COLD_SOCKET', '/run/wwaa/cold.sock'), timeout=3.0); "
+    "acct = os.environ.get('WWAA_COLD_OWNERS', 'sam').split(',')[0]; "
+    "r = c.get_public(account_id=acct); "
+    "ok = r.result is SignerResult.SIGNED or "
+    "(r.result is SignerResult.REFUSED and r.code is ReasonCode.GRANT_RESTRICTED); "
+    "assert ok, r"
+)
+
+_HTTP_HEALTH_PY = (
+    "import os, urllib.request; "
+    "urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; "
+    "assert urls, 'WWAA_HEALTH empty'; "
+    "[urllib.request.urlopen(u, timeout=3).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
+)
+
+_UNIX_HEALTH_PY = (
+    "import os, socket; "
+    "paths = [u[5:] for u in os.environ.get('WWAA_HEALTH', '').split(',') if u.startswith('unix:')]; "
+    "assert paths, 'WWAA_HEALTH empty'; "
+    "[(lambda s: (s.settimeout(2), s.connect(p), s.close()))(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) for p in paths]"
+)
+
 
 def repo_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,6 +113,20 @@ def load_manifest(root):
     path = os.path.join(root, "deploy", "services.manifest.json")
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def is_stub(service):
+    return service["image"] == STUB_IMAGE
+
+
+def service_command(service):
+    """Return the container command: `python -m <module>` for real services, else manifest command."""
+    if not is_stub(service) and service.get("module"):
+        cmd = ["python", "-m", service["module"]]
+        if service.get("module_args"):
+            cmd.extend(list(service["module_args"]))
+        return cmd
+    return list(service["command"])
 
 
 def prefix_expr(manifest):
@@ -136,8 +206,8 @@ def ollama_routes(manifest):
 
 
 def _listen_and_health(manifest, service):
-    """Listener env for the stub, and health targets for stub or relay."""
-    command = service["command"]
+    """Listener env for the stub, and health targets for stub, relay or real HTTP services."""
+    command = service_command(service)
     relay = any(part.endswith("relay.py") for part in command)
     listen = []
     health = []
@@ -167,6 +237,20 @@ def _listen_and_health(manifest, service):
     return listen, health, derived
 
 
+def _healthcheck_test(service):
+    """Return the Docker healthcheck CMD list for a service."""
+    if is_stub(service) or service["plane"] == "deployment":
+        return ["CMD", "python", "-S", "/opt/wwaa-probe/probe.py", "health"]
+    module = service.get("module")
+    if module == "wwaa_services.isolated_signer":
+        return ["CMD", "python", "-c", _SIGNER_HEALTH_PY]
+    if module == "wwaa_services.cold_device":
+        return ["CMD", "python", "-c", _COLD_HEALTH_PY]
+    if service.get("sockets") and not service.get("endpoints"):
+        return ["CMD", "python", "-S", "-c", _UNIX_HEALTH_PY]
+    return ["CMD", "python", "-S", "-c", _HTTP_HEALTH_PY]
+
+
 def _environment(manifest, name, service):
     defaults = manifest["defaults"]["environment"]
     env = dict(defaults)
@@ -174,13 +258,19 @@ def _environment(manifest, name, service):
     env["WWAA_UID"] = str(service["uid"])
     listen, health, derived = _listen_and_health(manifest, service)
     env.update(derived)
-    if listen and not any(part.endswith("relay.py") for part in service["command"]):
+    stub = is_stub(service)
+    if listen and stub:
         env["WWAA_LISTEN"] = ",".join(listen)
-    if health and not service.get("oneshot"):
+    real_signer = (not stub) and service.get("module") in (
+        "wwaa_services.isolated_signer",
+        "wwaa_services.cold_device",
+    )
+    if health and not service.get("oneshot") and not real_signer:
         env["WWAA_HEALTH"] = ",".join(health)
     peers = {int(sock["peer_uid"]) for sock in service.get("sockets") or []}
     if len(peers) == 1:
-        env["WWAA_PEER_UID"] = str(peers.pop())
+        if stub:
+            env["WWAA_PEER_UID"] = str(peers.pop())
     elif len(peers) > 1:
         raise ValueError("%s has mixed peer uids" % name)
     for mount in service.get("volume_mounts") or []:
@@ -191,7 +281,7 @@ def _environment(manifest, name, service):
             env["WWAA_KEYS_DIR"] = mount["path"]
         if kind == "pub" and mount["access"] == "rw":
             env["WWAA_PUB_DIR"] = mount["path"]
-    if "bootstrap" in service["command"]:
+    if name == "bootstrap":
         pubs = sorted(
             mount["path"]
             for mount in service["volume_mounts"]
@@ -242,7 +332,7 @@ def render_service(manifest, name, service):
         "stop_grace_period": defaults["stop_grace_period"],
         "tmpfs": list(defaults["tmpfs"]),
         "environment": _environment(manifest, name, service),
-        "command": list(service["command"]),
+        "command": service_command(service),
         "logging": defaults["logging"],
     }
     if service.get("profile"):
@@ -280,7 +370,7 @@ def render_service(manifest, name, service):
     if not service.get("oneshot"):
         health = defaults["health"]
         pieces["healthcheck"] = {
-            "test": ["CMD", "python", "-S", "/opt/wwaa-probe/probe.py", "health"],
+            "test": _healthcheck_test(service),
             "interval": health["interval"],
             "timeout": health["timeout"],
             "retries": int(health["retries"]),

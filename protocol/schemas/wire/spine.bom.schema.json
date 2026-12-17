@@ -23,7 +23,9 @@
           "type": "string"
         },
         "revision_id": {
-          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "maxLength": 133,
+          "minLength": 0,
+          "pattern": "^(?:[a-z0-9][a-z0-9._:-]{0,127}|s512:[0-9a-f]{128})$",
           "type": "string"
         }
       },
@@ -51,6 +53,30 @@
         "UNKNOWN_SOURCE"
       ],
       "type": "string"
+    },
+    "contributors": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "contributor_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "weight": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "contributor_id",
+          "weight"
+        ],
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 0,
+      "type": "array"
     },
     "dependencies": {
       "items": {
@@ -91,7 +117,9 @@
                 "type": "string"
               },
               "revision_id": {
-                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "maxLength": 133,
+                "minLength": 0,
+                "pattern": "^(?:[a-z0-9][a-z0-9._:-]{0,127}|s512:[0-9a-f]{128})$",
                 "type": "string"
               }
             },
@@ -192,6 +220,16 @@
               "obligation_id"
             ],
             "type": "object"
+          },
+          "status": {
+            "enum": [
+              "CAPTURED",
+              "PROMOTION_REQUESTED",
+              "PROMOTED",
+              "REJECTED",
+              "SUPERSEDED"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -247,6 +285,18 @@
       ],
       "type": "object"
     },
+    "mandate_id": {
+      "anyOf": [
+        {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "observer_policy_digest": {
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
@@ -267,7 +317,9 @@
                 "type": "string"
               },
               "revision_id": {
-                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "maxLength": 133,
+                "minLength": 0,
+                "pattern": "^(?:[a-z0-9][a-z0-9._:-]{0,127}|s512:[0-9a-f]{128})$",
                 "type": "string"
               }
             },
@@ -310,6 +362,17 @@
     "tenant": {
       "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
       "type": "string"
+    },
+    "term_cid": {
+      "anyOf": [
+        {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "unknown_dependencies": {
       "items": {

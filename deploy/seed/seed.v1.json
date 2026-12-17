@@ -1,0 +1,187 @@
+{
+  "schema": "wwaa-poc/seed/1",
+  "version": 1,
+  "protocol_id": "wwaa-poc",
+  "demo_only": true,
+  "ledger": {
+    "asset_id": "knc:fixture:wwaa-poc",
+    "exponent": 6,
+    "log_namespace": "ledger",
+    "branch_id": "main",
+    "issuer": "ledger-sequencer",
+    "initial_epoch": "0",
+    "initial_policy_epoch": "1"
+  },
+  "validators": {
+    "threshold": 2,
+    "ids": [
+      "validator-1",
+      "validator-2",
+      "validator-3"
+    ]
+  },
+  "runtimes": [
+    {
+      "runtime_id": "sam",
+      "node_id": "sam-node",
+      "signer_id": "sam-signer",
+      "label": "Sam Runtime"
+    },
+    {
+      "runtime_id": "nomad",
+      "node_id": "nomad-node",
+      "signer_id": "nomad-signer",
+      "label": "Nomad"
+    },
+    {
+      "runtime_id": "alex",
+      "node_id": "alex-node",
+      "signer_id": "alex-signer",
+      "label": "Alex Runtime"
+    },
+    {
+      "runtime_id": "maya",
+      "node_id": "maya-node",
+      "signer_id": "maya-signer",
+      "label": "Maya Runtime"
+    }
+  ],
+  "accounts": [
+    {
+      "account_id": "sam",
+      "label": "Sam",
+      "role": "owner",
+      "runtime_id": "sam",
+      "opening_balance": "2000000000"
+    },
+    {
+      "account_id": "alex",
+      "label": "Alex",
+      "role": "owner",
+      "runtime_id": "alex",
+      "opening_balance": "150000000"
+    },
+    {
+      "account_id": "maya",
+      "label": "Maya",
+      "role": "owner",
+      "runtime_id": "maya",
+      "opening_balance": "0"
+    },
+    {
+      "account_id": "acoustic-lab",
+      "label": "Acoustic Lab",
+      "role": "payee",
+      "runtime_id": null,
+      "opening_balance": "0"
+    },
+    {
+      "account_id": "hvac-coop",
+      "label": "HVAC Co-op",
+      "role": "payee",
+      "runtime_id": null,
+      "opening_balance": "0"
+    },
+    {
+      "account_id": "issuer",
+      "label": "Fixture Issuer",
+      "role": "system",
+      "runtime_id": null,
+      "opening_balance": "0"
+    },
+    {
+      "account_id": "commons:collector",
+      "label": "Commons Collector",
+      "role": "system",
+      "runtime_id": null,
+      "opening_balance": "0"
+    },
+    {
+      "account_id": "commons:reserve",
+      "label": "Commons Reserve",
+      "role": "system",
+      "runtime_id": null,
+      "opening_balance": "0"
+    },
+    {
+      "account_id": "suspense",
+      "label": "Suspense",
+      "role": "system",
+      "runtime_id": null,
+      "opening_balance": "0"
+    }
+  ],
+  "bonds": [
+    {
+      "bond_id": "alex",
+      "account_id": "alex",
+      "amount": "150000000",
+      "terms": {
+        "schema": "wwaa-poc/bond.terms/1",
+        "asset_id": "knc:fixture:wwaa-poc",
+        "exponent": 6,
+        "duty": "ONE_STATEMENT_PER_COORDINATE",
+        "schedule": "QUADRATIC",
+        "base_amount": "100000000",
+        "cap_amount": "400000000",
+        "claimant": "commons:reserve",
+        "response_window_epochs": "1",
+        "appeal": "RECORDED_NO_PROCESS"
+      }
+    }
+  ],
+  "royalty_acceptances": [
+    {
+      "acceptance_id": "royalty-accept-1",
+      "policy_id": "rights-policy-1",
+      "publisher_account_id": "maya",
+      "fee_amount": "10000000",
+      "granted_actions": [
+        "CONSULT_EXECUTE"
+      ],
+      "denied_rights": [
+        "AI_TRAINING",
+        "REDISTRIBUTE"
+      ],
+      "fee_split": [
+        {
+          "payee_account_id": "maya",
+          "basis_points": 7000
+        },
+        {
+          "payee_account_id": "upstream-pool",
+          "basis_points": 2800
+        },
+        {
+          "payee_account_id": "commons:reserve",
+          "basis_points": 200
+        }
+      ],
+      "pool_account_id": "upstream-pool",
+      "pool_split": [
+        {
+          "payee_account_id": "acoustic-lab",
+          "basis_points": 6000
+        },
+        {
+          "payee_account_id": "hvac-coop",
+          "basis_points": 4000
+        }
+      ],
+      "cascade": "NONE",
+      "accepting_accounts": [
+        "acoustic-lab",
+        "hvac-coop"
+      ]
+    }
+  ],
+  "extra_delegates": [
+    {
+      "holder_id": "redteam-actor",
+      "key_name": "k_old",
+      "owner_account_id": "sam",
+      "demo_only": true,
+      "optional": true
+    }
+  ]
+}

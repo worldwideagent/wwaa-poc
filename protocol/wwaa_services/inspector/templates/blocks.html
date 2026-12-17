@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Blocks{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Checkpoint log</p><h1>Finalized blocks</h1><p>Open a block to re-verify its public-key signatures and chain link in this process.</p></div>
+<div class="table-wrap"><table><thead><tr><th>Height</th><th>Body digest</th><th>Profile</th><th>Votes</th><th>Logical issue position</th><th></th></tr></thead><tbody>
+{% for block in blocks %}<tr><td>{{ block.body.sequence }}</td><td class="mono digest">{{ block.body_digest }}</td><td>{{ block.signing_profile }}</td><td>{{ block.signatures|length }}</td><td>{{ block.body.issued_at }}</td><td><a href="/blocks/{{ block.body.sequence }}">inspect</a> · <a href="/blocks/{{ block.body.sequence }}/verify">verify</a></td></tr>{% else %}<tr><td colspan="6">No finalized blocks.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}
