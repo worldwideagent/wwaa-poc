@@ -12,7 +12,6 @@ is the URL the node returned.
 from __future__ import annotations
 
 import secrets
-from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException
@@ -123,7 +122,12 @@ def _install_handlers(app: FastAPI) -> None:
 
 
 class HostGate:
-    """Reject a request whose Host is not the configured public origin."""
+    """Reject a request whose Host is not a published name for this process.
+
+    Published names are the configured public origin's host, plus localhost
+    and 127.0.0.1 on that same port. The page is served on the bind address
+    as well as the public name (ruling 6).
+    """
 
     def __init__(self, app: object) -> None:
         self.app = app
@@ -133,8 +137,7 @@ class HostGate:
             await self.app(scope, receive, send)  # type: ignore[operator]
             return
         request = Request(scope)
-        expected = urlparse(request.app.state.settings.public_origin).netloc
-        if request.headers.get("host", "") != expected:
+        if not request.app.state.settings.host_accepted(request.headers.get("host", "")):
             response = render_page(
                 request,
                 "error.html",
@@ -148,7 +151,13 @@ class HostGate:
 
 
 class SecurityHeaders:
-    """Attach the same-origin content-security policy to every response."""
+    """Attach the same-origin policy to every response.
+
+    ``Referrer-Policy`` is ``same-origin``, never ``no-referrer``. With
+    ``no-referrer``, a browser sends ``Origin: null`` on an ordinary
+    same-origin form POST, and the origin check then refuses every real
+    submission (ruling 6). ``Origin: null`` itself stays refused.
+    """
 
     def __init__(self, app: object) -> None:
         self.app = app
@@ -163,7 +172,7 @@ class SecurityHeaders:
                 headers = list(message["headers"])
                 headers.append((b"content-security-policy", CSP.encode("ascii")))
                 headers.append((b"x-content-type-options", b"nosniff"))
-                headers.append((b"referrer-policy", b"no-referrer"))
+                headers.append((b"referrer-policy", b"same-origin"))
                 message = {**message, "headers": headers}
             await send(message)  # type: ignore[operator]
 

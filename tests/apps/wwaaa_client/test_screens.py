@@ -160,6 +160,8 @@ def test_screens_render_for_every_fixture_state(state: str) -> None:
         else:
             assert shown <= known
         assert "default-src 'none'" in response.headers["content-security-policy"]
+        assert response.headers["referrer-policy"] == "same-origin"
+        assert "text/html" in response.headers["content-type"]
 
 
 def test_hostile_listing_is_text_under_the_unverified_label(client: TestClient) -> None:
@@ -294,3 +296,78 @@ def test_root_redirects_to_search(client: TestClient) -> None:
     response = client.get("/", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/search"
+
+
+def test_listing_title_uses_the_em_dash(client: TestClient) -> None:
+    """The design brief's listing title is exact, including U+2014 EM DASH."""
+    title = "Historic Timber & Brick Two-Flat \u2014 2 nights, 400 KNC"
+    assert title == LISTING_TITLE
+    assert title.split("\u2014") == [
+        "Historic Timber & Brick Two-Flat ",
+        " 2 nights, 400 KNC",
+    ]
+    html_title = "Historic Timber &amp; Brick Two-Flat \u2014 2 nights, 400 KNC"
+    listing = client.get("/listings/offer-act1").text
+    search = client.get("/search", params={"region": "lakes"}).text
+    assert html_title in listing
+    assert html_title in search
+    hyphen = "Historic Timber & Brick Two-Flat - 2 nights, 400 KNC"
+    assert hyphen not in listing
+    assert hyphen not in search
+    import wwaaa_client.fixture as fixture_module
+
+    source = Path(fixture_module.__file__).read_text(encoding="utf-8")
+    assert "Historic Timber & Brick Two-Flat \\u2014 2 nights, 400 KNC" in source
+
+
+def test_scenario_strings_stay_exact() -> None:
+    """Waiver and module titles are absent here. The access label is exact.
+
+    Act 1 guest screens do not show the Act 2 waiver or the publisher's
+    module title. If a later edit shows either string, it has to be the
+    design brief's bytes. The access-code label is shown, and it is exact.
+    """
+    import wwaaa_client
+
+    waiver = "Instant Checkout & Waived 100 KNC Damage Hold"
+    module = "SmartTurnover & Acoustic/HVAC Invariant Verifier v1"
+    access = "static, not person-bound"
+    hyphen_title = "Historic Timber & Brick Two-Flat - 2 nights"
+    saw_access = False
+    package = Path(wwaaa_client.__file__).resolve().parent
+    for path in sorted(package.rglob("*")):
+        if path.suffix not in {".py", ".html", ".css", ".js"}:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "Instant Checkout" in text:
+            assert waiver in text, path.name
+        if "SmartTurnover" in text:
+            assert module in text, path.name
+        if "person-bound" in text:
+            assert access in text, path.name
+            saw_access = True
+        assert hyphen_title not in text, path.name
+    assert saw_access
+
+
+def test_chrome_names_the_app_and_the_agent(client: TestClient) -> None:
+    """Header, current section, and the three parts of the agent panel."""
+    page = client.get("/search")
+    assert "WWAAA" in page.text
+    assert "sam's agent" in page.text
+    assert 'class="bottom-nav"' in page.text
+    assert 'href="/search" aria-current="page"' in page.text
+    assert "from host, unverified" not in page.text
+    quoted = client.get("/listings/offer-act1")
+    assert "from host, unverified" in quoted.text
+    quote = client.get("/quotes/offer-act1")
+    assert "Pinned quote" in quote.text
+    assert "Hold breakdown" in quote.text
+    agent, _port = client_at("unknown")
+    panel = agent.get("/agent")
+    assert "Unsigned draft" in panel.text
+    assert "Gate decision" in panel.text
+    assert "Reason codes" in panel.text
+    assert "What happens next" in panel.text
+    assert 'class="timeline"' in agent.get("/trips").text
+    assert 'href="/agent" aria-current="page"' in panel.text

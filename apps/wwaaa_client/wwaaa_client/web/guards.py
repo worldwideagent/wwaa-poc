@@ -81,13 +81,14 @@ def require_key(request: Request) -> str:
 async def require_csrf(request: Request) -> None:
     """Reject a POST whose origin or process token does not match.
 
-    A missing ``Origin`` is allowed so a plain form post still works. A
-    present ``Origin`` must equal the configured public origin. The token
-    arrives as the ``csrf`` field or the ``x-csrf-token`` header.
+    A missing ``Origin`` is allowed for non-browser clients. ``Origin: null``
+    and any origin that is not the public origin (or loopback on that same
+    port) are refused. Browsers send the real origin when the page's
+    ``Referrer-Policy`` is ``same-origin`` (ruling 6). The token arrives as
+    the ``csrf`` field or the ``x-csrf-token`` header.
     """
     settings = request.app.state.settings
-    origin = request.headers.get("origin")
-    if origin is not None and origin != settings.public_origin:
+    if not settings.origin_accepted(request.headers.get("origin")):
         raise ClientError(403, "Rejected", "This page does not accept that request.")
     try:
         form = await request.form()

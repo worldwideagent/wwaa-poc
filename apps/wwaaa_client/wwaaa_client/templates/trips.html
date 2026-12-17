@@ -1,12 +1,13 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Trips</h1>
-<ol>
+<h2>Timeline</h2>
+<ol class="timeline">
   {% for row in rows %}
     <li>
-      <span>{{ row.kind }}</span>
+      <span class="kind">{{ row.kind }}</span>
       {% if row.stage %}
-        <span>{{ row.stage }}</span>
+        <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
       {% endif %}
       {% if row.operation_id %}
         <a href="/trips/{{ row.operation_id }}">{{ row.operation_id }}</a>

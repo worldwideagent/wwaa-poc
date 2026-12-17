@@ -85,7 +85,8 @@ SEALED_ID = "sealed-act1"
 ACCESS_CODE = "code-184206"
 # Rulings: the owner console is 8088. The fixture supplies the URL; templates do not.
 APPROVAL_URL = "http://owner.localhost:8088/approve/fixture-approval-act1"
-LISTING_TITLE = "Historic Timber & Brick Two-Flat - 2 nights, 400 KNC"
+# Design-brief scenario string. The dash is U+2014 EM DASH, not a hyphen-minus.
+LISTING_TITLE = "Historic Timber & Brick Two-Flat \u2014 2 nights, 400 KNC"
 ACCOUNT_ID = "sam"
 RECIPIENT = "alex"
 FINGERPRINT = "fixture-fp-alex"

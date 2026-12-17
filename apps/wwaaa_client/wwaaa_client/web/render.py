@@ -45,6 +45,54 @@ def show_money(value: object) -> str:
 
 ENV.globals["show_money"] = show_money
 
+# Text marks so a decision or stage is not communicated by colour alone.
+# The template still prints the node's word next to the mark.
+_STATE_MARKS = {
+    "ALLOW": "\u2713",
+    "CONFIRMED": "\u2713",
+    "RELEASED": "\u2713",
+    "RETURNED": "\u2713",
+    "DENY": "\u2715",
+    "DENIED": "\u2715",
+    "EXPIRED": "\u2715",
+    "INDETERMINATE": "?",
+    "PENDING": "?",
+    "STALE": "?",
+    "NEEDS_APPROVAL": "?",
+    "UNKNOWN": "\u2026",
+    "DRAFT": "\u2026",
+    "DISPATCHED": "\u2026",
+    "ELIGIBLE": "\u2026",
+    "RESERVED": "\u2026",
+    "OPEN": "\u2026",
+    "SETTLED": "\u25a0",
+}
+
+
+def state_mark(name: object) -> str:
+    """A shape for a decision, stage, or hold state. Unknown tokens get a bullet."""
+    if not isinstance(name, str):
+        return "\u2022"
+    return _STATE_MARKS.get(name.upper(), "\u2022")
+
+
+def _section(path: str) -> str:
+    """Which bottom-nav item this path belongs to. Empty when none of them do."""
+    if path.startswith("/agent"):
+        return "agent"
+    if path.startswith("/wallet"):
+        return "wallet"
+    if path.startswith("/mandate"):
+        return "me"
+    if path.startswith(("/trips", "/checkout", "/receipts", "/access")):
+        return "trips"
+    if path.startswith(("/search", "/listings", "/quotes")):
+        return "search"
+    return ""
+
+
+ENV.globals["state_mark"] = state_mark
+
 
 def render_page(
     request: Request,
@@ -63,6 +111,7 @@ def render_page(
         "htmx_integrity": HTMX_INTEGRITY,
     }
     payload.update(context)
+    payload["section"] = _section(request.url.path)
     html = ENV.get_template(template).render(**payload)
     return HTMLResponse(html, status_code=status_code, headers=headers)
 

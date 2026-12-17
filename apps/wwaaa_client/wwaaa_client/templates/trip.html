@@ -3,20 +3,21 @@
 <h1>Trip</h1>
 {% include "operation_panel.html" %}
 {% if ready %}
-  <a class="touch" href="/checkout/{{ operation.operation_id }}">Checkout</a>
+  <a class="btn secondary touch" href="/checkout/{{ operation.operation_id }}">Checkout</a>
 {% endif %}
 {% if has_receipt %}
-  <a class="touch" href="/receipts/{{ operation.operation_id }}">Receipt</a>
+  <a class="btn secondary touch" href="/receipts/{{ operation.operation_id }}">Receipt</a>
 {% endif %}
 {% for sealed_id in sealed_ids %}
-  <a class="touch" href="/access/{{ sealed_id }}">Access code</a>
+  <a class="btn secondary touch" href="/access/{{ sealed_id }}">Access code</a>
 {% endfor %}
-<ol>
+<h2>Timeline</h2>
+<ol class="timeline">
   {% for row in rows %}
     <li>
-      <span>{{ row.kind }}</span>
+      <span class="kind">{{ row.kind }}</span>
       {% if row.stage %}
-        <span>{{ row.stage }}</span>
+        <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
       {% endif %}
       <span>{{ row.summary }}</span>
     </li>

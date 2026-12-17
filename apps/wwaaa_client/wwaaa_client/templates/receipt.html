@@ -1,29 +1,39 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Receipt</h1>
-<h2>Amounts</h2>
-{% for line in receipt.amounts %}
-  <p>{{ line.label }} {{ show_money(line.amount) }}</p>
-{% endfor %}
-<h2>Fee lines</h2>
-{% for line in receipt.fee_lines %}
-  <p>{{ line.label }} {{ show_money(line.amount) }}</p>
-{% endfor %}
-<h2>Held</h2>
-{% for line in receipt.held %}
-  <p>{{ line.label }} {{ show_money(line.amount) }}</p>
-{% endfor %}
-{% if receipt.net_cost %}
-  <p>Net cost {{ show_money(receipt.net_cost) }}</p>
-{% endif %}
-<h2>Bill of materials</h2>
-<p>Terms id {{ receipt.bom.term_cid }}</p>
-<p>Mandate {{ receipt.bom.mandate_id }}</p>
-<p>Completeness {{ receipt.bom.completeness_label }}</p>
-<p>Node token {{ receipt.bom.bom_revision_digest }}</p>
-<ul>
-  {% for entry in receipt.bom.memory_entries %}
-    <li>{{ entry.memory_class }} {{ entry.revision_id }} {{ entry.role }}</li>
-  {% endfor %}
-</ul>
+<article class="card">
+  <h2>Amounts</h2>
+  <div class="figures">
+    {% for line in receipt.amounts %}
+      <p>{{ line.label }} {{ show_money(line.amount) }}</p>
+    {% endfor %}
+  </div>
+  <h2>Fee lines</h2>
+  <div class="figures">
+    {% for line in receipt.fee_lines %}
+      <p>{{ line.label }} {{ show_money(line.amount) }}</p>
+    {% endfor %}
+  </div>
+  <h2>Held</h2>
+  <div class="figures">
+    {% for line in receipt.held %}
+      <p>{{ line.label }} {{ show_money(line.amount) }}</p>
+    {% endfor %}
+  </div>
+  {% if receipt.net_cost %}
+    <p class="total">Net cost {{ show_money(receipt.net_cost) }}</p>
+  {% endif %}
+</article>
+<article class="card">
+  <h2>Bill of materials</h2>
+  <p>Terms id {{ receipt.bom.term_cid }}</p>
+  <p>Mandate {{ receipt.bom.mandate_id }}</p>
+  <p>Completeness {{ receipt.bom.completeness_label }}</p>
+  <p>Node token {{ receipt.bom.bom_revision_digest }}</p>
+  <ul class="actions">
+    {% for entry in receipt.bom.memory_entries %}
+      <li class="bom-line">{{ entry.memory_class }} {{ entry.revision_id }} {{ entry.role }}</li>
+    {% endfor %}
+  </ul>
+</article>
 {% endblock %}

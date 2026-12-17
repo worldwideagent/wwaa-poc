@@ -1,11 +1,11 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Listing</h1>
-<section class="untrusted">
-  <h2>from host, unverified</h2>
-  <bdi hx-disable>{{ title_text }}</bdi>
-  <bdi hx-disable>{{ body_text }}</bdi>
-</section>
-<p>Counterparty from the node {{ counterparty_id }}</p>
-<a class="touch" href="/quotes/{{ offer_id }}">See the quote</a>
+<article class="card from-host-card">
+  <p class="from-host"><span class="mark" aria-hidden="true">“</span> from host, unverified</p>
+  <h2 class="card-title"><bdi hx-disable>{{ title_text }}</bdi></h2>
+  <p class="from-host-body"><bdi hx-disable>{{ body_text }}</bdi></p>
+</article>
+<p class="meta">Counterparty from the node {{ counterparty_id }}</p>
+<a class="btn secondary touch" href="/quotes/{{ offer_id }}">See the quote</a>
 {% endblock %}

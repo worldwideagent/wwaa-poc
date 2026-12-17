@@ -17,6 +17,7 @@ from wwaaa_client.fixture import (
     FixturePort,
 )
 from wwaaa_client.money import format_amount
+from wwaaa_client.settings import Settings
 
 
 def _field(html: str, name: str) -> str:
@@ -33,6 +34,15 @@ def _post(client: TestClient, path: str, html: str, **extra: str) -> object:
     }
     data.update(extra)
     return client.post(path, data=data, follow_redirects=True)
+
+
+def _post_origin(client: TestClient, path: str, html: str, origin: str, **extra: str) -> object:
+    data = {
+        "csrf": _field(html, "csrf"),
+        "idempotency_key": _field(html, "idempotency_key"),
+    }
+    data.update(extra)
+    return client.post(path, data=data, headers={"origin": origin}, follow_redirects=True)
 
 
 def _drafts(port: FixturePort) -> list[dict[str, object]]:
@@ -324,6 +334,124 @@ def test_build_port_switches_on_the_node_url() -> None:
     assert isinstance(build_port(demo), FixturePort)
     pointed = Settings(demo.ui_bind, "http://node:7100", "t", demo.public_origin)
     assert isinstance(build_port(pointed), SdkLocalAgentPort)
+
+
+def test_published_hosts_include_loopback_on_the_same_port() -> None:
+    """The public name, and localhost / 127.0.0.1 on that port, are this page."""
+    settings = Settings("127.0.0.1:8081", "", "", "http://guest.localhost:8081")
+    assert settings.host_accepted("guest.localhost:8081")
+    assert settings.host_accepted("127.0.0.1:8081")
+    assert settings.host_accepted("localhost:8081")
+    assert settings.host_accepted("LOCALHOST:8081")
+    assert not settings.host_accepted("127.0.0.1")
+    assert not settings.host_accepted("127.0.0.1:80")
+    assert not settings.host_accepted("evil.example:8081")
+    assert settings.origin_accepted(None)
+    assert settings.origin_accepted("http://guest.localhost:8081")
+    assert settings.origin_accepted("http://127.0.0.1:8081")
+    assert settings.origin_accepted("http://localhost:8081")
+    assert not settings.origin_accepted("null")
+    assert not settings.origin_accepted("http://evil.example")
+    assert not settings.origin_accepted("http://127.0.0.1")
+    demo = demo_settings()
+    assert demo.host_accepted("testserver")
+    assert demo.host_accepted("127.0.0.1")
+    assert not demo.host_accepted("127.0.0.1:8081")
+    assert demo.origin_accepted("http://testserver")
+    assert demo.origin_accepted("http://127.0.0.1")
+    assert not demo.origin_accepted("null")
+
+
+def test_loopback_host_serves_the_page_and_accepts_its_own_origin(port: FixturePort) -> None:
+    from wwaaa_client.app import create_app
+
+    app = create_app(port, Settings("127.0.0.1:8081", "", "", "http://guest.localhost:8081"))
+    for base in (
+        "http://guest.localhost:8081",
+        "http://127.0.0.1:8081",
+        "http://localhost:8081",
+    ):
+        response = TestClient(app, base_url=base).get("/search")
+        assert response.status_code == 200, base
+        assert response.headers["referrer-policy"] == "same-origin"
+    for base in ("http://127.0.0.1:9999", "http://evil.example:8081", "http://127.0.0.1"):
+        before = len(port.calls)
+        response = TestClient(app, base_url=base).get("/mandate")
+        assert response.status_code == 403, base
+        assert response.headers["referrer-policy"] == "same-origin"
+        assert len(port.calls) == before
+    browser = TestClient(app, base_url="http://127.0.0.1:8081")
+    page = browser.get("/search")
+    accepted = _post_origin(browser, "/search", page.text, "http://127.0.0.1:8081", region="lakes")
+    assert accepted.status_code == 200
+    assert any(name == "submit_draft" for name, _payload in port.calls)
+    port.calls.clear()
+    refused = _post_origin(browser, "/search", page.text, "null", region="lakes")
+    assert refused.status_code == 403
+    assert port.calls == []
+
+
+def test_search_form_accepts_only_the_public_origin(client: TestClient, port: FixturePort) -> None:
+    """Browse router's state-changing form: public origin, null, and a foreign origin."""
+    html = client.get("/search").text
+    accepted = _post_origin(client, "/search", html, "http://testserver", region="lakes")
+    assert accepted.status_code == 200
+    assert "Historic Timber" in accepted.text
+    assert any(name == "submit_draft" for name, _payload in port.calls)
+    port.calls.clear()
+    null_origin = _post_origin(client, "/search", html, "null", region="lakes")
+    assert null_origin.status_code == 403
+    assert port.calls == []
+    foreign = _post_origin(client, "/search", html, "http://evil.example", region="lakes")
+    assert foreign.status_code == 403
+    assert port.calls == []
+    assert "evil.example" not in foreign.text
+
+
+def test_reconcile_form_accepts_only_the_public_origin() -> None:
+    """Journey router's state-changing form: public origin, null, and a foreign origin."""
+    client, port = client_at("unknown")
+    html = client.get("/trips/op-1").text
+    port.calls.clear()
+    accepted = _post_origin(client, "/trips/op-1/reconcile", html, "http://testserver")
+    assert accepted.status_code == 200
+    assert "Booked once" in accepted.text
+    assert any(name == "reconcile" for name, _payload in port.calls)
+    port.calls.clear()
+    null_origin = _post_origin(client, "/trips/op-1/reconcile", html, "null")
+    assert null_origin.status_code == 403
+    assert port.calls == []
+    foreign = _post_origin(client, "/trips/op-1/reconcile", html, "http://other.example")
+    assert foreign.status_code == 403
+    assert port.calls == []
+    assert "other.example" not in foreign.text
+
+
+def test_html_responses_send_same_origin_referrer(client: TestClient) -> None:
+    """Every HTML response carries Referrer-Policy: same-origin, including errors."""
+    from test_screens import SCREEN_PATHS
+
+    responses = [client.get(path) for path in SCREEN_PATHS]
+    responses.append(client.get("/no-such-page"))
+    responses.append(client.get("/agent/live", params={"cursor": "1"}))
+    responses.append(client.get("/", follow_redirects=False))
+    quiet = client.get("/agent/live", params={"cursor": "5"})
+    responses.append(quiet)
+    rejected = client.post(
+        "/search",
+        data={"region": "lakes", "csrf": "not-the-token", "idempotency_key": "abcdefghij"},
+        headers={"origin": "null"},
+    )
+    responses.append(rejected)
+    saw_html = False
+    for response in responses:
+        policy = response.headers["referrer-policy"]
+        assert policy == "same-origin"
+        assert policy != "no-referrer"
+        if "html" in response.headers.get("content-type", ""):
+            saw_html = True
+    assert saw_html
+    assert "html" in rejected.headers["content-type"]
 
 
 def test_agent_poll_is_quiet_when_the_cursor_is_current(client: TestClient) -> None:
