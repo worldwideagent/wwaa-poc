@@ -26,40 +26,40 @@ undeclared Python package/module on a source path, or a declared name at the wro
 
 | Top-level path | Plane | Status |
 |---|---|---|
-| `.claude/` | tooling | optional local configuration |
+| `.claude/` | tooling | optional local configuration (not in repository) |
 | `.dockerignore` | deployment | present |
-| `.DS_Store` | tooling | ignored local metadata |
-| `.env` | deployment | optional local secrets; never read by these checks |
-| `.env.example` | deployment | planned |
+| `.DS_Store` | tooling | ignored local metadata (not in repository) |
+| `.env` | deployment | optional local secrets; never read by these checks (not in repository) |
+| `.env.example` | deployment | deployment template (planned; M1) |
 | `.gitignore` | tooling | present |
-| `.import_linter_cache/` | tooling | optional cache |
+| `.import_linter_cache/` | tooling | optional cache (not in repository) |
 | `.importlinter` | tooling | present generated snapshot |
-| `.pytest_cache/` | tooling | optional cache |
-| `.ruff_cache/` | tooling | optional cache |
-| `.venv/` | tooling | optional local environment |
-| `.worktrees/` | tooling | optional local worktrees |
-| `ARCHITECTURE.md` | docs | planned |
+| `.pytest_cache/` | tooling | optional cache (not in repository) |
+| `.ruff_cache/` | tooling | optional cache (not in repository) |
+| `.venv/` | tooling | optional local environment (not in repository) |
+| `.worktrees/` | tooling | optional local worktrees (not in repository) |
+| `ARCHITECTURE.md` | docs | present |
 | `BOUNDARIES.md` | docs | this file |
 | `LICENSE` | docs | present |
-| `LIMITATIONS_AND_RECONCILIATION.md` | docs | planned |
+| `LIMITATIONS_AND_RECONCILIATION.md` | docs | present |
 | `Makefile` | tooling | present |
 | `OWNERS.json` | tooling | present |
 | `mk/` | tooling | work-package make targets |
 | `README.md` | docs | present |
-| `SECURITY.md` | docs | planned |
-| `apps/` | application | roots land with app packages |
-| `build/` | tooling | optional build output |
+| `SECURITY.md` | docs | present |
+| `apps/` | application | three application roots present; guest app planned separately below |
+| `build/` | tooling | optional build output (not in repository) |
 | `deploy/` | deployment | present |
-| `dist/` | tooling | optional build output |
-| `docker-compose.override.yml` | deployment | prohibited by rule 3 if present |
-| `docker-compose.yml` | deployment | planned include-only file |
+| `dist/` | tooling | optional build output (not in repository) |
+| `docker-compose.override.yml` | deployment | prohibited by rule 3 (not in repository) |
+| `docker-compose.yml` | deployment | include-only stack file (planned; M1) |
 | `docs/` | docs | present |
 | `protocol/` | protocol | present |
 | `pyproject.toml` | tooling | root tool configuration |
-| `run/` | deployment | optional local sockets |
-| `scenarios/` | harness | planned |
-| `scripts/` | tooling | planned demo shim |
-| `sdk/` | bridge | planned |
+| `run/` | deployment | optional local sockets (not in repository) |
+| `scenarios/` | harness | control and fixture code present |
+| `scripts/` | tooling | demo shim (planned; M1) |
+| `sdk/` | bridge | Local Agent API SDK (planned; M1) |
 | `tests/` | test | per-plane tests and fixtures |
 | `third_party/` | tooling | vendored browser asset |
 | `tools/` | tooling | Python 3.9 standard-library host checks |
@@ -72,9 +72,9 @@ Declared import roots:
 | `wwaa_ledger` | `protocol/wwaa_ledger` | protocol | itself and `wwaa_core` |
 | `wwaa_services` | `protocol/wwaa_services` | protocol | itself, `wwaa_ledger`, `wwaa_core` |
 | `wwaa_verify2` | `protocol/wwaa_verify2` | protocol | itself only; otherwise standard library only |
-| `wwaa_app_sdk` | `sdk/wwaa_app_sdk` | bridge | itself only |
+| `wwaa_app_sdk` | `sdk/wwaa_app_sdk` (planned; M1) | bridge | itself only |
 | `openstay_host` | `apps/openstay_host/openstay_host` | application | itself and `wwaa_app_sdk` |
-| `wwaaa_client` | `apps/wwaaa_client/wwaaa_client` | application | itself and `wwaa_app_sdk` |
+| `wwaaa_client` | `apps/wwaaa_client/wwaaa_client` (planned; M1) | application | itself and `wwaa_app_sdk` |
 | `nomad_client` | `apps/nomad_client/nomad_client` | application | itself and `wwaa_app_sdk` |
 | `turnover_oracle` | `apps/turnover_oracle/turnover_oracle` | application | itself and `wwaa_app_sdk` |
 | `scenarios` | `scenarios` | harness | narrative/control: no protocol; redteam rules are separate |
@@ -85,40 +85,42 @@ scenarios or tests. No deployed image should contain the co-installed test graph
 
 ## The 15 rules and their checks
 
-“Now” means the command is implemented by package 0C and runs today. “Later” identifies the
-milestone gate from `docs/design/PLAN.md`; those commands are integration targets, not claims
-that the corresponding check exists in this worktree today.
+“Current” means the command and check exist on this branch. Future work carries an explicit
+`(planned; milestone)` marker. The 0C static target currently covers the plane map, distribution
+manifests, 12 import contracts and their 12 canaries, AST/template checks, vocabulary, and htmx.
 
 | # | Rule and exact check command | Enforcement |
 |---|---|---|
-| 1 | Separate distributions with locked dependencies. Now: `python3 tools/boundary_static.py --only dependencies`. Per-image `pip freeze` and importable-name locks: `make smoke`. | Manifest allowlists now; built-image lock comparison later with runtime images. |
-| 2 | Import contracts, application independence, `oqs` confinement, secret-operation isolation, core web-library ban and narrative/control isolation: `python3 tools/boundary_static.py --only imports`. | Now. Configuration is regenerated for existing roots on every run; the Docker run includes all import canaries. |
-| 3 | No image contains both planes; forbidden modules and `liboqs*` are absent; no bind mounts or override: `make boundaries-stack`. | Later, M1 runtime image/stack checks. |
-| 4 | Applications do not hash, canonicalise, sign, seal or perform money arithmetic. AST/templates: `python3 tools/boundary_static.py --only ast`. Node-issued content-ID rejection: `make test-protocol K=content_id`. | AST and template lint now; node content-ID behavior later, M1. |
-| 5 | No application-domain vocabulary in protocol source, strings, comments, schemas, registries, SQL or templates: `python3 tools/boundary_static.py --only vocab`. Second domain on unchanged images: `make test-stack K=second_domain`. | Token lint now; second-domain demonstration later. Frozen action-kind registry checks belong to core contracts. |
-| 6 | Decisions depend only on typed protocol terms; opaque application terms change only their digest: `make test-protocol K=app_terms`. | Later, M1 mutation/property tests. |
-| 7 | Declared closed topology, signer networking, volume holders and loopback publication: `make boundaries-stack`. | Later, M1 compose and inspection checks. |
-| 8 | Runtime TCP/DNS reachability equals the allow-matrix and workloads have no internet: `make boundaries-stack`. | Later, M1 probes from every workload. |
-| 9 | Local Agent API and WWAP border are separate authenticated listeners with scoped capabilities: `make boundaries-stack`. | Later, M1 cross-network and token probes. |
-| 10 | Signer socket accepts only after ALLOW and audit entries join one-to-one: `make test-stack K=signer`. | Later, M1 counters and audit join. |
-| 11 | Trusted pages render validated bytes; untrusted text stays data; writes require Origin/CSRF/code: `make test-stack K=trusted_pages`. | Later, M1 hostile-text and request tests. |
-| 12 | Live routes and generated SDK match committed OpenAPI; frozen changes are additive: `make contracts-check`. | Later schema/OpenAPI generator and drift tests. |
-| 13 | Application layer is replaceable; Nomad completes Act 3 and guest implementations share no code: `make test-stack K=client_parity`. | Later, M3. |
-| 14 | Demo controls are governed, authenticated, forward-only, journaled and absent when disabled: `make test-stack K=demo_controls`. | Later, M1 runtime governance. |
-| 15 | Every amount shown by an app equals its node's API value: `make test-stack K=amounts`. | Later, M1 stack comparison. |
+| 1 | Separate distributions with locked dependencies. Current static check: `python3 tools/boundary_static.py --only dependencies`. Per-image lock comparison through `make smoke` (planned; M1). | Current: the three existing application manifests are allowlisted. Built-image `pip freeze` and importable-name locks (planned; M1). |
+| 2 | Import contracts, application independence, `oqs` confinement, secret-operation isolation, core web-library ban and harness isolation: `python3 tools/boundary_static.py --only imports`. | Current: 12 contracts pass and 12 planted violations fail. Configuration regenerates for existing roots; the narrative contract (planned; M1) joins automatically. |
+| 3 | No image contains both planes; forbidden modules and `liboqs*` are absent; no bind mounts or override. Current base-image probe: `make smoke`. Full check: `make boundaries-stack` (planned; M1). | Current: the base-image probe checks protocol material in `app-base`. Full runtime-image and compose inspection (planned; M1). |
+| 4 | Applications do not hash, canonicalise, sign, seal or perform money arithmetic. Current AST/template check: `python3 tools/boundary_static.py --only ast`. Node content-ID check: `make test-protocol K=content_id` (planned; M1). | Current: AST and template lint. Node-issued content-ID rejection (planned; M1). |
+| 5 | No application-domain vocabulary in protocol source, strings, comments, schemas, registries, SQL or templates: `python3 tools/boundary_static.py --only vocab`. Second domain on unchanged images: `make test-stack K=second_domain` (planned; M1). | Current: token lint and frozen core action contracts. The unchanged-image second-domain demonstration (planned; M1). |
+| 6 | Decisions depend only on typed protocol terms; opaque application terms change only their digest. Current gate mutation test: `make wp WP=GATE K=app_terms_mutation`. | Current: gate decisions and signed contexts are mutation-tested. Full signer-request and ledger-posting non-interference (planned; M1). |
+| 7 | Declared closed topology, signer networking, volume holders and loopback publication: `make boundaries-stack` (planned; M1). | Compose and container inspection (planned; M1). |
+| 8 | Runtime TCP/DNS reachability equals the allow-matrix and workloads have no internet: `make boundaries-stack` (planned; M1). | Probes from every workload (planned; M1). |
+| 9 | Local Agent API and WWAP border are separate authenticated listeners with scoped capabilities: `make boundaries-stack` (planned; M1). | Cross-network and token probes (planned; M1). |
+| 10 | Signer socket accepts only after ALLOW and audit entries join one-to-one: `make test-stack K=signer` (planned; M1). | Runtime counters and the audit join (planned; M1). |
+| 11 | Trusted pages render validated bytes; untrusted text stays data; writes require Origin/CSRF/code: `make test-stack K=trusted_pages` (planned; M1). | Hostile-text and request tests against trusted protocol pages (planned; M1). |
+| 12 | Committed schemas are drift-checked with `make contracts-check`. Live OpenAPI route/SDK equality and additive-freeze checks (planned; M1). | Current: generated wire and registry schema bytes are checked. Live route and generated-SDK checks (planned; M1). |
+| 13 | Application layer is replaceable; Nomad completes Act 3 and guest implementations share no code: `make test-stack K=client_parity` (planned; M3). | Nomad exists; the guest application and Act 3 parity check (planned; M3). |
+| 14 | Demo controls are governed, authenticated, forward-only, journaled and absent when disabled. Current unit suite: `make ctrl-test`. Runtime check: `make test-stack K=demo_controls` (planned; M1). | Current: control implementation unit tests exist. Full listener, journal and disabled-state runtime governance (planned; M1). |
+| 15 | Every amount shown by an app equals its node's API value: `make test-stack K=amounts` (planned; M1). | Stack comparison (planned; M1). |
 
-The integrator-owned aggregate `make boundaries` will combine static and stack tiers. Rule 6 and
-rule 12 are static checks owned by other packages; they are intentionally absent from 0C's
-`boundaries-static` implementation until those packages land.
+The integrator-owned aggregate `make boundaries` (planned; M1) will combine static and stack tiers.
+Rules 6 and 12 have current checks owned by other packages; those checks are not part of 0C's
+`boundaries-static` target.
 
 ## Rule 1 manifest scope
 
-When `protocol/pyproject.toml`, `sdk/pyproject.toml` or `apps/<app>/pyproject.toml` appears, the
-check parses `[project] dependencies` and `[project.optional-dependencies]`. Protocol permits its
-pinned image libraries; SDK permits `httpx` and `pydantic`; each app permits `wwaa-app-sdk` and the
-approved application web stack. Unknown dependencies and malformed dependency arrays fail. The
-Python 3.9 host parser accepts the string-array TOML subset used by these manifests. Build-image
-locks and installed distributions require the later per-image check.
+The three existing `apps/<app>/pyproject.toml` manifests are checked. The distribution manifests
+`protocol/pyproject.toml` (planned; M0) and `sdk/pyproject.toml` (planned; M0) will join the same
+check when they appear. The check parses `[project] dependencies` and
+`[project.optional-dependencies]`. Protocol permits its pinned image libraries; SDK permits `httpx`
+and `pydantic`; each app permits `wwaa-app-sdk` and the approved application web stack. Unknown
+dependencies and malformed dependency arrays fail. The Python 3.9 host parser accepts the
+string-array TOML subset used by these manifests. Built-image locks and installed-distribution
+comparison (planned; M1) require runtime images.
 
 ## Rule 2 generated contracts
 
@@ -138,8 +140,8 @@ On Python 3.9 hosts, standard-library discovery combines builtins, pure-Python m
 
 ## Rule 4 heuristic and limits
 
-Python below `apps/` and `sdk/` rejects imports of `hashlib`, `hmac`, `oqs`, `cryptography`,
-`nacl`, `rfc8785` and `importlib`; `zlib.crc32`; `uuid.uuid3/uuid5`; `AF_UNIX`; `__import__`,
+Python below `apps/` and the SDK source directory `sdk/` (planned; M1) rejects imports of
+`hashlib`, `hmac`, `oqs`, `cryptography`, `nacl`, `rfc8785` and `importlib`; `zlib.crc32`; `uuid.uuid3/uuid5`; `AF_UNIX`; `__import__`,
 `eval`, `exec`; direct common hash/sign/verify/key-generation calls; and sorted-key JSON
 canonicalisation. Aliased imports are resolved for the named operations.
 
