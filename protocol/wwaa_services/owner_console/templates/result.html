@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="result-card" id="result-card" aria-label="Approval outcome">
+  <div class="card-header">
+    <div>
+      <p class="eyebrow"><bdi>{{ outcome.kind }}</bdi></p>
+      <h1><bdi>{{ outcome.kind_title }}</bdi></h1>
+    </div>
+    <span class="status-pill status-{{ outcome.outcome|lower }}"><bdi>{{ outcome.outcome }}</bdi></span>
+  </div>
+
+  {% if outcome.outcome == "APPROVED" %}
+    <div class="alert-box alert-ok" role="status">
+      <strong>Signed and delivered:</strong> the cold device signed the verified canonical bytes and the owner node accepted the result.
+    </div>
+  {% else %}
+    <div class="alert-box alert-warn" role="status">
+      <strong>Declined:</strong> the cold device was not invoked and the refusal was delivered to the owner node.
+    </div>
+  {% endif %}
+
+  <dl class="kv-list">
+    <div>
+      <dt>Outcome</dt>
+      <dd><code><bdi>{{ outcome.outcome }}</bdi></code></dd>
+    </div>
+    <div>
+      <dt>Owner account</dt>
+      <dd><code><bdi>{{ outcome.account_id }}</bdi></code></dd>
+    </div>
+    <div>
+      <dt>Owner node</dt>
+      <dd><code><bdi>{{ outcome.node_id }}</bdi></code> (status: <code><bdi>{{ outcome.node_ack_status }}</bdi></code>)</dd>
+    </div>
+    <div>
+      <dt>Approval request digest</dt>
+      <dd><code><bdi>{{ outcome.approval_request_digest }}</bdi></code></dd>
+    </div>
+    <div>
+      <dt>Signed payload digest</dt>
+      <dd><code><bdi>{{ outcome.canonical_payload_digest }}</bdi></code></dd>
+    </div>
+    {% if outcome.signed_record_type %}
+      <div>
+        <dt>Signed record type</dt>
+        <dd><code><bdi>{{ outcome.signed_record_type }}</bdi></code></dd>
+      </div>
+    {% endif %}
+    {% if outcome.cold_root_key_id %}
+      <div>
+        <dt>Cold-root key ID</dt>
+        <dd><code><bdi>{{ outcome.cold_root_key_id }}</bdi></code></dd>
+      </div>
+    {% endif %}
+    {% if outcome.signature_len is not none %}
+      <div>
+        <dt>Signature length</dt>
+        <dd><bdi>{{ outcome.signature_len }}</bdi> bytes (<code><bdi>{{ outcome.signature_suite }}</bdi></code>)</dd>
+      </div>
+    {% endif %}
+    {% if outcome.cold_owner_sig_count is not none %}
+      <div>
+        <dt>Cold-device signature counter (owner)</dt>
+        <dd><bdi>{{ outcome.cold_owner_sig_count }}</bdi></dd>
+      </div>
+    {% endif %}
+    {% if outcome.cold_total_sig_count is not none %}
+      <div>
+        <dt>Cold-device signature counter (total)</dt>
+        <dd><bdi>{{ outcome.cold_total_sig_count }}</bdi></dd>
+      </div>
+    {% endif %}
+    {% if outcome.cold_audit_seq is not none %}
+      <div>
+        <dt>Cold-device audit sequence</dt>
+        <dd>#<bdi>{{ outcome.cold_audit_seq }}</bdi></dd>
+      </div>
+    {% endif %}
+    {% if outcome.ledger_policy_status %}
+      <div>
+        <dt>Ledger policy update status</dt>
+        <dd><code><bdi>{{ outcome.ledger_policy_status }}</bdi></code></dd>
+      </div>
+    {% endif %}
+    <div>
+      <dt>Console outcome log sequence</dt>
+      <dd>#<bdi>{{ outcome.console_audit_seq }}</bdi></dd>
+    </div>
+  </dl>
+
+  <div class="action-grid">
+    <a class="btn btn-secondary" href="/inbox">Return to Owner Inbox</a>
+  </div>
+</section>
+{% endblock %}

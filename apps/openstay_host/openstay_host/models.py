@@ -7,8 +7,9 @@ models are PoC application projections; the public protocol does not define them
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 _INTEGER_STRING = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
 
@@ -67,7 +68,9 @@ class OfferTerms:
     price: Amount
     holds: tuple[HoldTerms, ...]
     observation_slots: tuple[str, ...]
-    bond_ref: str
+    completion_predicate_digest: str
+    dispute_policy_digest: str
+    bond_ref: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +78,7 @@ class AppTerms:
     """Digest-bound application data that the node does not interpret."""
 
     app_schema_cid: str
-    body: Mapping[str, str]
+    body: Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +106,7 @@ class Listing:
     coarse_region: str
     terms_draft: TermsDraft
     revision: str
+    memory_status: str | None
     term_cid: str | None
     all_in_total: Amount
     published: bool
@@ -116,6 +120,8 @@ class DraftIntent:
     term_cid: str
     in_reply_to: str | None
     app_terms: AppTerms
+    recipient_authority_id: str | None = None
+    expires_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,8 +130,10 @@ class SealedDeliveryRequest:
 
     recipient_authority_id: str
     term_cid: str
-    in_reply_to: str
+    in_reply_to: str | None
     plaintext: str
+    valid_not_before: str | None = None
+    valid_expires_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +150,7 @@ class Operation:
     term_cid: str | None
     exposure: Amount | None
     receipts: tuple[str, ...]
-    next_poll_ms: int
+    next_poll_ms: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,13 +160,16 @@ class Event:
     seq: int
     event_id: str
     kind: str
-    operation_id: str
-    episode_id: str
+    operation_id: str | None
+    episode_id: str | None
     verification: str
     app_schema_cid: str
-    deadline: str
-    counterparty_authority_id: str
+    deadline: str | None
+    counterparty_authority_id: str | None
     counterparty_text: str
+    term_cid: str | None = None
+    sealed_id: str | None = None
+    payload: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,9 +233,9 @@ class PostingView:
 class Earnings:
     """Node-reported balances, holds, liens and settled amounts."""
 
-    spendable: Amount
-    bond: Amount
-    settled_total: Amount
+    spendable: Amount | None
+    bond: Amount | None
+    settled_total: Amount | None
     holds: tuple[HoldView, ...]
     liens: tuple[LienView, ...]
     postings: tuple[PostingView, ...]
