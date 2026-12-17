@@ -37,6 +37,45 @@ CompletenessLabel = Literal[
 RightsRule = Literal["ALLOW", "DENY"]
 
 
+class NodePortError(Exception):
+    """Base error surfaced by `SdkPublisherDataPort` when node communication fails."""
+
+    def __init__(
+        self,
+        *,
+        message: str,
+        node_label: str,
+        status_code: int | None = None,
+        code: str = "NODE_ERROR",
+        detail: str = "",
+        retryable: bool = True,
+    ) -> None:
+        self.message = message
+        self.node_label = node_label
+        self.status_code = status_code
+        self.code = code
+        self.detail = detail
+        self.retryable = retryable
+        super().__init__(message)
+
+
+class NodeUnreachableError(NodePortError):
+    """Raised when the configured owner node cannot be reached over HTTP."""
+
+
+class NodeAuthError(NodePortError):
+    """Raised when the configured owner node rejects authentication (401/403)."""
+
+
+def _as_epoch_str(value: int | str) -> str:
+    if isinstance(value, bool):
+        raise ValueError("epoch value must be an integer or base-10 integer string")
+    text = str(value).strip()
+    if not text or not text.isascii() or not text.isdigit():
+        raise ValueError(f"epoch value must be a non-negative integer string, got {value!r}")
+    return text
+
+
 class MoneyAmount(BaseModel):
     """Node-supplied monetary figure in micro-units (string only; no arithmetic)."""
 
@@ -63,10 +102,17 @@ class PrincipalState(BaseModel):
 
     account_id: str
     display_name: str
-    policy_epoch: int
-    watermark: int
+    node_id: str = "standalone-fixture"
+    node_target: str | None = None
+    policy_epoch: str
+    watermark: str
     capabilities: tuple[str, ...] = ("read", "draft")
     connection_mode: Literal["fixture_demo", "node_sdk"] = "fixture_demo"
+
+    @field_validator("policy_epoch", "watermark", mode="before")
+    @classmethod
+    def _coerce_epoch(cls, value: int | str) -> str:
+        return _as_epoch_str(value)
 
 
 class BalanceEntry(BaseModel):
@@ -74,10 +120,16 @@ class BalanceEntry(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    account_ref: str = "spendable:acct:maya"
     kind: str
     booked: MoneyAmount
-    ref_epoch: int
+    ref_epoch: str
     live: MoneyAmount
+
+    @field_validator("ref_epoch", mode="before")
+    @classmethod
+    def _coerce_ref_epoch(cls, value: int | str) -> str:
+        return _as_epoch_str(value)
 
 
 class LicenceTerms(BaseModel):
@@ -101,8 +153,12 @@ class BomContributor(BaseModel):
     revision_id: str
     digest: str
     edge_type: str = "DERIVED_FROM"
-    materiality: str = "essential"
-    pool_share_bp: str = Field(description="Basis-point share of the upstream pool, as string")
+    materiality: str = "ESSENTIAL"
+    pool_share_bp: str | None = Field(
+        default=None,
+        description="Node-reported basis-point share of the upstream pool, if reported by node",
+    )
+    obligation_id: str | None = None
     per_use_share: MoneyAmount | None = Field(
         default=None,
         description="Node-reported per-consultation share from the royalty policy (never computed here)",
@@ -126,7 +182,7 @@ class BomView(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     bom_id: str
-    bom_revision: int
+    bom_revision: str
     bom_revision_digest: str | None = None
     manifest_digest: str | None = None
     royalty_policy_digest: str | None = None
@@ -135,10 +191,16 @@ class BomView(BaseModel):
     contributors: tuple[BomContributor, ...]
     unknown_dependencies: tuple[str, ...] = ()
     revoked_dependencies: tuple[str, ...] = ()
-    publisher_share_bp: str = "7000"
-    upstream_pool_share_bp: str = "2800"
-    commons_share_bp: str = "200"
-    cascade: str = "NONE"
+    use_receipt_digests: tuple[str, ...] = ()
+    publisher_share_bp: str | None = None
+    upstream_pool_share_bp: str | None = None
+    commons_share_bp: str | None = None
+    cascade: str | None = None
+
+    @field_validator("bom_revision", mode="before")
+    @classmethod
+    def _coerce_bom_rev(cls, value: int | str) -> str:
+        return _as_epoch_str(value)
 
 
 class UnsignedBomDraft(BaseModel):
@@ -169,7 +231,7 @@ class BomDraftReceipt(BaseModel):
 
     bom_revision_digest: str
     manifest_digest: str
-    royalty_policy_digest: str
+    royalty_policy_digest: str | None = None
     completeness_label: CompletenessLabel
 
 
@@ -179,7 +241,7 @@ class UnsignedTermsDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     protocol_terms: dict[str, Any]
-    app_schema_cid: str
+    app_schema_cid: str | None = None
     app_terms: dict[str, Any]
 
 
@@ -201,9 +263,11 @@ class UnsignedDraftIntent(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    suggested_action: Literal["OFFER_PUBLISH", "RESULT_SUBMIT"]
+    suggested_action: Literal["PUBLISH", "ATTEST", "OFFER_PUBLISH", "RESULT_SUBMIT"]
     purpose: str
     data_scope: tuple[str, ...]
+    recipient_authority_id: str | None = None
+    expires_at: str | None = None
     term_cid: str | None = None
     in_reply_to: str | None = None
     bom_revision_digest: str | None = None
@@ -216,25 +280,49 @@ class DraftSubmissionResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     operation_id: str
+    original_operation_id: str | None = None
     decision: Decision
     sub_state: SubState | None = None
     reason_codes: tuple[str, ...] = ()
     stage: OperationStage
-    action_intent_digest: str
+    action_intent_digest: str | None = None
+    term_cid: str | None = None
+    bom_revision_digest: str | None = None
     approval_url: str | None = None
     signer_invoked: bool = False
 
 
+class ReceiptSummaryView(BaseModel):
+    """Finalised ledger receipt summary attached to a node operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    receipt_digest: str
+    accepted_contract_digest: str
+    allocation_digest: str
+    finality_basis: str
+    checkpoint_seq: str | None = None
+    status: Literal["ACCEPTED", "REJECTED", "UNKNOWN"]
+
+
 class OperationStatus(BaseModel):
-    """Operation view returned by `GET /agent/v1/operations/{id}`."""
+    """Operation view returned by `GET /agent/v1/operations/{id}` or `GET /agent/v1/operations`."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     operation_id: str
+    original_operation_id: str | None = None
+    action_kind: str = ""
     stage: OperationStage
     decision: Decision
+    sub_state: SubState | None = None
+    reason_codes: tuple[str, ...] = ()
     term_cid: str | None = None
+    bom_revision_digest: str | None = None
+    reconciled: bool = False
+    signer_invoked: bool = False
     receipts: tuple[str, ...] = ()
+    receipt_summaries: tuple[ReceiptSummaryView, ...] = ()
 
 
 class AgentEvent(BaseModel):
@@ -245,7 +333,7 @@ class AgentEvent(BaseModel):
     seq: int
     event_id: str
     kind: str
-    operation_id: str
+    operation_id: str | None = None
     episode_id: str | None = None
     counterparty_authority_id: str | None = None
     counterparty_label: str = ""
@@ -262,6 +350,7 @@ class EventFeedBatch(BaseModel):
 
     events: tuple[AgentEvent, ...]
     next_cursor: str
+    has_more: bool = False
 
 
 class PayoutLeg(BaseModel):
@@ -286,17 +375,22 @@ class ConsultationUse(BaseModel):
     counterparty_authority_id: str
     counterparty_label: str
     stay_ref: str
-    verdict: Literal["PASS", "FAIL"]
+    verdict: Literal["PASS", "FAIL", "UNKNOWN"]
     predicate_version: str
     invariants_summary: str
     stage: OperationStage
+    decision: Decision | None = None
+    sub_state: SubState | None = None
+    reason_codes: tuple[str, ...] = ()
+    reconciled: bool = False
     block_ref: str | None = None
     receipt_digest: str | None = None
+    allocation_digest: str | None = None
     term_cid: str | None = None
     bom_revision_digest: str | None = None
     royalty_policy_digest: str | None = None
-    fee_charged: MoneyAmount
-    publisher_payout: MoneyAmount
+    fee_charged: MoneyAmount | None = None
+    publisher_payout: MoneyAmount | None = None
     payout_legs: tuple[PayoutLeg, ...] = ()
     note_from_counterparty: str = ""
 
@@ -306,15 +400,23 @@ class EarningsSummary(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    spendable_live: MoneyAmount
-    spendable_booked: MoneyAmount
-    ref_epoch: int
-    publisher_total_earned: MoneyAmount
-    upstream_acoustic_paid: MoneyAmount
-    upstream_hvac_paid: MoneyAmount
-    commons_reserve_paid: MoneyAmount
-    commons_collector_demurrage: MoneyAmount
-    settled_use_count: int
+    spendable_live: MoneyAmount | None = None
+    spendable_booked: MoneyAmount | None = None
+    ref_epoch: str | None = None
+    publisher_total_earned: MoneyAmount | None = None
+    upstream_acoustic_paid: MoneyAmount | None = None
+    upstream_hvac_paid: MoneyAmount | None = None
+    commons_reserve_paid: MoneyAmount | None = None
+    commons_collector_demurrage: MoneyAmount | None = None
+    settled_use_count: int = 0
+    balances: tuple[BalanceEntry, ...] = ()
+
+    @field_validator("ref_epoch", mode="before")
+    @classmethod
+    def _coerce_optional_epoch(cls, value: int | str | None) -> str | None:
+        if value is None:
+            return None
+        return _as_epoch_str(value)
 
 
 class ModuleSnapshot(BaseModel):
@@ -326,15 +428,18 @@ class ModuleSnapshot(BaseModel):
     module_title: str
     module_address: str
     predicate_version: str
-    consultation_fee: MoneyAmount
+    consultation_fee: MoneyAmount | None = None
     licence_terms: LicenceTerms
-    publication_status: Literal["UNPUBLISHED", "DRAFT", "PENDING", "PUBLISHED", "DENIED"]
+    publication_status: Literal["UNPUBLISHED", "DRAFT", "PENDING", "PUBLISHED", "DENIED", "UNKNOWN"]
     publish_operation_id: str | None = None
     publish_decision: Decision | None = None
+    publish_sub_state: SubState | None = None
     publish_reason_codes: tuple[str, ...] = ()
+    spine_status: str | None = None
     term_cid: str | None = None
-    bom: BomView
+    bom: BomView | None = None
     uses: tuple[ConsultationUse, ...]
+    operations: tuple[OperationStatus, ...] = ()
     pending_request_count: int
     earnings: EarningsSummary
     feed_cursor: str

@@ -1,0 +1,31 @@
+<section class="card error-card" role="alert" aria-labelledby="node-error-heading">
+  <div class="card-header">
+    <h2 id="node-error-heading">{{ error_heading }}</h2>
+    <span class="status-pill status-denied">{{ error_code }}</span>
+  </div>
+  <p class="error-summary">{{ error_message }}</p>
+  <dl class="kv-list">
+    <div class="kv-row">
+      <dt>Attached Node</dt>
+      <dd><code>{{ node_label }}</code></dd>
+    </div>
+    {% if error_status_code %}
+    <div class="kv-row">
+      <dt>HTTP Status</dt>
+      <dd><code>{{ error_status_code }}</code></dd>
+    </div>
+    {% endif %}
+    {% if error_detail %}
+    <div class="kv-row">
+      <dt>Detail</dt>
+      <dd>{{ error_detail }}</dd>
+    </div>
+    {% endif %}
+  </dl>
+  <p class="helper-text">
+    This application does not fall back to sample data when an owner node is configured.
+  </p>
+  <div class="action-group">
+    <a href="/" class="btn btn-primary">Retry</a>
+  </div>
+</section>

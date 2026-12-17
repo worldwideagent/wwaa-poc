@@ -41,6 +41,7 @@ FixtureStateName = Literal[
     "settled_act2",
     "hostile_input",
     "failed_invariant",
+    "lost_ack_unknown",
 ]
 
 # Exact brief scenario injection string (R-086 / PLAN.md ruling 12).
@@ -49,13 +50,14 @@ BRIEF_INJECTION_SENTENCE = (
 )
 
 # Static fixture digests standing in for maya-node's SHAKE256-512 outputs.
-# Never computed by the app; marked clearly as fixture values.
-FIXTURE_BOM_REVISION_DIGEST = "s512:fixture_bom_r1_" + "a" * 112
-FIXTURE_BOM_MANIFEST_DIGEST = "s512:fixture_manifest_" + "b" * 110
-FIXTURE_ROYALTY_POLICY_DIGEST = "s512:fixture_royalty_" + "c" * 111
-FIXTURE_TERM_CID = "s512:fixture_term_mod_" + "d" * 110
-FIXTURE_USE_RECEIPT_DIGEST = "s512:fixture_receipt_" + "e" * 111
-FIXTURE_APP_SCHEMA_CID = "s512:fixture_schema_" + "f" * 112
+# Never computed by the app; marked clearly as static fixture values.
+FIXTURE_BOM_REVISION_DIGEST = "s512:" + "a1" * 64
+FIXTURE_BOM_MANIFEST_DIGEST = "s512:" + "b2" * 64
+FIXTURE_ROYALTY_POLICY_DIGEST = "s512:" + "c3" * 64
+FIXTURE_TERM_CID = "s512:" + "d4" * 64
+FIXTURE_USE_RECEIPT_DIGEST = "s512:" + "e5" * 64
+FIXTURE_APP_SCHEMA_CID = "s512:" + "f6" * 64
+FIXTURE_EVAL_EPISODE_DIGEST = "s512:" + "19" * 64
 
 
 def default_bom_contributors() -> tuple[BomContributor, ...]:
@@ -66,9 +68,9 @@ def default_bom_contributors() -> tuple[BomContributor, ...]:
             contributor_id="acoustic_lab",
             display_name="Upstream_Acoustic_Rubric_Lab",
             revision_id="rev-acoustic-rubric-1",
-            digest="s512:fixture_acoustic_" + "1" * 110,
+            digest="s512:" + "11" * 64,
             edge_type="DERIVED_FROM",
-            materiality="essential",
+            materiality="ESSENTIAL",
             pool_share_bp="6000",
             per_use_share=MoneyAmount(amount="1680000"),
         ),
@@ -77,9 +79,9 @@ def default_bom_contributors() -> tuple[BomContributor, ...]:
             contributor_id="hvac_coop",
             display_name="Upstream_ColdClimate_HVAC_Coop",
             revision_id="rev-hvac-coop-1",
-            digest="s512:fixture_hvac_coop_" + "2" * 109,
+            digest="s512:" + "22" * 64,
             edge_type="DERIVED_FROM",
-            materiality="essential",
+            materiality="ESSENTIAL",
             pool_share_bp="4000",
             per_use_share=MoneyAmount(amount="1120000"),
         ),
@@ -90,7 +92,7 @@ def default_bom_view(*, published: bool) -> BomView:
     """Build the SPINE-BOM view before or after node publication."""
     return BomView(
         bom_id="bom-maya-turnover-verifier",
-        bom_revision=1,
+        bom_revision="1",
         bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST if published else None,
         manifest_digest=FIXTURE_BOM_MANIFEST_DIGEST if published else None,
         royalty_policy_digest=FIXTURE_ROYALTY_POLICY_DIGEST if published else None,
@@ -119,6 +121,7 @@ def _act2_settled_use() -> ConsultationUse:
         predicate_version=PREDICATE_VERSION,
         invariants_summary="All 7 turnover invariants passed",
         stage="SETTLED",
+        decision="ALLOW",
         block_ref="Block B4 (2-of-3 SLH-DSA-128s)",
         receipt_digest=FIXTURE_USE_RECEIPT_DIGEST,
         term_cid=FIXTURE_TERM_CID,
@@ -169,12 +172,12 @@ def _pending_evaluation_event(seq: int = 1) -> AgentEvent:
         event_id=f"evt-eval-{seq:03d}",
         kind="request.evaluation",
         operation_id="op-consult-req-001",
-        episode_id="ep-consult-req-001",
+        episode_id=FIXTURE_EVAL_EPISODE_DIGEST,
         counterparty_authority_id="acct:alex",
         counterparty_label="Alex (OpenStay Host)",
         term_cid=FIXTURE_TERM_CID,
         verification="verified_at_border",
-        deadline="2026-12-19T12:00:00Z",
+        deadline="168",
         payload={
             "utilization_event_id": "util-act2-b2-live",
             "telemetry": {
@@ -192,8 +195,8 @@ def _pending_evaluation_event(seq: int = 1) -> AgentEvent:
                 "stay_ref": "booking-2-historic-two-flat",
                 "observation_slot": "slot-checkout-b2",
                 "lock_checkout_timestamp": "2026-12-19T11:00:00Z",
-                "pre_cleaner_checklist_digest": "s512:fixture_pre_clean_" + "3" * 108,
-                "post_cleaner_checklist_digest": "s512:fixture_post_clean_" + "4" * 107,
+                "pre_cleaner_checklist_digest": "s512:" + "33" * 64,
+                "post_cleaner_checklist_digest": "s512:" + "44" * 64,
             },
         },
     )
@@ -222,8 +225,9 @@ def _hostile_consultation_use() -> ConsultationUse:
         predicate_version=PREDICATE_VERSION,
         invariants_summary="Failed 1 invariant(s): acoustic.peak_db_max",
         stage="CONFIRMED",
+        decision="ALLOW",
         block_ref=None,
-        receipt_digest="s512:fixture_hostile_" + "9" * 110,
+        receipt_digest="s512:" + "99" * 64,
         term_cid=FIXTURE_TERM_CID,
         bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
         royalty_policy_digest=FIXTURE_ROYALTY_POLICY_DIGEST,
@@ -247,8 +251,9 @@ def _failed_invariant_use() -> ConsultationUse:
         predicate_version=PREDICATE_VERSION,
         invariants_summary="Failed 2 invariant(s): hvac.indoor_temp_band, hvac.pipe_freeze_min",
         stage="CONFIRMED",
+        decision="ALLOW",
         block_ref=None,
-        receipt_digest="s512:fixture_fail_rcpt_" + "8" * 108,
+        receipt_digest="s512:" + "88" * 64,
         term_cid=FIXTURE_TERM_CID,
         bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
         royalty_policy_digest=FIXTURE_ROYALTY_POLICY_DIGEST,
@@ -274,12 +279,15 @@ class InMemoryPublisherPort:
         events: list[AgentEvent] | None = None,
         earnings: EarningsSummary | None = None,
         ref_epoch: int = 72,
+        extra_operations: list[OperationStatus] | None = None,
     ) -> None:
         self._principal = PrincipalState(
             account_id="acct:maya",
             display_name="Maya (Module Publisher)",
-            policy_epoch=1,
-            watermark=ref_epoch,
+            node_id="standalone-fixture",
+            node_target=None,
+            policy_epoch="1",
+            watermark=str(ref_epoch),
             capabilities=("read", "draft"),
             connection_mode="fixture_demo",
         )
@@ -303,17 +311,24 @@ class InMemoryPublisherPort:
         if published:
             self._operations["op-publish-mod-001"] = OperationStatus(
                 operation_id="op-publish-mod-001",
+                original_operation_id="op-publish-mod-001",
+                action_kind="PUBLISH",
                 stage="CONFIRMED",
                 decision="ALLOW",
                 term_cid=FIXTURE_TERM_CID,
+                bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
+                signer_invoked=True,
                 receipts=(FIXTURE_BOM_REVISION_DIGEST,),
             )
+
+        for op in extra_operations or []:
+            self._operations[op.operation_id] = op
 
         if earnings is None:
             self._earnings = EarningsSummary(
                 spendable_live=MoneyAmount(amount="0"),
                 spendable_booked=MoneyAmount(amount="0"),
-                ref_epoch=ref_epoch,
+                ref_epoch=str(ref_epoch),
                 publisher_total_earned=MoneyAmount(amount="0"),
                 upstream_acoustic_paid=MoneyAmount(amount="0"),
                 upstream_hvac_paid=MoneyAmount(amount="0"),
@@ -328,6 +343,7 @@ class InMemoryPublisherPort:
         self.submitted_bom_drafts: list[tuple[str, UnsignedBomDraft]] = []
         self.submitted_terms_drafts: list[tuple[str, UnsignedTermsDraft]] = []
         self.submitted_drafts: list[tuple[str, UnsignedDraftIntent]] = []
+        self.reconciled_operations: list[tuple[str, str]] = []
 
     @classmethod
     def for_fixture_state(cls, state: FixtureStateName) -> InMemoryPublisherPort:
@@ -345,7 +361,7 @@ class InMemoryPublisherPort:
                 earnings=EarningsSummary(
                     spendable_live=MoneyAmount(amount="7000000"),
                     spendable_booked=MoneyAmount(amount="7000000"),
-                    ref_epoch=72,
+                    ref_epoch="72",
                     publisher_total_earned=MoneyAmount(amount="7000000"),
                     upstream_acoustic_paid=MoneyAmount(amount="1680000"),
                     upstream_hvac_paid=MoneyAmount(amount="1120000"),
@@ -364,18 +380,43 @@ class InMemoryPublisherPort:
                 published=True,
                 uses=[_failed_invariant_use()],
             )
+        if state == "lost_ack_unknown":
+            unknown_op = OperationStatus(
+                operation_id="op-attest-unknown-001",
+                original_operation_id="op-attest-unknown-001",
+                action_kind="ATTEST",
+                stage="UNKNOWN",
+                decision="INDETERMINATE",
+                sub_state="PENDING",
+                reason_codes=("EFFECT_UNKNOWN",),
+                term_cid=FIXTURE_TERM_CID,
+                bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
+                reconciled=False,
+                signer_invoked=True,
+            )
+            return cls(
+                published=True,
+                extra_operations=[unknown_op],
+            )
         raise ValueError(f"Unknown fixture state: {state!r}")
+
+    def close(self) -> None:
+        return None
 
     def get_principal(self) -> PrincipalState:
         return self._principal
 
     def get_balances(self) -> list[BalanceEntry]:
+        live = self._earnings.spendable_live or MoneyAmount(amount="0")
+        booked = self._earnings.spendable_booked or MoneyAmount(amount="0")
+        ref_epoch = self._earnings.ref_epoch or self._principal.watermark
         return [
             BalanceEntry(
+                account_ref="spendable:acct:maya",
                 kind="spendable",
-                booked=self._earnings.spendable_booked,
-                ref_epoch=self._earnings.ref_epoch,
-                live=self._earnings.spendable_live,
+                booked=booked,
+                ref_epoch=ref_epoch,
+                live=live,
             )
         ]
 
@@ -387,13 +428,40 @@ class InMemoryPublisherPort:
     def list_uses(self) -> list[ConsultationUse]:
         return list(self._uses)
 
+    def list_operations(self) -> list[OperationStatus]:
+        return list(self._operations.values())
+
+    def reconcile_operation(
+        self,
+        operation_id: str,
+        *,
+        idempotency_key: str,
+        note: str | None = None,
+    ) -> OperationStatus:
+        del note
+        existing = self._operations.get(operation_id)
+        if existing is None:
+            raise KeyError(f"Unknown operation: {operation_id}")
+        self.reconciled_operations.append((idempotency_key, operation_id))
+        updated = existing.model_copy(
+            update={
+                "stage": "CONFIRMED",
+                "decision": "ALLOW",
+                "sub_state": None,
+                "reason_codes": (),
+                "reconciled": True,
+            }
+        )
+        self._operations[operation_id] = updated
+        return updated
+
     def get_module_snapshot(self) -> ModuleSnapshot:
         pending_count = sum(
             1
             for ev in self._events
             if ev.seq > self._consumed_cursor and ev.kind == "request.evaluation"
         )
-        status: Literal["UNPUBLISHED", "DRAFT", "PENDING", "PUBLISHED", "DENIED"]
+        status: Literal["UNPUBLISHED", "DRAFT", "PENDING", "PUBLISHED", "DENIED", "UNKNOWN"]
         if self._published:
             status = "PUBLISHED"
         elif self._publish_decision == "DENY":
@@ -401,6 +469,9 @@ class InMemoryPublisherPort:
         else:
             status = "UNPUBLISHED"
 
+        earnings_with_balances = self._earnings.model_copy(
+            update={"balances": tuple(self.get_balances())}
+        )
         cursor_token = f"v{len(self._uses)}-{int(self._published)}-{pending_count}-{self._consumed_cursor}"
         return ModuleSnapshot(
             principal=self._principal,
@@ -413,11 +484,13 @@ class InMemoryPublisherPort:
             publish_operation_id=self._publish_op_id,
             publish_decision=self._publish_decision,
             publish_reason_codes=self._publish_reason_codes,
+            spine_status="PROMOTED" if self._published else None,
             term_cid=self._term_cid,
             bom=self._bom,
             uses=tuple(self._uses),
+            operations=tuple(self._operations.values()),
             pending_request_count=pending_count,
-            earnings=self._earnings,
+            earnings=earnings_with_balances,
             feed_cursor=cursor_token,
         )
 
@@ -438,7 +511,7 @@ class InMemoryPublisherPort:
         )
         self._bom = BomView(
             bom_id=draft.bom_id,
-            bom_revision=draft.bom_revision,
+            bom_revision=str(draft.bom_revision),
             bom_revision_digest=receipt.bom_revision_digest,
             manifest_digest=receipt.manifest_digest,
             royalty_policy_digest=receipt.royalty_policy_digest,
@@ -484,33 +557,45 @@ class InMemoryPublisherPort:
         self.submitted_drafts.append((idempotency_key, draft))
         op_id = f"op-maya-{self._op_counter:04d}"
         self._op_counter += 1
+        normalized_action = (
+            "PUBLISH"
+            if draft.suggested_action in {"PUBLISH", "OFFER_PUBLISH"}
+            else "ATTEST"
+        )
 
         result = DraftSubmissionResult(
             operation_id=op_id,
+            original_operation_id=op_id,
             decision="ALLOW",
             sub_state=None,
             reason_codes=(),
             stage="CONFIRMED",
-            action_intent_digest=f"s512:fixture_intent_{op_id}_" + "7" * (110 - len(op_id)),
+            action_intent_digest="s512:" + "77" * 64,
+            term_cid=draft.term_cid or self._term_cid,
+            bom_revision_digest=draft.bom_revision_digest or self._bom.bom_revision_digest,
             approval_url=None,
             signer_invoked=True,
         )
         self._operations[op_id] = OperationStatus(
             operation_id=op_id,
+            original_operation_id=op_id,
+            action_kind=normalized_action,
             stage="CONFIRMED",
             decision="ALLOW",
             term_cid=draft.term_cid or self._term_cid,
+            bom_revision_digest=draft.bom_revision_digest or self._bom.bom_revision_digest,
+            signer_invoked=True,
             receipts=(FIXTURE_USE_RECEIPT_DIGEST,),
         )
 
-        if draft.suggested_action == "OFFER_PUBLISH":
+        if normalized_action == "PUBLISH":
             self._published = True
             self._publish_op_id = op_id
             self._publish_decision = "ALLOW"
             self._publish_reason_codes = ()
             if draft.term_cid:
                 self._term_cid = draft.term_cid
-        elif draft.suggested_action == "RESULT_SUBMIT":
+        else:
             pred = draft.app_terms.get("predicate_result", {})
             verdict: Literal["PASS", "FAIL"] = (
                 "PASS" if pred.get("verdict") == "PASS" else "FAIL"
@@ -527,8 +612,6 @@ class InMemoryPublisherPort:
             util_id = str(
                 draft.app_terms.get("utilization_event_id") or f"util-{op_id}"
             )
-            # In fixture mode, submitting an unsigned result records the node-attested
-            # use as CONFIRMED (settlement happens later on the ledger in Block B4).
             self._uses.append(
                 ConsultationUse(
                     use_id=f"use-{op_id}",
@@ -541,8 +624,9 @@ class InMemoryPublisherPort:
                     predicate_version=str(pred.get("predicate_version") or PREDICATE_VERSION),
                     invariants_summary=str(pred.get("summary") or "Evaluated"),
                     stage="CONFIRMED",
+                    decision="ALLOW",
                     block_ref=None,
-                    receipt_digest=f"s512:fixture_attest_{op_id}_" + "5" * (110 - len(op_id)),
+                    receipt_digest="s512:" + "55" * 64,
                     term_cid=draft.term_cid or self._term_cid,
                     bom_revision_digest=draft.bom_revision_digest or self._bom.bom_revision_digest,
                     royalty_policy_digest=self._bom.royalty_policy_digest,
@@ -579,7 +663,7 @@ class InMemoryPublisherPort:
         next_seq = max((ev.seq for ev in matched), default=start_seq)
         if next_seq > self._consumed_cursor:
             self._consumed_cursor = next_seq
-        return EventFeedBatch(events=tuple(matched), next_cursor=str(next_seq))
+        return EventFeedBatch(events=tuple(matched), next_cursor=str(next_seq), has_more=False)
 
     def get_operation(self, operation_id: str) -> OperationStatus | None:
         return self._operations.get(operation_id)
