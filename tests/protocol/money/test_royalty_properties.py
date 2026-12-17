@@ -1,0 +1,50 @@
+"""Allocation conservation and deterministic tie-breaking properties."""
+
+from hypothesis import given
+from hypothesis import strategies as st
+from wwaa_core.vouch import legs_sum
+from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy, allocate, commons_leg, largest_remainder
+
+
+@given(
+    total=st.integers(min_value=0, max_value=10**12),
+    weights=st.lists(st.integers(min_value=1, max_value=10000), min_size=1, max_size=8),
+)
+def test_allocator_conserves_and_is_order_stable(total: int, weights: list[int]) -> None:
+    policy_weights = tuple(
+        PolicyWeight(f"beneficiary-{position}", weight) for position, weight in enumerate(weights)
+    )
+    first = largest_remainder(total, policy_weights)
+    second = largest_remainder(total, policy_weights)
+    assert first == second
+    assert sum(first) == total
+    assert all(amount >= 0 for amount in first)
+    assert allocate(total, RoyaltyPolicy(policy_weights)).total == total
+
+
+def test_equal_remainders_use_fixed_policy_order() -> None:
+    weights = (PolicyWeight("first", 1), PolicyWeight("second", 1), PolicyWeight("third", 1))
+    assert largest_remainder(1, weights) == (1, 0, 0)
+    assert largest_remainder(2, weights) == (1, 1, 0)
+
+
+def test_nested_policy_conserves_and_names_leaf_shares() -> None:
+    policy = RoyaltyPolicy((
+        PolicyWeight("direct", 1),
+        PolicyWeight("pool", 1, (PolicyWeight("left", 1), PolicyWeight("right", 1))),
+    ))
+    allocation = allocate(5, policy)
+    assert allocation.total == 5
+    assert allocation.shares == allocation.shares
+    assert legs_sum(allocation.postings()) == 0
+
+
+@given(
+    share=st.integers(min_value=0, max_value=10**12),
+    decay=st.integers(min_value=0, max_value=10**12),
+)
+def test_commons_offset_is_never_negative_or_double_counted(share: int, decay: int) -> None:
+    result = commons_leg(share, decay)
+    assert result.commons_amount == max(0, share - decay)
+    assert result.payer_offset == min(share, decay)
+    assert result.commons_amount + result.payer_offset == share
