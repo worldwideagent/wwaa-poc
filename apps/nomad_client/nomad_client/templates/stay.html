@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Trip Timeline</h1>
+  {% if stay %}
+    <div class="nm-chip-row">
+      <span class="nm-badge nm-badge-ok">{{ stay.source_kind }}</span>
+      <span class="nm-badge">{{ stay.status_label }}</span>
+    </div>
+
+    <div class="nm-untrusted">
+      <span class="nm-untrusted-label">from host, unverified</span>
+      <span class="nm-untrusted-body"><bdi hx-disable>{{ stay.listing_title_untrusted | untrusted_cap }}</bdi></span>
+      <span class="nm-untrusted-body"><bdi hx-disable>{{ stay.listing_notes_untrusted | untrusted_cap }}</bdi></span>
+    </div>
+
+    <dl class="nm-kv">
+      <div class="nm-kv-row">
+        <dt>Dates</dt>
+        <dd>{{ stay.check_in }} to {{ stay.check_out }} ({{ stay.nights_label }})</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Pinned term_cid</dt>
+        <dd class="nm-mono">{{ stay.term_cid | short_digest }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Host fingerprint</dt>
+        <dd class="nm-mono">{{ stay.host_fingerprint }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Undisputed / Frozen</dt>
+        <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }} / {{ stay.frozen_slice_micro | knc_short }}</dd>
+      </div>
+    </dl>
+
+    <div class="nm-btn-row">
+      <a class="nm-link-btn" href="/stay/access">Access code</a>
+      <a class="nm-link-btn nm-btn-secondary" href="/stay/checkout">Checkout</a>
+    </div>
+    <div class="nm-btn-row">
+      <a class="nm-link-btn nm-btn-accent" href="/stay/dispute">Partial dispute</a>
+      <a class="nm-link-btn nm-btn-secondary" href="/stay/receipt">Receipt &amp; BOM</a>
+    </div>
+  {% else %}
+    <p class="nm-lead">No active stay on Nomad yet. Import a live stay or book a new one.</p>
+    <div class="nm-btn-row">
+      <a class="nm-link-btn nm-btn-accent" href="/import">Bring my stay</a>
+      <a class="nm-link-btn nm-btn-secondary" href="/search">Search stays</a>
+    </div>
+  {% endif %}
+</section>
+
+{% if reconcile_notice %}
+  <div class="nm-alert nm-alert-ok" role="status">{{ reconcile_notice }}</div>
+{% endif %}
+
+{% if operations %}
+<section class="nm-card" aria-label="Active operations">
+  <h2 class="nm-card-title">Operations</h2>
+  {% for op in operations %}
+    <div class="nm-card nm-card-subtle">
+      <div class="nm-chip-row">
+        <span class="nm-mono">{{ op.operation_id }}</span>
+        <span class="nm-badge">{{ op.action_kind }}</span>
+        {% if op.stage == 'UNKNOWN' %}
+          <span class="nm-badge nm-badge-warn">UNKNOWN — DO NOT RETRY BLINDLY</span>
+        {% elif op.stage in ('CONFIRMED', 'SETTLED') %}
+          <span class="nm-badge nm-badge-ok">{{ op.stage }}</span>
+        {% else %}
+          <span class="nm-badge">{{ op.stage }}</span>
+        {% endif %}
+      </div>
+      <p class="nm-lead">{{ op.summary }}</p>
+      {% if op.reconcilable %}
+        <form class="nm-form" method="post" action="/operations/{{ op.operation_id }}/reconcile">
+          <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+          <input type="hidden" name="operation_key" value="{{ operation_key }}">
+          <button class="nm-btn nm-btn-secondary" type="submit">
+            Reconcile {{ op.operation_id }} (never re-dispatches)
+          </button>
+        </form>
+      {% endif %}
+    </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% include "partials/event_feed.html" %}
+{% endblock %}

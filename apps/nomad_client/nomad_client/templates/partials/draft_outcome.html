@@ -1,0 +1,49 @@
+{% if draft_outcome %}
+<section class="nm-card" aria-label="Node gate decision">
+  <div class="nm-chip-row">
+    <h2 class="nm-card-title">Node Gate Result</h2>
+    {% if draft_outcome.decision == 'ALLOW' %}
+      <span class="nm-badge nm-badge-ok">ALLOW</span>
+    {% elif draft_outcome.decision == 'DENY' %}
+      <span class="nm-badge nm-badge-danger">DENY</span>
+    {% else %}
+      <span class="nm-badge nm-badge-warn">INDETERMINATE · {{ draft_outcome.sub_state }}</span>
+    {% endif %}
+    <span class="nm-badge">Stage: {{ draft_outcome.stage }}</span>
+  </div>
+
+  {% if draft_outcome.summary %}
+    <p class="nm-lead">{{ draft_outcome.summary }}</p>
+  {% endif %}
+
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Operation ID</dt>
+      <dd class="nm-mono">{{ draft_outcome.operation_id }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Signer invoked</dt>
+      <dd>{{ "Yes" if draft_outcome.signer_invoked else "No (zero signer calls)" }} · total {{ draft_outcome.signer_call_count }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Action intent digest</dt>
+      <dd class="nm-mono">{{ draft_outcome.action_intent_digest | short_digest }}</dd>
+    </div>
+    {% if draft_outcome.reason_codes %}
+    <div class="nm-kv-row">
+      <dt>Reason codes</dt>
+      <dd class="nm-mono">{{ draft_outcome.reason_codes | join(", ") }}</dd>
+    </div>
+    {% endif %}
+  </dl>
+
+  {% if draft_outcome.approval %}
+    <div class="nm-alert nm-alert-warn">
+      <p><strong>Owner approval required on trusted console.</strong> Nomad never renders or signs approvals.</p>
+      <a class="nm-link-btn nm-btn-accent" href="{{ draft_outcome.approval.approval_url }}" rel="noopener">
+        Open Owner Approval Console
+      </a>
+    </div>
+  {% endif %}
+</section>
+{% endif %}

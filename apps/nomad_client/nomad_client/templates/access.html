@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block body_attrs %} hx-history="false"{% endblock %}
+{% block content %}
+<section class="nm-card" hx-history="false">
+  <div class="nm-chip-row">
+    <h1 class="nm-page-title">Access Code</h1>
+    <span class="nm-badge nm-badge-warn">static, not person-bound</span>
+  </div>
+  <p class="nm-lead">
+    Keypad codes are sealed with FrodoKEM-640-SHAKE to your node's KEM key and decapsulated
+    inside the isolated signer. Per WWAA v5.3 (p.279), a shared keypad code is
+    <strong>static, not person-bound</strong>. This page is served with
+    <code>Cache-Control: no-store</code>.
+  </p>
+
+  {% if access_error %}
+    <div class="nm-alert nm-alert-danger" role="alert">{{ access_error }}</div>
+  {% endif %}
+
+  {% if revealed %}
+    <div class="nm-alert nm-alert-ok" role="status">
+      <p><strong>Revealed keypad code</strong> — <span class="nm-badge nm-badge-warn">{{ revealed.access_label }}</span></p>
+      <div class="nm-code-box" aria-label="Keypad code">{{ revealed.plaintext }}</div>
+      <dl class="nm-kv">
+        <div class="nm-kv-row">
+          <dt>Valid window</dt>
+          <dd>{{ revealed.valid_window }}</dd>
+        </div>
+        <div class="nm-kv-row">
+          <dt>Pinned term_cid</dt>
+          <dd class="nm-mono">{{ revealed.term_cid | short_digest }}</dd>
+        </div>
+      </dl>
+      {% if revealed.note %}<p class="nm-lead">{{ revealed.note }}</p>{% endif %}
+    </div>
+  {% endif %}
+
+  {% include "partials/draft_outcome.html" %}
+
+  {% if deliveries %}
+    {% for item in deliveries %}
+      <div class="nm-card nm-card-subtle">
+        <div class="nm-chip-row">
+          <span class="nm-mono">{{ item.sealed_id }}</span>
+          {% if item.status == 'READABLE' %}
+            <span class="nm-badge nm-badge-ok">READABLE</span>
+          {% elif item.status == 'UNREADABLE_OLD_KEY' %}
+            <span class="nm-badge nm-badge-warn">UNREADABLE UNDER NOMAD KEY</span>
+          {% else %}
+            <span class="nm-badge">REVOKED</span>
+          {% endif %}
+          <span class="nm-badge nm-badge-warn">{{ item.access_label }}</span>
+        </div>
+        <p class="nm-lead">{{ item.note }}</p>
+
+        {% if item.status == 'READABLE' %}
+          <form class="nm-form" method="post" action="/stay/access/reveal">
+            <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+            <input type="hidden" name="operation_key" value="{{ operation_key }}">
+            <input type="hidden" name="sealed_id" value="{{ item.sealed_id }}">
+            <button class="nm-btn" type="submit">Tap to reveal access code</button>
+          </form>
+        {% elif item.status == 'UNREADABLE_OLD_KEY' %}
+          <form class="nm-form" method="post" action="/stay/access/reseal">
+            <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+            <input type="hidden" name="operation_key" value="{{ operation_key }}">
+            <button class="nm-btn nm-btn-accent" type="submit">
+              Submit unsigned reseal draft (epoch E={{ principal.policy_epoch }})
+            </button>
+          </form>
+        {% endif %}
+      </div>
+    {% endfor %}
+  {% else %}
+    <p class="nm-lead">No sealed access deliveries received for this stay yet.</p>
+  {% endif %}
+
+  <a class="nm-link-btn nm-btn-secondary" href="/stay">Back to Trip Timeline</a>
+</section>
+{% endblock %}

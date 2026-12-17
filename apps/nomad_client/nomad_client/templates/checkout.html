@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="nm-card">
+  <h1 class="nm-page-title">Checkout — Undisputed Part</h1>
+  <p class="nm-lead">
+    Under WWAA v5.3 (p.380), a partial dispute freezes only the disputed slice. The undisputed
+    part of the stay settles cleanly at checkout without waiting on dispute resolution.
+  </p>
+
+  {% if stay %}
+    <dl class="nm-kv">
+      <div class="nm-kv-row">
+        <dt>Hold ID</dt>
+        <dd class="nm-mono">{{ stay.hold_id }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Pinned term_cid</dt>
+        <dd class="nm-mono">{{ stay.term_cid | short_digest }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Total locked</dt>
+        <dd class="nm-amount">{{ stay.total_locked_micro | knc }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Undisputed part (payable at checkout)</dt>
+        <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}</dd>
+      </div>
+      <div class="nm-kv-row">
+        <dt>Frozen dispute slice (remains frozen)</dt>
+        <dd class="nm-amount">{{ stay.frozen_slice_micro | knc_short }}</dd>
+      </div>
+      {% if stay.remaining_hold_after_checkout_micro %}
+      <div class="nm-kv-row">
+        <dt>Hold retained after checkout</dt>
+        <dd class="nm-amount">{{ stay.remaining_hold_after_checkout_micro | knc_short }}</dd>
+      </div>
+      {% endif %}
+      {% if stay.checkout_demurrage_micro %}
+      <div class="nm-kv-row">
+        <dt>Demurrage swept to commons</dt>
+        <dd class="nm-amount">{{ stay.checkout_demurrage_micro | knc_short }}</dd>
+      </div>
+      {% endif %}
+    </dl>
+
+    {% if stay.undisputed_settled %}
+      <div class="nm-alert nm-alert-ok" role="status">
+        Undisputed part settled.
+        {% if stay.dispute_open %}
+          The frozen slice remains isolated until the partial dispute resolves.
+        {% else %}
+          All slices settled; see the finalised receipt and SPINE-BOM.
+        {% endif %}
+      </div>
+      <div class="nm-btn-row">
+        <a class="nm-link-btn nm-btn-accent" href="/stay/dispute">Open partial dispute</a>
+        <a class="nm-link-btn nm-btn-secondary" href="/stay/receipt">Receipt &amp; BOM</a>
+      </div>
+    {% else %}
+      <form class="nm-form" method="post" action="/stay/checkout">
+        <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+        <input type="hidden" name="operation_key" value="{{ operation_key }}">
+        <button class="nm-btn nm-btn-accent" type="submit">
+          Submit Checkout Draft &amp; Settle Undisputed Part
+        </button>
+      </form>
+    {% endif %}
+  {% else %}
+    <p class="nm-lead">No active stay available for checkout.</p>
+  {% endif %}
+</section>
+
+{% include "partials/draft_outcome.html" %}
+{% endblock %}
