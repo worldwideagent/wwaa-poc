@@ -267,3 +267,14 @@ These were decided by the integrator when a merged package or a cross-check rais
     - **Identity and binding [23, 24, 25].** Once a genesis names a validator's key, the
       validator refuses to start with any other key and never creates a new one silently. A
       listener address is parsed as an address and refused if it is unspecified.
+13. **Decisions on contract amendment 3's open questions.**
+    - The publisher's own module procedure (revision 1) is seeded at genesis in the publisher's
+      memory. It costs no block and no on-stage cold-root signature; the nine-block and
+      six-signature budgets stand. What Act 2 shows on stage is the buyer's side: ingestion as
+      an Episode, validation, and promotion into Procedures with the buyer's owner approval.
+    - An unresolvable rights grant answers `INDETERMINATE` with sub-state `STALE` and reason
+      `VERIFICATION_UNAVAILABLE`. The retired spelling `RIGHTS_INDETERMINATE` is not restored;
+      the story fixtures and the expected-outcome matrix use the registry's name.
+    - Story identifiers follow the frozen grammars: hold ids are lowercase in every wire call
+      and fixture (the story's capitalised names are display labels only); the export action
+      kind is `EXPORT_STATE`.
