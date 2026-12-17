@@ -55,6 +55,7 @@ from wwaa_services.bootstrap import (
     load,
     load_peers,
     load_seed,
+    read_validator_public_record,
 )
 from wwaa_services.inspector import VerificationAnchors, create_app
 from wwaa_services.ledger_node.contract import (
@@ -64,6 +65,7 @@ from wwaa_services.ledger_node.contract import (
     LedgerJournalPageResponse,
     SequencerHealthResponse,
 )
+from wwaa_services.ledger_node.core import InProcessLedger
 
 HOSTILE_TEXT = "<script>window.__application_text_executed = true</script><img src=x onerror=alert(1)>"
 EVENT_ID = "utilization-event-2"
@@ -422,6 +424,40 @@ def production_state(
         protocol_state.journal,
         SigningProfile.PRODUCTION_128S,
     )
+
+
+@pytest.fixture(scope="session")
+def live_ledger(key_material: KeyMaterial) -> Iterator[InProcessLedger]:
+    """Run one real sequencer and three validators with a finalised genesis block."""
+    def genesis_factory(pub_dirs: dict[str, Path]) -> Genesis:
+        validators = {
+            validator_id: read_validator_public_record(
+                pub_dir,
+                expected_validator_id=validator_id,
+                signing_profile=SigningProfile.TEST_128F,
+            )
+            for validator_id, pub_dir in pub_dirs.items()
+        }
+        bundle = PublicKeyBundle(
+            signers=key_material.signers,
+            cold_device=key_material.cold_device,
+            validators=validators,
+            actors={},
+        )
+        return build_genesis(
+            key_material.seed,
+            bundle,
+            key_material.peers,
+            demo_hooks=True,
+            signing_profile=SigningProfile.TEST_128F,
+        )
+
+    with InProcessLedger(
+        genesis_factory=genesis_factory,
+        signing_profile=SigningProfile.TEST_128F,
+        demo_hooks=True,
+    ) as ledger:
+        yield ledger
 
 
 class FakeLedger:

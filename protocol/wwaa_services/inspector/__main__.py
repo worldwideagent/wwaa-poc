@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import signal
+import sys
 from collections.abc import Sequence
 
 import uvicorn
@@ -27,40 +29,66 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int:
     """Run uvicorn on the single configured non-wildcard listener."""
-    args = vars(parser().parse_args(argv))
-    settings = Settings.from_environment()
-    overrides = {key: value for key, value in args.items() if value not in (None, [])}
-    if "node_url" in overrides:
-        overrides["node_urls"] = parse_node_urls(overrides.pop("node_url"))
-    values = {
-        "bind": settings.bind,
-        "ledger_url": settings.ledger_url,
-        "node_urls": settings.node_urls,
-        "public_origin": settings.public_origin,
-        "genesis_path": settings.genesis_path,
-        "timeout": settings.timeout,
-        **overrides,
-    }
-    configured = Settings(**values)
-    address, port = configured.listener()
-    anchors = VerificationAnchors.load(configured.genesis_path)
-    ledger_endpoint = configured.ledger_url or anchors.ledger_url
-    node_endpoints = configured.node_urls if configured.node_urls is not None else anchors.node_urls
-    ledger = SequencerClient(ledger_endpoint, timeout=configured.timeout)
-    nodes = {
-        node_id: InspectClient(base_url, timeout=configured.timeout)
-        for node_id, base_url in node_endpoints.items()
-    }
-    app = create_app(
-        ledger,
-        nodes,
-        anchors=anchors,
-        public_origin=configured.public_origin,
+    try:
+        args = vars(parser().parse_args(argv))
+        settings = Settings.from_environment()
+        overrides = {key: value for key, value in args.items() if value not in (None, [])}
+        if "node_url" in overrides:
+            overrides["node_urls"] = parse_node_urls(overrides.pop("node_url"))
+        values = {
+            "bind": settings.bind,
+            "ledger_url": settings.ledger_url,
+            "node_urls": settings.node_urls,
+            "public_origin": settings.public_origin,
+            "genesis_path": settings.genesis_path,
+            "timeout": settings.timeout,
+            **overrides,
+        }
+        configured = Settings(**values)
+        address, port = configured.listener()
+        anchors = VerificationAnchors.load(configured.genesis_path)
+        ledger_endpoint = configured.ledger_url or anchors.ledger_url
+        node_endpoints = configured.node_urls if configured.node_urls is not None else anchors.node_urls
+        ledger = SequencerClient(ledger_endpoint, timeout=configured.timeout)
+        nodes = {
+            node_id: InspectClient(base_url, timeout=configured.timeout)
+            for node_id, base_url in node_endpoints.items()
+        }
+        app = create_app(
+            ledger,
+            nodes,
+            anchors=anchors,
+            public_origin=configured.public_origin,
+        )
+    except (OSError, ValueError) as exc:
+        message = " ".join(str(exc).splitlines())
+        print(f"inspector startup failed: {message}", file=sys.stderr, flush=True)
+        return 2
+
+    uv_config = uvicorn.Config(
+        app,
+        address,
+        port,
+        access_log=False,
+        log_level="warning",
     )
-    uvicorn.run(app, address, port, log_config=None)
+    server = uvicorn.Server(uv_config)
+
+    def request_exit(_signum: int, _frame: object) -> None:
+        server.should_exit = True
+
+    signal.signal(signal.SIGTERM, request_exit)
+    signal.signal(signal.SIGINT, request_exit)
+    try:
+        server.run()
+    finally:
+        ledger.close()
+        for client in nodes.values():
+            client.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

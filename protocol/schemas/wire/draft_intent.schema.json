@@ -45,6 +45,10 @@
     "proposed_params": {
       "additionalProperties": false,
       "properties": {
+        "amount": {
+          "pattern": "^(0|[1-9][0-9]{0,19})$",
+          "type": "string"
+        },
         "app_terms": {
           "anyOf": [
             {
@@ -73,6 +77,18 @@
               "type": "null"
             }
           ]
+        },
+        "disposition_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "evidence_digest": {
+          "pattern": "^s512:[0-9a-f]{128}$",
+          "type": "string"
+        },
+        "hold_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
         },
         "in_reply_to": {
           "anyOf": [

@@ -1,0 +1,128 @@
+{
+  "$id": "wwaa-poc/v1/verify.response",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Socket response carrying one import report or a refusal.",
+  "properties": {
+    "code": {
+      "anyOf": [
+        {
+          "enum": [
+            "UNTYPED_PROPOSAL",
+            "ACTION_NOT_IN_MANDATE",
+            "RECIPIENT_NOT_ALLOWED",
+            "DATA_SCOPE_EXCEEDED",
+            "BUDGET_EXCEEDED",
+            "FEE_LIMIT_EXCEEDED",
+            "MANDATE_EXPIRED",
+            "POLICY_EPOCH_SUPERSEDED",
+            "KEY_NOT_IN_KEYSET",
+            "TERMS_NOT_PINNED",
+            "TERM_CID_MISMATCH",
+            "UNKNOWN_CRITICAL_EXTENSION",
+            "GRANT_RESTRICTED",
+            "DELEGATION_WIDENING",
+            "WRITER_FENCED",
+            "APPROVAL_REQUIRED",
+            "RESERVATION_PENDING",
+            "EFFECT_UNKNOWN",
+            "STATUS_WATERMARK_STALE",
+            "VERIFICATION_UNAVAILABLE",
+            "PROCEDURE_NOT_CURRENT",
+            "MANDATE_ISSUER_NOT_COLD_ROOT",
+            "PRINCIPAL_MISMATCH",
+            "POLICY_UPDATE_NOT_COLD_ROOT",
+            "POLICY_EPOCH_CAS_CONFLICT",
+            "ROYALTY_NO_UTILIZATION_EVENT",
+            "EVIDENCE_SIGNATURE_INVALID",
+            "NOT_MECHANICAL",
+            "COORDINATE_ALREADY_SIGNED",
+            "EVIDENCE_EQUIVOCATED",
+            "PAYLOAD_DIGEST_MISMATCH",
+            "NOT_YET_VALID",
+            "VALIDITY_EXPIRED",
+            "NONCE_REPLAY",
+            "COSIGN_MISSING",
+            "COSIGN_SAME_KEY",
+            "SLOT_MISMATCH",
+            "EQUIVOCATION_PROVEN",
+            "EXTENSION_MISSING"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "report": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "items_verified": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "manifest_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "schema": {
+              "const": "wwaa-poc/verify.import_report/1"
+            },
+            "unresolved_effects_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "writer_fence": {
+              "anyOf": [
+                {
+                  "pattern": "^s512:[0-9a-f]{128}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "schema",
+            "manifest_digest",
+            "items_verified",
+            "writer_fence",
+            "unresolved_effects_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "req_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "result": {
+      "enum": [
+        "VERIFIED",
+        "REFUSED"
+      ],
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/verify.response/1"
+    }
+  },
+  "required": [
+    "schema",
+    "req_id",
+    "result",
+    "code",
+    "report"
+  ],
+  "title": "verify.response",
+  "type": "object"
+}

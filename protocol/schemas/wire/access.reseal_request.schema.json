@@ -1,0 +1,46 @@
+{
+  "$id": "wwaa-poc/v1/access.reseal_request",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Request to reseal a delivery, signed in a WWAP envelope (purpose WWAP_ENVELOPE, delegate key).",
+  "properties": {
+    "new_kem_key_id": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "old_sealed_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "order_ref": {
+      "pattern": "^s512:[0-9a-f]{128}$",
+      "type": "string"
+    },
+    "recipient_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "reseal_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/access.reseal_request/1"
+    },
+    "sender_authority_id": {
+      "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "reseal_id",
+    "old_sealed_id",
+    "order_ref",
+    "new_kem_key_id",
+    "sender_authority_id",
+    "recipient_authority_id"
+  ],
+  "title": "access.reseal_request",
+  "type": "object"
+}

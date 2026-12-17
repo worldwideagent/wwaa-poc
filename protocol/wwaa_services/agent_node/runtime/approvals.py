@@ -1,0 +1,529 @@
+"""Owner-approval request lifecycle and cold-root verification.
+
+Owner-only acts (issuing a root mandate, bumping the policy epoch / client
+rebind, promoting into SPINE Procedures) always hand off to the trusted owner
+console on its own origin (``WWAA_CONSOLE_ORIGIN``) and are accepted back only
+after verifying the cold-root signature against the block-attested cold-root
+public key from the ledger (spec CLI-008..012, p.368).
+"""
+
+from __future__ import annotations
+
+import base64
+import secrets
+from typing import TYPE_CHECKING, Any
+
+from wwaa_core.actions import ActionKind
+from wwaa_core.canonical import dumps, format_index, parse_index
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
+from wwaa_core.errors import ApiErrorCode, ReasonCode
+from wwaa_core.mandates import (
+    DEFAULT_DENIED_RIGHTS_ACTIONS,
+    ROOT_SIGN_SUITE,
+    build_root_mandate,
+    canonical_mandate_bytes,
+    mandate_digest,
+    verify_signature_block,
+)
+from wwaa_core.types import record_digest, validate
+from wwaa_core.types.signing import SignPurpose
+
+from wwaa_services.agent_node.api_contract import (
+    ApiProblemError,
+    ApprovalHandoff,
+    CallerAuth,
+    MandateRequestInput,
+    MandateRequestResponse,
+)
+from wwaa_services.agent_node.border_contract import ServiceProblemError
+from wwaa_services.agent_node.mesh_contract import (
+    ApprovalRequestCardResponse,
+    AssetLimitSummary,
+    MandateApprovalCard,
+    OwnerApprovalAck,
+    OwnerApprovalSubmission,
+    PolicyUpdateApprovalCard,
+    PromotionApprovalCard,
+)
+from wwaa_services.agent_node.runtime.status import StatusUnavailableError
+from wwaa_services.ledger_node.contract import PolicyUpdateRequest
+
+if TYPE_CHECKING:
+    from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
+
+_EXPECTED_PURPOSE: dict[str, SignPurpose] = {
+    "auth.mandate": SignPurpose.ROOT_MANDATE,
+    "auth.policy_update": SignPurpose.POLICY_UPDATE,
+    "client.rebind": SignPurpose.POLICY_UPDATE,
+    "spine.owner_approval": SignPurpose.APPROVAL,
+}
+
+
+class ApprovalManager:
+    """Creates, serves, verifies, and applies owner-approved cold-root records."""
+
+    def __init__(self, engine: AgentNodeEngine) -> None:
+        self._engine = engine
+
+    def request_mandate(
+        self,
+        caller: CallerAuth,
+        body: MandateRequestInput,
+        *,
+        idempotency_key: str,
+    ) -> MandateRequestResponse:
+        """Build a canonical root mandate draft and return an owner-console hand-off."""
+        body_digest = digest_text(digest(tag_for("app_schema"), dumps(body.model_dump(mode="json"))))
+        cached = self._engine.check_idempotency("request_mandate", idempotency_key, body_digest)
+        if cached is not None:
+            return MandateRequestResponse.model_validate(cached)
+
+        try:
+            status = self._engine.status.get_account_status(self._engine.account_id, respect_pause=True)
+        except StatusUnavailableError as exc:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.VERIFICATION_UNAVAILABLE,
+                f"cannot build mandate request without attested account status: {exc}",
+            ) from exc
+
+        epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+        cold_root_key_id = status.keyset["cold_root_key_id"]
+        policy_digest = status.policy_state["active_policy_root"]
+        delegate_id = f"delegate-{self._engine.config.runtime_id}"
+        audience = body.recipient_rules[0] if len(body.recipient_rules) == 1 else "mesh"
+        mandate_id = f"mandate-{secrets.token_hex(6)}"
+        budget_authority_id = body.budget_authority_id or f"budget-{mandate_id}"
+
+        try:
+            mandate_body = build_root_mandate(
+                mandate_id=mandate_id,
+                principal_id=self._engine.account_id,
+                delegate_id=delegate_id,
+                audience=audience,
+                policy_digest=policy_digest,
+                allowed_actions=body.allowed_actions,
+                recipient_rules=body.recipient_rules,
+                purpose_rules=body.purpose_rules,
+                data_scope=body.data_scope,
+                per_asset_limits=[lim.model_dump(mode="json") for lim in body.per_asset_limits],
+                fee_limits=[lim.model_dump(mode="json") for lim in body.fee_limits],
+                budget_authority_id=budget_authority_id,
+                expires_at=body.expires_at,
+                issuer_key_id=cold_root_key_id,
+                depth_remaining=1,
+                window_epochs=body.window_epochs,
+            )
+        except ValueError as exc:
+            raise ApiProblemError.from_api_error(ApiErrorCode.SCHEMA_INVALID, str(exc)) from exc
+
+        canonical_bytes = canonical_mandate_bytes(mandate_body)
+        req_digest = mandate_digest(mandate_body)
+        card = MandateApprovalCard(
+            mandate_id=mandate_id,
+            delegate_id=delegate_id,
+            policy_digest=policy_digest,
+            allowed_actions=[ActionKind(a) for a in mandate_body["allowed_actions"]],
+            denied_rights_actions=[ActionKind(a) for a in sorted(DEFAULT_DENIED_RIGHTS_ACTIONS)],
+            recipient_rules=list(mandate_body["recipient_rules"]),
+            purpose_rules=list(mandate_body["purpose_rules"]),
+            data_scope=list(mandate_body["data_scope"]),
+            per_asset_limits=[
+                AssetLimitSummary(
+                    asset_id=row["asset_id"],
+                    exponent=FIXTURE_ASSET_EXPONENT,
+                    max_amount=row["max_amount"],
+                )
+                for row in mandate_body["per_asset_limits"]
+            ],
+            fee_limits=[
+                AssetLimitSummary(
+                    asset_id=row["asset_id"],
+                    exponent=FIXTURE_ASSET_EXPONENT,
+                    max_amount=row["max_amount"],
+                )
+                for row in mandate_body["fee_limits"]
+            ],
+            budget_authority_id=budget_authority_id,
+            window_epochs=mandate_body["budget_window_and_refund_rule"]["window_epochs"],
+            expires_at=mandate_body["expires_at"],
+        )
+        self._engine.store.save_approval_request(
+            approval_request_digest=req_digest,
+            kind="MANDATE_ISSUE",
+            subject_digest=req_digest,
+            status="PENDING",
+            expires_at=mandate_body["expires_at"],
+            card=card.model_dump(mode="json"),
+            canonical_payload_b64=base64.b64encode(canonical_bytes).decode("ascii"),
+            canonical_payload_digest=req_digest,
+            epoch=epoch,
+        )
+        handoff = self._make_handoff(
+            approval_request_digest=req_digest,
+            kind="MANDATE_ISSUE",
+            expires_at=mandate_body["expires_at"],
+            status="PENDING",
+        )
+        resp = MandateRequestResponse(
+            decision="INDETERMINATE",
+            sub_state="NEEDS_APPROVAL",
+            reason_codes=[ReasonCode.APPROVAL_REQUIRED],
+            approval=handoff,
+        )
+        self._engine.store.save_idempotency(
+            "request_mandate", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+        )
+        return resp
+
+    def create_policy_update_request(
+        self,
+        *,
+        kind: str,
+        policy_update_body: dict[str, Any],
+        expires_at: str,
+    ) -> ApprovalHandoff:
+        """Persist a pending ``EPOCH_BUMP`` or ``CLIENT_REBIND`` approval request."""
+        record_type = "client.rebind" if kind == "CLIENT_REBIND" else "auth.policy_update"
+        validated = validate(record_type, policy_update_body)
+        canonical_bytes = dumps(validated)
+        req_digest = digest_text(record_digest(record_type, validated))
+        epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+        card = PolicyUpdateApprovalCard(
+            expected_policy_epoch=validated["expected_policy_epoch"],
+            policy_epoch=validated["policy_epoch"],
+            active_policy_root=validated.get("active_policy_root"),
+            keyset_commitment=validated.get("keyset_commitment"),
+            new_delegate_key_id=validated.get("new_delegate_key_id"),
+            writer_fence=validated.get("writer_fence"),
+            predecessor_update_digest=validated.get("predecessor_update_digest"),
+        )
+        self._engine.store.save_approval_request(
+            approval_request_digest=req_digest,
+            kind=kind,
+            subject_digest=req_digest,
+            status="PENDING",
+            expires_at=expires_at,
+            card=card.model_dump(mode="json"),
+            canonical_payload_b64=base64.b64encode(canonical_bytes).decode("ascii"),
+            canonical_payload_digest=req_digest,
+            epoch=epoch,
+        )
+        return self._make_handoff(
+            approval_request_digest=req_digest,
+            kind=kind,
+            expires_at=expires_at,
+            status="PENDING",
+        )
+
+    def _make_handoff(
+        self,
+        *,
+        approval_request_digest: str,
+        kind: str,
+        expires_at: str,
+        status: str,
+    ) -> ApprovalHandoff:
+        return ApprovalHandoff(
+            approval_request_digest=approval_request_digest,
+            kind=kind,  # type: ignore[arg-type]
+            url=f"{self._engine.config.console_origin}/approve/{approval_request_digest}",
+            account_id=self._engine.account_id,
+            node_id=self._engine.node_id,
+            expires_at=expires_at,
+            status=status,  # type: ignore[arg-type]
+        )
+
+    def get_approval_handoff(self, approval_request_digest: str) -> ApprovalHandoff:
+        row = self._engine.store.get_approval(approval_request_digest)
+        if row is None:
+            raise ApiProblemError.not_found(f"approval {approval_request_digest} not found")
+        return self._make_handoff(
+            approval_request_digest=row["approval_request_digest"],
+            kind=row["kind"],
+            expires_at=row["expires_at"],
+            status=row["status"],
+        )
+
+    def get_approval_request_card(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
+        """Return canonical bytes and typed card fields for ``owner-console``."""
+        row = self._engine.store.get_approval(approval_request_digest)
+        if row is None:
+            raise ServiceProblemError.not_found(f"approval request {approval_request_digest} not found")
+        kind = row["kind"]
+        card = row["card"]
+        return ApprovalRequestCardResponse(
+            approval_request_digest=row["approval_request_digest"],
+            kind=kind,
+            subject_digest=row["subject_digest"],
+            account_id=self._engine.account_id,
+            node_id=self._engine.node_id,
+            expires_at=row["expires_at"],
+            status=row["status"],
+            canonical_payload_b64=row["canonical_payload_b64"],
+            canonical_payload_digest=row["canonical_payload_digest"],
+            mandate_card=MandateApprovalCard.model_validate(card) if kind == "MANDATE_ISSUE" else None,
+            promotion_card=(
+                PromotionApprovalCard.model_validate(card) if kind == "PROMOTION_APPROVAL" else None
+            ),
+            policy_card=(
+                PolicyUpdateApprovalCard.model_validate(card)
+                if kind in {"EPOCH_BUMP", "CLIENT_REBIND"}
+                else None
+            ),
+            action_card=None,
+            untrusted_app_label=None,
+        )
+
+    def submit_owner_approval(
+        self,
+        body: OwnerApprovalSubmission,
+        *,
+        idempotency_key: str,
+    ) -> OwnerApprovalAck:
+        """Verify a cold-root-signed approval result against attested keys and apply it."""
+        body_digest = digest_text(digest(tag_for("app_schema"), dumps(body.model_dump(mode="json"))))
+        cached = self._engine.check_service_idempotency("owner_approval", idempotency_key, body_digest)
+        if cached is not None:
+            return OwnerApprovalAck.model_validate(cached)
+
+        req = self._engine.store.get_approval(body.approval_request_digest)
+        if req is None:
+            raise ServiceProblemError.not_found(
+                f"approval request {body.approval_request_digest} not found"
+            )
+
+        if body.outcome == "REJECTED":
+            self._engine.store.resolve_approval(
+                approval_request_digest=body.approval_request_digest,
+                status="REJECTED",
+                rejection_note=body.rejection_note,
+            )
+            self._emit_approval_resolved(body.approval_request_digest, "REJECTED")
+            ack = OwnerApprovalAck(
+                approval_request_digest=body.approval_request_digest,
+                accepted=True,
+                status="REJECTED",
+                verified_cold_root_key_id=None,
+                reason_codes=[],
+            )
+            self._engine.store.save_idempotency(
+                "owner_approval", idempotency_key, body_digest, 200, ack.model_dump(mode="json")
+            )
+            return ack
+
+        assert body.signed_record_type is not None
+        assert body.signed_record is not None
+        assert body.signature is not None
+
+        try:
+            status = self._engine.status.get_account_status(self._engine.account_id, respect_pause=False)
+        except StatusUnavailableError as exc:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.VERIFICATION_UNAVAILABLE,
+                f"attested ledger status unavailable: {exc}",
+            ) from exc
+
+        cold_root_key_id = status.keyset["cold_root_key_id"]
+        cold_root_key = status.keys.get(cold_root_key_id)
+        if cold_root_key is None:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.KEY_NOT_IN_KEYSET,
+                "attested cold-root public key is missing",
+            )
+
+        rec_digest = digest_text(record_digest(body.signed_record_type, body.signed_record))
+        if rec_digest != req["canonical_payload_digest"]:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+                "signed record digest does not match approval request canonical bytes",
+            )
+
+        expected_purpose = _EXPECTED_PURPOSE[body.signed_record_type]
+        sig_reasons = verify_signature_block(
+            body.signature,
+            expected_purpose=expected_purpose,
+            expected_payload_digest=rec_digest,
+            expected_suite=ROOT_SIGN_SUITE,
+            key_record=cold_root_key,
+            expected_key_id=cold_root_key_id,
+        )
+        if sig_reasons:
+            fail_code = (
+                ReasonCode.MANDATE_ISSUER_NOT_COLD_ROOT
+                if body.signed_record_type == "auth.mandate"
+                and body.signature.get("key_id") != cold_root_key_id
+                else (
+                    ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT
+                    if body.signed_record_type in {"auth.policy_update", "client.rebind"}
+                    else sig_reasons[0]
+                )
+            )
+            raise ServiceProblemError.from_reason(
+                fail_code,
+                f"cold-root signature verification failed: {[r.value for r in sig_reasons]}",
+                extra_reasons=sig_reasons,
+            )
+
+        epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+
+        # Act on the verified cold-root approval.
+        if body.signed_record_type == "auth.mandate":
+            self._apply_verified_mandate(body.signed_record, body.signature, rec_digest, epoch)
+        elif body.signed_record_type in {"auth.policy_update", "client.rebind"}:
+            self._apply_verified_policy_update(
+                body.signed_record_type,
+                body.signed_record,
+                body.signature,
+                status,
+                epoch,
+            )
+        elif body.signed_record_type == "spine.owner_approval":
+            self._engine.memory.commit_owner_approved_promotion(
+                approval_request_digest=body.approval_request_digest,
+                owner_approval=body.signed_record,
+                owner_signature=body.signature,
+            )
+
+        self._engine.store.resolve_approval(
+            approval_request_digest=body.approval_request_digest,
+            status="APPROVED",
+            signed_record_type=body.signed_record_type,
+            signed_record=body.signed_record,
+            signature=body.signature,
+            verified_cold_root_key_id=cold_root_key_id,
+        )
+        self._emit_approval_resolved(body.approval_request_digest, "APPROVED")
+        ack = OwnerApprovalAck(
+            approval_request_digest=body.approval_request_digest,
+            accepted=True,
+            status="APPROVED",
+            verified_cold_root_key_id=cold_root_key_id,
+            reason_codes=[],
+        )
+        self._engine.store.save_idempotency(
+            "owner_approval", idempotency_key, body_digest, 200, ack.model_dump(mode="json")
+        )
+        return ack
+
+    def _apply_verified_mandate(
+        self,
+        mandate_body: dict[str, Any],
+        sig_block: dict[str, Any],
+        m_digest: str,
+        epoch: int,
+    ) -> None:
+        self._engine.store.save_mandate(
+            mandate_digest=m_digest,
+            mandate_id=mandate_body["mandate_id"],
+            parent_digest=mandate_body["attenuation"]["parent_mandate_digest"],
+            body=mandate_body,
+            signature=sig_block,
+            epoch=epoch,
+            active=True,
+        )
+        # Record a SPINE revision for the approved mandate (object_id = mandate_id) so BOMs can cite it.
+        rev = self._engine.memory.spine.capture(
+            mandate_body["mandate_id"],
+            {
+                "mandate_id": mandate_body["mandate_id"],
+                "mandate_digest": m_digest,
+                "budget_authority_id": mandate_body["budget_authority_id"],
+                "expires_at": mandate_body["expires_at"],
+            },
+            capabilities=("ingest",),
+            author_principal=self._engine.account_id,
+            purpose="protocol:mandate",
+            compartment="PRIVATE",
+            valid_from=format_index(epoch),
+        )
+        self._engine.store.set_meta(f"mandate_rev:{mandate_body['mandate_id']}", rev.revision_id)
+
+    def _apply_verified_policy_update(
+        self,
+        record_type: str,
+        policy_body: dict[str, Any],
+        cold_sig: dict[str, Any],
+        status: Any,
+        epoch: int,
+    ) -> None:
+        update_digest = digest_text(record_digest(record_type, policy_body))
+        new_epoch = parse_index(policy_body["policy_epoch"])
+        delegate_key_id = status.keyset["delegate_key_ids"][0]
+        suite_id = status.keys[delegate_key_id]["suite_id"]
+        ack_ctx = validate(
+            "signed.context",
+            {
+                "schema": "wwaa-poc/signed.context/1",
+                "protocol_id": "wwaa-poc",
+                "profile_version": "1",
+                "suite_id": suite_id,
+                "execution_domain_digest": status.execution_domain_digest,
+                "account_id": self._engine.account_id,
+                "policy_epoch": format_index(new_epoch),
+                "authority_id": f"delegate-{self._engine.config.runtime_id}",
+                "purpose": SignPurpose.POLICY_ACK.value,
+                "audience": self._engine.genesis.ledger.issuer,
+                "operation_id": f"polupd-{new_epoch}-{secrets.token_hex(4)}",
+                "nonce": secrets.token_bytes(32).hex(),
+                "validity_and_fence": {
+                    "not_before": format_index(epoch),
+                    "expires_at": format_index(epoch + 168),
+                    "writer_fence": policy_body.get("writer_fence"),
+                },
+                "keyset_commitment": policy_body.get("keyset_commitment", status.policy_state["keyset_commitment"]),
+                "payload_digest": update_digest,
+            },
+        )
+        sign_res = self._engine.signer.apply_policy_update(
+            account_id=self._engine.account_id,
+            m=ack_ctx,
+            policy_update=policy_body,
+            cold_root_signature=cold_sig,
+        )
+        if not sign_res.ok:
+            raise ServiceProblemError.from_reason(
+                sign_res.code or ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
+                "isolated signer refused policy update",
+            )
+
+        resp = self._engine.ledger.submit_policy_update(
+            PolicyUpdateRequest(
+                record_type=record_type,  # type: ignore[arg-type]
+                body=policy_body,
+                signature=cold_sig,
+                await_finality=True,
+            ),
+            idempotency_key=f"idem-polupd-{update_digest[:24]}",
+        )
+        if resp.status == "REJECTED":
+            code = resp.reason_codes[0] if resp.reason_codes else ReasonCode.POLICY_EPOCH_CAS_CONFLICT
+            raise ServiceProblemError.from_reason(code, "ledger rejected policy update")
+        self._engine.store.set_meta("policy_epoch", resp.policy_epoch)
+        self._engine.emit_event(
+            kind="policy.epoch_changed",
+            verification={
+                "verified": True,
+                "sender_authority_id": self._engine.genesis.ledger.issuer,
+                "policy_epoch": resp.policy_epoch,
+                "checkpoint_seq": resp.checkpoint_seq,
+            },
+            payload={"policy_epoch": resp.policy_epoch, "record_type": record_type},
+        )
+
+    def _emit_approval_resolved(self, approval_request_digest: str, status_val: str) -> None:
+        self._engine.emit_event(
+            kind="approval.resolved",
+            verification={
+                "verified": True,
+                "sender_authority_id": self._engine.account_id,
+                "policy_epoch": self._engine.store.get_meta("policy_epoch", "1"),
+                "checkpoint_seq": None,
+            },
+            payload={
+                "approval_request_digest": approval_request_digest,
+                "status": status_val,
+            },
+        )
+
+
+__all__ = ["ApprovalManager"]
