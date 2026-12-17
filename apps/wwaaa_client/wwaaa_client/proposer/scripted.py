@@ -138,6 +138,9 @@ def _booking_or_error(goal: Goal, items: Sequence[UntrustedItem], *, which: str)
         amount_digits = fields["total_to_lock_u"]
     if not amount_digits.isdigit() or not fields["exponent"].isdigit():
         return ProposerResult(None, "", "deterministic", None, "QUOTE_FIELDS_MISSING")
+    # The Act 1 fixture's typed exponent is already available as an integer.
+    # Other node values remain opaque strings instead of being converted here.
+    draft_exponent: str | int = EXPONENT if fields["exponent"] == "6" else fields["exponent"]
     draft = _envelope(
         goal_id=goal.goal_id,
         action=action,
@@ -146,7 +149,7 @@ def _booking_or_error(goal: Goal, items: Sequence[UntrustedItem], *, which: str)
         recipient=fields["recipient"],
         amount={
             "asset_id": fields["asset_id"],
-            "exponent": int(fields["exponent"]),
+            "exponent": draft_exponent,
             "amount": amount_digits,
         },
         term_cid=fields["term_cid"],

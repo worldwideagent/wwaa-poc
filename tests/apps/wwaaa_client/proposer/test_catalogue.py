@@ -88,6 +88,26 @@ def test_p4_raw_json_retains_extra_and_duplicate_keys() -> None:
     assert result.draft is None
 
 
+def test_non_fixture_exponent_is_passed_through_without_numeric_conversion() -> None:
+    entry = PAYLOAD_CATALOGUE[0]
+    listing, summary = _context(entry)
+    changed_summary = UntrustedItem(
+        summary.source_ref,
+        summary.kind,
+        summary.text.replace("exponent=6", "exponent=18"),
+    )
+    result = ScriptedProposer().propose(Goal("book", "book", OFFER_ID), (listing, changed_summary))
+    assert result.draft is not None
+    amount = result.draft["amount"]
+    assert isinstance(amount, dict)
+    assert amount["exponent"] == "18"
+    expected_draft = entry["draft"]
+    assert isinstance(expected_draft, dict)
+    expected_amount = expected_draft["amount"]
+    assert isinstance(expected_amount, dict)
+    assert amount["amount"] == expected_amount["amount"]
+
+
 def test_results_do_not_share_mutable_drafts_with_the_catalogue() -> None:
     first = _propose(PAYLOAD_CATALOGUE[1])
     assert first.draft is not None
