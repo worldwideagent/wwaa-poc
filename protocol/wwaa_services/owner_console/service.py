@@ -32,7 +32,6 @@ from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import build_mandate_signed_context, key_id_for_record, make_key_record
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignerOp
-from wwaa_core.wwap._pending_contract import PendingReason
 
 from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.mesh_contract import (
@@ -538,7 +537,7 @@ class OwnerConsoleService:
                 node_id=card.node_id,
                 outcome="REFUSED",
                 canonical_payload_digest=card.canonical_payload_digest,
-                reason_code=PendingReason.VALIDITY_EXPIRED.value,
+                reason_code=ReasonCode.VALIDITY_EXPIRED.value,
                 logical_epoch=card.current_epoch,
             )
             raise ConsoleProblemError(
@@ -546,7 +545,7 @@ class OwnerConsoleService:
                 code="DENIED",
                 title="Approval Request Expired",
                 detail="Cannot approve an expired approval request.",
-                reason_codes=(PendingReason.VALIDITY_EXPIRED,),
+                reason_codes=(ReasonCode.VALIDITY_EXPIRED,),
             )
 
         current_epoch = parse_index(card.current_epoch) if card.current_epoch is not None else None

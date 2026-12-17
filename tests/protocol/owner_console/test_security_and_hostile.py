@@ -17,7 +17,6 @@ from wwaa_core.canonical import dumps
 from wwaa_core.dst import digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest
-from wwaa_core.wwap._pending_contract import PendingReason
 from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
 from wwaa_services.agent_node.border_contract import SyncASGITransport
 from wwaa_services.owner_console import (
@@ -139,7 +138,7 @@ def test_digest_mismatch_and_noncanonical_bytes_refused(console_harness: Console
         r1 = client.get(f"/approve/{bad_bytes_resp.approval_request_digest}")
         assert r1.status_code == 422
         assert r1.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
-        assert PendingReason.PAYLOAD_DIGEST_MISMATCH.value in r1.json()["reason_codes"]
+        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH.value in r1.json()["reason_codes"]
         _assert_security_headers(r1)
 
         r2 = client.get(f"/approve/{noncanon_digest}")
@@ -151,7 +150,7 @@ def test_digest_mismatch_and_noncanonical_bytes_refused(console_harness: Console
         r3 = client.get(f"/approve/{lying_digest}")
         assert r3.status_code == 422
         assert r3.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
-        assert PendingReason.PAYLOAD_DIGEST_MISMATCH.value in r3.json()["reason_codes"]
+        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH.value in r3.json()["reason_codes"]
         _assert_security_headers(r3)
 
     assert _cold_count(console_harness) == before
@@ -464,12 +463,47 @@ def test_no_scripts_no_event_handlers_no_external_urls_and_all_headers_everywher
             ("/redoc", 404),
             ("/openapi.json", 404),
             ("/approve/not-a-digest", 400),
-            (f"/approve/{digest_text(record_digest('auth.mandate', copy.deepcopy(make_mandate_card_response(cold_key_id=console_harness.cold_device.owner1_key_id)[1])))}", 404),
         ):
             err_resp = client.get(err_path)
             assert err_resp.status_code == expected_status
             assert err_resp.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
             _assert_security_headers(err_resp)
+
+        # Deep-link GET /approve/{unknown_digest} renders a plain 404 HTML page with zero reflected input.
+        unknown_digest = digest_text(
+            record_digest(
+                "auth.mandate",
+                copy.deepcopy(
+                    make_mandate_card_response(cold_key_id=console_harness.cold_device.owner1_key_id)[1]
+                ),
+            )
+        )
+        nf_html = client.get(
+            f"/approve/{unknown_digest}",
+            params={"ref": "<script>REFLECT_CANARY_8888</script>"},
+        )
+        assert nf_html.status_code == 404
+        assert nf_html.headers["content-type"].startswith("text/html")
+        _assert_security_headers(nf_html)
+        assert "Approval Request Not Found" in nf_html.text
+        assert unknown_digest not in nf_html.text
+        assert unknown_digest[5:21] not in nf_html.text
+        assert "REFLECT_CANARY_8888" not in nf_html.text
+        nf_inspector = SecurityHtmlInspector()
+        nf_inspector.feed(nf_html.text)
+        assert nf_inspector.scripts == []
+        assert nf_inspector.event_handlers == []
+        assert nf_inspector.inline_styles == []
+
+        # Explicit JSON Accept receives 404 problem+json, also without reflecting the unknown digest.
+        nf_json = client.get(
+            f"/approve/{unknown_digest}",
+            headers={"Accept": PROBLEM_MEDIA_TYPE},
+        )
+        assert nf_json.status_code == 404
+        assert nf_json.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
+        _assert_security_headers(nf_json)
+        assert unknown_digest not in nf_json.text
 
     # Templates must have autoescape enabled for every type and zero |safe filters.
     env = build_templates().env

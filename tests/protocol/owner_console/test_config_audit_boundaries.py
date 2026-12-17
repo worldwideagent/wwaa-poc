@@ -24,7 +24,9 @@ from wwaa_services.owner_console import (
 
 from .conftest import (
     NODE_PRIMARY,
+    NODE_STANDBY,
     OWNER_PRIMARY,
+    OWNER_SECONDARY,
     PUBLIC_ORIGIN,
     ConsoleHarness,
     extract_csrf_and_code,
@@ -134,8 +136,35 @@ def test_outcome_audit_log_hash_chain_and_tamper_detection(tmp_path: Path) -> No
 
 
 @pytest.mark.unit
-def test_genesis_directory_rejects_malformed_and_missing_files(tmp_path: Path) -> None:
-    """Genesis loader fails closed on missing or non-canonical/invalid key records."""
+def test_genesis_directory_wraps_bootstrap_genesis_and_rejects_malformed(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """GenesisDirectory delegates to bootstrap.genesis.load and rejects missing/malformed files."""
+    directory = load_genesis_directory(console_harness.cold_device.genesis_path)
+    assert directory.genesis is not None
+    assert directory.execution_domain_digest == console_harness.cold_device.genesis.ledger.execution_domain_digest
+    assert directory.sequencer_url == "http://10.213.77.6:7200"
+    assert directory.all_owner_ids() == (OWNER_PRIMARY, OWNER_SECONDARY)
+
+    primary_owner = directory.owner_for(OWNER_PRIMARY)
+    assert primary_owner is not None
+    assert primary_owner.cold_root_key_id == console_harness.cold_device.owner1_key_id
+    assert primary_owner.cold_root_public_key == console_harness.cold_device.owner1_public_key
+    assert primary_owner.node_ids == (NODE_PRIMARY,)
+    assert primary_owner.petname == "Primary Owner"
+
+    primary_node = directory.node_for(NODE_PRIMARY)
+    assert primary_node is not None
+    assert primary_node.account_id == OWNER_PRIMARY
+    assert primary_node.mesh_url == "http://10.213.77.2:7000"
+
+    standby_node = directory.node_for(NODE_STANDBY)
+    assert standby_node is not None
+    assert standby_node.account_id is None
+    assert standby_node.mesh_url == "http://10.213.77.3:7000"
+    assert standby_node.delegate_key_ids == (console_harness.standby_delegate_key_id,)
+
     with pytest.raises(DirectoryError):
         load_genesis_directory(tmp_path / "missing.json")
 
@@ -327,7 +356,7 @@ def test_cli_module_entrypoint_help_and_runtime_builder(
         health = svc.health_summary()
         assert health["status"] == "ok"
         assert health["owners_count"] == 2
-        assert health["nodes_count"] == 2
+        assert health["nodes_count"] == 3
     finally:
         svc.close()
 

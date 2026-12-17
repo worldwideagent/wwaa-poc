@@ -1,8 +1,10 @@
-"""Session fixtures for owner-console tests using a real cold-device subprocess.
+"""Session fixtures for owner-console tests using real cold-device and bootstrap genesis.
 
 All cryptography is real (SLH-DSA-SHAKE-128s inside a real ``cold_device``
-subprocess listening on a Unix socket under ``/tmp``). No cryptography is
-mocked and no wall-clock assertions are made.
+subprocess listening on a Unix socket under ``/tmp``; real SLH-DSA-SHAKE-128f
+and FrodoKEM-640-SHAKE public records assembled into ``genesis.json`` by
+``wwaa_services.bootstrap.__main__.run_bootstrap``). No cryptography is mocked
+and no wall-clock assertions are made.
 """
 
 from __future__ import annotations
@@ -24,11 +26,16 @@ from typing import Any
 import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import dumps, loads_strict
-from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq import (
+    SUITE_FRODOKEM_640_SHAKE,
+    SUITE_SLH_DSA_128F,
+)
+from wwaa_core.crypto_pq.secret import generate_kem_keypair, generate_sig_keypair
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode
-from wwaa_core.mandates import build_root_mandate, key_id_for_record, keyset_commitment, make_key_record
+from wwaa_core.mandates import build_root_mandate, key_id_for_record, make_key_record
 from wwaa_core.types import record_digest, validate
+from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.border_contract import ServiceProblemError, SyncASGITransport
 from wwaa_services.agent_node.mesh_contract import (
     ActionApprovalCard,
@@ -42,6 +49,12 @@ from wwaa_services.agent_node.mesh_contract import (
     PromotionApprovalCard,
     create_owner_app,
 )
+from wwaa_services.bootstrap import (
+    SIGNER_PUBLIC_FILENAME,
+    Genesis,
+    write_validator_public_record,
+)
+from wwaa_services.bootstrap.__main__ import run_bootstrap
 from wwaa_services.cold_device.client import ColdDeviceClient
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
@@ -66,14 +79,15 @@ OWNER_PRIMARY = "acct-owner-1"
 OWNER_SECONDARY = "acct-owner-2"
 NODE_PRIMARY = "node-owner-1"
 NODE_SECONDARY = "node-owner-2"
+NODE_STANDBY = "node-standby"
+SIGNER_PRIMARY = "signer-owner-1"
+SIGNER_SECONDARY = "signer-owner-2"
+SIGNER_STANDBY = "signer-standby"
+VALIDATOR_IDS: tuple[str, ...] = ("validator-1", "validator-2", "validator-3")
+
 PUBLIC_ORIGIN = "http://owner.localhost:8088"
-EXECUTION_DOMAIN_DIGEST = "s512:" + ("11" * 64)
-POLICY_ROOT_E1 = "s512:" + ("22" * 64)
 POLICY_ROOT_E2 = "s512:" + ("23" * 64)
 CHECKPOINT_DIGEST = "s512:" + ("33" * 64)
-VALIDATOR_SET_DIGEST = "s512:" + ("44" * 64)
-DELEGATE_KEY_ID_1 = "s512:" + ("55" * 64)
-DELEGATE_KEY_ID_2 = "s512:" + ("56" * 64)
 WRITER_FENCE_DIGEST = "s512:" + ("66" * 64)
 TERM_CID_SAMPLE = "s512:" + ("77" * 64)
 
@@ -114,9 +128,28 @@ def stop_process(proc: subprocess.Popen[bytes]) -> None:
         proc.wait(timeout=5)
 
 
+def _write_signer_public_dir(pub_dir: Path) -> None:
+    """Generate real 128f/FrodoKEM keys and write canonical public-only signer records."""
+    pub_dir.mkdir(parents=True, exist_ok=True)
+    del_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
+    adj_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
+    kem_kp = generate_kem_keypair(SUITE_FRODOKEM_640_SHAKE)
+
+    del_rec = make_key_record(SUITE_SLH_DSA_128F, del_kp.public_key)
+    adj_rec = make_key_record(SUITE_SLH_DSA_128F, adj_kp.public_key)
+    kem_rec = make_key_record(SUITE_FRODOKEM_640_SHAKE, kem_kp.public_key)
+
+    doc = {
+        "adjudicator": {"key_id": key_id_for_record(adj_rec), "key": adj_rec},
+        "delegate": {"key_id": key_id_for_record(del_rec), "key": del_rec},
+        "kem": {"key_id": key_id_for_record(kem_rec), "key": kem_rec},
+    }
+    (pub_dir / SIGNER_PUBLIC_FILENAME).write_bytes(dumps(doc))
+
+
 @dataclass
 class ColdDeviceFixture:
-    """Running session-scoped simulated cold-device subprocess."""
+    """Running session-scoped simulated cold-device subprocess + bootstrapped genesis."""
 
     proc: subprocess.Popen[bytes]
     socket_path: Path
@@ -128,14 +161,17 @@ class ColdDeviceFixture:
     owner1_public_key: bytes
     owner2_key_id: str
     owner2_public_key: bytes
+    genesis_path: Path
+    genesis: Genesis
 
 
 @pytest.fixture(scope="session")
 def cold_device(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ColdDeviceFixture]:
-    """Start one real cold-device daemon subprocess for the test session."""
+    """Start one real cold-device daemon and run ``bootstrap`` to build ``genesis.json``."""
     base = tmp_path_factory.mktemp("console_cold")
     keys_dir = base / "keys"
-    pub_dir = base / "pub"
+    pub_root = base / "pub"
+    cold_pub_dir = pub_root / "cold-device"
     sock_path = base / "cold.sock"
     audit_log = base / "cold_audit.jsonl"
     ready_file = base / "ready"
@@ -151,7 +187,7 @@ def cold_device(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ColdDevice
         "--keys-dir",
         str(keys_dir),
         "--pub-dir",
-        str(pub_dir),
+        str(cold_pub_dir),
         "--audit-log",
         str(audit_log),
         "--allowed-uids",
@@ -163,7 +199,130 @@ def cold_device(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ColdDevice
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
+        # Generate real public-only records for signers and validators while cold-device boots.
+        pub_dirs: list[Path] = [cold_pub_dir]
+        for signer_id in (SIGNER_PRIMARY, SIGNER_SECONDARY, SIGNER_STANDBY):
+            sdir = pub_root / signer_id
+            _write_signer_public_dir(sdir)
+            pub_dirs.append(sdir)
+
+        for vid in VALIDATOR_IDS:
+            vkp = generate_sig_keypair(SUITE_SLH_DSA_128F)
+            vrec = make_key_record(SUITE_SLH_DSA_128F, vkp.public_key)
+            vdir = pub_root / vid
+            write_validator_public_record(vdir, vid, vrec)
+            pub_dirs.append(vdir)
+
         wait_for_file(ready_file, proc)
+
+        seed_path = base / "seed.json"
+        seed_doc = {
+            "schema": "wwaa-poc/seed/1",
+            "version": 1,
+            "protocol_id": "wwaa-poc",
+            "demo_only": True,
+            "ledger": {
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "log_namespace": "ledger",
+                "branch_id": "main",
+                "issuer": "ledger-sequencer",
+                "initial_epoch": "0",
+                "initial_policy_epoch": "1",
+            },
+            "validators": {
+                "threshold": 2,
+                "ids": list(VALIDATOR_IDS),
+            },
+            "runtimes": [
+                {
+                    "runtime_id": "rt-owner-1",
+                    "node_id": NODE_PRIMARY,
+                    "signer_id": SIGNER_PRIMARY,
+                    "label": "Primary Runtime",
+                },
+                {
+                    "runtime_id": "rt-owner-2",
+                    "node_id": NODE_SECONDARY,
+                    "signer_id": SIGNER_SECONDARY,
+                    "label": "Secondary Runtime",
+                },
+                {
+                    "runtime_id": "rt-standby",
+                    "node_id": NODE_STANDBY,
+                    "signer_id": SIGNER_STANDBY,
+                    "label": "Standby Runtime",
+                },
+            ],
+            "accounts": [
+                {
+                    "account_id": OWNER_PRIMARY,
+                    "label": "Primary Owner",
+                    "role": "owner",
+                    "runtime_id": "rt-owner-1",
+                    "opening_balance": "1000000000",
+                },
+                {
+                    "account_id": OWNER_SECONDARY,
+                    "label": "Secondary Owner",
+                    "role": "owner",
+                    "runtime_id": "rt-owner-2",
+                    "opening_balance": "500000000",
+                },
+                {
+                    "account_id": "issuer",
+                    "label": "Fixture Issuer",
+                    "role": "system",
+                    "runtime_id": None,
+                    "opening_balance": "0",
+                },
+                {
+                    "account_id": "commons:collector",
+                    "label": "Commons Collector",
+                    "role": "system",
+                    "runtime_id": None,
+                    "opening_balance": "0",
+                },
+                {
+                    "account_id": "commons:reserve",
+                    "label": "Commons Reserve",
+                    "role": "system",
+                    "runtime_id": None,
+                    "opening_balance": "0",
+                },
+            ],
+            "bonds": [],
+            "royalty_acceptances": [],
+            "extra_delegates": [],
+        }
+        seed_path.write_text(json.dumps(seed_doc, indent=2), encoding="utf-8")
+
+        peers_path = base / "peers.json"
+        peers_doc = {
+            "schema": "wwaa-poc/peers/1",
+            "nodes": {
+                NODE_PRIMARY: {"address": "10.213.77.2", "port": 7000},
+                NODE_SECONDARY: {"address": "10.213.77.4", "port": 7000},
+                NODE_STANDBY: {"address": "10.213.77.3", "port": 7000},
+            },
+            "sequencer": {"node_id": "ledger-sequencer", "address": "10.213.77.6", "port": 7200},
+            "validators": {
+                "validator-1": {"address": "10.213.77.35", "port": 7300},
+                "validator-2": {"address": "10.213.77.36", "port": 7300},
+                "validator-3": {"address": "10.213.77.37", "port": 7300},
+            },
+        }
+        peers_path.write_text(json.dumps(peers_doc, indent=2), encoding="utf-8")
+
+        genesis_path = base / "genesis" / "genesis.json"
+        boot_res = run_bootstrap(
+            pub_dirs=pub_dirs,
+            seed_path=seed_path,
+            peers=peers_path,
+            output_path=genesis_path,
+            signing_profile=SigningProfile.TEST_128F,
+        )
+
         client = ColdDeviceClient(sock_path)
         pub1 = client.get_public(account_id=OWNER_PRIMARY)
         pub2 = client.get_public(account_id=OWNER_SECONDARY)
@@ -173,13 +332,15 @@ def cold_device(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ColdDevice
             proc=proc,
             socket_path=sock_path,
             keys_dir=keys_dir,
-            pub_dir=pub_dir,
+            pub_dir=cold_pub_dir,
             audit_log=audit_log,
             client=client,
             owner1_key_id=pub1.key_id,
             owner1_public_key=pub1.public_key,
             owner2_key_id=pub2.key_id,
             owner2_public_key=pub2.public_key,
+            genesis_path=genesis_path,
+            genesis=boot_res.genesis,
         )
     finally:
         stop_process(proc)
@@ -188,7 +349,7 @@ def cold_device(tmp_path_factory: pytest.TempPathFactory) -> Iterator[ColdDevice
 class FakeOwnerBackend:
     """In-process fake implementing ``OwnerBackend`` over ``create_owner_app``."""
 
-    def __init__(self, *, node_id: str, account_id: str) -> None:
+    def __init__(self, *, node_id: str, account_id: str | None) -> None:
         self.node_id = node_id
         self.account_id = account_id
         self.cards: dict[str, ApprovalRequestCardResponse] = {}
@@ -242,79 +403,52 @@ class FakeSequencerBackend(UnimplementedSequencerBackend):
         current_epoch: int,
         observed_epoch: int,
         max_status_age: int,
-        cold_device: ColdDeviceFixture,
+        genesis: Genesis,
     ) -> None:
         self.current_epoch = current_epoch
         self.observed_epoch = observed_epoch
         self.max_status_age = max_status_age
-        self._cold = cold_device
+        self._genesis = genesis
         self.policy_updates: list[tuple[str, PolicyUpdateRequest]] = []
         self.account_epochs: dict[str, str] = {
-            OWNER_PRIMARY: "1",
-            OWNER_SECONDARY: "1",
+            acct.account_id: str(acct.policy_epoch or 1)
+            for acct in genesis.owner_accounts()
         }
 
     def get_healthz(self) -> SequencerHealthResponse:
         return SequencerHealthResponse(
             status="ok",
-            issuer="ledger-sequencer",
+            issuer=self._genesis.ledger.issuer,
             current_epoch=str(self.current_epoch),
             latest_checkpoint_seq="1",
             latest_checkpoint_digest=CHECKPOINT_DIGEST,
-            validator_set_digest=VALIDATOR_SET_DIGEST,
-            threshold=2,
+            validator_set_digest=self._genesis.validators.validator_set_digest,
+            threshold=self._genesis.validators.threshold,
         )
 
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
-        if account_id == OWNER_PRIMARY:
-            cold_kid = self._cold.owner1_key_id
-            cold_pk = self._cold.owner1_public_key
-            del_kid = DELEGATE_KEY_ID_1
-        else:
-            cold_kid = self._cold.owner2_key_id
-            cold_pk = self._cold.owner2_public_key
-            del_kid = DELEGATE_KEY_ID_2
-
-        policy_epoch = self.account_epochs.get(account_id, "1")
-        key_rec = make_key_record(SUITE_SLH_DSA_128S, cold_pk)
-        keyset = validate(
-            "keyset",
-            {
-                "schema": "wwaa-poc/keyset/1",
-                "account_id": account_id,
-                "policy_epoch": policy_epoch,
-                "delegate_key_ids": [del_kid],
-                "adjudicator_key_ids": [],
-                "kem_key_id": None,
-                "cold_root_key_id": cold_kid,
-            },
-        )
-        ks_commit = keyset_commitment(keyset)
-        policy_state = validate(
-            "account.policy_state",
-            {
-                "schema": "wwaa-poc/account.policy_state/1",
-                "account_id": account_id,
-                "policy_epoch": policy_epoch,
-                "keyset_commitment": ks_commit,
-                "active_policy_root": POLICY_ROOT_E1,
-                "predecessor_update_digest": None,
-                "checkpoint_digest": CHECKPOINT_DIGEST,
-            },
-        )
+        acct = self._genesis.account(account_id)
+        assert acct.keyset is not None and acct.policy_state is not None
+        policy_epoch = self.account_epochs.get(account_id, str(acct.policy_epoch or 1))
+        keyset = dict(acct.keyset)
+        keyset["policy_epoch"] = policy_epoch
+        policy_state = dict(acct.policy_state)
+        policy_state["policy_epoch"] = policy_epoch
+        policy_state["checkpoint_digest"] = CHECKPOINT_DIGEST
+        delegate_ids = [d.key_id for d in acct.delegate_keys]
         return AccountStatusResponse(
             account_id=account_id,
             policy_state=policy_state,
             keyset=keyset,
-            keys={cold_kid: key_rec},
-            delegate_bindings={f"delegate-{account_id}": [del_kid]},
+            keys=self._genesis.all_keys_for_account(account_id),
+            delegate_bindings={f"delegate-{account_id}": delegate_ids},
             active_writer_fence=None,
             observed_epoch=str(self.observed_epoch),
             max_status_age=str(self.max_status_age),
             checkpoint_seq="1",
             checkpoint_digest=CHECKPOINT_DIGEST,
-            execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
-            validator_set_digest=VALIDATOR_SET_DIGEST,
+            execution_domain_digest=self._genesis.ledger.execution_domain_digest,
+            validator_set_digest=self._genesis.validators.validator_set_digest,
         )
 
     def submit_policy_update(
@@ -336,77 +470,6 @@ class FakeSequencerBackend(UnimplementedSequencerBackend):
         )
 
 
-def write_genesis_file(path: Path, cold_device: ColdDeviceFixture) -> Path:
-    """Write a validated genesis directory JSON for the two session cold-root owners."""
-    rec1 = make_key_record(SUITE_SLH_DSA_128S, cold_device.owner1_public_key)
-    rec2 = make_key_record(SUITE_SLH_DSA_128S, cold_device.owner2_public_key)
-    kid1 = key_id_for_record(rec1)
-    kid2 = key_id_for_record(rec2)
-    ks1 = validate(
-        "keyset",
-        {
-            "schema": "wwaa-poc/keyset/1",
-            "account_id": OWNER_PRIMARY,
-            "policy_epoch": "1",
-            "delegate_key_ids": [DELEGATE_KEY_ID_1],
-            "adjudicator_key_ids": [],
-            "kem_key_id": None,
-            "cold_root_key_id": kid1,
-        },
-    )
-    ks2 = validate(
-        "keyset",
-        {
-            "schema": "wwaa-poc/keyset/1",
-            "account_id": OWNER_SECONDARY,
-            "policy_epoch": "1",
-            "delegate_key_ids": [DELEGATE_KEY_ID_2],
-            "adjudicator_key_ids": [],
-            "kem_key_id": None,
-            "cold_root_key_id": kid2,
-        },
-    )
-    doc = {
-        "execution_domain_digest": EXECUTION_DOMAIN_DIGEST,
-        "keys": {
-            kid1: rec1,
-            kid2: rec2,
-        },
-        "accounts": {
-            OWNER_PRIMARY: {
-                "cold_root_key_id": kid1,
-                "policy_epoch": "1",
-                "keyset": ks1,
-                "active_policy_root": POLICY_ROOT_E1,
-                "node_ids": [NODE_PRIMARY],
-                "petname": "Primary Owner",
-            },
-            OWNER_SECONDARY: {
-                "cold_root_key_id": kid2,
-                "policy_epoch": "1",
-                "keyset": ks2,
-                "active_policy_root": POLICY_ROOT_E1,
-                "node_ids": [NODE_SECONDARY],
-                "petname": "Secondary Owner",
-            },
-        },
-        "nodes": {
-            NODE_PRIMARY: {
-                "account_id": OWNER_PRIMARY,
-                "mesh_url": f"http://{NODE_PRIMARY}:7000",
-                "delegate_key_ids": [DELEGATE_KEY_ID_1],
-            },
-            NODE_SECONDARY: {
-                "account_id": OWNER_SECONDARY,
-                "mesh_url": f"http://{NODE_SECONDARY}:7000",
-                "delegate_key_ids": [DELEGATE_KEY_ID_2],
-            },
-        },
-    }
-    path.write_text(json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8")
-    return path
-
-
 def make_approval_request_digest(tag_seed: str) -> str:
     """Compute a deterministic valid ``s512:`` digest for an approval request fixture."""
     return digest_text(digest("wwaa-poc/v1/approval.request", tag_seed.encode("utf-8")))
@@ -417,9 +480,11 @@ def make_mandate_card_response(
     account_id: str = OWNER_PRIMARY,
     node_id: str = NODE_PRIMARY,
     cold_key_id: str,
+    policy_digest: str | None = None,
     mandate_id: str = "mandate-act1-01",
     max_amount: str = "600000000",
     fee_amount: str = "1000000",
+    per_action_limits: list[dict[str, str]] | None = None,
     expires_at: str = "168",
     window_epochs: str = "168",
     status: str = "PENDING",
@@ -431,12 +496,13 @@ def make_mandate_card_response(
     request_seed: str = "mandate-req-1",
 ) -> tuple[ApprovalRequestCardResponse, dict[str, Any]]:
     """Construct a valid ``MANDATE_ISSUE`` ``ApprovalRequestCardResponse`` and its canonical mandate."""
+    resolved_policy = policy_digest or ("s512:" + ("22" * 64))
     mandate = build_root_mandate(
         mandate_id=mandate_id,
         principal_id=account_id,
         delegate_id=f"delegate-{account_id}",
         audience="acct-peer-1",
-        policy_digest=POLICY_ROOT_E1,
+        policy_digest=resolved_policy,
         allowed_actions=[ActionKind.DISCOVER, ActionKind.QUOTE_ACCEPT, ActionKind.PAY_HOLD, ActionKind.OBSERVE],
         recipient_rules=list(recipient_rules),
         purpose_rules=list(purpose_rules),
@@ -448,6 +514,9 @@ def make_mandate_card_response(
         expires_at=expires_at,
         issuer_key_id=cold_key_id,
     )
+    if per_action_limits is not None:
+        mandate["per_action_limits"] = per_action_limits
+        mandate = validate("auth.mandate", mandate)
     raw_bytes = dumps(mandate)
     payload_digest = digest_text(record_digest("auth.mandate", mandate))
     req_digest = make_approval_request_digest(f"{request_seed}:{payload_digest}")
@@ -464,7 +533,7 @@ def make_mandate_card_response(
         mandate_card=MandateApprovalCard(
             mandate_id=mandate_id,
             delegate_id=f"delegate-{account_id}",
-            policy_digest=POLICY_ROOT_E1,
+            policy_digest=resolved_policy,
             allowed_actions=[ActionKind.DISCOVER, ActionKind.QUOTE_ACCEPT, ActionKind.PAY_HOLD, ActionKind.OBSERVE],
             denied_rights_actions=[ActionKind.AI_TRAINING, ActionKind.REDISTRIBUTE],
             recipient_rules=list(recipient_rules),
@@ -541,6 +610,7 @@ def make_promotion_card_response(
 
 def make_epoch_bump_card_response(
     *,
+    new_delegate_key_id: str,
     account_id: str = OWNER_PRIMARY,
     node_id: str = NODE_PRIMARY,
     expected_epoch: str = "1",
@@ -580,7 +650,7 @@ def make_epoch_bump_card_response(
             policy_epoch=new_epoch,
             active_policy_root=POLICY_ROOT_E2,
             keyset_commitment=new_ks_commit,
-            new_delegate_key_id=DELEGATE_KEY_ID_2,
+            new_delegate_key_id=new_delegate_key_id,
             predecessor_update_digest=None,
         ),
     )
@@ -589,6 +659,7 @@ def make_epoch_bump_card_response(
 
 def make_rebind_card_response(
     *,
+    new_delegate_key_id: str,
     account_id: str = OWNER_PRIMARY,
     node_id: str = NODE_PRIMARY,
     expected_epoch: str = "1",
@@ -604,7 +675,7 @@ def make_rebind_card_response(
             "account_id": account_id,
             "expected_policy_epoch": expected_epoch,
             "policy_epoch": new_epoch,
-            "new_delegate_key_id": DELEGATE_KEY_ID_2,
+            "new_delegate_key_id": new_delegate_key_id,
             "writer_fence": WRITER_FENCE_DIGEST,
             "predecessor_update_digest": None,
         },
@@ -625,7 +696,7 @@ def make_rebind_card_response(
         policy_card=PolicyUpdateApprovalCard(
             expected_policy_epoch=expected_epoch,
             policy_epoch=new_epoch,
-            new_delegate_key_id=DELEGATE_KEY_ID_2,
+            new_delegate_key_id=new_delegate_key_id,
             writer_fence=WRITER_FENCE_DIGEST,
             predecessor_update_digest=None,
         ),
@@ -701,7 +772,7 @@ def make_action_card_response(
 
 @dataclass
 class ConsoleHarness:
-    """Complete in-process owner console wired to real cold-device and contract fakes."""
+    """Complete in-process owner console wired to real cold-device, bootstrap genesis, and fakes."""
 
     app: Any
     service: OwnerConsoleService
@@ -711,10 +782,25 @@ class ConsoleHarness:
     security_store: SessionSecurityStore
     node1_backend: FakeOwnerBackend
     node2_backend: FakeOwnerBackend
+    standby_backend: FakeOwnerBackend
     sequencer_backend: FakeSequencerBackend
     cold_device: ColdDeviceFixture
     _owner_clients: list[OwnerClient] = field(default_factory=list)
     _seq_client: SequencerClient | None = None
+
+    @property
+    def primary_delegate_key_id(self) -> str:
+        return self.cold_device.genesis.account(OWNER_PRIMARY).delegate_keys[0].key_id
+
+    @property
+    def standby_delegate_key_id(self) -> str:
+        return self.cold_device.genesis.runtime_for_node(NODE_STANDBY).delegate_key.key_id
+
+    @property
+    def primary_policy_root(self) -> str:
+        root = self.cold_device.genesis.account(OWNER_PRIMARY).active_policy_root
+        assert root is not None
+        return root
 
     def close(self) -> None:
         for client in self._owner_clients:
@@ -728,36 +814,47 @@ def console_harness(
     tmp_path: Path,
     cold_device: ColdDeviceFixture,
 ) -> Iterator[ConsoleHarness]:
-    """Build a fresh owner console instance per test sharing the session cold device."""
-    genesis_path = write_genesis_file(tmp_path / "genesis.json", cold_device)
+    """Build a fresh owner console instance per test backed by the bootstrapped ``genesis.json``."""
     data_dir = tmp_path / "data"
     config = OwnerConsoleConfig(
         ui_bind="127.0.0.1:8088",
         public_origin=PUBLIC_ORIGIN,
         cold_socket=cold_device.socket_path,
-        genesis_file=genesis_path,
+        genesis_file=cold_device.genesis_path,
         data_dir=data_dir,
-        ledger_url="http://ledger-sequencer:7200",
+        ledger_url=cold_device.genesis.peers.sequencer.url,
     )
-    directory = load_genesis_directory(genesis_path)
+    directory = load_genesis_directory(cold_device.genesis_path)
     audit_log = OutcomeAuditLog(config.audit_log_path)
     security_store = SessionSecurityStore()
 
     node1_backend = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
     node2_backend = FakeOwnerBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
-    owner_app1 = create_owner_app(node1_backend)
-    owner_app2 = create_owner_app(node2_backend)
-    client1 = OwnerClient(f"http://{NODE_PRIMARY}:7000", transport=SyncASGITransport(owner_app1))
-    client2 = OwnerClient(f"http://{NODE_SECONDARY}:7000", transport=SyncASGITransport(owner_app2))
+    standby_backend = FakeOwnerBackend(node_id=NODE_STANDBY, account_id=None)
+
+    client1 = OwnerClient(
+        cold_device.genesis.peer_for_node(NODE_PRIMARY).url,
+        transport=SyncASGITransport(create_owner_app(node1_backend)),
+    )
+    client2 = OwnerClient(
+        cold_device.genesis.peer_for_node(NODE_SECONDARY).url,
+        transport=SyncASGITransport(create_owner_app(node2_backend)),
+    )
+    client_standby = OwnerClient(
+        cold_device.genesis.peer_for_node(NODE_STANDBY).url,
+        transport=SyncASGITransport(create_owner_app(standby_backend)),
+    )
 
     seq_backend = FakeSequencerBackend(
         current_epoch=10,
         observed_epoch=10,
         max_status_age=24,
-        cold_device=cold_device,
+        genesis=cold_device.genesis,
     )
-    seq_app = create_sequencer_app(seq_backend)
-    seq_client = SequencerClient("http://ledger-sequencer:7200", transport=SyncASGITransport(seq_app))
+    seq_client = SequencerClient(
+        cold_device.genesis.peers.sequencer.url,
+        transport=SyncASGITransport(create_sequencer_app(seq_backend)),
+    )
 
     service = OwnerConsoleService(
         config=config,
@@ -767,6 +864,7 @@ def console_harness(
         owner_clients={
             NODE_PRIMARY: client1,
             NODE_SECONDARY: client2,
+            NODE_STANDBY: client_standby,
         },
         sequencer_client=seq_client,
     )
@@ -780,9 +878,10 @@ def console_harness(
         security_store=security_store,
         node1_backend=node1_backend,
         node2_backend=node2_backend,
+        standby_backend=standby_backend,
         sequencer_backend=seq_backend,
         cold_device=cold_device,
-        _owner_clients=[client1, client2],
+        _owner_clients=[client1, client2, client_standby],
         _seq_client=seq_client,
     )
     try:

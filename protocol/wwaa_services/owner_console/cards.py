@@ -28,7 +28,6 @@ from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import DEFAULT_DENIED_RIGHTS_ACTIONS
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignerOp, SignPurpose
-from wwaa_core.wwap._pending_contract import PendingReason
 
 from wwaa_services.agent_node.mesh_contract import ApprovalRequestCardResponse
 from wwaa_services.owner_console.directory import GenesisDirectory
@@ -80,7 +79,7 @@ class CardVerificationError(ValueError):
         self,
         message: str,
         *,
-        reason_code: ReasonCode | PendingReason,
+        reason_code: ReasonCode,
         status_code: int = 422,
     ) -> None:
         self.reason_code = reason_code
@@ -301,13 +300,13 @@ def _cross_check_limits(
         if len(card_limits) != len(payload_limits):
             raise CardVerificationError(
                 f"{category} count mismatch between card summary and canonical bytes",
-                reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
         for p_item, c_item in zip(payload_limits, card_limits, strict=True):
             if p_item["asset_id"] != c_item.asset_id or p_item["max_amount"] != c_item.max_amount:
                 raise CardVerificationError(
                     f"{category} value mismatch between card summary and canonical bytes",
-                    reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                    reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 )
             hint_map[c_item.asset_id] = int(c_item.exponent)
 
@@ -340,7 +339,7 @@ def _verify_mandate_card(
     if payload["expires_at"] != resp.expires_at:
         raise CardVerificationError(
             "mandate expires_at does not match response expires_at",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     mc = resp.mandate_card
     if mc is None:
@@ -359,7 +358,7 @@ def _verify_mandate_card(
     ):
         raise CardVerificationError(
             "mandate_card summary does not match canonical auth.mandate bytes",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
 
@@ -383,7 +382,7 @@ def _verify_policy_card(
     ):
         raise CardVerificationError(
             "policy_card epoch transition does not match canonical bytes",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if record_type == "auth.policy_update":
         if (
@@ -395,7 +394,7 @@ def _verify_policy_card(
         ):
             raise CardVerificationError(
                 "policy_card commitments do not match canonical auth.policy_update bytes",
-                reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
     elif record_type == "client.rebind":
         if (
@@ -407,7 +406,7 @@ def _verify_policy_card(
         ):
             raise CardVerificationError(
                 "policy_card rebind fields do not match canonical client.rebind bytes",
-                reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
 
 
@@ -418,7 +417,7 @@ def _verify_owner_approval_payload(
     if payload["kind"] != resp.kind:
         raise CardVerificationError(
             "spine.owner_approval kind does not match response kind",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if payload["account_id"] != resp.account_id:
         raise CardVerificationError(
@@ -428,17 +427,17 @@ def _verify_owner_approval_payload(
     if payload["node_id"] != resp.node_id:
         raise CardVerificationError(
             "spine.owner_approval node_id does not match response node_id",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if payload["expires_at"] != resp.expires_at:
         raise CardVerificationError(
             "spine.owner_approval expires_at does not match response expires_at",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if payload["subject_digest"] != resp.subject_digest:
         raise CardVerificationError(
             "spine.owner_approval subject_digest does not match response subject_digest",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
 
@@ -469,7 +468,7 @@ def verify_and_build_card(
     if resp.approval_request_digest != expected_request_digest:
         raise CardVerificationError(
             "node returned a different approval_request_digest than requested",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
     try:
@@ -506,14 +505,14 @@ def verify_and_build_card(
     if reencoded != raw_bytes:
         raise CardVerificationError(
             "re-canonicalised payload bytes differ from node bytes",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
     computed_digest = digest_text(record_digest(record_type, validated_payload))
     if computed_digest != resp.canonical_payload_digest:
         raise CardVerificationError(
             "recomputed digest of canonical payload does not match canonical_payload_digest",
-            reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
     if record_type == "spine.owner_approval":
@@ -522,7 +521,7 @@ def verify_and_build_card(
         if computed_digest != resp.subject_digest:
             raise CardVerificationError(
                 "recomputed digest of canonical payload does not match subject_digest",
-                reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
 
     cold_op, sign_purpose, signed_record_type = KIND_SIGNING_SPEC[resp.kind]
@@ -588,6 +587,19 @@ def verify_and_build_card(
                 "Fee ceiling",
             )
         )
+        for act_lim in validated_payload.get("per_action_limits") or ():
+            asset_id = str(act_lim["asset_id"])
+            raw_units = str(act_lim["max_amount"])
+            exponent = _lookup_exponent(asset_id, {})
+            amounts.append(
+                AmountView(
+                    category=f"Per-action cap ({act_lim['action_kind']})",
+                    asset_id=asset_id,
+                    exponent=exponent,
+                    raw_units=raw_units,
+                    exact_decimal=format_exact_amount(raw_units, exponent),
+                )
+            )
         issuer_kid = validated_payload["attenuation"]["issuer_key_id"]
         if issuer_kid != resolved_cold_kid:
             key_fps.append(
@@ -742,7 +754,7 @@ def verify_and_build_card(
             if validated_payload["expires_at"] != resp.expires_at:
                 raise CardVerificationError(
                     "action_intent expires_at does not match response expires_at",
-                    reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                    reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 )
             ac = resp.action_card
             if ac is not None:
@@ -754,7 +766,7 @@ def verify_and_build_card(
                 ):
                     raise CardVerificationError(
                         "action_card summary does not match canonical action_intent bytes",
-                        reason_code=PendingReason.PAYLOAD_DIGEST_MISMATCH,
+                        reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                     )
             actions_granted = [str(validated_payload["action_kind"])]
             denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
