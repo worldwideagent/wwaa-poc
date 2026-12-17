@@ -1,0 +1,284 @@
+"""Quorum fault-tolerance, anti-equivocation, tampered state digests, and 128s finality tests."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import pytest
+from wwaa_core.dst import digest, digest_text
+from wwaa_core.errors import ReasonCode, Stage
+from wwaa_ledger.checkpoint import verify_chain, verify_checkpoint
+from wwaa_ledger.quorum import SigningProfile
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerOpRequest,
+    ValidatorProposalRequest,
+)
+
+from tests.protocol.ledger_service.conftest import (
+    SessionCryptoRig,
+    build_act1_terms,
+    sign_wwap_envelope,
+)
+
+
+def test_one_validator_stopped_still_finalises_with_two_signatures(
+    crypto_rig: SessionCryptoRig,
+    golden: dict[str, Any],
+) -> None:
+    """With one validator stopped, blocks finalise with 2-of-3 valid signatures and say so."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client = ledger.client
+        ledger.stop_validator("validator-3")
+
+        terms, _cid = build_act1_terms(ledger.genesis, golden)
+        env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="terms",
+            payload=terms,
+            operation_id="op-two-of-three",
+        )
+        res = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-two-of-three", envelope=env),
+            idempotency_key="idem-two-of-three",
+        )
+        assert res.status == "FINAL"
+        assert res.checkpoint_seq == "1"
+
+        cp_view = client.get_checkpoint("1")
+        cp = cp_view.to_finalized_checkpoint()
+        assert len(cp.signatures) == 2
+        v_res = verify_checkpoint(
+            cp,
+            validator_set=ledger.genesis.validators.validator_set,
+            key_records=ledger.genesis.validator_keys_by_id(),
+            expected_profile=SigningProfile.TEST_128F,
+            expected_execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
+        )
+        assert v_res.valid
+        assert v_res.quorum is not None
+        assert v_res.quorum.valid_count == 2
+
+        # When validator-3 returns, it catches up cleanly and participates in block 2!
+        ledger.start_validator("validator-3")
+        ledger.stop_validator("validator-1")
+        assert ledger.hooks_client is not None
+        from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
+
+        clk = ledger.hooks_client.advance_clock(
+            ClockAdvanceRequest(hours=1, reason="catchup check"),
+            idempotency_key="clk-catchup-1",
+        )
+        assert clk.checkpoint_seq == "2"
+        assert ledger.validator_clients["validator-3"].get_healthz().head_sequence == "2"
+
+
+def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
+    crypto_rig: SessionCryptoRig,
+    golden: dict[str, Any],
+) -> None:
+    """Two stopped: no finality, no receipt, reads unchanged; same block finalises when one returns."""
+    with crypto_rig.new_ledger(
+        signing_profile=SigningProfile.TEST_128F,
+        quorum_timeout_ms=5000,
+    ) as ledger:
+        client = ledger.client
+        assert client.get_latest_checkpoint().body["sequence"] == "0"
+        ledger.stop_validator("validator-2")
+        ledger.stop_validator("validator-3")
+
+        terms, _cid = build_act1_terms(ledger.genesis, golden)
+        env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="terms",
+            payload=terms,
+            operation_id="op-quorum-lost",
+        )
+        req = LedgerOpRequest(operation_id="op-quorum-lost", envelope=env, wait_ms=500)
+        with pytest.raises(LedgerClientError) as exc_info:
+            client.submit_ledger_op(req, idempotency_key="idem-quorum-lost")
+        assert exc_info.value.status_code == 503
+        assert ReasonCode.VERIFICATION_UNAVAILABLE in exc_info.value.reason_codes
+        assert exc_info.value.retryable is True
+
+        # No receipt, operation is UNKNOWN, and finalised read routes show NO hold and head still 0!
+        op_st = client.get_ledger_operation("op-quorum-lost")
+        assert op_st.status == "UNKNOWN"
+        assert op_st.stage is Stage.UNKNOWN
+        assert op_st.receipt is None
+        assert client.get_latest_checkpoint().body["sequence"] == "0"
+        with pytest.raises(LedgerClientError) as hold_err:
+            client.get_ledger_hold("act1-primary")
+        assert hold_err.value.status_code == 404
+
+        # Record the exact body_digest validator-1 voted for at height 1.
+        pending = ledger._sequencer._store.get_pending_proposal()  # noqa: SLF001
+        assert pending is not None
+        assert pending.sequence == 1
+        frozen_body_digest = pending.body_digest
+
+        # Bring validator-2 back online and retry the SAME operation: exact same block finalises!
+        ledger.start_validator("validator-2")
+        final_res = client.submit_ledger_op(req, idempotency_key="idem-quorum-lost")
+        assert final_res.status == "FINAL"
+        assert final_res.checkpoint_seq == "1"
+        assert final_res.checkpoint_digest == frozen_body_digest
+        assert final_res.receipt is not None
+        assert client.get_ledger_hold("act1-primary").state == "OPEN"
+        assert client.get_latest_checkpoint().body_digest == frozen_body_digest
+
+
+def test_validator_refuses_second_different_block_at_same_height(
+    crypto_rig: SessionCryptoRig,
+    golden: dict[str, Any],
+) -> None:
+    """A validator refuses a conflicting proposal at a height it has already voted for."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        # Stop v2 and v3 so v1 votes for Block 1 without finalising it yet.
+        ledger.stop_validator("validator-2")
+        ledger.stop_validator("validator-3")
+
+        terms, _cid = build_act1_terms(ledger.genesis, golden)
+        env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="terms",
+            payload=terms,
+            operation_id="op-equiv-1",
+        )
+        with pytest.raises(LedgerClientError):
+            ledger.client.submit_ledger_op(
+                LedgerOpRequest(operation_id="op-equiv-1", envelope=env, wait_ms=500),
+                idempotency_key="idem-equiv-1",
+            )
+
+        pending = ledger._sequencer._store.get_pending_proposal()  # noqa: SLF001
+        assert pending is not None
+        original_prop = ValidatorProposalRequest.model_validate(pending.bundle["proposal"])
+
+        # Same proposal at height 1 replays the stored vote idempotently.
+        v1 = ledger.validator_clients["validator-1"]
+        replay_vote = v1.submit_validator_proposal(original_prop, idempotency_key="v1-replay")
+        assert replay_vote.accepted is True
+        assert replay_vote.vote is not None
+
+        # A DIFFERENT proposal at the SAME height 1 is REFUSED with COORDINATE_ALREADY_SIGNED!
+        conflicting = copy.deepcopy(pending.bundle["proposal"])
+        conflicting["body_digest"] = digest_text(digest("wwaa-poc/v1/ledger.checkpoint", b"fork-1"))
+        conflicting_req = ValidatorProposalRequest.model_validate(conflicting)
+        refused = v1.submit_validator_proposal(conflicting_req, idempotency_key="v1-conflict")
+        assert refused.accepted is False
+        assert refused.vote is None
+        assert ReasonCode.COORDINATE_ALREADY_SIGNED in refused.reason_codes
+
+
+def test_tampered_state_digest_refused_by_all_three_validators(
+    crypto_rig: SessionCryptoRig,
+    golden: dict[str, Any],
+) -> None:
+    """A proposal whose sub-state digest / omniroot is wrong is refused by all three validators."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        # Build a legitimate proposal for height 1 by stopping v2 & v3, then tamper it and test on v2 & v3
+        # (and test a tampered height-2 proposal on ALL THREE validators!).
+        terms, _cid = build_act1_terms(ledger.genesis, golden)
+        env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="terms",
+            payload=terms,
+            operation_id="op-tamper-base",
+        )
+        res = ledger.client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-tamper-base", envelope=env),
+            idempotency_key="idem-tamper-base",
+        )
+        assert res.status == "FINAL"
+        assert res.checkpoint_seq == "1"
+
+        # Construct a height-2 proposal with a tampered sub-state digest in compartment_manifest.
+        archived_1 = ledger._sequencer._store.get_proposal_archive(1)  # noqa: SLF001
+        assert archived_1 is not None
+        tampered = copy.deepcopy(archived_1)
+        tampered["body"]["sequence"] = "2"
+        tampered["body"]["previous_checkpoint_digest"] = res.checkpoint_digest
+        tampered["compartment_manifest"]["compartments"][0]["revision_root"] = digest_text(
+            digest("wwaa-poc/v1/ledger.checkpoint", b"tampered-substate")
+        )
+        tampered["envelopes"] = []
+        tampered["transactions"] = []
+        tampered_req = ValidatorProposalRequest.model_validate(tampered)
+
+        for vid, vclient in ledger.validator_clients.items():
+            reply = vclient.submit_validator_proposal(
+                tampered_req, idempotency_key=f"tamper-{vid}"
+            )
+            assert reply.accepted is False, f"{vid} accepted a tampered state digest!"
+            assert reply.vote is None
+            assert len(reply.reason_codes) >= 1
+
+
+@pytest.mark.slow
+def test_production_128s_block_finality_and_profile_separation(
+    crypto_rig: SessionCryptoRig,
+    golden: dict[str, Any],
+) -> None:
+    """Finalise real blocks with production SLH-DSA-SHAKE-128s (7,856-byte) validator signatures."""
+    with crypto_rig.new_ledger(
+        signing_profile=SigningProfile.PRODUCTION_128S,
+        quorum_timeout_ms=20_000,
+    ) as ledger:
+        client = ledger.client
+        terms, _cid = build_act1_terms(ledger.genesis, golden)
+        env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="terms",
+            payload=terms,
+            operation_id="op-prod-128s",
+        )
+        res = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-prod-128s", envelope=env, wait_ms=20_000),
+            idempotency_key="idem-prod-128s",
+        )
+        assert res.status == "FINAL"
+        assert res.checkpoint_seq == "1"
+
+        blocks = [
+            client.get_checkpoint("0").to_finalized_checkpoint(),
+            client.get_checkpoint("1").to_finalized_checkpoint(),
+        ]
+        # Every validator signature is real SLH-DSA-SHAKE-128s (7,856 bytes = 15,712 hex chars).
+        for blk in blocks:
+            assert blk.signing_profile is SigningProfile.PRODUCTION_128S
+            assert len(blk.signatures) >= 2
+            for vote in blk.signatures:
+                assert vote["signature"]["alg"] == "slh-dsa-shake-128s"
+                assert len(bytes.fromhex(vote["signature"]["sig"])) == 7856
+
+        # Verifies under PRODUCTION_128S and FAILS under TEST_128F!
+        ok_res = verify_chain(
+            blocks,
+            validator_set=ledger.genesis.validators.validator_set,
+            key_records=ledger.genesis.validator_keys_by_id(),
+            expected_profile=SigningProfile.PRODUCTION_128S,
+            expected_execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
+        )
+        assert ok_res.valid
+        assert ok_res.verified_blocks == 2
+
+        wrong_profile = verify_chain(
+            blocks,
+            validator_set=ledger.genesis.validators.validator_set,
+            key_records=ledger.genesis.validator_keys_by_id(),
+            expected_profile=SigningProfile.TEST_128F,
+            expected_execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
+        )
+        assert not wrong_profile.valid
