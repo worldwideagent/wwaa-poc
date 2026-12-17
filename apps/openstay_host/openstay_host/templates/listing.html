@@ -18,6 +18,7 @@
     </dl>
     <p>The second hold is refundable. Its release rule opens 24 hours after the stay ends.</p>
     <p class="status-line">{% if listing.published %}Published · {{ listing.revision }}{% else %}Draft · not yet published{% endif %}</p>
+    {% if listing.memory_status %}<p>Node memory status: {{ listing.memory_status }}</p>{% endif %}
     {% if listing.term_cid %}<p class="reference">Terms reference: <code>{{ listing.term_cid }}</code></p>{% endif %}
   </section>
   <form class="card form-stack" method="post" action="/listings/publish">

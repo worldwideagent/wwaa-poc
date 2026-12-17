@@ -1,6 +1,6 @@
 # Contracts frozen by package 0B
 
-Python in `wwaa_core` is the authority. JSON Schema under `protocol/schemas/` is a mirror and is weaker for opaque bodies and for a WWAP envelope payload. `wwaa_core` imports only the standard library and `rfc8785`, and does not import `wwaa_ledger`. `wwaa_ledger` may import `wwaa_core`. Names that must match on both sides are locked by `tests/protocol/contracts/test_ledger.py`.
+Python in `wwaa_core.types` is the authority for wire records. JSON Schema under `protocol/schemas/` is a mirror and is weaker for opaque bodies and for a WWAP envelope payload. The contract modules `wwaa_core.canonical`, `dst`, `errors`, `actions` and `types` import only the standard library and `rfc8785`, and do not import `wwaa_ledger`. `wwaa_ledger` may import `wwaa_core`. Names that must match on both sides are locked by `tests/protocol/contracts/test_ledger.py`.
 
 ## Index
 
@@ -47,11 +47,25 @@ A signer signs a canonical signed-context object whose `purpose` is allow-listed
 - The brief's mandate name `epoch` maps to `policy_digest`, and `parent_mandate_sig` maps to `attenuation.parent_mandate_digest`. A root and a child are two types so they do not share a tag.
 - `APPLY_POLICY_UPDATE` signs purpose `POLICY_ACK`. That purpose name is a PoC token.
 - `DraftIntent` has nine fields. No note lists them; the set is a PoC reading of reference C3 and appendix Q.
-- Merkle (leaf `0x00`, node `0x01`, root tag `wwaa-poc/v1/merkle.root`) is described in `dst.py` and is not executed. There is no Merkle module in this package.
+- Merkle trees are built by `wwaa_core.merkle`: leaf prefix `0x00`, node prefix `0x01`, an unpaired rightmost node promoted, and a count-bound root under `wwaa-poc/v1/merkle.root`. `dst.py` publishes that tag and the prefixes. Consistency proofs are not in this PoC.
 - `rfc8785` 0.1.4 does not escape U+2028 or U+2029. This PoC follows that library and does not rewrite the bytes.
 - Strings are not normalised and are not rejected for failing Unicode normalisation form C. They pass through untouched (RFC 8785 section 3.1). Review U-08's NFC rejection lost. The RFC 8785 section 3.2.3 sorting example, which contains U+FB33, is valid.
 - A lenient parse (`reject_noncanonical=False`) accepts `-0` and yields the integer 0, so `dumps` writes `0`. A strict parse (`reject_noncanonical=True`) rejects `-0` as a non-canonical byte string.
 - `signature.block` does not enforce the SLH-DSA signature lengths. Those lengths are `dst.SUITES` for the crypto package. The sealed box does enforce the FrodoKEM ciphertext length (9752) and the 12-byte AEAD nonce.
+
+## Amendment 1
+
+Ruling 7. Additive, except the envelope payload cap and the required `observation_slot`. Examples of records whose fields did not change keep their canonical bytes. `ledger.checkpoint` is untouched.
+
+- `wwap.envelope.payload` is at most 65,536 canonical bytes. That admits an `access.release` payload with a 9,752-byte ciphertext. Replaces the size workaround in `wwaa_core.wwap._pending_contract` (that shim asked for 262,144; the accepted cap is 65,536).
+- Reason codes `PAYLOAD_DIGEST_MISMATCH`, `NOT_YET_VALID`, `VALIDITY_EXPIRED`, `NONCE_REPLAY`, `COSIGN_MISSING`, `COSIGN_SAME_KEY`, and `SLOT_MISMATCH` are border codes and deny-class at the gate. Replaces `PendingReason` in `wwaa_core.wwap._pending_contract`.
+- `obs.statement.observation_slot` is required and uses the terms' label grammar. `equivocation.evidence` takes `slot_type` `checkpoint` (the default, and the previous field set) or `observation` (`subject_ref`, `role`, `kind`, purpose `WWAP_ENVELOPE`, either signature suite). A checkpoint slot accepts `slh-dsa-shake-128f` only with `signing_profile` `test-128f`. Replaces the `kind`-as-slot note in the envelope shim and the test-profile validator in `wwaa_ledger.evidence` once callers pass the new fields.
+- `validator.signature` accepts `slh-dsa-shake-128f` only with `signing_profile` `test-128f`. Absent profile, or `production-128s`, still requires `slh-dsa-shake-128s` and does not add a `suite_id` check. Replaces the test-profile branch in `wwaa_ledger.quorum` once a test vote carries the marker.
+- New records `compartment.manifest` (inline `compartment.leaf` objects, not a separate type) and `finalized.checkpoint` (`status` `ISSUED_FINAL`, required `signing_profile`, the proposed body, the manifest, and validator votes). Digest tag `compartment.manifest` is `wwaa-poc/v1/compartment.manifest`. Replaces the unbound dicts noted as CR-CHAIN-03 in `wwaa_ledger.checkpoint`.
+- `auth.mandate` and `auth.child_mandate` gain optional `per_action_limits`: `action_kind`, `asset_id`, `max_amount` as an integer string. Omitted on existing documents. Replaces the wire gap in `wwaa_core.mandates._pending_contract`; the in-memory map helper remains until the gate reads the array.
+- New record `rights.grant`: `resource_digest`, `allowed_actions`, `denied_actions`, `consult_only`, `requires_consented_quote`, `consented_quote_digest`. Replaces `RightsGrant` in `wwaa_core.broker._pending_contract`. The other classes in that file are not part of this amendment.
+- `signer.request` gains optional `payload_type`, `payload`, `recheck_context`, `envelope`, `sender_key`, `policy_update`, `cold_root_signature`, `activate_pending_key`, `approval_code`, and `owner_approval_signature`, each only on the operations the daemons already allow. `payload_type` and `payload` are a pair; so are `policy_update` with `cold_root_signature`, and `envelope` with `sender_key` (the envelope type must be `access.release`). `recheck_context` follows the signer's closed object, including open maps and an integer or amount string. The signed message is still `m`. The daemons' per-operation presence rules are unchanged. `signer.response.stats` is an optional canonical object and does not freeze a key set, because the isolated signer and the cold device disagree. Replaces the shape checks in `isolated_signer.daemon._pending_contract` and `cold_device.daemon._pending_contract`; presence checks and both `stats` key checks remain.
+- `spine.bom` revision ids accept a short ident or a full `s512:` id. Dependencies may carry `status` (`CAPTURED`, `PROMOTION_REQUESTED`, `PROMOTED`, `REJECTED`, `SUPERSEDED`). Optional `term_cid`, `mandate_id`, and integer-weighted `contributors`. When `contributors` is present, a procedure needs at least one and an answer has none. `spine.memory_event` adds `PROMOTION_REQUESTED`. Domain tags `spine.payload`, `signer.audit`, and `cold.approval_code` are registered. Replaces `spine._pending_contract` (`PROMOTION_REQUESTED`, `spine.payload`) and `spine_bom._pending_contract` (the extra fields and dependency status). `wwaa-poc/spine.event_export/1` is not registered.
 
 ## Open questions
 

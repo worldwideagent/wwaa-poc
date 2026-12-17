@@ -302,7 +302,8 @@
       "plane": "application",
       "owns": [
         "apps/wwaaa_client/",
-        "tests/apps/wwaaa_client/"
+        "tests/apps/wwaaa_client/",
+        "mk/Q1.mk"
       ],
       "checks": [
         {
@@ -662,35 +663,6 @@
         }
       ]
     },
-    "Q1": {
-      "title": "Scripted proposer and its payload catalogue (test data for the gate): part of the guest app, separately owned",
-      "plane": "application",
-      "owns": [
-        "apps/wwaaa_client/wwaaa_client/proposer/",
-        "tests/apps/wwaaa_client/proposer/",
-        "mk/Q1.mk"
-      ],
-      "checks": [
-        {
-          "image": "app-test",
-          "mounts": [
-            "apps/wwaaa_client",
-            "sdk",
-            "tests/apps/wwaaa_client",
-            "tests/stubnode",
-            "third_party/htmx"
-          ],
-          "pythonpath": [
-            "apps/wwaaa_client",
-            "sdk",
-            "."
-          ],
-          "pytest": [
-            "tests/apps/wwaaa_client/proposer"
-          ]
-        }
-      ]
-    },
     "BOOT": {
       "plane": "protocol",
       "title": "Genesis record, public-key hand-off and the bootstrap one-shot",
@@ -818,6 +790,33 @@
           ],
           "pytest": [
             "tests/protocol/inspector"
+          ]
+        }
+      ]
+    },
+    "RUNNER": {
+      "plane": "harness",
+      "title": "Scripted users: the Act 1 story driven through the web pages over HTTP only",
+      "owns": [
+        "scenarios/narrative/",
+        "tests/scenarios/narrative/",
+        "tests/scenarios/__init__.py",
+        "mk/RUNNER.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            ".",
+            "sdk",
+            "apps/wwaaa_client",
+            "apps/openstay_host"
+          ],
+          "pytest": [
+            "tests/scenarios/narrative"
           ]
         }
       ]

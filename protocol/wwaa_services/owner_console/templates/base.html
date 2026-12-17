@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>WWAA Owner Console — Unofficial PoC</title>
+  <link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="shell">
+    <header class="console-header">
+      <a class="brand" href="/">Owner <span>Console</span></a>
+      <span class="trust-badge">Trusted Surface · No Script</span>
+    </header>
+    <p class="origin-bar">Origin: <code><bdi>{{ public_origin }}</bdi></code> · Verified bytes only</p>
+    <main id="main" tabindex="-1">
+      {% block content %}{% endblock %}
+    </main>
+    <footer class="page-footer">
+      <strong>Independent, unofficial proof of concept of draft WWAA v5.3 ideas.</strong>
+      Not reviewed or endorsed by the spec publisher. KNC is valueless test credit.
+      No private keys reside in this console.
+    </footer>
+  </div>
+</body>
+</html>

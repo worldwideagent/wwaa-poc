@@ -20,8 +20,9 @@ preimage is the plan's, not that note's):
 7. Replay: the pair (signer key id, nonce) is stored only after the signature
    verifies (review U-13, spec p.471). A second presentation is a rejection.
 
-A bad signature, a wrong audience or a replay is a rejection with a reason
-code. Codes the frozen registry does not have live in ``_pending_contract``.
+A bad signature, a wrong audience or a replay is a rejection with its
+``ReasonCode``. The seven border codes added in contract amendment 1 are
+members of that registry.
 """
 
 from __future__ import annotations
@@ -38,7 +39,6 @@ from wwaa_core.errors import Decision, ReasonCode, SubState
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.wwap._codec import as_index, schema
-from wwaa_core.wwap._pending_contract import PendingReason
 
 _WWAP_PURPOSE = SignPurpose.WWAP_ENVELOPE.value
 
@@ -99,25 +99,19 @@ class AccountSnapshot:
 class BorderResult:
     """Outcome of one border check. ``decision`` is never implied by a missing field.
 
-    ``reason_code`` is a ``ReasonCode`` value or a ``PendingReason`` value.
-    It is None only when ``decision`` is ALLOW. ``envelope`` is the validated
-    body on ALLOW and None otherwise.
+    ``reason_code`` is a ``ReasonCode``. It is None only when ``decision`` is
+    ALLOW. ``envelope`` is the validated body on ALLOW and None otherwise.
     """
 
     decision: Decision
-    reason_code: str | None
+    reason_code: ReasonCode | None
     sub_state: SubState | None
     operation_id: str | None
     envelope: dict[str, Any] | None
 
-    def parsed_reason(self) -> ReasonCode | PendingReason | None:
-        """The reason as an enum, frozen registry first."""
-        if self.reason_code is None:
-            return None
-        try:
-            return ReasonCode(self.reason_code)
-        except ValueError:
-            return PendingReason(self.reason_code)
+    def parsed_reason(self) -> ReasonCode | None:
+        """The reason code. None only when the decision is ALLOW."""
+        return self.reason_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,54 +275,54 @@ def verify_envelope(
     body = _parse_envelope(envelope)
     operation_id = _operation_id(body)
     if snapshot.stale:
-        return _stop(ReasonCode.STATUS_WATERMARK_STALE.value, operation_id)
+        return _stop(ReasonCode.STATUS_WATERMARK_STALE, operation_id)
 
     if len(body["att"]) != 1:
-        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID.value, operation_id)
+        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID, operation_id)
     block = body["att"][0]
     context = block["ctx"]
     operation_id = context["operation_id"]
 
     if context["payload_digest"] != payload_digest_for(body["type"], body["payload"]):
-        return _deny(PendingReason.PAYLOAD_DIGEST_MISMATCH.value, operation_id)
+        return _deny(ReasonCode.PAYLOAD_DIGEST_MISMATCH, operation_id)
     if context["audience"] != audience:
-        return _deny(ReasonCode.RECIPIENT_NOT_ALLOWED.value, operation_id)
+        return _deny(ReasonCode.RECIPIENT_NOT_ALLOWED, operation_id)
 
     window = context["validity_and_fence"]
     start = parse_index(window["not_before"])
     end = parse_index(window["expires_at"])
     if ledger_epoch < start:
-        return _deny(PendingReason.NOT_YET_VALID.value, operation_id)
+        return _deny(ReasonCode.NOT_YET_VALID, operation_id)
     if ledger_epoch > end:
-        return _deny(PendingReason.VALIDITY_EXPIRED.value, operation_id)
+        return _deny(ReasonCode.VALIDITY_EXPIRED, operation_id)
 
     policy = validate("account.policy_state", snapshot.policy_state)
     keyset = validate("keyset", snapshot.keyset)
     if context["account_id"] != policy["account_id"]:
-        return _deny(ReasonCode.PRINCIPAL_MISMATCH.value, operation_id)
+        return _deny(ReasonCode.PRINCIPAL_MISMATCH, operation_id)
     if parse_index(context["policy_epoch"]) != parse_index(policy["policy_epoch"]):
-        return _deny(ReasonCode.POLICY_EPOCH_SUPERSEDED.value, operation_id)
+        return _deny(ReasonCode.POLICY_EPOCH_SUPERSEDED, operation_id)
     if context["keyset_commitment"] != policy["keyset_commitment"]:
-        return _deny(ReasonCode.KEY_NOT_IN_KEYSET.value, operation_id)
+        return _deny(ReasonCode.KEY_NOT_IN_KEYSET, operation_id)
     if context["purpose"] != _WWAP_PURPOSE:
-        return _deny(ReasonCode.GRANT_RESTRICTED.value, operation_id)
+        return _deny(ReasonCode.GRANT_RESTRICTED, operation_id)
 
     key_id = block["key_id"]
     if key_id not in keyset["delegate_key_ids"] or key_id not in snapshot.keys:
-        return _deny(ReasonCode.KEY_NOT_IN_KEYSET.value, operation_id)
+        return _deny(ReasonCode.KEY_NOT_IN_KEYSET, operation_id)
     key_record = validate("key", snapshot.keys[key_id])
     if key_id_for(key_record) != key_id:
-        return _deny(ReasonCode.KEY_NOT_IN_KEYSET.value, operation_id)
+        return _deny(ReasonCode.KEY_NOT_IN_KEYSET, operation_id)
     if block["alg"] != key_record["suite_id"] or context["suite_id"] != key_record["suite_id"]:
-        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID.value, operation_id)
+        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID, operation_id)
 
     message = dumps(context)
     signature = parse_hex(block["sig"])
     public_key = parse_hex(key_record["public_key"])
     if not verify(key_record["suite_id"], public_key, message, signature):
-        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID.value, operation_id)
+        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID, operation_id)
     if not nonce_store.remember(key_id, context["nonce"]):
-        return _deny(PendingReason.NONCE_REPLAY.value, operation_id)
+        return _deny(ReasonCode.NONCE_REPLAY, operation_id)
 
     return BorderResult(
         decision=Decision.ALLOW,
@@ -360,7 +354,7 @@ def _operation_id(body: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _deny(reason: str, operation_id: str | None) -> BorderResult:
+def _deny(reason: ReasonCode, operation_id: str | None) -> BorderResult:
     return BorderResult(
         decision=Decision.DENY,
         reason_code=reason,
@@ -370,7 +364,7 @@ def _deny(reason: str, operation_id: str | None) -> BorderResult:
     )
 
 
-def _stop(reason: str, operation_id: str | None) -> BorderResult:
+def _stop(reason: ReasonCode, operation_id: str | None) -> BorderResult:
     return BorderResult(
         decision=Decision.INDETERMINATE,
         reason_code=reason,

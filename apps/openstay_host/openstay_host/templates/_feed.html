@@ -5,47 +5,55 @@
     <article class="card event-card">
       <div class="event-heading">
         <span class="event-kind">{{ event.kind }}</span>
-        <span class="status status-{{ operation.stage|lower }}">{{ operation.stage }}</span>
+        {% if operation %}<span class="status status-{{ operation.stage|lower }}">{{ operation.stage }}</span>{% endif %}
       </div>
       <p class="provenance">from guest, unverified</p>
       <p class="untrusted-text"><bdi hx-disable>{{ event.counterparty_text }}</bdi></p>
-      <dl class="operation-details">
-        <div><dt>Decision</dt><dd>{{ operation.decision }}</dd></div>
-        {% if operation.sub_state %}<div><dt>Sub-state</dt><dd>{{ operation.sub_state }}</dd></div>{% endif %}
-        <div><dt>Operation</dt><dd><code>{{ operation.operation_id }}</code></dd></div>
-        {% if operation.exposure %}<div><dt>Reserved exposure</dt><dd>{{ money(operation.exposure) }}</dd></div>{% endif %}
-      </dl>
-      {% if operation.reason_codes %}<p>Reasons: {{ operation.reason_codes|join(", ") }}</p>{% endif %}
-      {% if operation.stage == "UNKNOWN" %}
-        <div class="unknown-help">
-          <h2>Acknowledgement lost · outcome unknown</h2>
-          <p>Check the original operation. Do not retry the draft or make another booking; the exposure remains reserved.</p>
-          <form method="post" action="/stays/{{ operation.operation_id }}/reconcile" hx-post="/stays/{{ operation.operation_id }}/reconcile" hx-target="#stay-feed" hx-swap="outerHTML">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
-            <button type="submit">Reconcile original operation</button>
-          </form>
-        </div>
+      {% if operation %}
+        <dl class="operation-details">
+          <div><dt>Decision</dt><dd>{{ operation.decision }}</dd></div>
+          {% if operation.sub_state %}<div><dt>Sub-state</dt><dd>{{ operation.sub_state }}</dd></div>{% endif %}
+          <div><dt>Operation</dt><dd><code>{{ operation.operation_id }}</code></dd></div>
+          {% if operation.exposure %}<div><dt>Reserved exposure</dt><dd>{{ money(operation.exposure) }}</dd></div>{% endif %}
+        </dl>
+        {% if operation.reason_codes %}<p>Reasons: {{ operation.reason_codes|join(", ") }}</p>{% endif %}
+        {% if operation.stage == "UNKNOWN" %}
+          <div class="unknown-help">
+            <h2>Acknowledgement lost · outcome unknown</h2>
+            <p>Check the original operation. Do not retry the draft or make another booking; the exposure remains reserved.</p>
+            <form method="post" action="/stays/{{ operation.operation_id }}/reconcile" hx-post="/stays/{{ operation.operation_id }}/reconcile" hx-target="#stay-feed" hx-swap="outerHTML">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+              <button type="submit">Reconcile original operation</button>
+            </form>
+          </div>
+        {% endif %}
+      {% else %}
+        <p class="field-help">The node supplied no operation status for this event.</p>
       {% endif %}
       {% if event.kind == "request.quote" %}
         {% if listing.term_cid %}
-          <form class="inline-action" method="post" action="/stays/{{ event.operation_id }}/quote" hx-post="/stays/{{ event.operation_id }}/quote" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
+          <form class="inline-action" method="post" action="/stays/{{ event.operation_id or event.event_id }}/quote" hx-post="/stays/{{ event.operation_id or event.event_id }}/quote" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
             <input type="hidden" name="episode_id" value="{{ event.episode_id }}">
+            <input type="hidden" name="recipient_authority_id" value="{{ event.counterparty_authority_id }}">
+            <input type="hidden" name="valid_expires_at" value="{{ event.deadline or '' }}">
             <button type="submit">Issue quote with pinned terms</button>
           </form>
         {% else %}
           <p class="field-help">Publish the offer before answering this request.</p>
         {% endif %}
       {% endif %}
-      {% if event.kind == "hold.updated" and operation.stage == "CONFIRMED" %}
-        <form class="action-panel" method="post" action="/stays/{{ operation.operation_id }}/access" hx-post="/stays/{{ operation.operation_id }}/access" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}' hx-history="false">
+      {% if event.kind == "request.sealed_delivery" or (event.kind == "hold.updated" and operation and operation.stage == "CONFIRMED") %}
+        <form class="action-panel" method="post" action="/stays/{{ event.operation_id or event.event_id }}/access" hx-post="/stays/{{ event.operation_id or event.event_id }}/access" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}' hx-history="false">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
-          <input type="hidden" name="episode_id" value="{{ event.episode_id }}">
+          <input type="hidden" name="episode_id" value="{{ event.episode_id or '' }}">
           <input type="hidden" name="recipient_authority_id" value="{{ event.counterparty_authority_id }}">
-          <input type="hidden" name="term_cid" value="{{ operation.term_cid }}">
+          <input type="hidden" name="term_cid" value="{{ event.term_cid or listing.term_cid }}">
+          <input type="hidden" name="valid_not_before" value="{{ event.payload.get('valid_not_before', '') }}">
+          <input type="hidden" name="valid_expires_at" value="{{ event.deadline or '' }}">
           <h2>Send access code</h2>
           <p>The app hands plaintext to its own node; the node performs sealed delivery. This code is <strong>static, not person-bound</strong>.</p>
           <label for="access-code-{{ event.event_id }}">Access code</label>
@@ -54,12 +62,14 @@
         </form>
       {% endif %}
       {% if event.kind == "sealed.received" %}
-        <form class="action-panel" method="post" action="/stays/{{ operation.operation_id }}/observation" hx-post="/stays/{{ operation.operation_id }}/observation" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
+        <form class="action-panel" method="post" action="/stays/{{ event.operation_id or event.event_id }}/observation" hx-post="/stays/{{ event.operation_id or event.event_id }}/observation" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
-          <input type="hidden" name="episode_id" value="{{ event.episode_id }}">
+          <input type="hidden" name="episode_id" value="{{ event.episode_id or '' }}">
           <input type="hidden" name="app_schema_cid" value="{{ event.app_schema_cid }}">
           <input type="hidden" name="observation_slot" value="{{ listing.terms_draft.protocol_terms.observation_slots[0] }}">
+          <input type="hidden" name="recipient_authority_id" value="{{ event.counterparty_authority_id }}">
+          <input type="hidden" name="valid_expires_at" value="{{ event.deadline or '' }}">
           <h2>Co-sign end-of-stay observation</h2>
           <p>This submits an unsigned OBSERVE draft. Your node applies its gate and signer; the app never signs.</p>
           <label for="observation-{{ event.event_id }}">Observation summary</label>
@@ -68,11 +78,13 @@
         </form>
       {% endif %}
       {% if event.kind == "receipt.final" %}
-        <form class="action-panel" method="post" action="/stays/{{ operation.operation_id }}/release" hx-post="/stays/{{ operation.operation_id }}/release" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
+        <form class="action-panel" method="post" action="/stays/{{ event.operation_id or event.event_id }}/release" hx-post="/stays/{{ event.operation_id or event.event_id }}/release" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
-          <input type="hidden" name="episode_id" value="{{ event.episode_id }}">
+          <input type="hidden" name="episode_id" value="{{ event.episode_id or '' }}">
           <input type="hidden" name="hold_id" value="{{ listing.terms_draft.protocol_terms.holds[1].hold_id }}">
+          <input type="hidden" name="recipient_authority_id" value="{{ event.counterparty_authority_id }}">
+          <input type="hidden" name="valid_expires_at" value="{{ event.deadline or '' }}">
           <h2>Release the refundable hold</h2>
           <p>Submit a HOLD_INSTRUCT draft. The node and pinned release rule decide whether release is permitted.</p>
           <button type="submit">Draft refundable-hold release</button>

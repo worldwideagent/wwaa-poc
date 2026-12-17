@@ -1,7 +1,8 @@
-"""Run the standalone fixture or the future SDK-backed host application."""
+"""Run the standalone fixture or the SDK-backed host application."""
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import uvicorn
 
@@ -18,16 +19,18 @@ class Settings:
     bind: str
     node_url: str | None
     app_token: str | None
+    app_token_file: str | None
     public_origin: str
     fixture_state: FixtureState
 
     @classmethod
     def from_environment(cls) -> "Settings":
-        """Read WWAA_UI_BIND, WWAA_NODE_URL, WWAA_APP_TOKEN and WWAA_PUBLIC_ORIGIN."""
+        """Read the listener, node connection, token-file, origin and fixture settings."""
         return cls(
             bind=os.environ.get("WWAA_UI_BIND", "127.0.0.1:8082"),
             node_url=os.environ.get("WWAA_NODE_URL") or None,
             app_token=os.environ.get("WWAA_APP_TOKEN") or None,
+            app_token_file=os.environ.get("WWAA_APP_TOKEN_FILE") or None,
             public_origin=os.environ.get("WWAA_PUBLIC_ORIGIN", "http://host.localhost:8082"),
             fixture_state=FixtureState(os.environ.get("WWAA_FIXTURE_STATE", "draft")),
         )
@@ -40,12 +43,15 @@ class Settings:
         return host, int(port)
 
     def data_port(self) -> HostDataPort:
-        """Select fixture mode, or the explicitly unfinished live SDK adapter."""
+        """Select node mode only when a URL and token or token file are configured."""
         if self.node_url is None:
             return InMemoryHostDataPort(self.fixture_state)
-        if not self.app_token:
-            raise ValueError("WWAA_APP_TOKEN is required with WWAA_NODE_URL")
-        return SdkHostDataPort(self.node_url, self.app_token)
+        token = self.app_token
+        if token is None and self.app_token_file is not None:
+            token = Path(self.app_token_file).read_text(encoding="utf-8").strip()
+        if not token:
+            raise ValueError("WWAA_APP_TOKEN or WWAA_APP_TOKEN_FILE is required with WWAA_NODE_URL")
+        return SdkHostDataPort(self.node_url, token)
 
 
 def main() -> None:

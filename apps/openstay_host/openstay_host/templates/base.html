@@ -15,10 +15,19 @@
   <div class="shell">
     <header class="app-header">
       <a class="brand" href="/listings">OpenStay <span>Host</span></a>
-      <span class="act-chip">Act 1</span>
+      <span class="header-status">
+        {% if node_mode %}<span class="node-chip">Node: {{ node_label }}</span>{% endif %}
+        <span class="act-chip">Act 1</span>
+      </span>
     </header>
     {% if fixture_mode %}
       <p class="fixture-banner">Standalone fixture · no network, signing, sealing or ledger is performed.</p>
+    {% endif %}
+    {% if node_mode and node_error %}
+      <section class="node-error" role="alert">
+        <strong>Node connection problem.</strong> {{ node_error }}
+        <a href="{{ request.url.path }}">Retry node</a>
+      </section>
     {% endif %}
     <main id="main" tabindex="-1">
       {% block content %}{% endblock %}

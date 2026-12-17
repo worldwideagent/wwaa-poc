@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Demo-hook log{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Governed demo controls</p><h1>Demo-hook audit log</h1><p>Read-only audit entries from the node inspection surfaces. The inspector has no control listener or write token.</p></div>
+{% for state in hook_summary.states %}<section class="card"><div class="section-heading"><h2>{{ state.node_id }}</h2>{% if state.error %}<span class="badge bad">INDETERMINATE · {{ state.error }}</span>{% else %}<span class="badge {{ 'bad' if state.response.hooks_enabled else 'ok' }}">{{ 'ENABLED' if state.response.hooks_enabled else 'DISABLED' }}</span>{% endif %}</div>
+{% if state.response %}<div class="table-wrap"><table><thead><tr><th>Sequence</th><th>Hook</th><th>Active</th><th>Reason</th><th>Logical epoch</th></tr></thead><tbody>{% for event in state.response.events %}<tr><td>{{ event.seq }}</td><td>{{ event.hook_kind }}</td><td>{{ 'yes' if event.active else 'no' }}</td><td>{{ event.reason or "none" }}</td><td>{{ event.recorded_epoch }}</td></tr>{% else %}<tr><td colspan="5">No hook events recorded.</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="empty">Hook state and log are unavailable for this node.</p>{% endif %}</section>{% else %}<p class="empty">No node readers are configured; the demo-hook log is INDETERMINATE.</p>{% endfor %}
+{% endblock %}

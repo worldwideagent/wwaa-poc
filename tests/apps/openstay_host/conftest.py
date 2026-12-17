@@ -5,9 +5,9 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
-from openstay_host import FixtureState, InMemoryHostDataPort, create_app
+from openstay_host import FixtureState, HostDataPort, InMemoryHostDataPort, create_app
 
-ClientFactory = Callable[[FixtureState | str, InMemoryHostDataPort | None], TestClient]
+ClientFactory = Callable[[FixtureState | str, HostDataPort | None], TestClient]
 
 
 @pytest.fixture
@@ -16,15 +16,16 @@ def client_factory() -> Iterator[ClientFactory]:
 
     def make(
         state: FixtureState | str = FixtureState.DRAFT,
-        port: InMemoryHostDataPort | None = None,
+        port: HostDataPort | None = None,
     ) -> TestClient:
         client = TestClient(create_app(port or InMemoryHostDataPort(state), public_origin="http://testserver"))
+        client.__enter__()
         clients.append(client)
         return client
 
     yield make
     for client in clients:
-        client.close()
+        client.__exit__(None, None, None)
 
 
 @pytest.fixture

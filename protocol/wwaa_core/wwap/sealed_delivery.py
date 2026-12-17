@@ -16,6 +16,13 @@ decapsulation function. The signer, not this module, holds the KEM secret
 (spec p.444 CRY-015/017; plan). A rejected envelope never requests a shared
 secret.
 
+The nonce is stored only after the checks that do not need the shared secret:
+a valid signature, payload type ``access.release``, the operation id (it is a
+signed-context field), and the frozen AEAD nonce. ``term_cid`` and the
+recipient key id are not envelope fields. They are associated data inside the
+box, so a mismatch is visible only after decapsulation has been requested, and
+the nonce of that already-checked envelope is stored before the request.
+
 The plaintext is opaque bytes. A shared static code cannot claim person-bound
 access (spec p.279). This PoC does not claim that.
 """
@@ -97,6 +104,35 @@ def seal_to_recipient(
     )
 
 
+class _StagingNonceStore:
+    """Remembers pairs locally until ``commit`` writes them to the inner store.
+
+    ``open_sealed`` uses this so a refusal that is visible after signature
+    verification and before decapsulation does not consume the caller's nonce.
+    ``seen`` includes pairs already in the inner store, so a replay is still a replay.
+    """
+
+    def __init__(self, inner: NonceStore) -> None:
+        self._inner = inner
+        self._staged: list[tuple[str, str]] = []
+
+    def seen(self, signer_key_id: str, nonce: str) -> bool:
+        pair = (signer_key_id, nonce)
+        return pair in self._staged or self._inner.seen(signer_key_id, nonce)
+
+    def remember(self, signer_key_id: str, nonce: str) -> bool:
+        pair = (signer_key_id, nonce)
+        if pair in self._staged or self._inner.seen(signer_key_id, nonce):
+            return False
+        self._staged.append(pair)
+        return True
+
+    def commit(self) -> None:
+        for signer_key_id, nonce in self._staged:
+            self._inner.remember(signer_key_id, nonce)
+        self._staged.clear()
+
+
 def open_sealed(
     envelope: Mapping[str, Any] | bytes,
     *,
@@ -111,34 +147,41 @@ def open_sealed(
 ) -> bytes:
     """Verify the sender's envelope, then ask ``decapsulate`` for the shared secret.
 
-    ``decapsulate`` is called only after ``verify_envelope`` returns ALLOW and
-    the payload is an ``access.release`` box whose AEAD nonce is the frozen
-    single-use nonce. The signature check therefore happens before any
-    decapsulation request. ``decapsulate`` is what the node sends to the signer;
-    this function does not import a secret key.
+    ``decapsulate`` is called only after the signature verifies, the payload is
+    an ``access.release``, the signed operation id matches ``operation_id``,
+    and the AEAD nonce is the frozen single-use nonce. The caller's nonce is
+    stored at that point, before decapsulation. A wrong operation id is
+    refused with no decapsulation request and no stored nonce. ``term_cid`` and
+    ``recipient_key_id`` are checked only by opening the box, so a mismatch
+    there consumes the nonce. ``decapsulate`` is what the node sends to the
+    signer; this function does not import a secret key.
     """
+    staged = _StagingNonceStore(nonce_store)
     result = verify_envelope(
         envelope,
         snapshot=snapshot,
         audience=audience,
         ledger_epoch=ledger_epoch,
-        nonce_store=nonce_store,
+        nonce_store=staged,
     )
     if result.decision is not Decision.ALLOW or result.envelope is None:
-        raise DeliveryError(result.reason_code or "envelope rejected", result)
+        reason = result.reason_code.value if result.reason_code is not None else "envelope rejected"
+        raise DeliveryError(reason, result)
     body = result.envelope
     if body["type"] != "access.release":
         raise DeliveryError("not a sealed delivery", result)
+    if result.operation_id != operation_id:
+        raise DeliveryError("sealed box did not open")
 
     payload = body["payload"]
     if parse_hex(payload["aead_nonce"]) != SEALED_NONCE:
         raise DeliveryError("sealed box nonce is not the single-use nonce", result)
+    staged.commit()
     box = SealedBox(
         suite=payload["kem_suite"],
         kem_ciphertext=parse_hex(payload["kem_ciphertext"]),
         aead_ciphertext=parse_hex(payload["aead_ciphertext"]),
     )
-    # Signature, type and nonce have been checked. Only now is decapsulation requested.
     shared_secret = decapsulate(box.kem_ciphertext)
     try:
         return open_with_shared_secret(
@@ -191,9 +234,7 @@ def release_payload(
 def unsigned_release_envelope(**kwargs: Any) -> dict[str, Any]:
     """Unsigned envelope whose payload is ``release_payload``. The sender still signs it.
 
-    Today ``validate("wwap.envelope")`` rejects this payload: the opaque cap is
-    8192 bytes and the ciphertext is larger (``_pending_contract``,
-    WWAP-PAYLOAD-CAP). The call is still the real wrapper, so a raised cap
-    makes this succeed without a second code path.
+    Validation goes through ``wwap.envelope``. The payload cap is 65,536
+    canonical bytes, which admits this record.
     """
     return unsigned_envelope("access.release", release_payload(**kwargs))

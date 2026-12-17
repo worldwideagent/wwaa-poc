@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Reviewer window</p>
+  <h1>Protocol state, independently checked</h1>
+  <p>Every view is a GET through the frozen read-only clients. Block checks run again in this process.</p>
+</div>
+<div class="grid two">
+  <section class="card">
+    <div class="section-heading"><h2>Latest finalized checkpoint</h2><span class="badge ok">{{ latest.signing_profile }}</span></div>
+    <dl>
+      <div><dt>Height</dt><dd>{{ latest_seq }}</dd></div>
+      <div><dt>Body digest</dt><dd class="mono">{{ latest.body_digest }}</dd></div>
+      <div><dt>History root</dt><dd class="mono">{{ latest.body.history_root }}</dd></div>
+      <div><dt>OmniRoot</dt><dd class="mono">{{ latest.body.omniroot }}</dd></div>
+      <div><dt>Validator set</dt><dd class="mono">{{ latest.body.validator_set_digest }}</dd></div>
+      <div><dt>Threshold</dt><dd>{{ latest.body.threshold }} of {{ latest.signatures|length }} attached votes</dd></div>
+    </dl>
+    <div class="actions">
+      <a class="button" href="/blocks/{{ latest_seq }}">Inspect block</a>
+      <a class="button secondary" href="/blocks/{{ latest_seq }}/verify">Verify again</a>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Node readers</h2>
+    {% if nodes %}
+      <ul class="link-list">
+      {% for node in nodes %}
+        <li><strong>{{ node }}</strong><span><a href="/flow/{{ node }}">draft flow</a> · <a href="/spine/{{ node }}">memory and BOM</a></span></li>
+      {% endfor %}
+      </ul>
+    {% else %}
+      <p class="empty">No node readers are configured. Node-dependent answers are unavailable; ledger views remain readable.</p>
+    {% endif %}
+    <p class="note">Application terms bodies and captured payload text, when present in a report, are unverified application data. They are escaped, truncated, and never interpreted.</p>
+  </section>
+</div>
+{% endblock %}

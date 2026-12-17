@@ -12,6 +12,10 @@
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
+    "observation_slot": {
+      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
     "observed_at": {
       "pattern": "^(0|[1-9][0-9]{0,19})$",
       "type": "string"
@@ -46,7 +50,8 @@
     "kind",
     "observed_at",
     "measurements_digest",
-    "previous_digest"
+    "previous_digest",
+    "observation_slot"
   ],
   "title": "obs.statement",
   "type": "object"

@@ -10,11 +10,10 @@ from wwaa_core.crypto_pq.sealed import SealedBoxError, open_with_shared_secret
 from wwaa_core.crypto_pq.secret import kem_decapsulate
 from wwaa_core.dst import tag_for
 from wwaa_core.errors import Decision, ReasonCode
-from wwaa_core.types import SchemaError, example_for, validate
+from wwaa_core.types import example_for, validate
 from wwaa_core.wwap import (
     DeliveryError,
     MemoryNonceStore,
-    PendingReason,
     binding_for,
     open_sealed,
     pin,
@@ -24,10 +23,6 @@ from wwaa_core.wwap import (
 pytestmark = pytest.mark.crypto
 
 _TAG = tag_for("sealed.kdf").encode("ascii")
-_CAP = (
-    "CHANGE REQUEST WWAP-PAYLOAD-CAP: wwap.envelope payload opaque cap is 8192 bytes, "
-    "smaller than an access.release record"
-)
 
 
 class _Decaps:
@@ -75,11 +70,10 @@ def _open_box(world, *, term_cid: str, operation_id: str, recipient_key_id: str,
     )
 
 
-def test_release_record_validates_and_the_envelope_wrapper_does_not(world) -> None:
-    """The ciphertext fits the record. The envelope's opaque cap is the blocker."""
+def test_release_record_and_its_envelope_validate(world) -> None:
     assert validate("access.release", world.sealed_envelope["payload"])["kem_suite"]
-    with pytest.raises(SchemaError):
-        validate("wwap.envelope", world.sealed_envelope)
+    checked = validate("wwap.envelope", world.sealed_envelope)
+    assert checked["type"] == "access.release"
 
 
 def test_binding_accepts_the_three_values_used_to_seal(world) -> None:
@@ -104,29 +98,12 @@ def test_binding_rejects_other_terms_operation_or_recipient(world) -> None:
             _open_box(world, **case)
 
 
-def test_oversized_envelope_never_asks_for_decapsulation(world) -> None:
-    """Schema rejection happens inside verify, before the decapsulation callback."""
-    decaps = _Decaps(world.kem_secret)
-    with pytest.raises(SchemaError):
-        _open(world, decaps)
-    assert decaps.calls == 0
-    bad = copy.deepcopy(world.sealed_envelope)
-    signature = bad["att"][0]["sig"]
-    bad["att"][0]["sig"] = signature[:-1] + ("1" if signature[-1] == "0" else "0")
-    flipped = _Decaps(world.kem_secret)
-    with pytest.raises(SchemaError):
-        _open(world, flipped, envelope=bad)
-    assert flipped.calls == 0
-
-
-@pytest.mark.xfail(strict=False, reason=_CAP)
 def test_open_returns_the_plaintext_after_one_decapsulation(world) -> None:
     decaps = _Decaps(world.kem_secret)
     assert _open(world, decaps) == world.plaintext
     assert decaps.calls == 1
 
 
-@pytest.mark.xfail(strict=False, reason=_CAP)
 def test_bad_envelope_signature_never_asks_for_decapsulation(world) -> None:
     envelope = copy.deepcopy(world.sealed_envelope)
     signature = envelope["att"][0]["sig"]
@@ -137,26 +114,48 @@ def test_bad_envelope_signature_never_asks_for_decapsulation(world) -> None:
     assert decaps.calls == 0
     assert caught.value.result is not None
     assert caught.value.result.decision is Decision.DENY
-    assert caught.value.result.reason_code == ReasonCode.EVIDENCE_SIGNATURE_INVALID.value
+    assert caught.value.result.reason_code is ReasonCode.EVIDENCE_SIGNATURE_INVALID
 
 
-@pytest.mark.xfail(strict=False, reason=_CAP)
-def test_open_sealed_rejects_other_terms_operation_or_recipient(world) -> None:
+def test_wrong_operation_id_does_not_consume_the_nonce(world) -> None:
+    """The operation id is in the signed context, so the mismatch is known first."""
+    decaps = _Decaps(world.kem_secret)
+    store = MemoryNonceStore()
+    with pytest.raises(DeliveryError) as caught:
+        _open(world, decaps, store=store, operation_id="op-sealed-2")
+    assert decaps.calls == 0
+    assert caught.value.result is None
+    assert str(caught.value) == "sealed box did not open"
+    assert _open(world, decaps, store=store) == world.plaintext
+    assert decaps.calls == 1
+
+
+def test_wrong_terms_or_recipient_are_visible_only_after_decapsulation(world) -> None:
+    """Those two binding values are not envelope fields.
+
+    Opening has to decapsulate, and the nonce of the verified envelope is
+    stored before that request. A second attempt is a replay.
+    """
     cases = [
         {"term_cid": _other_terms(world)},
-        {"operation_id": "op-sealed-2"},
         {"recipient_key_id": world.other_kem_key_id, "secret": world.other_kem_secret},
     ]
     for case in cases:
         secret = case.pop("secret", world.kem_secret)
         decaps = _Decaps(secret)
+        store = MemoryNonceStore()
         with pytest.raises(DeliveryError) as caught:
-            _open(world, decaps, **case)
+            _open(world, decaps, store=store, **case)
         assert decaps.calls == 1
         assert caught.value.result is None
+        assert str(caught.value) == "sealed box did not open"
+        with pytest.raises(DeliveryError) as replayed:
+            _open(world, decaps, store=store, **case)
+        assert decaps.calls == 1
+        assert replayed.value.result is not None
+        assert replayed.value.result.reason_code is ReasonCode.NONCE_REPLAY
 
 
-@pytest.mark.xfail(strict=False, reason=_CAP)
 def test_replay_of_an_opened_box_does_not_decapsulate_again(world) -> None:
     decaps = _Decaps(world.kem_secret)
     store = MemoryNonceStore()
@@ -165,10 +164,9 @@ def test_replay_of_an_opened_box_does_not_decapsulate_again(world) -> None:
         _open(world, decaps, store=store)
     assert decaps.calls == 1
     assert caught.value.result is not None
-    assert caught.value.result.reason_code == PendingReason.NONCE_REPLAY.value
+    assert caught.value.result.reason_code is ReasonCode.NONCE_REPLAY
 
 
-@pytest.mark.xfail(strict=False, reason=_CAP)
 def test_sealed_delivery_constructor_returns_an_unsigned_envelope(world) -> None:
     body = sealed_delivery(
         order_ref=world.sealed_envelope["payload"]["order_ref"],
