@@ -14,6 +14,101 @@ the compose split and the token hand-off volumes come from the PoC brief
 
 ---
 
+## Round 3: Real bootstrap, ledger (validators + sequencer), owner console & Ruling 10
+
+Round 3 switches `bootstrap` (`wwaa-poc/signer:local`), `validator-1`, `validator-2`,
+`validator-3`, `ledger-sequencer`, and `owner-console` (`wwaa-poc/protocol:local`) from
+`wwaa-poc/stub:local` to their real Python modules via `deploy/services.manifest.json`
+and `tools/gen_compose.py`, bakes `deploy/seed/{seed.v1.json,peers.v1.json}` read-only
+(`0444`) under `/etc/wwaa/seed/` in `wwaa-poc/signer:local`, adds `peers.v1.json`
+manifest-agreement validation in `tools/manifest_check.py`, implements Ruling 10
+non-connecting health checks for all four signers and `cold-device`, and adds `make up`
+and `make down` to `mk/0D.mk`. `inspector` remains on `wwaa-poc/stub:local` because of
+`CR-0D-INSPECTOR-01` (below); agent nodes, the four applications, `watchtower`,
+`nomad-verify2`, `redteam-actor`, and `scenario-runner` remain on the stub until their
+packages merge.
+
+### Real startup chain, Block 0 finality, and Ruling 10
+
+- **Start order**: `vol-init` (exited 0) -> key holders (`sam-signer`, `nomad-signer`,
+  `alex-signer`, `maya-signer`, `cold-device`, `validator-1..3` generating real
+  `production-128s` SLH-DSA-128s keys and exporting `validator_public_key.json`) ->
+  `bootstrap` (exited 0, writing a 159,665-byte `genesis.json` covering 9 accounts,
+  3 validators, and 3 opening operations) -> `ledger-sequencer` finalising Block 0
+  (`status=ISSUED_FINAL`, `signing_profile=production-128s`, `sequence=0`, 2 real
+  `slh-dsa-shake-128s` validator signatures of 7,856 bytes each, matching genesis
+  `validator_set_digest`) -> `owner-console` healthy on `http://127.0.0.1:8088`.
+- **Genesis validation**: Verified inside `ledger-sequencer` using
+  `wwaa_services.bootstrap.genesis.load("/etc/wwaa/genesis/genesis.json")` and checked
+  that no string anywhere in the file carries a secret-key field or length.
+- **Validator isolation (Plan ruling 4)**: `docker inspect` confirmed each validator
+  mounts only its own `validator-N-keys` volume (`10003:10003 0o700`,
+  `validator_128s.key.json` `0o600`, public export `validator_public_key.json` 367 B)
+  and no other workload mounts any validator key volume. TCP probes to
+  `validator-1` (`10.213.77.35:7300`) returned `tcp-fail 101` (`ENETUNREACH`) from
+  `sam-node`, `inspector`, and all four application networks (`wwaaa-client-app`,
+  `openstay-host-app`, `nomad-client-app`, `turnover-oracle-app`), and `tcp-ok` from
+  `ledger-sequencer`. Stopping `validator-3` left `ledger-sequencer` `status=ok` and
+  serving `/ledger/v1/status/sam`.
+- **Owner console**: `GET http://127.0.0.1:8088/inbox` returned HTTP 200 (2,764 B HTML)
+  with `Content-Security-Policy` containing `script-src 'none'` and
+  `frame-ancestors 'none'`, `Referrer-Policy: same-origin`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and
+  `Cache-Control: no-store`.
+- **Ruling 10 verified live**: Signer and cold-device health checks inspect only
+  `WWAA_READY_FILE` and `stat.S_ISSOCK` on each socket path (never calling `connect()`).
+  After 122.83 s idle (covering ~8 healthcheck intervals after readiness), all four
+  signers and `cold-device` had 0 bytes in `audit.jsonl` / `cold_audit.jsonl`, and a
+  single allowed-peer `GET_STATS` read reported `accepted_connections=1`,
+  `audit_lines=1`, `op_connections=0`, `refused_count=0`.
+- **Image sizes & content lock**: `make images` rebuilt all 10 offline images;
+  `wwaa-poc/signer:local` is 133.6 MiB (140,114,012 B, now including `bootstrap` and
+  `/etc/wwaa/seed/`), `wwaa-poc/protocol:local` is 155.9 MiB (163,499,819 B, including
+  `bootstrap`, `ledger_node`, `owner_console`, `inspector`), `wwaa-poc/harness:local` is
+  132.7 MiB (139,146,402 B). `make images-check` passed all 9 locked images and caught
+  both planted boundary-rule-3 violations.
+
+### Cold start and idle memory (Round 3)
+
+| Metric | Round 1 (stubs) | Round 2 (real signers + cold) | Round 3 (+ bootstrap, ledger, console) |
+|---|---:|---:|---:|
+| Cold start (`down -v` then `up -d --wait`) | 60.541 s | 98.686 s | 106.354 s |
+| Warm start (key holders reusing volumes) | 6.955 s | 63.153 s (full stack) | 25.963 s (key holders; ledger blocked by `CR-0D-LEDGER-01`) |
+| Idle RSS (24 running containers, `docker stats`) | 237.8 MiB | 282.2 MiB | 493.9 MiB (517,923,132 B) |
+| `validator-1..3` idle RSS (`ledger_node validator`) | ~9.5 MiB | ~9.5 MiB | 48.9–49.0 MiB each (limit 256 MiB) |
+| `ledger-sequencer` idle RSS (`ledger_node sequencer`) | ~9.5 MiB | ~9.5 MiB | 55.3 MiB (58,007,224 B; limit 256 MiB) |
+| `owner-console` idle RSS (`owner_console`) | ~9.5 MiB | ~9.5 MiB | 54.2 MiB (56,811,847 B; limit 256 MiB) |
+| Per-signer idle RSS (`isolated_signer` × 4) | ~9.5 MiB | ~20.7 MiB | ~20.7 MiB each (limit 128 MiB) |
+| `cold-device` idle RSS | ~9.5 MiB | ~19.4 MiB | 19.4 MiB (20,331,888 B; limit 128 MiB) |
+
+### Round 3 issues found (change requests filed; services not patched by 0D)
+
+1. **`CR-0D-INSPECTOR-01` (package `INSPECT`) — `inspector` crashes on startup.**
+   `protocol/wwaa_services/inspector/__main__.py:58` calls
+   `uvicorn.run(app, address, port, log_config=None)` positionally, raising
+   `TypeError: run() takes 1 positional argument but 3 positional arguments (and 1 keyword-only argument) were given`
+   in `uvicorn 0.58.0`. Additionally, `protocol/wwaa_services/inspector/anchors.py`
+   reads flat top-level keys (`key_records`, `validator_set`, `execution_domain_digest`)
+   rather than `bootstrap`'s `genesis.json` schema (`wwaa_services.bootstrap.genesis.load`),
+   which would leave anchors degraded even after startup succeeds. `inspector` stays on
+   `wwaa-poc/stub:local` with `stub_reason` in `deploy/services.manifest.json`.
+2. **`CR-0D-LEDGER-01` (package `LEDGER`) — `ledger_node` crashes on warm restart against existing SQLite volumes.**
+   `protocol/wwaa_services/ledger_node/sequencer/translation.py:342`
+   (`open_threadsafe_journal`) unconditionally executes `SCHEMA_SQL` on
+   `replica.sqlite3` and `sequencer.sqlite3`. Fresh starts (`make down VOLUMES=1` then
+   `make up`) succeed cleanly and finalise Block 0, but restarting against existing
+   volumes (`make down` then `make up`) fails with
+   `sqlite3.OperationalError: table ledger_clock already exists`.
+3. **Minor integration notes resolved in 0D deployment files:**
+   - `bootstrap/pub_reader.py` skips optional actor `redteam-actor` only when its public
+     directory is empty, so `deploy/stub/stub.py` omits writing a stand-in file there.
+   - `hooks_contract.py` mounts zero routes when `WWAA_DEMO_HOOKS=0`, so
+     `tools/gen_compose.py` excludes non-stub `hooks` listeners from `WWAA_HEALTH`.
+   - `owner_console` and `inspector` validate the HTTP `Host` header against their
+     public origin, so `_HTTP_HEALTH_PY` sends `Host` from `WWAA_PUBLIC_ORIGIN` when set.
+
+---
+
 ## Round 2: Real images, real signers & cold device, app-token plumbing
 
 Round 2 adds the final per-plane Dockerfiles under `deploy/images/`, the offline
