@@ -27,13 +27,13 @@ def format_amount(amount: str, exponent: int) -> str:
     if exponent < 0 or digits == "" or not digits.isdigit():
         return amount
     if exponent == 0:
-        return sign + digits
+        return f"{sign}{digits}"
     # Width comes from the exponent the node sent, not from the amount.
     width = exponent + 1
-    if len(digits) < width:
-        digits = digits.rjust(width, "0")
-    cut = len(digits) - exponent
-    return sign + digits[:cut] + "." + digits[cut:]
+    padded = digits.rjust(width, "0")
+    whole = padded[:-exponent]
+    fraction = padded[-exponent:]
+    return f"{sign}{whole}.{fraction}"
 
 
 def asset_label(asset_id: str) -> str:

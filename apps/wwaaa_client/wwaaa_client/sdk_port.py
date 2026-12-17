@@ -154,11 +154,11 @@ def _body_text(fields: dict[str, Any]) -> str:
         if key == "title":
             continue
         if isinstance(value, str):
-            lines.append(key + "=" + value)
+            lines.append(f"{key}={value}")
         elif isinstance(value, bool):
-            lines.append(key + "=" + ("true" if value else "false"))
+            lines.append(f"{key}={'true' if value else 'false'}")
         elif isinstance(value, int):
-            lines.append(key + "=" + str(value))
+            lines.append(f"{key}={value}")
     return "\n".join(lines)
 
 
@@ -311,6 +311,11 @@ class SdkLocalAgentPort:
         with self._guard():
             return self._submit(draft, idempotency_key)
 
+    def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
+        """Pass raw draft bytes to the SDK when its pending raw-submission method exists."""
+        with self._guard():
+            return self._submit_raw(raw, idempotency_key)
+
     def operation(self, operation_id: str) -> OperationView | None:
         with self._guard():
             return self._operation(operation_id)
@@ -346,8 +351,8 @@ class SdkLocalAgentPort:
             raise NodeAccessError(503, "The node returned no budget.")
         # The page has one limit line. It is the first budget object, not a sum.
         budget = response.budgets[0]
-        limit = Money(budget.asset_id, int(budget.exponent), budget.limit_amount)
-        remaining = Money(budget.asset_id, int(budget.exponent), budget.remaining_amount)
+        limit = Money(budget.asset_id, budget.exponent, budget.limit_amount)
+        remaining = Money(budget.asset_id, budget.exponent, budget.remaining_amount)
         if not response.mandates:
             return PrincipalView(
                 account_id=response.account_id,
@@ -382,9 +387,9 @@ class SdkLocalAgentPort:
         return tuple(
             BalanceView(
                 kind=row.kind,
-                booked=Money(row.asset_id, int(row.exponent), row.booked),
+                booked=Money(row.asset_id, row.exponent, row.booked),
                 ref_epoch=row.ref_epoch,
-                live=Money(row.asset_id, int(row.exponent), row.live),
+                live=Money(row.asset_id, row.exponent, row.live),
             )
             for row in response.balances
         )
@@ -398,7 +403,7 @@ class SdkLocalAgentPort:
                 HoldView(
                     hold_id=row.hold_id,
                     term_cid=row.term_cid,
-                    amount=Money(row.asset_id, int(row.exponent), row.live_amount),
+                    amount=Money(row.asset_id, row.exponent, row.live_amount),
                     state=row.state,
                     window_label=row.max_hold_epochs,
                     note=row.hold_id,
@@ -516,24 +521,24 @@ class SdkLocalAgentPort:
         # Hold previews omit asset_id. Both fields below are on this same
         # pinned-terms object. The amount strings are copied, not added.
         asset = protocol.asset_id
-        exponent = int(protocol.exponent)
+        exponent = protocol.exponent
         lines: list[LabelledMoney] = []
         for preview in pinned.hold_previews:
             lines.append(
                 LabelledMoney(
-                    preview.hold_id + " principal",
+                    f"{preview.hold_id} principal",
                     Money(asset, exponent, preview.principal_amount),
                 )
             )
             lines.append(
                 LabelledMoney(
-                    preview.hold_id + " carry",
+                    f"{preview.hold_id} carry",
                     Money(asset, exponent, preview.carry_amount),
                 )
             )
             lines.append(
                 LabelledMoney(
-                    preview.hold_id + " locked",
+                    f"{preview.hold_id} locked",
                     Money(asset, exponent, preview.locked_amount),
                 )
             )
@@ -553,7 +558,7 @@ class SdkLocalAgentPort:
             price=Money(asset, exponent, protocol.price),
             refundable_hold=None,
             carry_buffer=None,
-            total_to_lock=Money(total.asset_id, int(total.exponent), total.amount),
+            total_to_lock=Money(total.asset_id, total.exponent, total.amount),
             lock_lines=tuple(lines),
             counterparty_fingerprint=fingerprint,
             expiry_label=expiry,
@@ -637,6 +642,23 @@ class SdkLocalAgentPort:
             return self._from_decision(decision, stored)
         return self._from_operation(operation, stored)
 
+    def _submit_raw(self, raw: bytes, idempotency_key: str) -> OperationView:
+        client = self._api()
+        submit_raw = getattr(client, "submit_raw_draft", None)
+        if not callable(submit_raw):
+            raise NodeAccessError(
+                503,
+                "The installed SDK has no raw draft submission method (A2-RAW-DRAFT).",
+            )
+        stored = {"raw_draft": raw.decode("utf-8")}
+        decision = submit_raw(raw, idempotency_key=idempotency_key)
+        self._drafts[decision.operation_id] = stored
+        try:
+            operation = client.get_operation(decision.operation_id)
+        except NotFoundError:
+            return self._from_decision(decision, stored)
+        return self._from_operation(operation, stored)
+
     def _answer(self, event: AgentEvent) -> OperationView:
         # ``deadline`` is stored in the opaque body and is not read again.
         # There is no path that turns a passed deadline into PAY_HOLD or ALLOW.
@@ -681,7 +703,7 @@ class SdkLocalAgentPort:
         amount = None
         if operation.exposure:
             first = operation.exposure[0]
-            amount = Money(first.asset_id, int(first.exponent), first.amount)
+            amount = Money(first.asset_id, first.exponent, first.amount)
         approval = operation.approval.url if operation.approval is not None else None
         # signer_invoked is a bool. The operation object has no call count.
         invoked = "true" if operation.signer_invoked else "false"
@@ -741,7 +763,7 @@ class SdkLocalAgentPort:
         # ``action:sealed`` is a protocol purpose. The app's words are not in it.
         opened = self._api().open_sealed(sealed_id, purpose="action:sealed", idempotency_key=idempotency_key)
         # Display text of the node's object. Not a canonical form and not hashed.
-        text = json.dumps(opened.plaintext, ensure_ascii=True, sort_keys=True)
+        text = json.dumps(opened.plaintext, ensure_ascii=True)
         self._opened[opened.sealed_id] = text
         return SealedView(sealed_id=opened.sealed_id, opened=True, plaintext=text)
 
@@ -804,8 +826,8 @@ class SdkLocalAgentPort:
                     continue
                 bucket.append(
                     LabelledMoney(
-                        key + " " + hold_id,
-                        Money(row.asset_id, int(row.exponent), digits),
+                        f"{key} {hold_id}",
+                        Money(row.asset_id, row.exponent, digits),
                     )
                 )
         net = None
@@ -818,7 +840,7 @@ class SdkLocalAgentPort:
         held: list[LabelledMoney] = []
         for row in holds.values():
             if row.term_cid == operation.term_cid and row.state == "OPEN":
-                held.append(LabelledMoney(row.hold_id, Money(row.asset_id, int(row.exponent), row.live_amount)))
+                held.append(LabelledMoney(row.hold_id, Money(row.asset_id, row.exponent, row.live_amount)))
         return ReceiptView(
             operation_id=source_id,
             amounts=tuple(amounts),
@@ -835,7 +857,7 @@ class SdkLocalAgentPort:
             pinned = self._api().get_terms(term_cid)
         except NotFoundError:
             return None, None
-        return pinned.protocol_terms.asset_id, int(pinned.protocol_terms.exponent)
+        return pinned.protocol_terms.asset_id, pinned.protocol_terms.exponent
 
     def _bom_view(self, bom: BomResponse, operation: OperationResponse) -> BillOfMaterials:
         entries = tuple(

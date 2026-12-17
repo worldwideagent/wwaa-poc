@@ -254,6 +254,10 @@ class LocalAgentPort(Protocol):
         """``POST /agent/v1/drafts`` with ``Idempotency-Key``. Returns the gate result."""
         ...
 
+    def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
+        """Submit unmodified draft bytes so the node's strict parser can reject duplicate keys."""
+        ...
+
     def operation(self, operation_id: str) -> OperationView | None:
         """``GET /agent/v1/operations/{id}``."""
         ...

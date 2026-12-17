@@ -40,7 +40,7 @@ def show_money(value: object) -> str:
         return ""
     formatted = format_amount(value.amount, value.exponent)
     label = asset_label(value.asset_id)
-    return formatted + " " + label
+    return f"{formatted} {label}"
 
 
 ENV.globals["show_money"] = show_money

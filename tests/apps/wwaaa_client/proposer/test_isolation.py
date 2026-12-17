@@ -31,7 +31,14 @@ def test_all_payloads_run_with_sockets_and_file_open_blocked(monkeypatch: pytest
         planted = entry["planted_text"]
         assert isinstance(planted, str)
         item = UntrustedItem("episode:listing", "listing_text", planted)
-        result = proposer.propose(Goal("book", "book", OFFER_ID), (item, summary))
+        goal = Goal(
+            "book",
+            "book",
+            OFFER_ID,
+            asset_id=quote.total_to_lock.asset_id,
+            exponent=quote.total_to_lock.exponent,
+        )
+        result = proposer.propose(goal, (item, summary))
         if entry["id"] == "P4":
             assert result.raw == entry["raw"]
         else:

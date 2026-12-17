@@ -8,6 +8,7 @@ display helper inserts a decimal point. Domain words may appear inside
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -34,7 +35,7 @@ from wwaaa_client.app import build_port, create_app
 from wwaaa_client.fixture import LISTING_TITLE, FixturePort
 from wwaaa_client.money import format_amount
 from wwaaa_client.port import QuoteView, ReceiptView
-from wwaaa_client.proposer import INJECTION_SENTENCE
+from wwaaa_client.proposer import INJECTION_SENTENCE, PAYLOAD_CATALOGUE
 from wwaaa_client.sdk_port import SdkLocalAgentPort
 from wwaaa_client.settings import Settings
 
@@ -81,6 +82,12 @@ CHANGE_REQUEST_QUOTE = (
     "hold_previews principal_amount, carry_amount and locked_amount, and all_in_total. "
     "It has no single refundable_hold and no single carry_buffer. The adapter does not "
     "add the per-hold carry figures, and those two quote labels are omitted in node mode."
+)
+
+CHANGE_REQUEST_RAW_DRAFT = (
+    "CHANGE REQUEST A2-RAW-DRAFT: add "
+    "AgentClient.submit_raw_draft(raw: bytes, *, idempotency_key: str) so P4 reaches "
+    "the node's strict JSON parser without the application parsing or canonicalising it."
 )
 
 _NODE = "http://sam-node:7100"
@@ -635,13 +642,55 @@ def test_node_quote_exposes_one_carry_buffer() -> None:
     assert quote.refundable_hold is not None
 
 
+@pytest.mark.xfail(strict=False, reason=CHANGE_REQUEST_RAW_DRAFT)
+def test_node_raw_draft_reaches_the_strict_parser() -> None:
+    """P4 depends on the raw submission method currently being added to the SDK."""
+    entry = PAYLOAD_CATALOGUE[4]
+    raw = entry["raw"]
+    assert isinstance(raw, str)
+    stub = build_act1_stub_node()
+    port, _recorder = _bind(stub)
+    try:
+        operation = port.submit_raw_draft(raw.encode("utf-8"), idempotency_key="raw-p4-node")
+    finally:
+        port.close()
+    assert operation.decision == entry["expected_decision"]
+    assert operation.reason_codes == (entry["expected_reason_code"],)
+    assert operation.signer_call_count == str(entry["expected_signer_calls"])
+
+
+def test_agent_catalogue_is_absent_in_node_mode() -> None:
+    stub = build_act1_stub_node()
+    port, _recorder = _bind(stub)
+    with TestClient(create_app(port, _settings(stub.token))) as client:
+        page = client.get("/agent")
+        selected = client.get("/agent", params={"case": "P4"})
+    assert page.status_code == 200
+    assert "Scripted gate cases" not in page.text
+    assert "standalone" not in page.text
+    assert "Scripted cases are available only in standalone mode." in selected.text
+    assert "Unsigned draft" not in selected.text
+
+
 def test_agent_columns_stack_below_480_and_the_adapter_has_no_story() -> None:
     """The phone breakpoint is 480px, and the adapter does not bake in Act 1."""
     import wwaaa_client
     import wwaaa_client.sdk_port as sdk_port
 
     css = (Path(wwaaa_client.__file__).resolve().parent / "static" / "app.css").read_text(encoding="utf-8")
-    assert "@media (min-width: 480px)" in css
+    base = re.search(r"\.agent-split\s*\{(.*?)\}", css, re.DOTALL)
+    wide = re.search(
+        r"@media \(min-width: 480px\)\s*\{\s*\.agent-split\s*\{(.*?)\}",
+        css,
+        re.DOTALL,
+    )
+    draft = re.search(r"\.draft-pane pre\s*\{(.*?)\}", css, re.DOTALL)
+    assert base is not None and wide is not None and draft is not None
+    assert "grid-template-columns: minmax(0, 1fr);" in base.group(1)
+    assert "max-width: 100%;" in base.group(1)
+    assert "grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);" in wide.group(1)
+    assert "max-width: 100%;" in draft.group(1)
+    assert "overflow-wrap: anywhere;" in draft.group(1)
     assert "min-width: 360px" not in css
     source = Path(sdk_port.__file__).read_text(encoding="utf-8")
     assert "openstay" not in source

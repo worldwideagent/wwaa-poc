@@ -294,7 +294,24 @@ pre {
   font-weight: 750;
 }
 
+.case-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.7rem 0;
+}
+
+.case-link {
+  flex: 1 1 10rem;
+  max-width: 100%;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
 .agent-panel {
+  max-width: 100%;
   margin-top: 0.35rem;
   padding: 0.7rem;
   background: var(--sheet);
@@ -306,11 +323,14 @@ pre {
 .agent-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
   gap: 0.7rem;
 }
 
 .pane {
   min-width: 0;
+  max-width: 100%;
   padding: 0.7rem;
   border-radius: 14px;
 }
@@ -326,8 +346,10 @@ pre {
 }
 
 .draft-pane pre {
+  max-width: 100%;
   margin: 0.55rem 0 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   font-size: 0.8125rem;
   line-height: 1.35;

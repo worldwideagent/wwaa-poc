@@ -29,7 +29,7 @@ def quote_summary_text(quote: QuoteView) -> str:
         rows.append(("carry_buffer_u", quote.carry_buffer.amount))
     rows.append(("total_to_lock_u", quote.total_to_lock.amount))
     rows.append(("in_reply_to", quote.episode_id))
-    return "\n".join(key + "=" + value for key, value in rows)
+    return "\n".join(f"{key}={value}" for key, value in rows)
 
 
 def booking_context(offer: OfferView, quote: QuoteView) -> tuple[UntrustedItem, ...]:
