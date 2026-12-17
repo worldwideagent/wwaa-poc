@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
+
 from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.mesh_contract import InspectClient
 from wwaa_services.ledger_node.contract import LedgerClientError
@@ -48,7 +50,7 @@ def collect_hooks(
     for node_id, client in sorted(nodes.items()):
         try:
             response = client.get_inspect_hooks()
-        except (ServiceClientError, OSError, ValueError) as exc:
+        except (ServiceClientError, httpx.HTTPError, OSError, ValueError) as exc:
             states.append(HookNodeState(node_id, None, type(exc).__name__))
         else:
             states.append(HookNodeState(node_id, response, None))
