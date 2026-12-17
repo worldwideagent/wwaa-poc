@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Block {{ block.body.sequence }}{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Checkpoint</p><h1>Block {{ block.body.sequence }}</h1><p>Local re-verification uses the mounted public validator set and real liboqs verification.</p></div>
+<section class="verification {{ 'pass' if report.valid else 'fail' }}"><strong>{{ 'VERIFIED' if report.valid else 'VERIFICATION FAILED OR INDETERMINATE' }}</strong>{% for item in report.checks %}<span>{{ item.name }}: {{ 'PASS' if item.passed else 'FAIL' }} — {{ item.detail }}</span>{% endfor %}</section>
+<div class="grid two">
+<section class="card"><h2>Checkpoint body</h2><dl>
+  <div><dt>Height</dt><dd>{{ block.body.sequence }}</dd></div>
+  <div><dt>Previous digest</dt><dd class="mono">{{ block.body.previous_checkpoint_digest or "null (genesis)" }}</dd></div>
+  <div><dt>Body digest</dt><dd class="mono">{{ block.body_digest }}</dd></div>
+  <div><dt>History root / size</dt><dd class="mono">{{ block.body.history_root }} / {{ block.body.history_size }}</dd></div>
+  <div><dt>OmniRoot</dt><dd class="mono">{{ block.body.omniroot }}</dd></div>
+  <div><dt>Transaction root</dt><dd class="mono">{{ block.tx_root }}</dd></div>
+  <div><dt>Compartment manifest</dt><dd class="mono">{{ block.body.compartment_manifest_digest }}</dd></div>
+  <div><dt>Logical epoch / issued at</dt><dd>{{ block.body.epoch }} / {{ block.body.issued_at }}</dd></div>
+</dl></section>
+<section class="card"><h2>Validator set and threshold</h2><dl>
+  <div><dt>Set digest</dt><dd class="mono">{{ block.body.validator_set_digest }}</dd></div>
+  <div><dt>Threshold</dt><dd>{{ block.body.threshold }}</dd></div>
+  <div><dt>Block signing profile</dt><dd>{{ block.signing_profile }}</dd></div>
+</dl>
+{% if validator_set %}<ul class="compact">{% for key_id in validator_set.key_ids %}<li class="mono">{{ key_id }}</li>{% endfor %}</ul>{% else %}<p class="warning-text">Public validator key ids unavailable; verification is indeterminate.</p>{% endif %}
+</section>
+</div>
+<section class="card"><h2>Detached validator signatures</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Size</th><th>Profile</th><th>Key id</th></tr></thead><tbody>
+{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }} bytes</td><td>{{ sig.profile }}</td><td class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+<div class="actions"><a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify server-side</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true">Verify a tampered copy</a></div>
+{% endblock %}

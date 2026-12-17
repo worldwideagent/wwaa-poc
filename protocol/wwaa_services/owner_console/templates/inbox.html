@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card" aria-label="Owner inbox overview">
+  <p class="eyebrow">Owner Approval Inbox</p>
+  <h1>Pending Approvals</h1>
+  <p class="muted">
+    Every approval card is built strictly from verified canonical bytes fetched from the owner's node.
+    {% if current_epoch is not none %}
+      Current ledger epoch: <strong><bdi>{{ current_epoch }}</bdi></strong>.
+    {% else %}
+      <strong>Ledger logical clock unavailable</strong> (approvals fail closed).
+    {% endif %}
+  </p>
+
+  <nav class="owner-filter" aria-label="Filter by owner">
+    <a class="pill-link" href="/inbox" {% if selected_owner is none %}aria-current="page"{% endif %}>All owners</a>
+    {% for owner_id in owners %}
+      <a class="pill-link" href="/inbox?owner={{ owner_id }}" {% if selected_owner == owner_id %}aria-current="page"{% endif %}><bdi>{{ owner_id }}</bdi></a>
+    {% endfor %}
+  </nav>
+
+  {% if pending_items %}
+    <div class="inbox-list">
+      {% for item in pending_items %}
+        <article class="inbox-item">
+          <div class="card-header">
+            <div>
+              <p class="eyebrow"><bdi>{{ item.kind }}</bdi></p>
+              <h2><bdi>{{ item.kind_title }}</bdi></h2>
+            </div>
+            <span class="status-pill status-{{ item.status|lower }}"><bdi>{{ item.status }}</bdi></span>
+          </div>
+          <dl class="kv-list">
+            <div>
+              <dt>Owner account</dt>
+              <dd><bdi>{{ item.account_id }}</bdi></dd>
+            </div>
+            <div>
+              <dt>Node</dt>
+              <dd><bdi>{{ item.node_id }}</bdi></dd>
+            </div>
+            <div>
+              <dt>Expiry</dt>
+              <dd>
+                Epoch <bdi>{{ item.expires_at_epoch }}</bdi>
+                {% if item.remaining_hours is not none %}
+                  (<bdi>{{ item.remaining_hours }}</bdi> hours remaining)
+                {% endif %}
+              </dd>
+            </div>
+            <div>
+              <dt>Request digest</dt>
+              <dd><code><bdi>{{ item.approval_request_digest }}</bdi></code></dd>
+            </div>
+          </dl>
+          <div class="action-grid">
+            <a class="btn btn-secondary" href="/approve/{{ item.approval_request_digest }}">Review Verified Card</a>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">No pending approval requests tracked in this inbox yet.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-label="Open approval by digest">
+  <h2>Open Request by Digest</h2>
+  <p class="muted">Paste an <code>s512:...</code> approval request digest issued by your node.</p>
+  <form class="form-stack" method="post" action="/inbox/open">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div>
+      <label for="approval_request_digest">Approval request digest</label>
+      <input
+        id="approval_request_digest"
+        name="approval_request_digest"
+        type="text"
+        required
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="s512:..."
+      >
+    </div>
+    <button class="btn btn-secondary" type="submit">Fetch &amp; Verify Request</button>
+  </form>
+</section>
+
+<section class="card" aria-label="Recent approval log">
+  <h2>Recent Console Outcomes</h2>
+  {% if recent_outcomes %}
+    {% for row in recent_outcomes %}
+      <article class="inbox-item">
+        <div class="card-header">
+          <div>
+            <p class="eyebrow">Log #{{ row.seq }} · <bdi>{{ row.kind }}</bdi></p>
+            <h3><bdi>{{ row.account_id }}</bdi> · <bdi>{{ row.node_id }}</bdi></h3>
+          </div>
+          <span class="status-pill status-{{ row.outcome|lower }}"><bdi>{{ row.outcome }}</bdi></span>
+        </div>
+        <p class="muted">
+          Request: <code><bdi>{{ row.approval_request_digest }}</bdi></code>
+          {% if row.signature_len is not none %}
+            · Sig: <bdi>{{ row.signature_len }}</bdi> bytes
+          {% endif %}
+          {% if row.reason_code %}
+            · Reason: <code><bdi>{{ row.reason_code }}</bdi></code>
+          {% endif %}
+        </p>
+      </article>
+    {% endfor %}
+  {% else %}
+    <p class="muted">No outcomes recorded yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

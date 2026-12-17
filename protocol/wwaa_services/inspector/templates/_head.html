@@ -1,0 +1,17 @@
+<div id="chain-head" aria-live="polite" hx-get="/partials/head" hx-trigger="every 2s" hx-swap="outerHTML">
+  <section class="chain-head" aria-label="Checkpoint head">
+    <span>logical epoch <strong>{{ health.current_epoch }}</strong></span>
+    <span>latest checkpoint <strong>{{ health.latest_checkpoint_seq }}</strong></span>
+    <span>threshold <strong>{{ health.threshold }}</strong></span>
+    <span class="mono digest">{{ health.latest_checkpoint_digest or "no checkpoint digest" }}</span>
+  </section>
+  {% if hook_summary.enabled %}
+    <aside id="hook-banner" class="banner warning" role="status">
+      DEMO HOOKS ENABLED · clock or fault controls may affect the displayed protocol records.
+    </aside>
+  {% elif hook_summary.enabled is none %}
+    <aside id="hook-banner" class="banner indeterminate" role="status">
+      DEMO-HOOK STATE INDETERMINATE · at least one node reader is unconfigured or unavailable.
+    </aside>
+  {% endif %}
+</div>

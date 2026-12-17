@@ -13,18 +13,17 @@ Honesty note:
   ``covered_stream_position``, ``status``, ``issued_at``), plus
   ``validator_set_digest`` and ``threshold`` from the design brief/plan.
 - ``status`` inside the signed ``ledger.checkpoint`` body remains ``PROPOSED``;
-  finality is carried by the detached ``validator.signature`` set on
-  ``FinalizedCheckpoint`` (``ISSUED_FINAL``).
+  finality is carried by the detached ``validator.signature`` set on the frozen
+  ``finalized.checkpoint`` record (``ISSUED_FINAL``, contract amendment 1).
 - ``omniroot`` uses the visibility-compartment leaf encoding from spec p. 242
   (``{label, schema, revision_root, blinding}``) over ledger sub-state roots
   supplied by the journal. Blinding defaults to 32 zero bytes because
   validators re-execute all transactions and see full state (appendix C).
 - ``history_root`` is a cumulative count-bound Merkle root over all
   signature-free event bodies up to this checkpoint. The current block's
-  transaction Merkle root (``tx_root``) is committed inside
-  ``compartment_manifest_digest`` so it is cryptographically bound into the
-  frozen ``ledger.checkpoint`` body without adding non-schema fields (see
-  change request CR-CHAIN-03).
+  transaction Merkle root (``tx_root``) is committed inside the frozen
+  ``compartment.manifest`` record and hashed under the registered
+  ``compartment.manifest`` tag into ``compartment_manifest_digest``.
 """
 
 from __future__ import annotations
@@ -36,9 +35,9 @@ from typing import Any
 
 from wwaa_core.canonical import CanonicalError, dumps, format_index, loads_strict, parse_hex, parse_index
 from wwaa_core.crypto_pq.public import verify as pq_verify
-from wwaa_core.dst import HASH_SUITE, DigestError, digest, digest_text, parse_digest_text
+from wwaa_core.dst import HASH_SUITE, DigestError, digest_text, parse_digest_text, tag_for
 from wwaa_core.merkle import merkle_root_canonical_text, merkle_root_text
-from wwaa_core.types import REGISTRY, SchemaError, digest_body, record_digest, validate
+from wwaa_core.types import REGISTRY, SchemaError, digest_body, example_for, record_digest, validate
 
 from wwaa_ledger.quorum import (
     QuorumError,
@@ -49,10 +48,10 @@ from wwaa_ledger.quorum import (
     verify_quorum,
 )
 
-COMPARTMENT_LEAF_SCHEMA = "wwaa-poc/compartment.leaf/1"
-COMPARTMENT_MANIFEST_SCHEMA = "wwaa-poc/compartment.manifest/1"
-COMPARTMENT_MANIFEST_TAG = "wwaa-poc/v1/compartment.manifest"
-FINALIZED_BLOCK_SCHEMA = "wwaa-poc/finalized.checkpoint/1"
+COMPARTMENT_MANIFEST_SCHEMA: str = example_for("compartment.manifest")["schema"]
+COMPARTMENT_LEAF_SCHEMA: str = example_for("compartment.manifest")["compartments"][0]["schema"]
+COMPARTMENT_MANIFEST_TAG: str = tag_for("compartment.manifest")
+FINALIZED_BLOCK_SCHEMA: str = example_for("finalized.checkpoint")["schema"]
 CHAIN_BUNDLE_SCHEMA = "wwaa-poc/checkpoint.chain/1"
 DEFAULT_BLINDING_HEX = "00" * 32
 
@@ -84,8 +83,10 @@ class ProposedCheckpoint:
 class FinalizedCheckpoint:
     """A finalised checkpoint block pairing the frozen ``PROPOSED`` body with quorum votes.
 
-    Records ``signing_profile`` explicitly so production (``production-128s``)
-    and fast-tier test (``test-128f``) chains are never confused.
+    Serialises to the frozen ``finalized.checkpoint`` wire record (contract
+    amendment 1) and records ``signing_profile`` explicitly so production
+    (``production-128s``) and fast-tier test (``test-128f``) chains are never
+    confused.
     """
 
     body: dict[str, Any]
@@ -97,7 +98,7 @@ class FinalizedCheckpoint:
     status: str = "ISSUED_FINAL"
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialise to a canonical JSON-compatible dictionary."""
+        """Serialise to a ``finalized.checkpoint`` JSON-compatible dictionary."""
         return {
             "schema": FINALIZED_BLOCK_SCHEMA,
             "status": self.status,
@@ -115,49 +116,21 @@ class FinalizedCheckpoint:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> FinalizedCheckpoint:
-        """Parse a finalised checkpoint dictionary without verifying signatures."""
+        """Validate a ``finalized.checkpoint`` dictionary without verifying signatures."""
         if not isinstance(data, Mapping):
             raise CheckpointError("finalised checkpoint must be a mapping")
-        expected_keys = {
-            "schema",
-            "status",
-            "signing_profile",
-            "body_digest",
-            "tx_root",
-            "compartment_manifest",
-            "body",
-            "signatures",
-        }
-        actual_keys = set(data)
-        if actual_keys != expected_keys:
-            missing = sorted(expected_keys - actual_keys)
-            extra = sorted(actual_keys - expected_keys)
-            raise CheckpointError(f"finalised checkpoint keys mismatch (missing={missing}, extra={extra})")
-        if data["schema"] != FINALIZED_BLOCK_SCHEMA:
-            raise CheckpointError(f"unexpected finalised checkpoint schema: {data['schema']!r}")
-        if not isinstance(data["status"], str):
-            raise CheckpointError("status must be a string")
         try:
-            profile = SigningProfile.parse(data["signing_profile"])
-        except QuorumError as exc:
-            raise CheckpointError(str(exc)) from exc
-        if not isinstance(data["body_digest"], str) or not isinstance(data["tx_root"], str):
-            raise CheckpointError("body_digest and tx_root must be digest strings")
-        if not isinstance(data["body"], dict):
-            raise CheckpointError("body must be a dict")
-        if not isinstance(data["compartment_manifest"], dict):
-            raise CheckpointError("compartment_manifest must be a dict")
-        sigs = data["signatures"]
-        if not isinstance(sigs, list) or any(not isinstance(item, dict) for item in sigs):
-            raise CheckpointError("signatures must be a list of objects")
+            validated = validate("finalized.checkpoint", dict(data))
+        except SchemaError as exc:
+            raise CheckpointError(f"invalid finalized.checkpoint: {exc}") from exc
         return cls(
-            body=copy.deepcopy(data["body"]),
-            body_digest=data["body_digest"],
-            tx_root=data["tx_root"],
-            compartment_manifest=copy.deepcopy(data["compartment_manifest"]),
-            signing_profile=profile,
-            signatures=tuple(copy.deepcopy(item) for item in sigs),
-            status=data["status"],
+            body=validated["body"],
+            body_digest=validated["body_digest"],
+            tx_root=validated["tx_root"],
+            compartment_manifest=validated["compartment_manifest"],
+            signing_profile=SigningProfile.parse(validated["signing_profile"]),
+            signatures=tuple(validated["signatures"]),
+            status=validated["status"],
         )
 
     @classmethod
@@ -297,25 +270,28 @@ def build_compartment_manifest(
     tx_root: str,
     tx_count: int,
 ) -> tuple[dict[str, Any], str]:
-    """Build the canonical compartment manifest binding sub-state leaves and ``tx_root``."""
-    try:
-        parse_digest_text(tx_root)
-    except DigestError as exc:
-        raise CheckpointError(f"invalid tx_root: {exc}") from exc
+    """Build and validate a frozen ``compartment.manifest`` binding sub-state leaves and ``tx_root``."""
     if type(tx_count) is not int or tx_count < 0:
         raise CheckpointError("tx_count must be a non-negative integer")
-    manifest = {
-        "schema": COMPARTMENT_MANIFEST_SCHEMA,
-        "compartments": [dict(leaf) for leaf in compartment_leaves],
-        "tx_root": tx_root,
-        "tx_count": format_index(tx_count),
-    }
+    try:
+        manifest = validate(
+            "compartment.manifest",
+            {
+                "schema": COMPARTMENT_MANIFEST_SCHEMA,
+                "compartments": [dict(leaf) for leaf in compartment_leaves],
+                "tx_root": tx_root,
+                "tx_count": format_index(tx_count),
+            },
+        )
+    except (SchemaError, CanonicalError) as exc:
+        raise CheckpointError(f"invalid compartment.manifest: {exc}") from exc
     return manifest, compartment_manifest_digest(manifest)
 
 
 def compartment_manifest_digest(manifest: Mapping[str, Any]) -> str:
-    """Compute the domain-separated ``s512:`` digest of a compartment manifest."""
-    return digest_text(digest(COMPARTMENT_MANIFEST_TAG, dumps(dict(manifest))))
+    """Compute the registered ``compartment.manifest`` object digest (``s512:``)."""
+    validated = validate("compartment.manifest", dict(manifest))
+    return digest_text(record_digest("compartment.manifest", validated))
 
 
 def build_checkpoint(
@@ -436,7 +412,8 @@ def finalize_checkpoint(
 ) -> FinalizedCheckpoint:
     """Finalise a proposed checkpoint once threshold distinct valid votes are present.
 
-    Fails closed with ``CheckpointError`` when quorum is not met.
+    Validates the resulting ``finalized.checkpoint`` wire record and fails closed
+    with ``CheckpointError`` when quorum is not met.
     """
     profile = SigningProfile.parse(signing_profile)
     quorum = verify_quorum(
@@ -451,7 +428,7 @@ def finalize_checkpoint(
     if not quorum.finalized:
         raise CheckpointError(quorum.reason or "quorum not reached")
 
-    return FinalizedCheckpoint(
+    finalized = FinalizedCheckpoint(
         body=copy.deepcopy(proposed.body),
         body_digest=proposed.body_digest,
         tx_root=proposed.tx_root,
@@ -460,6 +437,11 @@ def finalize_checkpoint(
         signatures=tuple(copy.deepcopy(dict(vote)) for vote in votes),
         status="ISSUED_FINAL",
     )
+    try:
+        validate("finalized.checkpoint", finalized.to_dict())
+    except SchemaError as exc:
+        raise CheckpointError(f"finalised checkpoint failed contract validation: {exc}") from exc
+    return finalized
 
 
 def verify_checkpoint(
@@ -504,15 +486,19 @@ def verify_checkpoint(
         )
 
     seq_hint = _safe_sequence(block.body)
-    profile_val = block.signing_profile.value if isinstance(block.signing_profile, SigningProfile) else str(block.signing_profile)
+    profile_val = (
+        block.signing_profile.value
+        if isinstance(block.signing_profile, SigningProfile)
+        else str(block.signing_profile)
+    )
 
-    if block.status != "ISSUED_FINAL":
+    if not isinstance(block.signing_profile, SigningProfile):
         return BlockVerificationResult(
             valid=False,
             body_digest=block.body_digest,
             sequence=seq_hint,
             signing_profile=profile_val,
-            reason=f"unexpected finalised block status {block.status!r}",
+            reason=f"invalid signing_profile {profile_val!r}",
         )
 
     if block.signing_profile is not profile:
@@ -525,7 +511,8 @@ def verify_checkpoint(
         )
 
     try:
-        validated_body = validate("ledger.checkpoint", dict(block.body))
+        validated_block = validate("finalized.checkpoint", block.to_dict())
+        validated_body = validated_block["body"]
         computed_digest = checkpoint_body_digest(validated_body)
         seq = parse_index(validated_body["sequence"])
     except (SchemaError, DigestError, CanonicalError) as exc:
@@ -534,20 +521,21 @@ def verify_checkpoint(
             body_digest=block.body_digest,
             sequence=seq_hint,
             signing_profile=profile_val,
-            reason=f"invalid checkpoint body: {exc}",
+            reason=f"invalid finalized.checkpoint: {exc}",
         )
 
-    if block.body_digest != computed_digest:
+    if validated_block["body_digest"] != computed_digest:
         return BlockVerificationResult(
             valid=False,
-            body_digest=block.body_digest,
+            body_digest=validated_block["body_digest"],
             sequence=seq,
             signing_profile=profile_val,
             reason="declared body_digest does not match recomputed checkpoint body digest",
         )
 
     manifest_err = _verify_manifest_and_roots(
-        block,
+        validated_block["compartment_manifest"],
+        validated_block["tx_root"],
         validated_body,
         block_transactions=block_transactions,
         cumulative_events=cumulative_events,
@@ -565,7 +553,7 @@ def verify_checkpoint(
 
     try:
         quorum = verify_quorum(
-            block.signatures,
+            validated_block["signatures"],
             body=validated_body,
             validator_set=validator_set,
             key_records=key_records,
@@ -720,7 +708,7 @@ def serialize_chain(
         "execution_domain_digest": execution_domain_digest,
         "validator_set": validated_set,
         "key_records": ordered_keys,
-        "blocks": [block.to_dict() for block in blocks],
+        "blocks": [validate("finalized.checkpoint", block.to_dict()) for block in blocks],
     }
     return dumps(bundle)
 
@@ -754,7 +742,8 @@ def deserialize_chain(raw: bytes) -> tuple[list[FinalizedCheckpoint], dict[str, 
 
 
 def _verify_manifest_and_roots(
-    block: FinalizedCheckpoint,
+    manifest: dict[str, Any],
+    tx_root: str,
     validated_body: dict[str, Any],
     *,
     block_transactions: Sequence[Mapping[str, Any] | bytes] | None,
@@ -762,25 +751,18 @@ def _verify_manifest_and_roots(
     substate_roots: Mapping[str, str] | None,
     blindings: Mapping[str, str] | None,
 ) -> str | None:
-    manifest = block.compartment_manifest
-    if not isinstance(manifest, dict) or manifest.get("schema") != COMPARTMENT_MANIFEST_SCHEMA:
-        return "compartment_manifest has invalid schema"
-    if set(manifest) != {"schema", "compartments", "tx_root", "tx_count"}:
-        return "compartment_manifest fields mismatch"
     try:
-        recomputed_manifest_digest = compartment_manifest_digest(manifest)
-    except (CanonicalError, DigestError) as exc:
-        return f"cannot hash compartment_manifest: {exc}"
+        validated_manifest = validate("compartment.manifest", manifest)
+        recomputed_manifest_digest = compartment_manifest_digest(validated_manifest)
+    except (SchemaError, CanonicalError, DigestError) as exc:
+        return f"invalid compartment_manifest: {exc}"
     if recomputed_manifest_digest != validated_body["compartment_manifest_digest"]:
         return "compartment_manifest_digest does not match compartment_manifest"
-    if manifest["tx_root"] != block.tx_root:
+    if validated_manifest["tx_root"] != tx_root:
         return "block tx_root does not match compartment_manifest tx_root"
 
-    compartments = manifest["compartments"]
-    if not isinstance(compartments, list):
-        return "compartment_manifest compartments must be a list"
     try:
-        recomputed_omniroot = merkle_root_canonical_text(compartments)
+        recomputed_omniroot = merkle_root_canonical_text(validated_manifest["compartments"])
     except CanonicalError as exc:
         return f"cannot recompute omniroot from compartment_manifest: {exc}"
     if recomputed_omniroot != validated_body["omniroot"]:
@@ -793,9 +775,9 @@ def _verify_manifest_and_roots(
 
     if block_transactions is not None:
         expected_tx_root = compute_tx_root(block_transactions)
-        if expected_tx_root != block.tx_root:
+        if expected_tx_root != tx_root:
             return "block tx_root does not match supplied block_transactions"
-        if manifest["tx_count"] != format_index(len(block_transactions)):
+        if validated_manifest["tx_count"] != format_index(len(block_transactions)):
             return "compartment_manifest tx_count does not match supplied block_transactions"
 
     if cumulative_events is not None:
