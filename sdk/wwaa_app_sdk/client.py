@@ -1,0 +1,330 @@
+"""High-level hand-written Local Agent API v1 client.
+
+Wraps the generated ``GeneratedApi`` with bearer-token authentication,
+``httpx.Client`` lifecycle management, typed problem+json error decoding, and
+an ``EventPoller`` helper. Performs no hashing, signing, canonicalisation, or
+arithmetic on amounts (boundary rule 4).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from types import TracebackType
+from typing import Literal
+
+import httpx
+
+from wwaa_app_sdk.api import GeneratedApi
+from wwaa_app_sdk.errors import error_from_response
+from wwaa_app_sdk.models import (
+    ApprovalHandoff,
+    AppSchemaRegisterRequest,
+    AppSchemaRegisterResponse,
+    BalancesResponse,
+    BomDraftRequest,
+    BomResponse,
+    BundleExportRequest,
+    BundleImportRequest,
+    BundleResponse,
+    DraftDecisionResponse,
+    DraftIntentRequest,
+    EpisodeIngestRequest,
+    EpisodeIngestResponse,
+    EventFeedResponse,
+    HealthResponse,
+    HoldsResponse,
+    MandateRequestInput,
+    MandateRequestResponse,
+    MetaResponse,
+    OperationResponse,
+    OperationsListResponse,
+    PinnedTermsResponse,
+    PrincipalResponse,
+    PromotionProposalRequest,
+    PromotionProposalResponse,
+    ReconcileRequest,
+    SealedCreateRequest,
+    SealedCreateResponse,
+    SealedOpenRequest,
+    SealedOpenResponse,
+    SpineQueryResponse,
+    SpineRevisionView,
+    Stage,
+    TermsDraftRequest,
+)
+from wwaa_app_sdk.poller import EventKind, EventPoller
+
+
+class AgentClient:
+    """Synchronous HTTP client for an owner's Local Agent API v1 listener."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        timeout: float = 30.0,
+        transport: httpx.BaseTransport | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        if not base_url or not base_url.strip():
+            raise ValueError("base_url must be a non-empty URL")
+        if not token or not token.strip():
+            raise ValueError("token must be a non-empty bearer token")
+        self._base_url = base_url.rstrip("/")
+        self._owns_client = http_client is None
+        headers = {
+            "Authorization": f"Bearer {token.strip()}",
+            "Accept": "application/json, application/problem+json",
+        }
+        if http_client is not None:
+            self._http = http_client
+            self._http.headers.update(headers)
+        else:
+            self._http = httpx.Client(
+                base_url=self._base_url,
+                headers=headers,
+                timeout=timeout,
+                transport=transport,
+            )
+        self.api = GeneratedApi(self._http, error_from_response)
+
+    def __repr__(self) -> str:
+        return f"AgentClient(base_url={self._base_url!r}, token='<redacted>')"
+
+    def close(self) -> None:
+        """Close the underlying ``httpx.Client`` if owned by this instance."""
+        if self._owns_client:
+            self._http.close()
+
+    def __enter__(self) -> AgentClient:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def poller(
+        self,
+        *,
+        wait_ms: int = 5000,
+        limit: int = 50,
+        kinds: Sequence[EventKind] | None = None,
+    ) -> EventPoller:
+        """Return an ``EventPoller`` bound to this client."""
+        return EventPoller(self, wait_ms=wait_ms, limit=limit, kinds=kinds)
+
+    def get_health(self) -> HealthResponse:
+        """Check node health and current watermark."""
+        return self.api.get_health()
+
+    def get_meta(self) -> MetaResponse:
+        """Read API version, OpenAPI digest, action kinds and caller capabilities."""
+        return self.api.get_meta()
+
+    def get_principal(self) -> PrincipalResponse:
+        """Read account policy epoch, active mandates and budget breakdowns."""
+        return self.api.get_principal()
+
+    def get_balances(self) -> BalancesResponse:
+        """Read balances as reported by the owner's node (rule 15)."""
+        return self.api.get_balances()
+
+    def list_holds(self) -> HoldsResponse:
+        """Read holds as reported by the owner's node (rule 15)."""
+        return self.api.list_holds()
+
+    def request_mandate(
+        self,
+        body: MandateRequestInput,
+        *,
+        idempotency_key: str,
+    ) -> MandateRequestResponse:
+        """Request a new mandate; returns an owner-console hand-off link."""
+        return self.api.request_mandate(body, idempotency_key=idempotency_key)
+
+    def register_app_schema(
+        self,
+        body: AppSchemaRegisterRequest,
+        *,
+        idempotency_key: str,
+    ) -> AppSchemaRegisterResponse:
+        """Register an app JSON Schema; the node returns its ``app_schema_cid``."""
+        return self.api.register_app_schema(body, idempotency_key=idempotency_key)
+
+    def submit_terms_draft(
+        self,
+        body: TermsDraftRequest,
+        *,
+        idempotency_key: str,
+    ) -> PinnedTermsResponse:
+        """Submit an unsigned terms draft; the node canonicalises, hashes and signs it."""
+        return self.api.submit_terms_draft(body, idempotency_key=idempotency_key)
+
+    def get_terms(self, term_cid: str) -> PinnedTermsResponse:
+        """Read pinned terms by ``term_cid``."""
+        return self.api.get_terms(term_cid)
+
+    def submit_draft(
+        self,
+        body: DraftIntentRequest,
+        *,
+        idempotency_key: str,
+    ) -> DraftDecisionResponse:
+        """Submit an unsigned ``DraftIntent`` to the node's deterministic gate."""
+        return self.api.submit_draft(body, idempotency_key=idempotency_key)
+
+    def list_operations(
+        self,
+        *,
+        stage: Stage | None = None,
+        limit: int = 50,
+    ) -> OperationsListResponse:
+        """List operations known to the owner's node."""
+        return self.api.list_operations(stage=stage, limit=limit)
+
+    def get_operation(self, operation_id: str) -> OperationResponse:
+        """Read one operation, its stage, exposure and receipts."""
+        return self.api.get_operation(operation_id)
+
+    def reconcile_operation(
+        self,
+        operation_id: str,
+        *,
+        idempotency_key: str,
+        note: str | None = None,
+    ) -> OperationResponse:
+        """Reconcile an ``UNKNOWN`` operation without re-dispatching it."""
+        return self.api.reconcile_operation(
+            operation_id,
+            ReconcileRequest(note=note),
+            idempotency_key=idempotency_key,
+        )
+
+    def get_approval(self, approval_request_digest: str) -> ApprovalHandoff:
+        """Read an owner-console hand-off link and its approval status."""
+        return self.api.get_approval(approval_request_digest)
+
+    def get_events(
+        self,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+        kinds: list[EventKind] | None = None,
+    ) -> EventFeedResponse:
+        """Long-poll the durable-cursor event feed."""
+        return self.api.get_events(cursor=cursor, wait_ms=wait_ms, limit=limit, kinds=kinds)
+
+    def ingest_episode(
+        self,
+        body: EpisodeIngestRequest,
+        *,
+        idempotency_key: str,
+    ) -> EpisodeIngestResponse:
+        """Ingest external material as a captured, unpromoted SPINE Episode."""
+        return self.api.ingest_episode(body, idempotency_key=idempotency_key)
+
+    def request_promotion(
+        self,
+        body: PromotionProposalRequest,
+        *,
+        idempotency_key: str,
+    ) -> PromotionProposalResponse:
+        """Submit a SPINE promotion proposal (commit is never exposed to apps)."""
+        return self.api.request_promotion(body, idempotency_key=idempotency_key)
+
+    def get_promotion_proposal(self, proposal_id: str) -> PromotionProposalResponse:
+        """Read a SPINE promotion proposal's current status and hand-off link."""
+        return self.api.get_promotion_proposal(proposal_id)
+
+    def query_spine(
+        self,
+        *,
+        spine_class: Literal["STATE", "PROCEDURES", "INVARIANTS", "NOTES", "EPISODES"] | None = None,
+        object_id: str | None = None,
+        status: Literal["CAPTURED", "EVALUATED", "PROMOTED", "REJECTED", "WITHDRAWN", "STALE"] | None = None,
+        as_of_valid: str | None = None,
+        as_of_observed: str | None = None,
+        as_of_recorded: str | None = None,
+        limit: int = 50,
+    ) -> SpineQueryResponse:
+        """Query SPINE revisions across the five classes and time axes."""
+        return self.api.query_spine(
+            spine_class=spine_class,
+            object_id=object_id,
+            status=status,
+            as_of_valid=as_of_valid,
+            as_of_observed=as_of_observed,
+            as_of_recorded=as_of_recorded,
+            limit=limit,
+        )
+
+    def get_spine_revision(self, revision_digest: str) -> SpineRevisionView:
+        """Read one immutable SPINE revision by digest."""
+        return self.api.get_spine_revision(revision_digest)
+
+    def submit_bom_draft(
+        self,
+        body: BomDraftRequest,
+        *,
+        idempotency_key: str,
+    ) -> BomResponse:
+        """Submit an unsigned SPINE-BOM draft to the node."""
+        return self.api.submit_bom_draft(body, idempotency_key=idempotency_key)
+
+    def get_bom(self, bom_revision_digest: str) -> BomResponse:
+        """Read an immutable SPINE-BOM manifest by digest."""
+        return self.api.get_bom(bom_revision_digest)
+
+    def create_sealed(
+        self,
+        body: SealedCreateRequest,
+        *,
+        idempotency_key: str,
+    ) -> SealedCreateResponse:
+        """Request broker-checked sealing of opaque plaintext to a recipient."""
+        return self.api.create_sealed(body, idempotency_key=idempotency_key)
+
+    def open_sealed(
+        self,
+        sealed_id: str,
+        *,
+        purpose: str,
+        idempotency_key: str,
+    ) -> SealedOpenResponse:
+        """Open a sealed delivery addressed to this owner (requires ``sealed.open``)."""
+        return self.api.open_sealed(
+            sealed_id,
+            SealedOpenRequest(purpose=purpose),
+            idempotency_key=idempotency_key,
+        )
+
+    def request_bundle_export(
+        self,
+        body: BundleExportRequest,
+        *,
+        idempotency_key: str,
+    ) -> BundleResponse:
+        """Request an active-state bundle export (returns ``NEEDS_APPROVAL`` hand-off)."""
+        return self.api.request_bundle_export(body, idempotency_key=idempotency_key)
+
+    def request_bundle_import(
+        self,
+        body: BundleImportRequest,
+        *,
+        idempotency_key: str,
+    ) -> BundleResponse:
+        """Request an active-state bundle import from opaque bundle bytes."""
+        return self.api.request_bundle_import(body, idempotency_key=idempotency_key)
+
+    def get_bundle(self, bundle_id: str) -> BundleResponse:
+        """Read bundle export/import status and verification report."""
+        return self.api.get_bundle(bundle_id)
+
+
+__all__ = ["AgentClient"]
