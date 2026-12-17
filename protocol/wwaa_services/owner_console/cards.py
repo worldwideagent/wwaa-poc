@@ -21,7 +21,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text, parse_digest_text
 from wwaa_core.errors import ReasonCode
@@ -61,6 +60,22 @@ KIND_TITLES: dict[str, str] = {
 ASSET_EXPONENTS: dict[str, int] = {
     FIXTURE_ASSET_ID: FIXTURE_ASSET_EXPONENT,
 }
+
+
+class _ClockUnavailableType:
+    """Explicit named sentinel passed when the ledger logical clock is unreachable.
+
+    Passing ``CLOCK_UNAVAILABLE`` explicitly opts out of logical-epoch expiry
+    comparison and forces ``VerifiedApprovalCard.clock_unavailable = True``
+    (``can_approve = False``), so callers can never skip the expiry check via a
+    default or bare ``None``.
+    """
+
+    def __repr__(self) -> str:
+        return "CLOCK_UNAVAILABLE"
+
+
+CLOCK_UNAVAILABLE = _ClockUnavailableType()
 
 # Mapping from approval kind to the cold-device operation and signed-context purpose.
 KIND_SIGNING_SPEC: dict[str, tuple[SignerOp, SignPurpose, str]] = {
@@ -285,9 +300,10 @@ def _lookup_exponent(asset_id: str, hint_map: Mapping[str, int]) -> int:
                 reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
         return expected
-    if asset_id in hint_map:
-        return hint_map[asset_id]
-    return 0
+    raise CardVerificationError(
+        f"unregistered asset_id {asset_id!r} has no verified exponent in protocol registry",
+        reason_code=ReasonCode.UNTYPED_PROPOSAL,
+    )
 
 
 def _cross_check_limits(
@@ -327,6 +343,24 @@ def _cross_check_limits(
     return views
 
 
+def _reject_foreign_summaries(resp: ApprovalRequestCardResponse) -> None:
+    """Refuse any node summary block that does not match ``resp.kind``."""
+    allowed_by_kind: dict[str, str | None] = {
+        "MANDATE_ISSUE": "mandate_card",
+        "PROMOTION_APPROVAL": "promotion_card",
+        "EPOCH_BUMP": "policy_card",
+        "CLIENT_REBIND": "policy_card",
+        "ACTION_APPROVAL": "action_card",
+    }
+    allowed = allowed_by_kind.get(resp.kind)
+    for field_name in ("mandate_card", "promotion_card", "policy_card", "action_card"):
+        if field_name != allowed and getattr(resp, field_name) is not None:
+            raise CardVerificationError(
+                f"{resp.kind} response must not carry unbound summary {field_name}",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+
 def _verify_mandate_card(
     resp: ApprovalRequestCardResponse,
     payload: Mapping[str, Any],
@@ -344,11 +378,13 @@ def _verify_mandate_card(
     mc = resp.mandate_card
     if mc is None:
         return
+    expected_denied = set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(payload["allowed_actions"])
     if (
         mc.mandate_id != payload["mandate_id"]
         or mc.delegate_id != payload["delegate_id"]
         or mc.policy_digest != payload["policy_digest"]
         or [a.value for a in mc.allowed_actions] != list(payload["allowed_actions"])
+        or {a.value for a in mc.denied_rights_actions} != expected_denied
         or list(mc.recipient_rules) != list(payload["recipient_rules"])
         or list(mc.purpose_rules) != list(payload["purpose_rules"])
         or list(mc.data_scope) != list(payload["data_scope"])
@@ -385,6 +421,12 @@ def _verify_policy_card(
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if record_type == "auth.policy_update":
+        if pc.new_delegate_key_id is not None or pc.writer_fence is not None:
+            raise CardVerificationError(
+                "EPOCH_BUMP policy_card carries unbound new_delegate_key_id or writer_fence "
+                "not present in verified auth.policy_update bytes",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
         if (
             pc.active_policy_root is not None
             and pc.active_policy_root != payload["active_policy_root"]
@@ -397,6 +439,12 @@ def _verify_policy_card(
                 reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
     elif record_type == "client.rebind":
+        if pc.active_policy_root is not None or pc.keyset_commitment is not None:
+            raise CardVerificationError(
+                "CLIENT_REBIND policy_card carries unbound active_policy_root or keyset_commitment "
+                "not present in verified client.rebind bytes",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
         if (
             pc.new_delegate_key_id is not None
             and pc.new_delegate_key_id != payload["new_delegate_key_id"]
@@ -446,16 +494,49 @@ def verify_and_build_card(
     *,
     expected_request_digest: str,
     directory: GenesisDirectory,
-    current_epoch: int | None,
-    cold_root_key_id: str | None = None,
+    current_epoch: int | _ClockUnavailableType,
+    cold_root_key_id: str,
+    answering_node_id: str,
     active_delegate_key_ids: tuple[str, ...] = (),
     resolved_status: str | None = None,
 ) -> VerifiedApprovalCard:
     """Verify fetched node bytes and build a strictly typed ``VerifiedApprovalCard``.
 
-    Refuses on any digest mismatch, non-canonical encoding, schema error, or
-    card-summary discrepancy. Ignores ``resp.untrusted_app_label`` completely.
+    Every check-bearing parameter is required with no fail-open default:
+    - ``answering_node_id``: required non-empty node id; enforces
+      ``resp.node_id == answering_node_id`` (omitting it previously skipped the
+      answering-node check).
+    - ``cold_root_key_id``: required ``s512:`` key digest; enforces presence of
+      the verified owner cold-root fingerprint row, consistency with the
+      genesis directory's pinned cold root (when present), and
+      ``attenuation.issuer_key_id == cold_root_key_id`` on ``MANDATE_ISSUE``.
+    - ``current_epoch``: required non-negative integer ledger epoch, OR the
+      explicit named sentinel ``CLOCK_UNAVAILABLE`` (bare ``None`` is rejected).
+      Passing ``CLOCK_UNAVAILABLE`` is used by ``OwnerConsoleService.fetch_verified_card``
+      when rendering a fail-closed read-only card while the ledger clock is
+      unreachable; it forces ``clock_unavailable=True`` and ``can_approve=False``.
+
+    Refuses on any digest mismatch (including recomputed request digest),
+    non-canonical encoding, schema error, answering-node mismatch, or unbound
+    card-summary field. Ignores ``resp.untrusted_app_label`` completely.
     """
+    if not isinstance(answering_node_id, str) or not answering_node_id.strip():
+        raise TypeError("answering_node_id must be a non-empty node identifier string")
+    if not isinstance(cold_root_key_id, str) or not cold_root_key_id.strip():
+        raise TypeError("cold_root_key_id must be a non-empty s512 key digest string")
+    if current_epoch is not CLOCK_UNAVAILABLE and (
+        type(current_epoch) is not int or current_epoch < 0
+    ):
+        raise TypeError("current_epoch must be a non-negative int or CLOCK_UNAVAILABLE")
+
+    try:
+        parse_digest_text(cold_root_key_id)
+    except Exception as exc:
+        raise CardVerificationError(
+            f"invalid cold_root_key_id: {exc}",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
+        ) from exc
+
     try:
         parse_digest_text(expected_request_digest)
     except Exception as exc:
@@ -470,6 +551,15 @@ def verify_and_build_card(
             "node returned a different approval_request_digest than requested",
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
+
+    if resp.node_id != answering_node_id:
+        raise CardVerificationError(
+            f"response node_id {resp.node_id!r} does not match answering node {answering_node_id!r}",
+            reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+            status_code=403,
+        )
+
+    _reject_foreign_summaries(resp)
 
     try:
         raw_bytes = base64.b64decode(resp.canonical_payload_b64.encode("ascii"), validate=True)
@@ -514,6 +604,11 @@ def verify_and_build_card(
             "recomputed digest of canonical payload does not match canonical_payload_digest",
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
+    if computed_digest != expected_request_digest:
+        raise CardVerificationError(
+            "recomputed digest of verified payload bytes does not equal approval_request_digest",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        )
 
     if record_type == "spine.owner_approval":
         _verify_owner_approval_payload(resp, validated_payload)
@@ -530,15 +625,23 @@ def verify_and_build_card(
     key_fps: list[KeyFingerprintView] = []
     owner_entry = directory.owner_for(resp.account_id)
     node_entry = directory.node_for(resp.node_id)
-    resolved_cold_kid = cold_root_key_id or (owner_entry.cold_root_key_id if owner_entry else None)
-    if resolved_cold_kid:
-        key_fps.append(
-            KeyFingerprintView(
-                role="Owner cold root",
-                full_digest=resolved_cold_kid,
-                fingerprint=format_fingerprint(resolved_cold_kid),
-            )
+    if (
+        owner_entry is not None
+        and owner_entry.cold_root_key_id is not None
+        and cold_root_key_id != owner_entry.cold_root_key_id
+    ):
+        raise CardVerificationError(
+            "cold_root_key_id does not match the genesis-pinned cold root for this owner",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
         )
+    resolved_cold_kid = cold_root_key_id
+    key_fps.append(
+        KeyFingerprintView(
+            role="Owner cold root",
+            full_digest=resolved_cold_kid,
+            fingerprint=format_fingerprint(resolved_cold_kid),
+        )
+    )
 
     known_delegates = active_delegate_key_ids or (node_entry.delegate_key_ids if node_entry else ())
 
@@ -563,12 +666,7 @@ def verify_and_build_card(
         budget_authority_id = str(validated_payload["budget_authority_id"])
         actions_granted = [str(a) for a in validated_payload["allowed_actions"]]
         allowed_set = set(actions_granted)
-        denied_set = set(DEFAULT_DENIED_RIGHTS_ACTIONS) - allowed_set
-        if resp.mandate_card is not None:
-            for item in resp.mandate_card.denied_rights_actions:
-                if item.value not in allowed_set:
-                    denied_set.add(item.value)
-        denied_rights = sorted(denied_set)
+        denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - allowed_set)
         recipient_rules = tuple(str(r) for r in validated_payload["recipient_rules"])
         purpose_rules = tuple(str(p) for p in validated_payload["purpose_rules"])
         data_scope = tuple(str(d) for d in validated_payload["data_scope"])
@@ -602,12 +700,9 @@ def verify_and_build_card(
             )
         issuer_kid = validated_payload["attenuation"]["issuer_key_id"]
         if issuer_kid != resolved_cold_kid:
-            key_fps.append(
-                KeyFingerprintView(
-                    role="Mandate issuer key",
-                    full_digest=issuer_kid,
-                    fingerprint=format_fingerprint(issuer_kid),
-                )
+            raise CardVerificationError(
+                "mandate attenuation.issuer_key_id does not match the owner's cold_root_key_id",
+                reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
             )
         key_fps.append(
             KeyFingerprintView(
@@ -632,7 +727,7 @@ def verify_and_build_card(
             old_policy_epoch=str(validated_payload["expected_policy_epoch"]),
             new_policy_epoch=str(validated_payload["policy_epoch"]),
             old_delegate_key_ids=tuple(known_delegates),
-            new_delegate_key_id=resp.policy_card.new_delegate_key_id if resp.policy_card else None,
+            new_delegate_key_id=None,
             active_policy_root=str(validated_payload["active_policy_root"]),
             keyset_commitment=str(validated_payload["keyset_commitment"]),
             writer_fence=None,
@@ -658,14 +753,6 @@ def verify_and_build_card(
                     role=f"Superseded delegate key #{idx}",
                     full_digest=dkid,
                     fingerprint=format_fingerprint(dkid),
-                )
-            )
-        if policy_transition.new_delegate_key_id:
-            key_fps.append(
-                KeyFingerprintView(
-                    role="New delegate key",
-                    full_digest=policy_transition.new_delegate_key_id,
-                    fingerprint=format_fingerprint(policy_transition.new_delegate_key_id),
                 )
             )
 
@@ -709,40 +796,26 @@ def verify_and_build_card(
 
     elif resp.kind == "PROMOTION_APPROVAL":
         pc = resp.promotion_card
-        actions_granted = ["SPINE_PROMOTE_PROCEDURES"]
         if pc is not None:
-            promotion = PromotionView(
-                proposal_id=pc.proposal_id,
-                source_revision_digest=pc.source_revision_digest,
-                target_object_id=pc.target_object_id,
-                target_spine_class=pc.target_spine_class,
-                expected_head_digest=pc.expected_head_digest,
-                bom_revision_digest=pc.bom_revision_digest,
-            )
-            key_fps.append(
-                KeyFingerprintView(
-                    role="Source revision digest",
-                    full_digest=pc.source_revision_digest,
-                    fingerprint=format_fingerprint(pc.source_revision_digest),
+            if pc.source_revision_digest != validated_payload["subject_digest"]:
+                raise CardVerificationError(
+                    "promotion_card.source_revision_digest does not match signed subject_digest",
+                    reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 )
+            raise CardVerificationError(
+                "promotion_card supplies unbound fields (proposal_id, target_object_id, "
+                "target_spine_class, expected_head_digest, bom_revision_digest) not bound "
+                "by verified spine.owner_approval bytes",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
-            if pc.bom_revision_digest:
-                key_fps.append(
-                    KeyFingerprintView(
-                        role="SPINE-BOM revision digest",
-                        full_digest=pc.bom_revision_digest,
-                        fingerprint=format_fingerprint(pc.bom_revision_digest),
-                    )
-                )
-        else:
-            promotion = PromotionView(
-                proposal_id=None,
-                source_revision_digest=resp.subject_digest,
-                target_object_id=None,
-                target_spine_class="PROCEDURES",
-                expected_head_digest=None,
-                bom_revision_digest=None,
+        actions_granted = ["SPINE_PROMOTE_PROCEDURES"]
+        key_fps.append(
+            KeyFingerprintView(
+                role="Subject revision digest",
+                full_digest=validated_payload["subject_digest"],
+                fingerprint=format_fingerprint(validated_payload["subject_digest"]),
             )
+        )
 
     elif resp.kind == "ACTION_APPROVAL":
         if record_type == "action_intent":
@@ -793,33 +866,31 @@ def verify_and_build_card(
                 },
             )
         else:
-            ac = resp.action_card
-            if ac is not None:
-                actions_granted = [ac.action_kind.value]
-                denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
-                recipient_rules = (ac.recipient_authority_id,)
-                term_cid = ac.term_cid
-                for lim in ac.all_in_asset_limits:
-                    amounts.append(
-                        AmountView(
-                            category="All-in limit",
-                            asset_id=lim.asset_id,
-                            exponent=lim.exponent,
-                            raw_units=lim.max_amount,
-                            exact_decimal=format_exact_amount(lim.max_amount, lim.exponent),
-                        )
-                    )
-            else:
-                actions_granted = [ActionKind.OBSERVE.value]
+            if resp.action_card is not None:
+                raise CardVerificationError(
+                    "digest-only ACTION_APPROVAL cannot carry an unbound action_card summary; "
+                    "supply verified canonical action_intent bytes",
+                    reason_code=ReasonCode.UNTYPED_PROPOSAL,
+                )
+            actions_granted = []
+            key_fps.append(
+                KeyFingerprintView(
+                    role="Action subject digest",
+                    full_digest=validated_payload["subject_digest"],
+                    fingerprint=format_fingerprint(validated_payload["subject_digest"]),
+                )
+            )
 
     expires_epoch_int = parse_index(resp.expires_at)
-    clock_unavailable = current_epoch is None
-    if current_epoch is not None:
+    clock_unavailable = current_epoch is CLOCK_UNAVAILABLE
+    if isinstance(current_epoch, int):
         remaining_hours: int | None = max(0, expires_epoch_int - current_epoch)
         is_expired = resp.status == "EXPIRED" or current_epoch >= expires_epoch_int
+        current_epoch_str: str | None = str(current_epoch)
     else:
         remaining_hours = None
         is_expired = resp.status == "EXPIRED"
+        current_epoch_str = None
 
     effective_status = resolved_status or resp.status
     if effective_status == "PENDING" and is_expired:
@@ -860,7 +931,7 @@ def verify_and_build_card(
         amounts=tuple(amounts),
         term_cid=term_cid,
         expires_at_epoch=resp.expires_at,
-        current_epoch=str(current_epoch) if current_epoch is not None else None,
+        current_epoch=current_epoch_str,
         remaining_hours=remaining_hours,
         window_hours=window_hours,
         is_expired=is_expired,
@@ -879,6 +950,7 @@ def verify_and_build_card(
 
 __all__ = [
     "ASSET_EXPONENTS",
+    "CLOCK_UNAVAILABLE",
     "KIND_SIGNING_SPEC",
     "KIND_TITLES",
     "AmountView",

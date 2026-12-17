@@ -54,7 +54,7 @@
             </div>
           </dl>
           <div class="action-grid">
-            <a class="btn btn-secondary" href="/approve/{{ item.approval_request_digest }}">Review Verified Card</a>
+            <a class="btn btn-secondary" href="/approve/{{ item.approval_request_digest }}?owner={{ item.account_id }}">Review Verified Card</a>
           </div>
         </article>
       {% endfor %}
