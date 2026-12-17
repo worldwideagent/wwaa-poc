@@ -15,9 +15,10 @@ from conftest import (
     make_substate_roots,
 )
 from wwaa_core.canonical import dumps, format_hex
-from wwaa_core.dst import digest, digest_text
+from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.types import example_for, validate
 from wwaa_ledger.checkpoint import (
+    COMPARTMENT_MANIFEST_TAG,
     FinalizedCheckpoint,
     build_checkpoint,
     compute_tx_root,
@@ -66,6 +67,10 @@ def test_chain_verifies_from_genesis_and_rechecks_roots(
 ) -> None:
     """Valid 3-block test-128f chain passes full verification, including tx/history/substate roots."""
     blocks, tx_batches, substate_list = chain_128f
+    assert COMPARTMENT_MANIFEST_TAG == tag_for("compartment.manifest")
+    for block in blocks:
+        validate("finalized.checkpoint", block.to_dict())
+        validate("compartment.manifest", block.compartment_manifest)
     chain_res = verify_chain(
         blocks,
         validator_set=pool_128f.validator_set,

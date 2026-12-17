@@ -27,9 +27,9 @@ from wwaa_core.wwap import (
     pin,
     prepare_signed_context,
     seal_to_recipient,
+    sealed_delivery,
 )
 from wwaa_core.wwap._codec import schema
-from wwaa_core.wwap.sealed_delivery import release_payload
 
 settings.register_profile(
     "wwap",
@@ -47,7 +47,8 @@ NOT_BEFORE = 10
 EXPIRES_AT = 20
 LEDGER_EPOCH = 15
 EXECUTION_DOMAIN = D(1)
-SLOT = "poc:mark"
+SLOT = "poc:alpha"
+KIND = "poc:mark"
 SEALED_OPERATION = "op-sealed-1"
 PLAINTEXT = b"poc-static-code"
 
@@ -94,59 +95,6 @@ def _sign(
         key_id=key_id,
         signature=signature,
     )
-
-
-def _sign_unchecked(
-    payload_type: str,
-    payload: dict[str, Any],
-    *,
-    secret_key: bytes,
-    key_id: str,
-    account_id: str,
-    audience: str,
-    operation_id: str,
-    nonce: bytes,
-    commitment: str,
-    authority_id: str,
-) -> dict[str, Any]:
-    """Signed envelope dict without ``wwap.envelope`` validation.
-
-    Used for ``access.release``, which the frozen payload cap rejects.
-    The signature block itself is validated.
-    """
-    material = prepare_signed_context(
-        suite_id=SUITE_SLH_DSA_128F,
-        execution_domain_digest=EXECUTION_DOMAIN,
-        account_id=account_id,
-        policy_epoch=EPOCH,
-        authority_id=authority_id,
-        audience=audience,
-        operation_id=operation_id,
-        nonce=nonce,
-        not_before=NOT_BEFORE,
-        expires_at=EXPIRES_AT,
-        keyset_commitment=commitment,
-        payload_type=payload_type,
-        payload=payload,
-    )
-    signature = sign(SUITE_SLH_DSA_128F, secret_key, material.canonical_bytes)
-    block = validate(
-        "signature.block",
-        {
-            "schema": schema("signature.block"),
-            "alg": SUITE_SLH_DSA_128F,
-            "key_id": key_id,
-            "sig": format_hex(signature),
-            "ctx": material.context,
-        },
-    )
-    return {
-        "schema": schema("wwap.envelope"),
-        "v": 1,
-        "type": payload_type,
-        "payload": payload,
-        "att": [block],
-    }
 
 
 def _block(payload: dict[str, Any], payload_type: str, **kwargs: Any) -> dict[str, Any]:
@@ -271,24 +219,19 @@ def world() -> World:
         operation_id=SEALED_OPERATION,
         recipient_key_id=kem_key_id,
     )
-    # The envelope wrapper rejects this payload (WWAP-PAYLOAD-CAP). The
-    # signature is real; the dict is not passed through wwap.envelope validate.
-    release = validate(
-        "access.release",
-        release_payload(
-            order_ref=D(67),
-            sender_authority_id=SENDER,
-            recipient_authority_id=AUDIENCE,
-            resource_ref=D(68),
-            not_before=NOT_BEFORE,
-            expires_at=EXPIRES_AT,
-            revocation_rule_digest=D(69),
-            box=box,
-        ),
+    release = sealed_delivery(
+        order_ref=D(67),
+        sender_authority_id=SENDER,
+        recipient_authority_id=AUDIENCE,
+        resource_ref=D(68),
+        not_before=NOT_BEFORE,
+        expires_at=EXPIRES_AT,
+        revocation_rule_digest=D(69),
+        box=box,
     )
-    sealed_envelope = _sign_unchecked(
+    sealed_envelope = _sign(
         "access.release",
-        release,
+        release["payload"],
         secret_key=sender_kp.secret_key,
         key_id=sender_key_id,
         account_id=SENDER,
@@ -305,7 +248,8 @@ def world() -> World:
             "schema": schema("obs.statement"),
             "subject_ref": D(70),
             "role": "poc:observer",
-            "kind": SLOT,
+            "kind": KIND,
+            "observation_slot": SLOT,
             "observed_at": "15",
             "measurements_digest": D(71),
             "previous_digest": None,
