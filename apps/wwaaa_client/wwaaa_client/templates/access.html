@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Access</h1>
+<article class="card">
+  <p class="access-kind">static, not person-bound</p>
+  {% if not known %}
+    <p>The node has no sealed delivery for that id.</p>
+  {% elif opened %}
+    <p><bdi hx-disable>{{ plaintext }}</bdi></p>
+  {% else %}
+    <form method="post" action="/access/{{ sealed_id }}/open">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <button class="btn primary" type="submit">Open sealed delivery</button>
+    </form>
+  {% endif %}
+</article>
+{% endblock %}

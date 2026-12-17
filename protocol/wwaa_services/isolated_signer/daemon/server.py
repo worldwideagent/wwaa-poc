@@ -44,8 +44,9 @@ from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.crypto_pq.secret import kem_decapsulate
 from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.crypto_pq.selftest import run_selftest
-from wwaa_core.dst import digest_text, object_digest
+from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text, object_digest
 from wwaa_core.errors import DecisionError, ReasonCode
+from wwaa_core.mandates.verify import check_attenuation
 from wwaa_core.types import SchemaError, record_digest
 from wwaa_core.types.model import ID_PATTERN
 from wwaa_core.types.signing import KeyRole, SignerOp, SignerResult, SignPurpose
@@ -59,9 +60,14 @@ from wwaa_services.isolated_signer.daemon.audit import AuditLog
 from wwaa_services.isolated_signer.daemon.keystore import SignerKeyStore, StoredKey
 from wwaa_services.isolated_signer.daemon.recheck import (
     DEFAULT_RECHECK_HOOK,
+    deserialize_mandate_chain,
+    deserialize_per_action_limits,
     run_recheck_hook,
 )
 from wwaa_services.isolated_signer.protocol import (
+    ADJUDICATOR_OPS,
+    DELEGATE_OPS,
+    KEM_OPS,
     admit_adjudicator,
     admit_delegate,
     admit_kem,
@@ -72,6 +78,11 @@ _SOCKET_ROLES: dict[str, tuple[str, KeyRole]] = {
     "delegate": ("delegate.sock", KeyRole.DELEGATE),
     "adjudicator": ("adjudicator.sock", KeyRole.ADJUDICATOR),
     "kem": ("kem.sock", KeyRole.KEM),
+}
+_SOCKET_OPS = {
+    "delegate": DELEGATE_OPS,
+    "adjudicator": ADJUDICATOR_OPS,
+    "kem": KEM_OPS,
 }
 _ADMITTERS = {
     "delegate": admit_delegate,
@@ -693,6 +704,92 @@ class IsolatedSignerDaemon:
 
         payload_type: str = ext["payload_type"]
         payload: dict[str, Any] = ext["payload"]
+
+        if op in (SignerOp.SIGN_DISPATCH, SignerOp.SIGN_CHILD_MANDATE):
+            recheck_ctx = ext.get("recheck_context") or {}
+            mandate_chain = deserialize_mandate_chain(recheck_ctx.get("mandate_chain"))
+            merged_public_keys: dict[str, dict[str, Any]] = dict(
+                recheck_ctx.get("public_keys") or {}
+            )
+            merged_public_keys[key.key_id] = key.public_record()
+            if (
+                self.keystore.state.pinned_cold_root is not None
+                and self.keystore.state.pinned_cold_root_key_id is not None
+            ):
+                merged_public_keys[self.keystore.state.pinned_cold_root_key_id] = dict(
+                    self.keystore.state.pinned_cold_root
+                )
+            logical_epoch = (
+                recheck_ctx["current_epoch"]
+                if "current_epoch" in recheck_ctx
+                else current_epoch
+            )
+            hook_result, hook_code = run_recheck_hook(
+                self.config.recheck_hook,
+                core,
+                key.public_record(),
+                key_role=key.role,
+                allowed_ops=_SOCKET_OPS[socket_name],
+                current_epoch=logical_epoch,
+                payload_type=payload_type,
+                payload_body=payload,
+                mandate_chain=mandate_chain,
+                public_keys=merged_public_keys,
+                cold_root_key_id=self.keystore.state.pinned_cold_root_key_id,
+                amount=recheck_ctx.get("amount"),
+                fee_amount=recheck_ctx.get("fee_amount"),
+                asset_id=recheck_ctx.get("asset_id", FIXTURE_ASSET_ID),
+                action_kind=recheck_ctx.get("action_kind"),
+                per_action_limits=deserialize_per_action_limits(
+                    recheck_ctx.get("per_action_limits")
+                ),
+            )
+            if hook_result is not SignerResult.SIGNED:
+                return self._refuse(
+                    socket_name=socket_name,
+                    peer_uid=peer_uid,
+                    req_id=core["req_id"],
+                    op=op.value,
+                    account_id=core["account_id"],
+                    key_id=key.key_id,
+                    purpose=purpose,
+                    payload_digest=pdigest,
+                    code=hook_code or ReasonCode.VERIFICATION_UNAVAILABLE,
+                    result=hook_result,
+                )
+
+            # Enforce child mandate attenuation against the verified parent leaf.
+            # wwaa_core.broker.stateless:recheck_stateless verifies already-signed
+            # links in mandate_chain but does not yet attenuate the unsigned
+            # SIGN_CHILD_MANDATE payload_body against the leaf parent (CR-GATE-01).
+            if op is SignerOp.SIGN_CHILD_MANDATE:
+                if mandate_chain:
+                    attenuation_reasons = check_attenuation(mandate_chain[-1].body, payload)
+                    if attenuation_reasons:
+                        return self._refuse(
+                            socket_name=socket_name,
+                            peer_uid=peer_uid,
+                            req_id=core["req_id"],
+                            op=op.value,
+                            account_id=core["account_id"],
+                            key_id=key.key_id,
+                            purpose=purpose,
+                            payload_digest=pdigest,
+                            code=attenuation_reasons[0],
+                        )
+                elif self.config.recheck_hook == DEFAULT_RECHECK_HOOK:
+                    return self._refuse(
+                        socket_name=socket_name,
+                        peer_uid=peer_uid,
+                        req_id=core["req_id"],
+                        op=op.value,
+                        account_id=core["account_id"],
+                        key_id=key.key_id,
+                        purpose=purpose,
+                        payload_digest=pdigest,
+                        code=ReasonCode.VERIFICATION_UNAVAILABLE,
+                    )
+
         expected_digest = digest_text(record_digest(payload_type, payload))
         if pdigest != expected_digest:
             return self._refuse(
@@ -720,33 +817,6 @@ class IsolatedSignerDaemon:
                     purpose=purpose,
                     payload_digest=pdigest,
                     code=refusal,
-                )
-
-        if op in (SignerOp.SIGN_DISPATCH, SignerOp.SIGN_CHILD_MANDATE):
-            recheck_input = {
-                "op": op.value,
-                "account_id": core["account_id"],
-                "m": m,
-                "evidence": core["evidence"],
-                "payload_type": payload_type,
-                "payload": payload,
-                "recheck_context": ext.get("recheck_context"),
-                "policy_epoch": str(current_epoch),
-                "key_id": key.key_id,
-            }
-            hook_result, hook_code = run_recheck_hook(self.config.recheck_hook, recheck_input)
-            if hook_result is not SignerResult.SIGNED:
-                return self._refuse(
-                    socket_name=socket_name,
-                    peer_uid=peer_uid,
-                    req_id=core["req_id"],
-                    op=op.value,
-                    account_id=core["account_id"],
-                    key_id=key.key_id,
-                    purpose=purpose,
-                    payload_digest=pdigest,
-                    code=hook_code or ReasonCode.VERIFICATION_UNAVAILABLE,
-                    result=hook_result,
                 )
 
         preimage = dumps(m)

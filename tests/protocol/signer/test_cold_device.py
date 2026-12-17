@@ -202,9 +202,9 @@ def test_cold_per_owner_counters_audit_and_no_secret_leak(
     """Cold device counts signatures per owner, keeps hash-chained audit, and never leaks secrets or codes."""
     stats_res = cold_device.client.get_stats(account_id=OWNER_A)
     assert stats_res.ok and stats_res.stats is not None
-    assert stats_res.stats["signatures_by_owner"][OWNER_A] == 2
+    assert stats_res.stats["signatures_by_owner"][OWNER_A] == 3
     assert stats_res.stats["signatures_by_owner"][OWNER_B] == 1
-    assert stats_res.stats["signed_count"] == 3
+    assert stats_res.stats["signed_count"] == 4
 
     entries = verify_audit_log(cold_device.audit_log)
     assert len(entries) == stats_res.stats["audit_lines"] == stats_res.stats["accepted_connections"]
@@ -213,6 +213,7 @@ def test_cold_per_owner_counters_audit_and_no_secret_leak(
     assert b"CODE-POLICY-0001" not in audit_bytes
     assert b"CODE-APPROVAL-0001" not in audit_bytes
     assert b"CODE-MANDATE-B001" not in audit_bytes
+    assert b"CODE-MANDATE-A001" not in audit_bytes
 
     secrets_list = collect_secret_material(cold_device.keys_dir)
     assert_no_secret_leak(audit_bytes, secrets_list)
@@ -223,6 +224,7 @@ def test_cold_per_owner_counters_audit_and_no_secret_leak(
         cold_device.policy_update_res,
         cold_device.approval_res,
         cold_device.owner_b_mandate_res,
+        cold_device.owner_a_root_mandate_res,
     ):
         assert_no_secret_leak(dumps(res.raw), secrets_list)
 
@@ -265,7 +267,7 @@ def test_cold_restart_persistence_peer_uid_and_selftest_failure(
 
         stats = rst_client.get_stats(account_id=OWNER_A)
         assert stats.ok and stats.stats is not None
-        assert stats.stats["signatures_by_owner"][OWNER_A] == 2
+        assert stats.stats["signatures_by_owner"][OWNER_A] == 3
         assert stats.stats["signatures_by_owner"][OWNER_B] == 1
 
         # Replaying pre-restart approval code is still refused.

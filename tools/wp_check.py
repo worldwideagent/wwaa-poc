@@ -2,7 +2,7 @@
 """`make wp WP=<ID>`: the done-check for one work package.
 
 1. Ownership: every file changed on this branch is inside the package's owned paths.
-2. Lint: ruff over the owned paths.
+2. Lint: ruff over the owned paths, then the static boundary lints (findings in owned paths only).
 3. Tests: pytest in the package's test image with no network and read-only mounts.
 
 Host-side tool: Python 3.9 standard library and the docker CLI only.
@@ -11,6 +11,7 @@ Options: --no-tests, --no-lint, K=<pytest -k expression> through the environment
 import fnmatch
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -143,6 +144,26 @@ def main():
                 print("LINT FAILED for %s" % wp)
                 return rc
             print("lint ok")
+
+    # 2b. static boundary lints (rule 4 and vocabulary), host side; only findings in owned paths count,
+    #     so a package is never failed for another package's code
+    lint_tool = os.path.join(root, "tools", "boundary_static.py")
+    if "--no-lint" not in flags and os.path.exists(lint_tool):
+        findings = []
+        pattern = re.compile(r"^(?:%s/)?([^:\s]+):(\d+): (.*)$" % re.escape(root))
+        for only in ("ast", "vocab"):
+            proc = subprocess.run([sys.executable, lint_tool, root, "--only", only],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            for line in proc.stdout.splitlines():
+                m = pattern.match(line.strip())
+                if m and owned(m.group(1), pk["owns"]):
+                    findings.append("%s:%s: %s" % m.groups())
+        if findings:
+            print("BOUNDARY LINT FAILED for %s (fix the code, not the lint; see BOUNDARIES.md):" % wp)
+            for f in findings:
+                print("  " + f)
+            return 1
+        print("boundary lint ok (owned paths)")
 
     # 3. tests (one run per declared check: each has its own image, mounts and import path)
     if "--no-tests" not in flags:
