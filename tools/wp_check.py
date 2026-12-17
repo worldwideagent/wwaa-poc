@@ -112,6 +112,25 @@ def docker_run(root, pk, image_prefix, argv, common):
         return subprocess.call(cmd)
 
 
+def ownership_base(root, pk):
+    """The branch a work package's own changes are measured against.
+
+    WP_BASE names it outright. Otherwise, when the checkout already contains an
+    integration branch (integ/*: fixes that change interfaces between packages are
+    collected there before they reach main), that branch is the base, so the
+    other packages' changes it carries are not counted as this package's. The
+    default is the package's own base or main.
+    """
+    explicit = os.environ.get("WP_BASE")
+    if explicit:
+        return explicit
+    listed = git("for-each-ref", "--format=%(refname:short)", "refs/heads/integ/", cwd=root)
+    for name in sorted(b for b in listed.split("\n") if b):
+        if subprocess.call(["git", "merge-base", "--is-ancestor", name, "HEAD"], cwd=root) == 0:
+            return name
+    return pk.get("base", "main")
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
@@ -127,7 +146,7 @@ def main():
     prefix = owners.get("image_prefix", "wwaa-poc")
 
     # 1. ownership
-    base = git("merge-base", "HEAD", pk.get("base", "main"), cwd=root)
+    base = git("merge-base", "HEAD", ownership_base(root, pk), cwd=root)
     changed = set(git("diff", "--name-only", base, cwd=root).split("\n"))
     changed |= set(git("ls-files", "--others", "--exclude-standard", cwd=root).split("\n"))
     changed.discard("")
