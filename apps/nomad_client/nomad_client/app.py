@@ -8,6 +8,8 @@ arithmetic on monetary amounts.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ from nomad_client.port import (
     NomadNodePort,
     SealedPlaintext,
 )
+from nomad_client.sdk_port import NodeConnectionError
 from nomad_client.security import (
     CSRF_FIELD_NAME,
     CSRF_HEADER_NAME,
@@ -80,12 +83,27 @@ def create_app(
     """Build the Nomad FastAPI application bound to a `NomadNodePort`."""
     node_port: NomadNodePort = port if port is not None else InMemoryNomadPort()
     jinja_env = _build_jinja_env()
+    standalone_mode = isinstance(node_port, InMemoryNomadPort)
+    attached_node = getattr(node_port, "node_url", None)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        start = getattr(node_port, "start", None)
+        if start is not None:
+            await start()
+        try:
+            yield
+        finally:
+            stop = getattr(node_port, "stop", None)
+            if stop is not None:
+                await stop()
 
     app = FastAPI(
         title="Nomad Guest Client",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     app.state.port = node_port
     app.state.public_origin = public_origin
@@ -110,6 +128,8 @@ def create_app(
             "csrf_token": csrf_token,
             "operation_key": new_operation_key(),
             "principal": node_port.get_principal(),
+            "standalone_mode": standalone_mode,
+            "attached_node": attached_node,
         }
         base_context.update(context)
         html = jinja_env.get_template(template_name).render(**base_context)
@@ -119,6 +139,28 @@ def create_app(
         if no_store:
             response.headers["Cache-Control"] = "no-store, max-age=0"
             response.headers["Pragma"] = "no-cache"
+        return response
+
+    @app.exception_handler(NodeConnectionError)
+    async def node_unavailable(request: Request, exc: NodeConnectionError) -> HTMLResponse:
+        csrf_token, created = get_or_create_csrf_token(request)
+        html = jinja_env.get_template("node_error.html").render(
+            request=request,
+            page_title="Nomad — Node Connection",
+            active_tab="",
+            csrf_token=csrf_token,
+            operation_key=new_operation_key(),
+            principal=None,
+            standalone_mode=False,
+            attached_node=attached_node,
+            node_error=str(exc),
+        )
+        response = HTMLResponse(
+            content=html,
+            status_code=exc.status_code if exc.status_code in {401, 403} else 503,
+        )
+        if created:
+            attach_csrf_cookie(response, csrf_token)
         return response
 
     @app.get("/healthz")

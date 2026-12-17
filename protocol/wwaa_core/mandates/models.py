@@ -36,13 +36,22 @@ class PolicyWatermark:
     """Freshness watermark for block-attested account policy state.
 
     Follows WWAA v5.3 p.111 and CRY-034 (p.449): when cached status exceeds
-    ``max_status_age`` logical epochs (or is absent), verification must return
-    INDETERMINATE with sub-state STALE rather than inferring revocation.
+    ``max_status_age`` ledger logical epochs (hours) — or is absent —
+    verification must return INDETERMINATE with sub-state STALE rather than
+    inferring revocation.
+
+    ``observed_epoch`` and ``max_status_age`` are measured on the ledger's
+    logical clock (hours), never on the account's ``policy_epoch`` counter.
     """
 
     observed_epoch: int
     max_status_age: int
     checkpoint_digest: str
+
+    @property
+    def observed_ledger_epoch(self) -> int:
+        """Explicit ledger-clock alias for ``observed_epoch``."""
+        return self.observed_epoch
 
 
 @dataclass(frozen=True)

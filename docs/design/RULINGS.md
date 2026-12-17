@@ -159,3 +159,33 @@ These were decided by the integrator when a merged package or a cross-check rais
    when it is string concatenation. Use f-strings or `str.join`; format an amount for display by
    slicing the integer string (as the host app's formatter does). The lint is not loosened for
    this. Each package's done-check now runs the lint on its own paths.
+9. **How Act 1 executes on the frozen contracts** (answers the gaps in `ACT-WALK.md`; binding for
+   the node and the ledger service):
+   - *Accept, then pay.* `QUOTE_ACCEPT` is its own draft: an acceptance envelope to the provider,
+     no ledger effect. `PAY_HOLD` is one draft and ONE operation however many hold lines the
+     pinned terms carry. The payer's node dispatches one envelope to the ledger, carrying the
+     protocol terms record so the ledger can pin it; the sequencer opens every hold line of those
+     terms in one block, all or none, as one `HOLD_OPEN` transaction per line, with per-line
+     idempotency keys the ledger derives from the operation id and the line's hold id. The
+     operation is CONFIRMED when that block is final. An application never names hold ids,
+     accounts or amounts: they come from the pinned terms.
+   - *Clock.* Advancing N hours is N `CLOCK_ADVANCE` transactions in one block.
+   - *Settlement.* The payee's node instructs `HOLD_SETTLE` once it holds the co-signed
+     observation for the slot the pinned terms name. The sequencer accepts it only from the payee
+     the pinned terms name, and only with that co-signed observation (both signatures verified
+     against block-attested keys; its digest is the instruction's `basis_digest`). Nothing pays
+     out on one party's word.
+   - *Release.* The payee may release a hold in the payer's favour at any time (action kind
+     `HOLD_RELEASE`, drafted by the payee's application). Once the claim window pinned in the
+     terms has passed with no claim, the payer's node may instruct the release itself: this is a
+     node-side rule, not an application draft, and it spends no mandate budget because it only
+     returns the payer's own locked value. At a hold's time limit the default pinned in the terms
+     executes.
+   - *Identifiers.* Wire calls use lowercase identifiers; the story's display names for holds are
+     fixture labels only.
+   - *Sealed delivery.* Opening from any node but the named recipient's answers 404 `NOT_FOUND`;
+     the recipient's answer carries `Cache-Control: no-store`.
+   - *Action kinds* are exactly the frozen registry in `wwaa_core/actions.py`. An application
+     that drafts any other name is wrong and gets a recorded DENY.
+   Where a frozen record cannot carry what a rule above needs, the service author files a change
+   request naming the record and field, and keeps the behaviour behind a clearly named shim.

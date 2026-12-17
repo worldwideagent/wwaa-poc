@@ -11,8 +11,14 @@ Spec alignment and PoC departures:
   2. Operation and signed-context purpose allow-listed for the key / role.
   3. Payload digest binding (recomputed canonical object digest matches ``m.payload_digest``).
   4. Mandate chain signatures and attenuation (real SLH-DSA verification via ``crypto_pq.public``).
-  5. Amount and fee within the leaf mandate's own limits.
-  6. Expiry of signed context and every mandate against a supplied logical epoch.
+  5. For ``SIGN_CHILD_MANDATE``: validate the unsigned ``payload_body`` as
+     ``auth.child_mandate`` and run full attenuation checks against the chain's
+     verified leaf mandate (failing closed if the leaf or payload is missing or
+     malformed).
+  6. Amount and fee within the leaf mandate's own limits.
+  7. Expiry against ``ledger_epoch`` (ledger logical clock in hours, alias
+     ``current_epoch``) and, when supplied, account ``policy_epoch`` matching
+     (never interchanging the two clocks).
 - Returns ``list[ReasonCode]``. An empty list means every stateless check passed.
   Fails closed on any unexpected exception.
 """
@@ -66,13 +72,27 @@ def _append_unique(reasons: list[ReasonCode], code: ReasonCode) -> None:
         reasons.append(code)
 
 
+def _resolve_optional_ledger_epoch(
+    ledger_epoch: int | None,
+    current_epoch: int | None,
+) -> tuple[int | None, bool]:
+    """Resolve ``ledger_epoch`` or alias ``current_epoch``; returns ``(epoch, conflict)``."""
+    if ledger_epoch is not None and current_epoch is not None and ledger_epoch != current_epoch:
+        return None, True
+    if ledger_epoch is not None:
+        return ledger_epoch, False
+    return current_epoch, False
+
+
 def recheck_stateless(
     sign_request: Mapping[str, Any] | bytes | StatelessSignRequest,
     key_record: Mapping[str, Any] | SignerKeyRecord,
     *,
     key_role: KeyRole | None = None,
     allowed_ops: Set[SignerOp] | None = None,
+    ledger_epoch: int | None = None,
     current_epoch: int | None = None,
+    policy_epoch: int | None = None,
     payload_type: str | None = None,
     payload_body: Mapping[str, Any] | bytes | None = None,
     mandate_chain: Sequence[SignedMandate] | None = None,
@@ -90,6 +110,13 @@ def recheck_stateless(
     keyword evidence) or a ``StatelessSignRequest``, paired with a ``key`` record
     mapping or ``SignerKeyRecord``. Returns an ordered list of ``ReasonCode``
     failures; an empty list indicates that all stateless checks succeeded.
+
+    Epoch separation:
+    - ``ledger_epoch`` (backwards-compatible alias ``current_epoch``) is the
+      ledger's logical clock (counted in hours) and is compared ONLY against
+      signed-context ``validity_and_fence`` and mandate ``expires_at`` values.
+    - ``policy_epoch`` (optional) is the account's monotonic policy counter and
+      is compared ONLY against signed-context ``policy_epoch`` values.
     """
     try:
         return _recheck_stateless_inner(
@@ -97,7 +124,9 @@ def recheck_stateless(
             key_record=key_record,
             key_role=key_role,
             allowed_ops=allowed_ops,
+            ledger_epoch=ledger_epoch,
             current_epoch=current_epoch,
+            policy_epoch=policy_epoch,
             payload_type=payload_type,
             payload_body=payload_body,
             mandate_chain=mandate_chain,
@@ -119,7 +148,9 @@ def _recheck_stateless_inner(
     key_record: Mapping[str, Any] | SignerKeyRecord,
     key_role: KeyRole | None,
     allowed_ops: Set[SignerOp] | None,
+    ledger_epoch: int | None,
     current_epoch: int | None,
+    policy_epoch: int | None,
     payload_type: str | None,
     payload_body: Mapping[str, Any] | bytes | None,
     mandate_chain: Sequence[SignedMandate] | None,
@@ -133,9 +164,19 @@ def _recheck_stateless_inner(
 ) -> list[ReasonCode]:
     reasons: list[ReasonCode] = []
 
+    kw_ledger_epoch, kw_conflict = _resolve_optional_ledger_epoch(ledger_epoch, current_epoch)
+    if kw_conflict:
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+
     if isinstance(sign_request, StatelessSignRequest):
         raw_req = sign_request.request
-        current_epoch = sign_request.current_epoch if current_epoch is None else current_epoch
+        req_ledger_epoch, req_conflict = _resolve_optional_ledger_epoch(
+            sign_request.ledger_epoch, sign_request.current_epoch
+        )
+        if req_conflict:
+            _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+        resolved_ledger_epoch = kw_ledger_epoch if kw_ledger_epoch is not None else req_ledger_epoch
+        resolved_policy_epoch = policy_epoch if policy_epoch is not None else sign_request.policy_epoch
         payload_type = sign_request.payload_type if payload_type is None else payload_type
         payload_body = sign_request.payload_body if payload_body is None else payload_body
         mandate_chain = sign_request.mandate_chain if mandate_chain is None else mandate_chain
@@ -150,6 +191,8 @@ def _recheck_stateless_inner(
         )
     else:
         raw_req = sign_request
+        resolved_ledger_epoch = kw_ledger_epoch
+        resolved_policy_epoch = policy_epoch
 
     if isinstance(key_record, SignerKeyRecord):
         raw_key = key_record.key_record
@@ -248,7 +291,22 @@ def _recheck_stateless_inner(
     elif evidence_chain_digests:
         _append_unique(reasons, ReasonCode.VERIFICATION_UNAVAILABLE)
 
-    # 5. Amount and fee within the leaf mandate's own limits
+    # 5. For SIGN_CHILD_MANDATE, validate and attenuate the unsigned payload_body against the leaf parent
+    unsigned_child: dict[str, Any] | None = None
+    if op is SignerOp.SIGN_CHILD_MANDATE:
+        unsigned_child = _check_unsigned_child_mandate(
+            reasons,
+            leaf_mandate=leaf_mandate,
+            leaf_digest=leaf_digest,
+            has_chain_input=bool(mandate_chain),
+            payload_type=payload_type,
+            payload_body=payload_body,
+            request=request,
+            signer_key_id=signer_key_id,
+            per_action_limits=per_action_limits,
+        )
+
+    # 6. Amount and fee within the leaf mandate's own limits
     if leaf_mandate is not None:
         _check_stateless_limits(
             reasons,
@@ -261,14 +319,18 @@ def _recheck_stateless_inner(
             per_action_limits=per_action_limits,
         )
 
-    # 6. Expiry against supplied epoch
-    if current_epoch is not None:
-        if isinstance(current_epoch, bool) or not isinstance(current_epoch, int) or current_epoch < 0:
+    # 7a. Expiry against supplied ledger_epoch (ledger logical clock in hours, never policy_epoch)
+    if resolved_ledger_epoch is not None:
+        if (
+            isinstance(resolved_ledger_epoch, bool)
+            or not isinstance(resolved_ledger_epoch, int)
+            or resolved_ledger_epoch < 0
+        ):
             _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
         else:
             if m is not None:
                 vf = m["validity_and_fence"]
-                if current_epoch < parse_index(vf["not_before"]) or current_epoch >= parse_index(
+                if resolved_ledger_epoch < parse_index(vf["not_before"]) or resolved_ledger_epoch >= parse_index(
                     vf["expires_at"]
                 ):
                     _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
@@ -278,10 +340,56 @@ def _recheck_stateless_inner(
                         exp_raw = sm.body.get("expires_at")
                         if isinstance(exp_raw, str):
                             try:
-                                if current_epoch >= parse_index(exp_raw):
+                                if resolved_ledger_epoch >= parse_index(exp_raw):
                                     _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
                             except CanonicalError:
                                 _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+                    if isinstance(sm, SignedMandate) and isinstance(sm.signature, Mapping):
+                        sig_ctx = sm.signature.get("ctx")
+                        if isinstance(sig_ctx, Mapping) and isinstance(
+                            sig_ctx.get("validity_and_fence"), Mapping
+                        ):
+                            svf = sig_ctx["validity_and_fence"]
+                            try:
+                                if resolved_ledger_epoch < parse_index(
+                                    svf["not_before"]
+                                ) or resolved_ledger_epoch >= parse_index(svf["expires_at"]):
+                                    _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
+                            except (KeyError, TypeError, CanonicalError):
+                                _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+            if unsigned_child is not None:
+                if resolved_ledger_epoch >= parse_index(unsigned_child["expires_at"]):
+                    _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
+
+    # 7b. Account policy_epoch matching (small owner-bumped counter, never ledger_epoch)
+    if resolved_policy_epoch is not None:
+        if (
+            isinstance(resolved_policy_epoch, bool)
+            or not isinstance(resolved_policy_epoch, int)
+            or resolved_policy_epoch < 0
+        ):
+            _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+        else:
+            if m is not None:
+                req_pe = parse_index(m["policy_epoch"])
+                if req_pe < resolved_policy_epoch:
+                    _append_unique(reasons, ReasonCode.POLICY_EPOCH_SUPERSEDED)
+                elif req_pe > resolved_policy_epoch:
+                    _append_unique(reasons, ReasonCode.STATUS_WATERMARK_STALE)
+            if mandate_chain is not None:
+                for sm in mandate_chain:
+                    if isinstance(sm, SignedMandate) and isinstance(sm.signature, Mapping):
+                        sig_ctx = sm.signature.get("ctx")
+                        if isinstance(sig_ctx, Mapping) and isinstance(sig_ctx.get("policy_epoch"), str):
+                            try:
+                                chain_pe = parse_index(sig_ctx["policy_epoch"])
+                            except CanonicalError:
+                                _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+                            else:
+                                if chain_pe < resolved_policy_epoch:
+                                    _append_unique(reasons, ReasonCode.POLICY_EPOCH_SUPERSEDED)
+                                elif chain_pe > resolved_policy_epoch:
+                                    _append_unique(reasons, ReasonCode.STATUS_WATERMARK_STALE)
 
     return reasons
 
@@ -324,6 +432,81 @@ def _check_payload_digest(
 
     if computed != m["payload_digest"]:
         _append_unique(reasons, ReasonCode.EVIDENCE_SIGNATURE_INVALID)
+
+
+def _check_unsigned_child_mandate(
+    reasons: list[ReasonCode],
+    *,
+    leaf_mandate: Mapping[str, Any] | None,
+    leaf_digest: str | None,
+    has_chain_input: bool,
+    payload_type: str | None,
+    payload_body: Mapping[str, Any] | bytes | None,
+    request: Mapping[str, Any],
+    signer_key_id: str | None,
+    per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None,
+) -> dict[str, Any] | None:
+    """Validate an unsigned ``SIGN_CHILD_MANDATE`` payload and attenuate it against the leaf parent."""
+    if not has_chain_input:
+        _append_unique(reasons, ReasonCode.VERIFICATION_UNAVAILABLE)
+
+    if payload_body is None:
+        _append_unique(reasons, ReasonCode.VERIFICATION_UNAVAILABLE)
+        return None
+
+    if payload_type is not None and payload_type != CHILD_MANDATE_TYPE:
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+        return None
+
+    try:
+        if isinstance(payload_body, bytes):
+            parsed_child = loads_strict(payload_body, reject_noncanonical=True)
+        elif isinstance(payload_body, Mapping):
+            parsed_child = dict(payload_body)
+        else:
+            _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+            return None
+        if not isinstance(parsed_child, Mapping) or parsed_child.get("schema") != CHILD_MANDATE_SCHEMA:
+            _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+            return None
+        validated_child = validate(CHILD_MANDATE_TYPE, dict(parsed_child))
+    except (ValueError, TypeError, SchemaError, CanonicalError):
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+        return None
+
+    if (
+        asset_limits_map(validated_child["per_asset_limits"]) is None
+        or asset_limits_map(validated_child["fee_limits"]) is None
+    ):
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+
+    if validated_child["principal_id"] != request["account_id"]:
+        _append_unique(reasons, ReasonCode.PRINCIPAL_MISMATCH)
+
+    if signer_key_id is not None and validated_child["attenuation"]["issuer_key_id"] != signer_key_id:
+        _append_unique(reasons, ReasonCode.EVIDENCE_SIGNATURE_INVALID)
+
+    m = request["m"]
+    if m is not None and m["audience"] != validated_child["audience"]:
+        _append_unique(reasons, ReasonCode.DELEGATION_WIDENING)
+
+    if leaf_mandate is None:
+        return validated_child
+
+    child_digest = mandate_digest(validated_child)
+    caps_by_digest = per_action_limits or {}
+    parent_caps = caps_by_digest.get(leaf_digest) if leaf_digest is not None else None
+    child_caps = caps_by_digest.get(child_digest)
+
+    for code in check_attenuation(
+        leaf_mandate,
+        validated_child,
+        parent_per_action_limits=parent_caps,
+        child_per_action_limits=child_caps,
+    ):
+        _append_unique(reasons, code)
+
+    return validated_child
 
 
 def _check_stateless_mandate_chain(
