@@ -258,7 +258,8 @@
           ],
           "pythonpath": [
             "protocol",
-            "."
+            ".",
+            "sdk"
           ],
           "pytest": [
             "tests/e2e",
