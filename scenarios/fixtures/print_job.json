@@ -1,0 +1,117 @@
+{
+  "format": "wwaa-poc/control-scenario/v1",
+  "id": "print-job",
+  "domain": "print",
+  "source": "A PoC control invented for boundary rule 5; it exercises generic holds and sealed delivery without rental terms.",
+  "strings": {
+    "job_title": "Field Guide Reprint \u2014 25 copies",
+    "quote_label": "Print & Bind Quote",
+    "sealed_file_label": "Sealed print master key",
+    "delivery_receipt_label": "Print key delivered"
+  },
+  "amounts": {
+    "principal": {
+      "micro": "25000000"
+    },
+    "carry": {
+      "micro": "2797"
+    },
+    "locked": {
+      "micro": "25002797"
+    },
+    "lien": {
+      "micro": "2798"
+    },
+    "hold_decay": {
+      "micro": "2797"
+    },
+    "payer_rebate": {
+      "micro": "0"
+    },
+    "payee_amount": {
+      "micro": "25000000"
+    },
+    "payer_net_cost": {
+      "micro": "25002797"
+    },
+    "mandate_limit": {
+      "micro": "30000000"
+    },
+    "provider_bond": {
+      "micro": "1000000"
+    }
+  },
+  "mandates": [
+    {
+      "id": "PRINT-M1",
+      "owner": "sam",
+      "limit": "mandate_limit",
+      "granted_actions": [
+        "DISCOVER",
+        "QUOTE_ACCEPT",
+        "PAY_HOLD"
+      ],
+      "duration_hours": 168,
+      "denied_rights": [
+        "AI_TRAINING",
+        "REDISTRIBUTE"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "id": "print-quote",
+      "hour_offset": 0,
+      "actor": "print-provider",
+      "action": "QUOTE",
+      "amount_keys": [
+        "principal",
+        "carry",
+        "locked",
+        "lien"
+      ],
+      "terms": {
+        "time_limit_hours": 24,
+        "terminal_epoch": 24
+      }
+    },
+    {
+      "id": "print-hold",
+      "hour_offset": 0,
+      "actor": "sam",
+      "action": "PAY_HOLD",
+      "amount_keys": [
+        "locked"
+      ],
+      "expected": "one hold reserved"
+    },
+    {
+      "id": "print-key-sealed",
+      "hour_offset": 1,
+      "actor": "print-provider",
+      "action": "SEALED_DELIVERY",
+      "amount_keys": [],
+      "expected": "sealed_file_label delivered only to the payer's node"
+    },
+    {
+      "id": "print-delivery-observed",
+      "hour_offset": 12,
+      "actor": "sam",
+      "action": "OBSERVE",
+      "amount_keys": [],
+      "expected": "delivery_receipt_label recorded"
+    },
+    {
+      "id": "print-settled",
+      "hour_offset": 24,
+      "actor": "print-provider",
+      "action": "HOLD_SETTLE",
+      "amount_keys": [
+        "payee_amount",
+        "hold_decay",
+        "payer_rebate"
+      ],
+      "expected": "provider paid, elapsed decay swept, hold closed"
+    }
+  ]
+}

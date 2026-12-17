@@ -177,11 +177,14 @@ def generate_importlinter(root: Path) -> str:
         *(f"    {name}" for name in roots),
         "forbidden_modules = oqs",
         "allow_indirect_imports = false",
-        "allowed_imports =",
-        "    wwaa_core.crypto_pq -> oqs",
-        "    wwaa_core.crypto_pq.* -> oqs",
-        "",
     ]
+    if _module_exists(root / "protocol", "wwaa_core.crypto_pq"):
+        lines += [
+            "allowed_imports =",
+            "    wwaa_core.crypto_pq -> oqs",
+            "    wwaa_core.crypto_pq.* -> oqs",
+        ]
+    lines += [""]
     core_and_ledger = [name for name in ("wwaa_core", "wwaa_ledger") if name in existing]
     lines += _contract_forbidden(
         "rule2-core-no-web-stack", core_and_ledger, list(CORE_FORBIDDEN_EXTERNALS)

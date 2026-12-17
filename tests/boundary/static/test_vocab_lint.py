@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from tools.vocab_lint import lint_vocabulary
 
 CANARIES = Path(__file__).parents[1] / "canaries"
@@ -36,6 +38,60 @@ def test_strings_identifiers_camel_case_and_sql_are_scanned(tmp_path: Path) -> N
     sql.write_text('SELECT "door" FROM generic_table;\n', encoding="utf-8")
     findings = lint_vocabulary(tmp_path, allowlist)
     assert {finding.message.split("'")[1] for finding in findings} == {"checkout", "night", "door"}
+
+
+def test_python_scanner_never_joins_adjacent_code_tokens(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allowlist.txt"
+    allowlist.write_text("", encoding="utf-8")
+    source = tmp_path / "protocol/wwaa_verify2/report.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "def validate(self):\n"
+        "    for check in self.checks:\n"
+        "        assert check is not None\n"
+        "    return 'check' 'in'\n",
+        encoding="utf-8",
+    )
+    assert lint_vocabulary(tmp_path, allowlist) == []
+
+
+@pytest.mark.parametrize(
+    ("source_text", "token"),
+    [
+        ("checkin = True\n", "checkin"),
+        ("check_in = True\n", "checkin"),
+        ("checkIn = True\n", "checkin"),
+        ("value = 'check in'\n", "checkin"),
+        ("# check-in\n", "checkin"),
+        ("value = 'checkout'\n", "checkout"),
+    ],
+)
+def test_python_identifiers_strings_and_comments_still_fail(
+    tmp_path: Path, source_text: str, token: str
+) -> None:
+    allowlist = tmp_path / "allowlist.txt"
+    allowlist.write_text("", encoding="utf-8")
+    source = tmp_path / "protocol/wwaa_core/example.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(source_text, encoding="utf-8")
+    findings = lint_vocabulary(tmp_path, allowlist)
+    assert len(findings) == 1
+    assert findings[0].rule == "R5-VOCAB"
+    assert findings[0].message.split("'")[1] == token
+
+
+def test_text_files_match_checkin_spellings_as_words_only(tmp_path: Path) -> None:
+    allowlist = tmp_path / "allowlist.txt"
+    allowlist.write_text("", encoding="utf-8")
+    schema = tmp_path / "protocol/schemas/example.json"
+    schema.parent.mkdir(parents=True)
+    schema.write_text(
+        '{"a": "check in", "b": "check-in", "c": "checkin", "d": "precheckin"}\n',
+        encoding="utf-8",
+    )
+    findings = lint_vocabulary(tmp_path, allowlist)
+    assert len(findings) == 3
+    assert all(finding.message.split("'")[1] == "checkin" for finding in findings)
 
 
 def test_allowlist_requires_justification_and_rejects_stale_entries(tmp_path: Path) -> None:

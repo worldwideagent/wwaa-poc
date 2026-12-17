@@ -23,12 +23,14 @@
     </div>
     <div class="nm-kv-row">
       <dt>Signer invoked</dt>
-      <dd>{{ "Yes" if draft_outcome.signer_invoked else "No (zero signer calls)" }} · total {{ draft_outcome.signer_call_count }}</dd>
+      <dd>{{ "Yes" if draft_outcome.signer_invoked else "No (zero signer calls)" }}{% if draft_outcome.signer_call_count is not none %} · total {{ draft_outcome.signer_call_count }}{% endif %}</dd>
     </div>
+    {% if draft_outcome.action_intent_digest %}
     <div class="nm-kv-row">
       <dt>Action intent digest</dt>
       <dd class="nm-mono">{{ draft_outcome.action_intent_digest | short_digest }}</dd>
     </div>
+    {% endif %}
     {% if draft_outcome.reason_codes %}
     <div class="nm-kv-row">
       <dt>Reason codes</dt>

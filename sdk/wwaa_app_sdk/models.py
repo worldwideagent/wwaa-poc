@@ -1,0 +1,813 @@
+"""Generated Pydantic v2 models for the Local Agent API v1.
+
+DO NOT EDIT BY HAND. Regenerate with ``python3 tools/gen_sdk.py``.
+Source: ``sdk/wwaa_app_sdk/openapi/local_agent_api.v1.openapi.json``.
+This module imports only the standard library and pydantic (never protocol code).
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+CAPABILITIES: tuple[str, ...] = ('read', 'draft', 'ingest', 'sealed.open')
+
+
+class _StrictSdkModel(BaseModel):
+    """Base for closed API models; rejects unexpected keys."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ActionKind(str, Enum):
+    'Closed action vocabulary. See the module docstring for why each name exists.'
+
+    DISCOVER = 'DISCOVER'
+    QUOTE_ACCEPT = 'QUOTE_ACCEPT'
+    PAY_HOLD = 'PAY_HOLD'
+    CONSULT_EXECUTE = 'CONSULT_EXECUTE'
+    DISPUTE_SUBMIT = 'DISPUTE_SUBMIT'
+    AI_TRAINING = 'AI_TRAINING'
+    REDISTRIBUTE = 'REDISTRIBUTE'
+    OBSERVE = 'OBSERVE'
+    TRANSFER = 'TRANSFER'
+    QUOTE_OFFER = 'QUOTE_OFFER'
+    DELIVER_SEALED = 'DELIVER_SEALED'
+    HOLD_RELEASE = 'HOLD_RELEASE'
+    ATTEST = 'ATTEST'
+    PUBLISH = 'PUBLISH'
+    EXPORT_STATE = 'EXPORT_STATE'
+    DELEGATE = 'DELEGATE'
+
+
+class Decision(str, Enum):
+    'Three-way result. Anything but ALLOW stops the operation (spec RGT-012, p.110).'
+
+    ALLOW = 'ALLOW'
+    DENY = 'DENY'
+    INDETERMINATE = 'INDETERMINATE'
+
+
+class ReasonCode(str, Enum):
+    'Gate, border and ledger reason codes.'
+
+    UNTYPED_PROPOSAL = 'UNTYPED_PROPOSAL'
+    ACTION_NOT_IN_MANDATE = 'ACTION_NOT_IN_MANDATE'
+    RECIPIENT_NOT_ALLOWED = 'RECIPIENT_NOT_ALLOWED'
+    DATA_SCOPE_EXCEEDED = 'DATA_SCOPE_EXCEEDED'
+    BUDGET_EXCEEDED = 'BUDGET_EXCEEDED'
+    FEE_LIMIT_EXCEEDED = 'FEE_LIMIT_EXCEEDED'
+    MANDATE_EXPIRED = 'MANDATE_EXPIRED'
+    POLICY_EPOCH_SUPERSEDED = 'POLICY_EPOCH_SUPERSEDED'
+    KEY_NOT_IN_KEYSET = 'KEY_NOT_IN_KEYSET'
+    TERMS_NOT_PINNED = 'TERMS_NOT_PINNED'
+    TERM_CID_MISMATCH = 'TERM_CID_MISMATCH'
+    UNKNOWN_CRITICAL_EXTENSION = 'UNKNOWN_CRITICAL_EXTENSION'
+    GRANT_RESTRICTED = 'GRANT_RESTRICTED'
+    DELEGATION_WIDENING = 'DELEGATION_WIDENING'
+    WRITER_FENCED = 'WRITER_FENCED'
+    APPROVAL_REQUIRED = 'APPROVAL_REQUIRED'
+    RESERVATION_PENDING = 'RESERVATION_PENDING'
+    EFFECT_UNKNOWN = 'EFFECT_UNKNOWN'
+    STATUS_WATERMARK_STALE = 'STATUS_WATERMARK_STALE'
+    VERIFICATION_UNAVAILABLE = 'VERIFICATION_UNAVAILABLE'
+    PROCEDURE_NOT_CURRENT = 'PROCEDURE_NOT_CURRENT'
+    MANDATE_ISSUER_NOT_COLD_ROOT = 'MANDATE_ISSUER_NOT_COLD_ROOT'
+    PRINCIPAL_MISMATCH = 'PRINCIPAL_MISMATCH'
+    POLICY_UPDATE_NOT_COLD_ROOT = 'POLICY_UPDATE_NOT_COLD_ROOT'
+    POLICY_EPOCH_CAS_CONFLICT = 'POLICY_EPOCH_CAS_CONFLICT'
+    ROYALTY_NO_UTILIZATION_EVENT = 'ROYALTY_NO_UTILIZATION_EVENT'
+    EVIDENCE_SIGNATURE_INVALID = 'EVIDENCE_SIGNATURE_INVALID'
+    NOT_MECHANICAL = 'NOT_MECHANICAL'
+    COORDINATE_ALREADY_SIGNED = 'COORDINATE_ALREADY_SIGNED'
+    EVIDENCE_EQUIVOCATED = 'EVIDENCE_EQUIVOCATED'
+    EQUIVOCATION_PROVEN = 'EQUIVOCATION_PROVEN'
+    EXTENSION_MISSING = 'EXTENSION_MISSING'
+
+
+class Stage(str, Enum):
+    'Operation lifecycle stage. One spelling each (plan frozen names, C1 §9).'
+
+    DRAFT = 'DRAFT'
+    ELIGIBLE = 'ELIGIBLE'
+    RESERVED = 'RESERVED'
+    DISPATCHED = 'DISPATCHED'
+    UNKNOWN = 'UNKNOWN'
+    CONFIRMED = 'CONFIRMED'
+    SETTLED = 'SETTLED'
+    DENIED = 'DENIED'
+    EXPIRED = 'EXPIRED'
+
+
+class SubState(str, Enum):
+    'Sub-state of INDETERMINATE only.'
+
+    NEEDS_APPROVAL = 'NEEDS_APPROVAL'
+    PENDING = 'PENDING'
+    STALE = 'STALE'
+
+
+class AppSchemaRegisterRequest(_StrictSdkModel):
+    'Register an application JSON Schema document; node computes app_schema_cid.'
+
+    schema_document: dict[str, Any]
+
+
+class AppSchemaRegisterResponse(_StrictSdkModel):
+    'Canonical digest of a registered application schema.'
+
+    app_schema_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class AppTermsObject(_StrictSdkModel):
+    'Opaque application terms container; protocol hashes and never interprets body.'
+
+    app_schema_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    body: dict[str, Any]
+
+
+class ApprovalHandoff(_StrictSdkModel):
+    'Hand-off link to the owner console for owner-only actions (spec p.368).'
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    approval_request_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    kind: Literal['MANDATE_ISSUE', 'PROMOTION_APPROVAL', 'CLIENT_REBIND', 'EPOCH_BUMP', 'ACTION_APPROVAL']
+    node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    status: Literal['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'] = 'PENDING'
+    url: str = Field(min_length=1, max_length=512)
+
+
+class AssetLimitView(_StrictSdkModel):
+    'Per-asset spending or fee cap in a mandate.'
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    max_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BalanceEntry(_StrictSdkModel):
+    'One balance row as reported by the node (rule 15).'
+
+    account_ref: str = Field(pattern='^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$')
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    booked: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    kind: Literal['spendable', 'hold', 'lien', 'bond_free', 'bond_frozen', 'commons', 'issuer', 'suspense']
+    live: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    ref_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BomArtifact(_StrictSdkModel):
+    'Artifact described by a SPINE-BOM manifest.'
+
+    digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    kind: Literal['ANSWER', 'PROCEDURE']
+    object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    revision_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
+class BomLimits(_StrictSdkModel):
+    'Closure bounds declared on a SPINE-BOM manifest.'
+
+    cycle_rule: Literal['REJECT'] = 'REJECT'
+    max_depth: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    max_edges: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    max_nodes: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BomRevisionRef(_StrictSdkModel):
+    'Reference to one upstream revision in a SPINE-BOM dependency list.'
+
+    digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    issuer: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    revision_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
+class BomRights(_StrictSdkModel):
+    'Rights metadata attached to one BOM dependency edge.'
+
+    actions: list[ActionKind] = Field(default_factory=list)
+    grant_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    license_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class BomRoyalty(_StrictSdkModel):
+    'Royalty policy reference attached to one BOM dependency edge.'
+
+    obligation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    royalty_policy_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class BomUnknownDependency(_StrictSdkModel):
+    'Unresolved dependency entry recorded in a SPINE-BOM manifest.'
+
+    hint_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    reason: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+
+
+class BudgetBreakdown(_StrictSdkModel):
+    'Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367).'
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    budget_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    held_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    limit_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    remaining_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    spent_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    unknown_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BundleExportRequest(_StrictSdkModel):
+    'Request active-state bundle export; always requires owner approval (spec p.370).'
+
+    target_delegate_key_id: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    target_node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
+class BundleImportReport(_StrictSdkModel):
+    'Verification report comparing the node and independent verifier outputs.'
+
+    items_verified: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    manifest_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    verify2_equal: bool
+    writer_fence: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class BundleImportRequest(_StrictSdkModel):
+    'Request active-state bundle import from opaque base64 bundle bytes.'
+
+    bundle_b64: str = Field(min_length=1)
+    expected_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class EpisodeIngestRequest(_StrictSdkModel):
+    'Ingest external material as a captured, unpromoted Episode (spec p.101).'
+
+    app_schema_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: dict[str, Any]
+    purpose: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+    valid_from: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    valid_to: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class EpisodeIngestResponse(_StrictSdkModel):
+    'Captured Episode confirmation with node-assigned source label.'
+
+    object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    source_label: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+    spine_class: Literal['EPISODES'] = 'EPISODES'
+    status: Literal['CAPTURED'] = 'CAPTURED'
+
+
+class EventVerification(_StrictSdkModel):
+    'Border verification metadata attached to each feed event.'
+
+    checkpoint_seq: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    policy_epoch: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    sender_authority_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    verified: bool
+
+
+class FrozenSliceView(_StrictSdkModel):
+    'One provisionally frozen slice on an open hold.'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    slice_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
+class HealthResponse(_StrictSdkModel):
+    'Node liveness and current watermark summary.'
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    policy_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    status: Literal['ok', 'degraded']
+    watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class MetaResponse(_StrictSdkModel):
+    'API version, snapshot digest, closed action kinds and caller capabilities.'
+
+    action_kinds: list[ActionKind]
+    api_version: Literal['v1'] = 'v1'
+    capabilities: list[Literal['read', 'draft', 'ingest', 'sealed.open']]
+    openapi_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class MoneyAmount(_StrictSdkModel):
+    'Typed value with base-10 integer amount string (spec p.463, rule 15).'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    exponent: int = Field(ge=0.0, le=18.0)
+
+
+class ProblemDetail(_StrictSdkModel):
+    'RFC 9457 problem+json error body carrying closed error codes (spec p.470).'
+
+    code: Literal['SCHEMA_INVALID', 'TOKEN_INVALID', 'CAPABILITY_MISSING', 'IDEMPOTENCY_KEY_REUSED', 'REVISION_CONFLICT', 'PROPOSAL_TOO_LARGE', 'UNSUPPORTED_APP_SCHEMA', 'QUOTA_LIMIT', 'VERIFICATION_UNAVAILABLE', 'NOT_FOUND', 'NOT_IMPLEMENTED']
+    detail: str
+    evidence_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    instance: str | None = None
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    retryable: bool = False
+    status: int = Field(ge=400, le=599)
+    title: str
+    type: str
+
+
+class PromotionProposalRequest(_StrictSdkModel):
+    'Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).'
+
+    bom_revision_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    expected_head_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    source_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    target_object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    target_spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES']
+
+
+class ReceiptSummary(_StrictSdkModel):
+    'Finalised ledger receipt summary attached to an operation (spec p.463).'
+
+    accepted_contract_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    allocation_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    checkpoint_seq: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    finality_basis: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    receipt_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    status: Literal['ACCEPTED', 'REJECTED', 'UNKNOWN']
+
+
+class ReconcileRequest(_StrictSdkModel):
+    'Optional note when requesting reconciliation of an UNKNOWN operation.'
+
+    note: str | None = Field(default=None, max_length=256)
+
+
+class SealedCreateRequest(_StrictSdkModel):
+    'Request sealing opaque plaintext to a recipient; crypto runs inside node/signer.'
+
+    in_reply_to: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    plaintext: dict[str, Any]
+    recipient_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    resource_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    valid_expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    valid_not_before: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class SealedOpenRequest(_StrictSdkModel):
+    'Request to open a sealed delivery addressed to this owner.'
+
+    purpose: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+
+
+class SealedOpenResponse(_StrictSdkModel):
+    'Decrypted opaque payload for the owner; served with Cache-Control: no-store.'
+
+    episode_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    plaintext: dict[str, Any]
+    sealed_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    sender_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class SpineRevisionView(_StrictSdkModel):
+    'Read view of one immutable SPINE revision and its derived status (spec pp.85-86).'
+
+    author_principal: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    compartment: Literal['PRIVATE', 'MESH', 'PUBLIC_ADVISORY']
+    license_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    observed_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    payload: dict[str, Any] = Field(default_factory=dict)
+    payload_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    purpose: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+    recorded_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    source_label: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+    spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES', 'EPISODES']
+    status: Literal['CAPTURED', 'EVALUATED', 'PROMOTED', 'REJECTED', 'WITHDRAWN', 'STALE']
+    supersedes: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    valid_from: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    valid_to: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class TermsFeeLine(_StrictSdkModel):
+    'One typed fee line in protocol terms.'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    fee_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
+class TermsHoldLine(_StrictSdkModel):
+    'One typed hold line in protocol terms (flat list per frozen contract).'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    release_rule_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class TermsHoldPreview(_StrictSdkModel):
+    'Node-computed hold lock preview including carry buffer (rule 15).'
+
+    carry_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    locked_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    principal_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class TermsRightsDependency(_StrictSdkModel):
+    'One rights/royalty dependency pinned inside protocol terms.'
+
+    bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    fee: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    license_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    payer_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class AgentEvent(_StrictSdkModel):
+    'One durable-cursor event delivered by long-polling GET /agent/v1/events.'
+
+    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    kind: Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.acceptance', 'notice.dispute', 'operation.updated', 'approval.resolved', 'hold.updated', 'receipt.final', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: dict[str, Any] = Field(default_factory=dict)
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verification: EventVerification
+
+
+class BalancesResponse(_StrictSdkModel):
+    "Account balances at the node's current watermark."
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    balances: list[BalanceEntry]
+    watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BomDependency(_StrictSdkModel):
+    'One declared dependency edge in a SPINE-BOM manifest.'
+
+    edge_type: Literal['DERIVED_FROM', 'SUPPORTS', 'CONTRADICTS', 'SUPERSEDES', 'INVALIDATES']
+    materiality: Literal['ESSENTIAL', 'CORROBORATING', 'BACKGROUND', 'EXECUTION_ONLY']
+    ordinal: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    ref: BomRevisionRef
+    rights: BomRights
+    royalty: BomRoyalty
+
+
+class BomRevokedDependency(_StrictSdkModel):
+    'Revoked dependency entry recorded in a SPINE-BOM manifest.'
+
+    ref: BomRevisionRef
+    withdrawal_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class DraftProposedParams(_StrictSdkModel):
+    'Parameters attached to an unsigned DraftIntent.'
+
+    app_terms: AppTermsObject | None = None
+    in_reply_to: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class HoldEntry(_StrictSdkModel):
+    "One hold row as seen by the owner's node (rule 15)."
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    carry_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    frozen_slices: list[FrozenSliceView] = Field(default_factory=list)
+    hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    live_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    locked_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    principal_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    state: Literal['OPEN', 'FROZEN', 'SETTLED', 'RELEASED']
+    term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class MandateRequestInput(_StrictSdkModel):
+    'Unsigned request asking the owner to issue a mandate on the owner console.'
+
+    allowed_actions: list[ActionKind] = Field(min_length=1)
+    budget_authority_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    data_scope: list[str]
+    expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    fee_limits: list[AssetLimitView] = Field(default_factory=list)
+    per_asset_limits: list[AssetLimitView]
+    purpose_rules: list[str]
+    recipient_rules: list[str]
+    window_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class MandateSummary(_StrictSdkModel):
+    "Read view of an active mandate as seen by the owner's node."
+
+    allowed_actions: list[ActionKind]
+    budget_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    data_scope: list[str]
+    delegate_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    depth_remaining: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    fee_limits: list[AssetLimitView]
+    mandate_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    parent_mandate_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    per_asset_limits: list[AssetLimitView]
+    policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    principal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    purpose_rules: list[str]
+    recipient_rules: list[str]
+
+
+class ProtocolTermsInput(_StrictSdkModel):
+    'Closed economic terms evaluated by the gate and ledger (spec p.369).'
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    bond_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    completion_predicate_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    dispute_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    fees: list[TermsFeeLine] = Field(default_factory=list)
+    holds: list[TermsHoldLine] = Field(default_factory=list)
+    observation_slots: list[str] = Field(default_factory=list)
+    price: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    rights_dependencies: list[TermsRightsDependency] = Field(default_factory=list)
+
+
+class SpineQueryResponse(_StrictSdkModel):
+    "Matching SPINE revisions at the node's watermark."
+
+    revisions: list[SpineRevisionView]
+    watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BomDraftRequest(_StrictSdkModel):
+    'Unsigned SPINE-BOM draft submitted by an app for node sealing/digesting.'
+
+    artifact: BomArtifact
+    bom_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    bom_revision: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    completeness_label: Literal['COMPLETE_FOR_DECLARED_CLOSURE', 'TRUNCATED', 'MISSING_WITNESS', 'UNKNOWN_SOURCE']
+    dependencies: list[BomDependency] = Field(default_factory=list)
+    limits: BomLimits
+    observer_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    revoked_dependencies: list[BomRevokedDependency] = Field(default_factory=list)
+    supersedes_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    unknown_dependencies: list[BomUnknownDependency] = Field(default_factory=list)
+
+
+class BomResponse(_StrictSdkModel):
+    'Immutable SPINE-BOM read model (spec pp.224, 416).'
+
+    artifact: BomArtifact
+    bom_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    bom_revision: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    completeness_label: Literal['COMPLETE_FOR_DECLARED_CLOSURE', 'TRUNCATED', 'MISSING_WITNESS', 'UNKNOWN_SOURCE']
+    dependencies: list[BomDependency]
+    evidence_as_of_position: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    evidence_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    evidence_graph_root: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    limits: BomLimits
+    observer_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    revoked_dependencies: list[BomRevokedDependency]
+    royalty_policy_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    supersedes_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    tenant: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    unknown_dependencies: list[BomUnknownDependency]
+    use_receipt_digests: list[str] = Field(default_factory=list)
+
+
+class DraftIntentRequest(_StrictSdkModel):
+    'Unsigned DraftIntent submitted by an app (spec p.555; node overwrites source digest).'
+
+    action_kind: ActionKind
+    data_scope: list[str]
+    expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    proposal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    proposed_params: DraftProposedParams
+    purpose: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+    recipient_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    source_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class EventFeedResponse(_StrictSdkModel):
+    'Page of ordered events plus durable cursor for the next long-poll.'
+
+    events: list[AgentEvent]
+    has_more: bool
+    next_cursor: str
+
+
+class HoldsResponse(_StrictSdkModel):
+    "Holds visible to the owner's node at the current watermark."
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    holds: list[HoldEntry]
+    watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class PinnedTermsResponse(_StrictSdkModel):
+    'Canonical pinned terms returned by the node with its term_cid and totals.'
+
+    all_in_total: MoneyAmount
+    app_terms: AppTermsObject
+    hash_suite: Literal['shake256-512'] = 'shake256-512'
+    hold_previews: list[TermsHoldPreview] = Field(default_factory=list)
+    protocol_terms: ProtocolTermsInput
+    signed: bool = True
+    term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class PrincipalResponse(_StrictSdkModel):
+    'Account policy epoch, watermark, active mandates and budget breakdowns.'
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    budgets: list[BudgetBreakdown]
+    mandates: list[MandateSummary]
+    node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    policy_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class TermsDraftRequest(_StrictSdkModel):
+    'Unsigned terms draft submitted by an app; the node canonicalises and hashes.'
+
+    app_terms: AppTermsObject
+    protocol_terms: ProtocolTermsInput
+
+
+class BundleResponse(_StrictSdkModel):
+    'Status and opaque payload/report of an active-state bundle operation.'
+
+    approval: ApprovalHandoff | None = None
+    bundle_b64: str | None = None
+    bundle_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    direction: Literal['EXPORT', 'IMPORT']
+    import_report: BundleImportReport | None = None
+    reason_codes: list[ReasonCode] = Field(default_factory=list)
+    status: Literal['NEEDS_APPROVAL', 'PENDING', 'READY', 'IMPORTED', 'REJECTED']
+
+
+class DraftDecisionResponse(_StrictSdkModel):
+    'Evaluated gate outcome for a submitted DraftIntent (spec pp.110-111, 555).'
+
+    action_intent_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    approval: ApprovalHandoff | None = None
+    bom_revision_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    decision: Decision
+    next_poll_ms: int | None = Field(default=None, ge=0.0, le=60000.0)
+    operation_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    original_operation_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    proposal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    reason_codes: list[ReasonCode]
+    signer_invoked: bool
+    stage: Stage
+    sub_state: SubState | None = None
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class MandateRequestResponse(_StrictSdkModel):
+    'Always returns INDETERMINATE/NEEDS_APPROVAL with an owner-console hand-off link.'
+
+    approval: ApprovalHandoff
+    decision: Literal['INDETERMINATE'] = 'INDETERMINATE'
+    reason_codes: list[ReasonCode]
+    sub_state: Literal['NEEDS_APPROVAL'] = 'NEEDS_APPROVAL'
+
+
+class OperationResponse(_StrictSdkModel):
+    'Full read view of an operation, its stage, exposure and receipts (spec p.431).'
+
+    action_intent_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    action_kind: ActionKind
+    approval: ApprovalHandoff | None = None
+    bom_revision_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    decision: Decision
+    exposure: list[MoneyAmount] = Field(default_factory=list)
+    next_poll_ms: int | None = Field(default=None, ge=0.0, le=60000.0)
+    operation_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    original_operation_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    proposal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    reason_codes: list[ReasonCode]
+    receipts: list[ReceiptSummary] = Field(default_factory=list)
+    reconciled: bool = False
+    signer_invoked: bool
+    stage: Stage
+    sub_state: SubState | None = None
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class OperationsListResponse(_StrictSdkModel):
+    'List of operations known to the node.'
+
+    operations: list[OperationResponse]
+
+
+class PromotionProposalResponse(_StrictSdkModel):
+    'Status of a promotion proposal and optional owner-console hand-off.'
+
+    approval: ApprovalHandoff | None = None
+    proposal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    reason_codes: list[ReasonCode] = Field(default_factory=list)
+    source_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    status: Literal['PENDING', 'NEEDS_APPROVAL', 'COMMITTED', 'REJECTED', 'CONFLICT']
+    target_object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    target_spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES']
+
+
+class SealedCreateResponse(_StrictSdkModel):
+    'Outcome of a broker-checked sealed delivery request.'
+
+    decision: Decision
+    operation_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    reason_codes: list[ReasonCode]
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    signer_invoked: bool
+    stage: Stage
+    sub_state: SubState | None = None
+
+
+__all__ = [
+    'CAPABILITIES',
+    'ActionKind',
+    'Decision',
+    'ReasonCode',
+    'Stage',
+    'SubState',
+    'AppSchemaRegisterRequest',
+    'AppSchemaRegisterResponse',
+    'AppTermsObject',
+    'ApprovalHandoff',
+    'AssetLimitView',
+    'BalanceEntry',
+    'BomArtifact',
+    'BomLimits',
+    'BomRevisionRef',
+    'BomRights',
+    'BomRoyalty',
+    'BomUnknownDependency',
+    'BudgetBreakdown',
+    'BundleExportRequest',
+    'BundleImportReport',
+    'BundleImportRequest',
+    'EpisodeIngestRequest',
+    'EpisodeIngestResponse',
+    'EventVerification',
+    'FrozenSliceView',
+    'HealthResponse',
+    'MetaResponse',
+    'MoneyAmount',
+    'ProblemDetail',
+    'PromotionProposalRequest',
+    'ReceiptSummary',
+    'ReconcileRequest',
+    'SealedCreateRequest',
+    'SealedOpenRequest',
+    'SealedOpenResponse',
+    'SpineRevisionView',
+    'TermsFeeLine',
+    'TermsHoldLine',
+    'TermsHoldPreview',
+    'TermsRightsDependency',
+    'AgentEvent',
+    'BalancesResponse',
+    'BomDependency',
+    'BomRevokedDependency',
+    'DraftProposedParams',
+    'HoldEntry',
+    'MandateRequestInput',
+    'MandateSummary',
+    'ProtocolTermsInput',
+    'SpineQueryResponse',
+    'BomDraftRequest',
+    'BomResponse',
+    'DraftIntentRequest',
+    'EventFeedResponse',
+    'HoldsResponse',
+    'PinnedTermsResponse',
+    'PrincipalResponse',
+    'TermsDraftRequest',
+    'BundleResponse',
+    'DraftDecisionResponse',
+    'MandateRequestResponse',
+    'OperationResponse',
+    'OperationsListResponse',
+    'PromotionProposalResponse',
+    'SealedCreateResponse',
+]

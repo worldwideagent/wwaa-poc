@@ -1,0 +1,116 @@
+"""Manifest self-consistency. No Docker: the file is the topology."""
+import copy
+import importlib.util
+import json
+import os
+
+import pytest
+
+pytestmark = [pytest.mark.unit, pytest.mark.boundary]
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+
+
+def load_checker():
+    path = os.path.join(ROOT, "tools", "manifest_check.py")
+    spec = importlib.util.spec_from_file_location("manifest_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def manifest():
+    with open(os.path.join(ROOT, "deploy", "services.manifest.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def endpoint(document, service, network):
+    for item in document["services"][service]["endpoints"]:
+        if item["network"] == network:
+            return item
+    raise KeyError(network)
+
+
+def test_manifest_is_closed():
+    checker = load_checker()
+    assert checker.validate_manifest(manifest()) == []
+
+
+def test_duplicate_address_is_rejected():
+    document = manifest()
+    endpoint(document, "sam-node", "mesh")["octet"] = endpoint(document, "alex-node", "mesh")["octet"]
+    errors = load_checker().validate_manifest(document)
+    assert any("duplicate address" in item for item in errors)
+
+
+def test_address_outside_subnet_is_rejected():
+    document = manifest()
+    endpoint(document, "sam-node", "mesh")["octet"] = 200
+    errors = load_checker().validate_manifest(document)
+    assert any("outside" in item for item in errors)
+
+
+def test_gateway_address_is_rejected():
+    document = manifest()
+    endpoint(document, "sam-node", "mesh")["octet"] = 1
+    errors = load_checker().validate_manifest(document)
+    assert any("gateway" in item for item in errors)
+
+
+def test_overlapping_subnet_is_rejected():
+    document = manifest()
+    document["networks"]["hooks"]["subnet"] = document["networks"]["mesh"]["subnet"]
+    errors = load_checker().validate_manifest(document)
+    assert any("overlap" in item for item in errors)
+
+
+def test_second_key_holder_is_rejected():
+    document = manifest()
+    document["services"]["sam-node"]["volume_mounts"].append(
+        {"volume": "sam-signer-keys", "path": "/tmp/keys", "access": "ro"}
+    )
+    errors = load_checker().validate_manifest(document)
+    assert any("key volume" in item for item in errors)
+
+
+def test_network_member_must_match_both_sides():
+    document = manifest()
+    document["networks"]["mesh"]["members"].remove("sam-node")
+    errors = load_checker().validate_manifest(document)
+    assert any("network member" in item for item in errors)
+
+
+def test_published_port_must_be_loopback_on_the_proxy():
+    document = manifest()
+    document["published_ports"][0]["host_ip"] = "0.0.0.0"
+    errors = load_checker().validate_manifest(document)
+    assert any("published" in item for item in errors)
+
+
+def test_signer_network_mode_is_closed():
+    document = manifest()
+    del document["services"]["sam-signer"]["network_mode"]
+    errors = load_checker().validate_manifest(document)
+    assert any("network_mode" in item for item in errors)
+
+
+def test_milestone_set_is_closed():
+    document = manifest()
+    document["services"]["sam-node"]["milestone"] = "M9"
+    errors = load_checker().validate_manifest(document)
+    assert any("milestone" in item for item in errors)
+
+
+def test_signer_socket_paths_are_closed():
+    document = manifest()
+    document["services"]["sam-signer"]["sockets"][0]["path"] = "/tmp/other.sock"
+    errors = load_checker().validate_manifest(document)
+    assert any("socket path" in item for item in errors)
+
+
+def test_deepcopy_does_not_share_with_the_file():
+    """A mutation helper must not be able to rewrite the committed manifest."""
+    original = manifest()
+    document = copy.deepcopy(original)
+    document["services"]["sam-node"]["milestone"] = "M9"
+    assert manifest()["services"]["sam-node"]["milestone"] == original["services"]["sam-node"]["milestone"]

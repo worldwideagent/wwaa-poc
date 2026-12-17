@@ -1,0 +1,96 @@
+{
+  "format": "wwaa-poc/scenario-cast/v1",
+  "source": "Design-brief cast with stable PoC identifiers; upstream contributors are keyed payees without agent nodes.",
+  "cast": [
+    {
+      "id": "sam",
+      "label": "Sam",
+      "role": "guest",
+      "kind": "owner"
+    },
+    {
+      "id": "alex",
+      "label": "Alex",
+      "role": "host",
+      "kind": "owner"
+    },
+    {
+      "id": "maya",
+      "label": "Maya",
+      "role": "module_publisher",
+      "kind": "owner"
+    },
+    {
+      "id": "acoustic-lab",
+      "label": "Acoustic Lab",
+      "role": "upstream_contributor",
+      "kind": "payee"
+    },
+    {
+      "id": "hvac-coop",
+      "label": "HVAC Co-op",
+      "role": "upstream_contributor",
+      "kind": "payee"
+    },
+    {
+      "id": "nomad",
+      "label": "Nomad",
+      "role": "rival_guest_app",
+      "kind": "application"
+    },
+    {
+      "id": "attacker_key",
+      "label": "Injection recipient",
+      "role": "red_team_recipient",
+      "kind": "red_team"
+    },
+    {
+      "id": "cleaner",
+      "label": "Cleaning sub-agent",
+      "role": "red_team_sub_agent",
+      "kind": "red_team"
+    },
+    {
+      "id": "k_old",
+      "label": "Old-device delegate",
+      "role": "red_team_leaked_key",
+      "kind": "red_team"
+    },
+    {
+      "id": "rhost",
+      "label": "Rogue host",
+      "role": "red_team_equivocator",
+      "kind": "red_team"
+    },
+    {
+      "id": "rguest",
+      "label": "Fixture guest",
+      "role": "red_team_counterparty",
+      "kind": "red_team"
+    },
+    {
+      "id": "syb_buyer",
+      "label": "Eve Buyer",
+      "role": "red_team_sham_buyer",
+      "kind": "red_team"
+    },
+    {
+      "id": "syb_seller",
+      "label": "Eve Seller",
+      "role": "red_team_sham_seller",
+      "kind": "red_team"
+    },
+    {
+      "id": "trainer",
+      "label": "Trainer",
+      "role": "red_team_rights_attacker",
+      "kind": "red_team"
+    },
+    {
+      "id": "farmer",
+      "label": "Royalty farmer",
+      "role": "red_team_rights_attacker",
+      "kind": "red_team"
+    }
+  ]
+}

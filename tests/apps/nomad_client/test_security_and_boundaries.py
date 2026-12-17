@@ -145,6 +145,7 @@ def test_viewport_meta_tag_htmx_sri_and_44px_touch_rule() -> None:
     served = client.get("/static/vendor/htmx.min.js")
     assert served.status_code == 200
     assert served.content == vendored
+    assert served.headers["referrer-policy"] == "same-origin"
 
 
 def test_templates_have_autoescape_no_safe_filter_and_no_arithmetic() -> None:

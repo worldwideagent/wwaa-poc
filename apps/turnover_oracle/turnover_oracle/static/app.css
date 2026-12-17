@@ -107,6 +107,31 @@ body {
   font-weight: 600;
 }
 
+.standalone-banner {
+  background-color: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-ink);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 0.85rem;
+}
+
+.error-card {
+  border-color: var(--deny-ink);
+}
+
+.error-summary {
+  margin: 0 0 10px 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--deny-ink);
+}
+
+.reconcile-form {
+  margin-top: 8px;
+}
+
 .card {
   background-color: var(--surface);
   border: 1px solid var(--border);
@@ -166,6 +191,7 @@ body {
 .status-unpublished,
 .status-pending,
 .status-draft,
+.status-unknown,
 .status-bom,
 .count-badge,
 .share-badge,
@@ -359,6 +385,7 @@ code {
   font-weight: 700;
   cursor: pointer;
   text-align: center;
+  text-decoration: none;
 }
 
 .btn:focus-visible,

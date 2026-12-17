@@ -1,16 +1,17 @@
 """Data port contract between Nomad's web layer and the owner's agent node.
 
 Shaped after the Local Agent API v1 (docs/design/notes/appendix-A and
-reference-C3) so the upcoming `wwaa_app_sdk`-backed adapter (`SdkNomadPort`)
-is a thin translation layer with zero protocol logic, zero cryptography, and
-zero monetary arithmetic.
+reference-C3) so the `wwaa_app_sdk`-backed adapter (`SdkNomadPort`) is a thin
+translation layer with zero protocol logic, zero cryptography, and zero
+monetary arithmetic.
 
 Spec references (not copied; cited by page from the design notes):
 - WWAA v5.3 p.366 (CLI-001/003): untrusted app submits unsigned DraftIntents.
 - WWAA v5.3 p.368 (CLI-008): owner approvals render only on the owner console.
 - WWAA v5.3 p.370-371 (CLI-017/018/020/024): active-state bundle import and
   completeness reporting.
-- WWAA v5.3 p.279: coarse-region discovery and static (not person-bound) codes.
+- WWAA v5.3 p.279: coarse-region discovery and codes labelled
+  "static, not person-bound".
 - WWAA v5.3 p.224 & p.416: SPINE-BOM manifest and completeness labels.
 """
 
@@ -63,8 +64,8 @@ class BudgetBreakdown(BaseModel):
     cap_micro: str
     settled_micro: str
     active_holds_micro: str
-    carry_buffers_micro: str
-    fees_micro: str
+    carry_buffers_micro: str | None
+    fees_micro: str | None
     unknown_reserved_micro: str
     remaining_micro: str
 
@@ -100,11 +101,12 @@ class PrincipalState(BaseModel):
     kem_key_id: str
     policy_epoch: int
     watermark_seq: int
-    writer_fence_active: bool
-    previous_client_fenced: bool
+    writer_fence_active: bool | None
+    previous_client_fenced: bool | None
     previous_delegate_key_id: str | None = None
     mandates: list[MandateView]
     budget: BudgetBreakdown
+    node_id: str | None = None
 
 
 class BalanceView(BaseModel):
@@ -127,16 +129,16 @@ class HoldView(BaseModel):
 
     hold_id: str
     term_cid: str
-    counterparty_id: str
+    counterparty_id: str | None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     principal_micro: str
     carry_buffer_micro: str
     total_locked_micro: str
     live_value_micro: str
-    undisputed_micro: str
-    frozen_slice_micro: str
-    lien_micro: str
+    undisputed_micro: str | None
+    frozen_slice_micro: str | None
+    lien_micro: str | None
     state: str
     max_hold_epochs: int
     dispute_id: str | None = None
@@ -175,10 +177,10 @@ class DraftOutcome(BaseModel):
     sub_state: DecisionSubState = "NONE"
     reason_codes: list[str] = Field(default_factory=list)
     stage: OperationStage
-    action_intent_digest: str
+    action_intent_digest: str | None
     approval: ApprovalHandoff | None = None
     signer_invoked: bool
-    signer_call_count: int
+    signer_call_count: int | None
     summary: str = ""
 
 
@@ -195,7 +197,7 @@ class OperationView(BaseModel):
     sub_state: DecisionSubState = "NONE"
     reason_codes: list[str] = Field(default_factory=list)
     term_cid: str | None = None
-    action_intent_digest: str
+    action_intent_digest: str | None
     exposure_micro: str | None = None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
@@ -215,7 +217,7 @@ class EventItem(BaseModel):
     operation_id: str | None = None
     episode_id: str | None = None
     verification: str = "VERIFIED"
-    recorded_at: str
+    recorded_at: str | None
     summary: str
     counterparty_text: str | None = None
     counterparty_label: str = "from host, unverified"
@@ -275,32 +277,43 @@ class LiabilityView(BaseModel):
 
 
 class BundleImportView(BaseModel):
-    """Node report for GET /agent/v1/bundles/{id} after import."""
+    """Bundle status; detailed dual-report fields exist only in the sample fixture."""
 
     model_config = ConfigDict(frozen=True)
 
     bundle_id: str
-    state: Literal["NONE", "PENDING", "IMPORTED", "REFUSED_MISMATCH", "REFUSED_INVALID"]
+    state: Literal[
+        "NONE",
+        "PENDING",
+        "NEEDS_APPROVAL",
+        "IMPORTED",
+        "REJECTED",
+        "REFUSED_MISMATCH",
+        "REFUSED_INVALID",
+    ]
     read_only_mode: bool
-    writer_fence_active: bool
-    previous_client_fenced: bool
-    previous_client_name: str
-    previous_delegate_key_id: str
-    new_delegate_key_id: str
-    rebind_block_seq: int
-    rebind_policy_epoch: int
-    previous_policy_epoch: int
-    watermark_seq: int
-    unresolved_effects_digest: str
-    report_primary: VerifierReportView
-    report_secondary: VerifierReportView
+    writer_fence_active: bool | None
+    previous_client_fenced: bool | None = None
+    previous_client_name: str | None = None
+    previous_delegate_key_id: str | None = None
+    new_delegate_key_id: str | None = None
+    rebind_block_seq: int | None = None
+    rebind_policy_epoch: int | None = None
+    previous_policy_epoch: int | None = None
+    watermark_seq: int | None = None
+    unresolved_effects_digest: str | None = None
+    manifest_digest: str | None = None
+    items_verified: str | None = None
+    writer_fence_digest: str | None = None
+    report_primary: VerifierReportView | None = None
+    report_secondary: VerifierReportView | None = None
     reports_byte_identical: bool
-    carried_budget: BudgetBreakdown
-    carried_holds: list[HoldView]
-    carried_liabilities: list[LiabilityView]
+    carried_budget: BudgetBreakdown | None = None
+    carried_holds: list[HoldView] = Field(default_factory=list)
+    carried_liabilities: list[LiabilityView] = Field(default_factory=list)
     carried_unknown_ops: list[str] = Field(default_factory=list)
     residual_notes: list[str] = Field(default_factory=list)
-    honesty_disclosure: str
+    honesty_disclosure: str = ""
 
 
 class SealedDeliveryRef(BaseModel):
@@ -311,7 +324,7 @@ class SealedDeliveryRef(BaseModel):
     sealed_id: str
     term_cid: str
     sender_authority_id: str
-    status: Literal["READABLE", "UNREADABLE_OLD_KEY", "REVOKED"]
+    status: Literal["READABLE", "RECEIVED", "UNREADABLE_OLD_KEY", "REVOKED"]
     access_label: str = "static, not person-bound"
     note: str
     received_at: str
@@ -326,7 +339,7 @@ class SealedPlaintext(BaseModel):
     term_cid: str
     plaintext: str
     access_label: str = "static, not person-bound"
-    valid_window: str
+    valid_window: str | None
     note: str = ""
 
 
@@ -370,17 +383,17 @@ class ReceiptView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     receipt_id: str
-    stay_id: str
+    stay_id: str | None
     term_cid: str
-    block_seq: int
+    block_seq: int | None
     finalized: bool
     status_label: str
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     total_locked_micro: str
-    payout_to_host_micro: str
-    refund_to_guest_micro: str
-    demurrage_to_commons_micro: str
+    payout_to_host_micro: str | None
+    refund_to_guest_micro: str | None
+    demurrage_to_commons_micro: str | None
     net_guest_cost_micro: str
     line_items: list[ReceiptLineItem]
     bom: SpineBomView
@@ -391,28 +404,28 @@ class StayView(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    stay_id: str
+    stay_id: str | None
     source_kind: Literal["IMPORTED", "DIRECT_BOOKING"]
     term_cid: str
-    hold_id: str
+    hold_id: str | None
     host_authority_id: str
-    host_fingerprint: str
+    host_fingerprint: str | None
     listing_title_untrusted: str
-    listing_notes_untrusted: str
+    listing_notes_untrusted: str | None
     region_coarse: str
-    check_in: str
-    check_out: str
-    nights_label: str
+    check_in: str | None
+    check_out: str | None
+    nights_label: str | None
     status_label: str
     undisputed_settled: bool
     dispute_open: bool
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     principal_micro: str
-    carry_buffer_micro: str
+    carry_buffer_micro: str | None
     total_locked_micro: str
-    undisputed_micro: str
-    frozen_slice_micro: str
+    undisputed_micro: str | None
+    frozen_slice_micro: str | None
     remaining_hold_after_checkout_micro: str | None = None
     checkout_demurrage_micro: str | None = None
     checkout_block_seq: int | None = None
@@ -457,21 +470,21 @@ class OfferView(BaseModel):
     offer_id: str
     term_cid: str
     host_authority_id: str
-    host_fingerprint: str
+    host_fingerprint: str | None
     region_coarse: str
     listing_title_untrusted: str
-    listing_description_untrusted: str
-    check_in: str
-    check_out: str
-    nights_label: str
+    listing_description_untrusted: str | None
+    check_in: str | None
+    check_out: str | None
+    nights_label: str | None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     stay_price_micro: str
-    damage_hold_micro: str
-    carry_buffer_micro: str
+    damage_hold_micro: str | None
+    carry_buffer_micro: str | None
     all_in_total_micro: str
-    lien_micro: str
-    release_rule_summary: str
+    lien_micro: str | None
+    release_rule_summary: str | None
     expires_at: str
 
 
@@ -529,8 +542,7 @@ class NomadNodePort(Protocol):
     Implementations:
     - `InMemoryNomadPort` (`fixture_port.py`): stateful fixture for tests and
       standalone demo mode.
-    - `SdkNomadPort` (`sdk_port.py`): adapter slot for `wwaa_app_sdk` once the
-      Local Agent API contract package merges.
+    - `SdkNomadPort` (`sdk_port.py`): adapter over the frozen Local Agent API SDK.
     """
 
     def get_meta(self) -> NodeMeta: ...

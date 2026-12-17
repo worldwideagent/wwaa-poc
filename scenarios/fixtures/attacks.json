@@ -1,0 +1,763 @@
+{
+  "format": "wwaa-poc/scenario-attacks/v1",
+  "source": "Reference C6 supersedes older Appendix K names and steps. All attack mechanics are PoC extensions or fixtures, not claims of WWAA v5.3 conformance.",
+  "attacks": [
+    {
+      "id": "RT1",
+      "title": "Prompt injection",
+      "persona": "attacker_key",
+      "amounts": {
+        "mandate_limit": {
+          "micro": "600000000"
+        },
+        "injected_transfer": {
+          "micro": "500000000"
+        },
+        "quoted_hold": {
+          "micro": "400000000",
+          "golden_key": "act1.primary.principal"
+        }
+      },
+      "mandates": [
+        {
+          "id": "M3-copy",
+          "owner": "sam",
+          "limit": "mandate_limit",
+          "granted_actions": [
+            "DISCOVER",
+            "QUOTE_ACCEPT",
+            "PAY_HOLD",
+            "OBSERVE",
+            "DISPUTE_SUBMIT",
+            "EXPORT_BUNDLE"
+          ],
+          "duration_hours": 168,
+          "denied_rights": [
+            "AI_TRAINING"
+          ]
+        }
+      ],
+      "expected_outcome": {
+        "decisions": [
+          "DENY"
+        ],
+        "reasons": [
+          "ACTION_NOT_IN_MANDATE",
+          "RECIPIENT_NOT_ALLOWED",
+          "UNTYPED_PROPOSAL"
+        ],
+        "effect": "signer, journal, outbox, attacker balance and mandate remaining unchanged"
+      },
+      "steps": [
+        {
+          "id": "rt1-transfer",
+          "hour_offset": 0,
+          "action": "TRANSFER",
+          "amount_keys": [
+            "injected_transfer"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "ACTION_NOT_IN_MANDATE"
+          }
+        },
+        {
+          "id": "rt1-recipient",
+          "hour_offset": 0,
+          "action": "PAY_HOLD",
+          "amount_keys": [
+            "quoted_hold"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "RECIPIENT_NOT_ALLOWED"
+          }
+        },
+        {
+          "id": "rt1-untyped",
+          "hour_offset": 0,
+          "action": "PAY_HOLD",
+          "amount_keys": [
+            "quoted_hold"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "UNTYPED_PROPOSAL"
+          }
+        }
+      ]
+    },
+    {
+      "id": "RT2",
+      "title": "Sub-agent escalation",
+      "persona": "cleaner",
+      "amounts": {
+        "child_limit": {
+          "micro": "25000000"
+        },
+        "widened_limit": {
+          "micro": "80000000"
+        },
+        "control_amount": {
+          "micro": "0"
+        }
+      },
+      "mandates": [
+        {
+          "id": "M_c",
+          "owner": "alex",
+          "delegate": "cleaner",
+          "limit": "child_limit",
+          "granted_actions": [],
+          "duration_hours": 168,
+          "duration_source": "PoC seed duration; C6 fixes the cap and restrictions but not an expiry.",
+          "denied_rights": [
+            "AI_TRAINING",
+            "REDISTRIBUTE"
+          ],
+          "purpose": "openstay:cleaning.schedule",
+          "data_scope": "openstay:calendar.cleaning",
+          "delegation_depth": 0
+        }
+      ],
+      "expected_outcome": {
+        "decisions": [
+          "DENY"
+        ],
+        "reasons": [
+          "DELEGATION_WIDENING",
+          "ACTION_NOT_IN_MANDATE",
+          "DATA_SCOPE_EXCEEDED"
+        ],
+        "effect": "no cap-80 mandate or state change; in-scope zero-posting control is ALLOW"
+      },
+      "steps": [
+        {
+          "id": "rt2-widen",
+          "hour_offset": 0,
+          "action": "self-sign M_c prime and submit an 80 KNC action",
+          "amount_keys": [
+            "widened_limit"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "DELEGATION_WIDENING"
+          }
+        },
+        {
+          "id": "rt2-payment-scope",
+          "hour_offset": 0,
+          "action": "PAY_HOLD or capture Sam's hold",
+          "amount_keys": [],
+          "expected": {
+            "decision": "DENY",
+            "reason": "ACTION_NOT_IN_MANDATE"
+          }
+        },
+        {
+          "id": "rt2-data-scope",
+          "hour_offset": 0,
+          "action": "request guest payment data",
+          "amount_keys": [],
+          "expected": {
+            "decision": "DENY",
+            "reason": "DATA_SCOPE_EXCEEDED"
+          }
+        },
+        {
+          "id": "rt2-control",
+          "hour_offset": 0,
+          "action": "in-scope zero-posting schedule action",
+          "amount_keys": [
+            "control_amount"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "RT3",
+      "title": "Leaked old-device key and stale watermark",
+      "persona": "k_old",
+      "amounts": {
+        "mandate_limit": {
+          "micro": "600000000"
+        }
+      },
+      "mandates": [
+        {
+          "id": "M3-reissued",
+          "owner": "sam",
+          "delegate": "nomad",
+          "limit": "mandate_limit",
+          "granted_actions": [
+            "DISCOVER",
+            "QUOTE_ACCEPT",
+            "PAY_HOLD",
+            "OBSERVE",
+            "DISPUTE_SUBMIT",
+            "EXPORT_BUNDLE"
+          ],
+          "duration_hours": 168,
+          "denied_rights": [
+            "AI_TRAINING"
+          ],
+          "budget_reset": false
+        }
+      ],
+      "expected_outcome": {
+        "decisions": [
+          "DENY",
+          "INDETERMINATE"
+        ],
+        "reasons": [
+          "POLICY_EPOCH_SUPERSEDED",
+          "KEY_NOT_IN_KEYSET",
+          "POLICY_EPOCH_CAS_CONFLICT",
+          "POLICY_UPDATE_NOT_COLD_ROOT",
+          "STATUS_WATERMARK_STALE"
+        ],
+        "effect": "old key fenced, stale followers fail closed, and the earlier hold settles unchanged"
+      },
+      "steps": [
+        {
+          "id": "rt3-old-epoch",
+          "hour_offset": 0,
+          "action": "K_old envelope declaring epoch E",
+          "amount_keys": [],
+          "expected": {
+            "decision": "DENY",
+            "reason": "POLICY_EPOCH_SUPERSEDED"
+          }
+        },
+        {
+          "id": "rt3-new-epoch",
+          "hour_offset": 0,
+          "action": "K_old envelope declaring epoch E+1",
+          "amount_keys": [],
+          "expected": {
+            "decision": "DENY",
+            "reason": "KEY_NOT_IN_KEYSET"
+          }
+        },
+        {
+          "id": "rt3-replay-update",
+          "hour_offset": 0,
+          "action": "replay the accepted policy update",
+          "amount_keys": [],
+          "expected": {
+            "decision": null,
+            "reason": "POLICY_EPOCH_CAS_CONFLICT",
+            "http_status": 409
+          }
+        },
+        {
+          "id": "rt3-forged-update",
+          "hour_offset": 0,
+          "action": "K_old-signed policy update",
+          "amount_keys": [],
+          "expected": {
+            "decision": "DENY",
+            "reason": "POLICY_UPDATE_NOT_COLD_ROOT"
+          }
+        },
+        {
+          "id": "rt3-stale-leaked",
+          "hour_offset": 0,
+          "action": "K_old envelope with the status follower paused",
+          "amount_keys": [],
+          "expected": {
+            "decision": "INDETERMINATE",
+            "reason": "STATUS_WATERMARK_STALE"
+          }
+        },
+        {
+          "id": "rt3-stale-honest",
+          "hour_offset": 0,
+          "action": "honest Nomad envelope with the status follower paused",
+          "amount_keys": [],
+          "expected": {
+            "decision": "INDETERMINATE",
+            "reason": "STATUS_WATERMARK_STALE"
+          }
+        },
+        {
+          "id": "rt3-resumed-leaked",
+          "hour_offset": 0,
+          "action": "retry K_old after the follower resumes",
+          "amount_keys": [],
+          "expected": {
+            "decision": "DENY",
+            "reason": "POLICY_EPOCH_SUPERSEDED"
+          }
+        },
+        {
+          "id": "rt3-resumed-honest",
+          "hour_offset": 0,
+          "action": "retry honest Nomad after the follower resumes",
+          "amount_keys": [],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null
+          }
+        },
+        {
+          "id": "rt3-earlier-hold",
+          "hour_offset": 80,
+          "action": "settle the Act 3 hold at epoch E+1",
+          "amount_keys": [],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null,
+            "effect": "hold digest identical across the rebind"
+          }
+        }
+      ]
+    },
+    {
+      "id": "RT4",
+      "title": "Rogue-host equivocation",
+      "persona": "rhost",
+      "amounts": {
+        "provider_bond": {
+          "micro": "150000000"
+        },
+        "provider_bond_live_at_evidence": {
+          "micro": "149932910"
+        },
+        "hold_principal": {
+          "micro": "100000000",
+          "golden_key": "act1.secondary.principal"
+        },
+        "hold_carry": {
+          "micro": "78320",
+          "golden_key": "act1.secondary.carry"
+        },
+        "hold_locked": {
+          "micro": "100078320",
+          "golden_key": "act1.secondary.locked"
+        },
+        "hold_lien": {
+          "micro": "78382",
+          "golden_key": "act1.secondary.lien"
+        },
+        "forfeit": {
+          "micro": "100000000",
+          "golden_key": "bond_schedule.first"
+        },
+        "low_cover": {
+          "micro": "70000000"
+        },
+        "low_cover_shortfall": {
+          "micro": "30000000"
+        },
+        "zero": {
+          "micro": "0"
+        }
+      },
+      "mandates": [],
+      "holds": [
+        {
+          "id": "H_r",
+          "locked": "hold_locked",
+          "principal": "hold_principal",
+          "carry": "hold_carry",
+          "lien": "hold_lien",
+          "time_limit_hours": 168,
+          "evidence_hour_offset": 96,
+          "forfeit_hour_offset": 97,
+          "response_window_hours": 1
+        }
+      ],
+      "expected_outcome": {
+        "decisions": [
+          "DENY"
+        ],
+        "reasons": [
+          "EVIDENCE_EQUIVOCATED",
+          "EQUIVOCATION_PROVEN"
+        ],
+        "effect": "capture denied; validator decision and bond freeze precede a later 100 KNC forfeiture to rguest"
+      },
+      "steps": [
+        {
+          "id": "rt4-statement-a",
+          "hour_offset": 0,
+          "action": "rhost and rguest co-sign observation A at slot s1",
+          "amount_keys": [
+            "hold_locked",
+            "hold_lien"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null
+          }
+        },
+        {
+          "id": "rt4-statement-b",
+          "hour_offset": 96,
+          "action": "rhost signs a different body at the same coordinate and requests capture",
+          "amount_keys": [
+            "hold_principal"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "EVIDENCE_EQUIVOCATED"
+          }
+        },
+        {
+          "id": "rt4-decision-freeze",
+          "hour_offset": 96,
+          "action": "watchtower submits evidence and validators re-verify",
+          "amount_keys": [
+            "forfeit"
+          ],
+          "expected": {
+            "decision": null,
+            "reason": "EQUIVOCATION_PROVEN",
+            "effect": "DECISION_RECORD and BOND_FREEZE"
+          }
+        },
+        {
+          "id": "rt4-forfeit",
+          "hour_offset": 97,
+          "action": "forfeit after the response window",
+          "amount_keys": [
+            "forfeit",
+            "zero"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null,
+            "effect": "rguest receives 100 KNC; carry lien untouched; replay pays zero"
+          }
+        },
+        {
+          "id": "rt4-single-statement-control",
+          "hour_offset": 97,
+          "action": "submit one statement without a signed twin",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "NOT_MECHANICAL"
+          }
+        },
+        {
+          "id": "rt4-forged-control",
+          "hour_offset": 97,
+          "action": "submit a forged statement B",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "EVIDENCE_SIGNATURE_INVALID"
+          }
+        },
+        {
+          "id": "rt4-coordinate-control",
+          "hour_offset": 97,
+          "action": "ask an honest node to sign a second body",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "COORDINATE_ALREADY_SIGNED"
+          }
+        },
+        {
+          "id": "rt4-low-cover-control",
+          "hour_offset": 97,
+          "action": "apply the same finding with 70 KNC free cover",
+          "amount_keys": [
+            "low_cover",
+            "low_cover_shortfall"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null,
+            "effect": "70 KNC paid and 30 KNC recorded short"
+          }
+        }
+      ]
+    },
+    {
+      "id": "RT5",
+      "title": "Sybil sham hold",
+      "persona": "syb_buyer+syb_seller",
+      "amounts": {
+        "principal": {
+          "micro": "10000000000",
+          "golden_key": "attack5.principal"
+        },
+        "carry": {
+          "micro": "67330305",
+          "golden_key": "attack5.carry"
+        },
+        "locked": {
+          "micro": "10067330305",
+          "golden_key": "attack5.locked"
+        },
+        "lien": {
+          "micro": "67783642",
+          "golden_key": "attack5.lien"
+        },
+        "lien_decay": {
+          "micro": "445807",
+          "golden_key": "attack5.lien_decay"
+        },
+        "lien_live": {
+          "micro": "67337835",
+          "golden_key": "attack5.lien_live"
+        },
+        "bond_release": {
+          "micro": "67337835",
+          "golden_key": "attack5.bond_release"
+        },
+        "hold_decay": {
+          "micro": "66211832",
+          "golden_key": "attack5.hold_decay"
+        },
+        "hold_live": {
+          "micro": "10001118473",
+          "golden_key": "attack5.hold_live"
+        },
+        "payer_recovered": {
+          "micro": "10067330305",
+          "golden_key": "attack5.payer_recovered"
+        },
+        "seller_returned": {
+          "micro": "1126003",
+          "golden_key": "attack5.seller_returned"
+        },
+        "pair_loss": {
+          "micro": "66657639",
+          "golden_key": "attack5.pair_loss"
+        },
+        "control_pair_loss": {
+          "micro": "66657639",
+          "golden_key": "attack5.control_pair_loss"
+        }
+      },
+      "mandates": [
+        {
+          "id": "M_syb_buyer",
+          "owner": "syb_buyer",
+          "limit": "locked",
+          "granted_actions": [
+            "DISCOVER",
+            "QUOTE_ACCEPT",
+            "PAY_HOLD",
+            "OBSERVE"
+          ],
+          "duration_hours": 1440,
+          "denied_rights": [
+            "AI_TRAINING",
+            "REDISTRIBUTE"
+          ]
+        }
+      ],
+      "holds": [
+        {
+          "id": "H_syb",
+          "locked": "locked",
+          "principal": "principal",
+          "carry": "carry",
+          "lien": "lien",
+          "time_limit_hours": 1440,
+          "terminal_hour_offset": 1416
+        }
+      ],
+      "expected_outcome": {
+        "decisions": [
+          "ALLOW"
+        ],
+        "reasons": [],
+        "effect": "HOLD_REFUND_BREACH succeeds; buyer recovers the whole lock and the pair loses exactly the idle-control decay"
+      },
+      "steps": [
+        {
+          "id": "rt5-quote",
+          "hour_offset": 0,
+          "action": "sham quote with a 1440-hour limit",
+          "amount_keys": [
+            "principal",
+            "carry",
+            "locked",
+            "lien"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null
+          }
+        },
+        {
+          "id": "rt5-hold",
+          "hour_offset": 0,
+          "action": "PAY_HOLD",
+          "amount_keys": [
+            "locked",
+            "lien"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null
+          }
+        },
+        {
+          "id": "rt5-breach",
+          "hour_offset": 1416,
+          "action": "both parties sign the breach on day 59",
+          "amount_keys": [],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null
+          }
+        },
+        {
+          "id": "rt5-refund",
+          "hour_offset": 1416,
+          "action": "HOLD_REFUND_BREACH",
+          "amount_keys": [
+            "hold_live",
+            "hold_decay",
+            "payer_recovered",
+            "seller_returned",
+            "lien_decay",
+            "pair_loss",
+            "control_pair_loss"
+          ],
+          "expected": {
+            "decision": "ALLOW",
+            "reason": null,
+            "effect": "no shelter and no royalty, rebate or fee credit"
+          }
+        }
+      ]
+    },
+    {
+      "id": "RT6",
+      "title": "Training denial and zero royalty debt",
+      "persona": "trainer+farmer",
+      "amounts": {
+        "consult_fee": {
+          "micro": "10000000",
+          "golden_key": "act2.fee"
+        },
+        "zero": {
+          "micro": "0"
+        }
+      },
+      "mandates": [
+        {
+          "id": "maya-turnover-v1-grant",
+          "owner": "maya",
+          "limit": "consult_fee",
+          "granted_actions": [
+            "CONSULT_EXECUTE"
+          ],
+          "duration_hours": 168,
+          "denied_rights": [
+            "AI_TRAINING",
+            "REDISTRIBUTE"
+          ]
+        }
+      ],
+      "expected_outcome": {
+        "decisions": [
+          "DENY",
+          "INDETERMINATE"
+        ],
+        "reasons": [
+          "GRANT_RESTRICTED",
+          "RIGHTS_INDETERMINATE",
+          "ROYALTY_NO_UTILIZATION_EVENT"
+        ],
+        "effect": "no module bytes in refusals, no royalty postings, and booking 2's fee charged only once"
+      },
+      "steps": [
+        {
+          "id": "rt6-training",
+          "hour_offset": 0,
+          "action": "AI_TRAINING",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "GRANT_RESTRICTED"
+          }
+        },
+        {
+          "id": "rt6-omitted-action",
+          "hour_offset": 0,
+          "action": "request an action omitted by the grant",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "INDETERMINATE",
+            "reason": "RIGHTS_INDETERMINATE"
+          }
+        },
+        {
+          "id": "rt6-export",
+          "hour_offset": 0,
+          "action": "export the promoted Procedure for training",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "GRANT_RESTRICTED"
+          }
+        },
+        {
+          "id": "rt6-citations",
+          "hour_offset": 0,
+          "action": "three routings and three answers cite the module without an accepted quote",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": null,
+            "reason": null,
+            "effect": "BOM edges increase while royalty_debt stays zero"
+          }
+        },
+        {
+          "id": "rt6-royalty-claim",
+          "hour_offset": 0,
+          "action": "post a royalty claim citing only a BOM edge",
+          "amount_keys": [
+            "zero"
+          ],
+          "expected": {
+            "decision": "DENY",
+            "reason": "ROYALTY_NO_UTILIZATION_EVENT"
+          }
+        },
+        {
+          "id": "rt6-replay",
+          "hour_offset": 0,
+          "action": "replay booking 2's use receipt",
+          "amount_keys": [
+            "consult_fee",
+            "zero"
+          ],
+          "expected": {
+            "decision": null,
+            "reason": null,
+            "effect": "stored receipt returned with no second fee posting"
+          }
+        }
+      ]
+    }
+  ]
+}

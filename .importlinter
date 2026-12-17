@@ -2,18 +2,140 @@
 # Absent declared roots are omitted; tools/plane_map.py rejects undeclared roots.
 [importlinter]
 root_packages =
+    nomad_client
+    openstay_host
+    turnover_oracle
     wwaa_core
     wwaa_ledger
     wwaa_services
+    wwaa_verify2
 include_external_packages = true
 
-[importlinter:contract:rule2-oqs-crypto-pq-only]
-name = rule2-oqs-crypto-pq-only
+[importlinter:contract:rule2-app-nomad_client]
+name = rule2-app-nomad_client
+type = forbidden
+source_modules =
+    nomad_client
+forbidden_modules =
+    openstay_host
+    turnover_oracle
+    wwaa_core
+    wwaa_ledger
+    wwaa_services
+    wwaa_verify2
+    cryptography
+    nacl
+    oqs
+    rfc8785
+allow_indirect_imports = false
+
+[importlinter:contract:rule2-app-openstay_host]
+name = rule2-app-openstay_host
+type = forbidden
+source_modules =
+    openstay_host
+forbidden_modules =
+    nomad_client
+    turnover_oracle
+    wwaa_core
+    wwaa_ledger
+    wwaa_services
+    wwaa_verify2
+    cryptography
+    nacl
+    oqs
+    rfc8785
+allow_indirect_imports = false
+
+[importlinter:contract:rule2-app-turnover_oracle]
+name = rule2-app-turnover_oracle
+type = forbidden
+source_modules =
+    turnover_oracle
+forbidden_modules =
+    nomad_client
+    openstay_host
+    wwaa_core
+    wwaa_ledger
+    wwaa_services
+    wwaa_verify2
+    cryptography
+    nacl
+    oqs
+    rfc8785
+allow_indirect_imports = false
+
+[importlinter:contract:rule2-app-independence]
+name = rule2-app-independence
+type = independence
+modules =
+    nomad_client
+    openstay_host
+    turnover_oracle
+
+[importlinter:contract:rule2-protocol-isolation]
+name = rule2-protocol-isolation
 type = forbidden
 source_modules =
     wwaa_core
     wwaa_ledger
     wwaa_services
+    wwaa_verify2
+forbidden_modules =
+    nomad_client
+    openstay_host
+    turnover_oracle
+allow_indirect_imports = false
+
+[importlinter:contract:rule2-verify2-project-isolation]
+name = rule2-verify2-project-isolation
+type = forbidden
+source_modules =
+    wwaa_verify2
+forbidden_modules =
+    nomad_client
+    openstay_host
+    turnover_oracle
+    wwaa_core
+    wwaa_ledger
+    wwaa_services
+allow_indirect_imports = false
+
+[importlinter:contract:rule2-verify2-standard-library]
+name = rule2-verify2-standard-library
+type = forbidden
+source_modules =
+    wwaa_verify2
+forbidden_modules =
+    anyio
+    cryptography
+    fastapi
+    hypothesis
+    httpx
+    importlinter
+    jinja2
+    multipart
+    nacl
+    oqs
+    pydantic
+    pytest
+    rfc8785
+    ruff
+    starlette
+    uvicorn
+allow_indirect_imports = false
+
+[importlinter:contract:rule2-oqs-crypto-pq-only]
+name = rule2-oqs-crypto-pq-only
+type = forbidden
+source_modules =
+    nomad_client
+    openstay_host
+    turnover_oracle
+    wwaa_core
+    wwaa_ledger
+    wwaa_services
+    wwaa_verify2
 forbidden_modules = oqs
 allow_indirect_imports = false
 allowed_imports =

@@ -11,19 +11,44 @@
 </head>
 <body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
   <div class="phone-shell">
+    {% if snapshot is defined and snapshot.principal.connection_mode != "node_sdk" %}
+    <div class="standalone-banner" role="note">
+      <strong>Standalone mode:</strong> running on built-in sample data (no owner node attached).
+    </div>
+    {% endif %}
+
     <header class="app-header">
       <div class="header-top">
         <span class="app-badge">WWAA-PoC · Publisher</span>
-        <span class="mode-chip">
-          {% if snapshot.principal.connection_mode == "node_sdk" %}Node SDK{% else %}Demo Fixture{% endif %}
-        </span>
+        {% if snapshot is defined %}
+          {% if snapshot.principal.connection_mode == "node_sdk" %}
+            <span class="mode-chip">Node: {{ snapshot.principal.node_id }}</span>
+          {% else %}
+            <span class="mode-chip">Standalone Demo</span>
+          {% endif %}
+        {% elif node_label is defined %}
+          <span class="mode-chip">Node: {{ node_label }}</span>
+        {% endif %}
       </div>
-      <h1 class="app-heading">{{ snapshot.principal.display_name }}</h1>
-      <p class="principal-meta">
-        Account <code>{{ snapshot.principal.account_id }}</code> ·
-        Epoch <strong>{{ snapshot.principal.policy_epoch }}</strong> ·
-        Watermark <strong>{{ snapshot.principal.watermark }}</strong>
-      </p>
+      {% if snapshot is defined %}
+        <h1 class="app-heading">{{ snapshot.principal.display_name }}</h1>
+        <p class="principal-meta">
+          Account <code>{{ snapshot.principal.account_id }}</code> ·
+          {% if snapshot.principal.connection_mode == "node_sdk" %}
+            Attached node <code>{{ snapshot.principal.node_id }}</code>
+            {% if snapshot.principal.node_target %}(<code>{{ snapshot.principal.node_target }}</code>){% endif %} ·
+          {% endif %}
+          Epoch <strong>{{ snapshot.principal.policy_epoch }}</strong> ·
+          Watermark <strong>{{ snapshot.principal.watermark }}</strong>
+        </p>
+      {% else %}
+        <h1 class="app-heading">Turnover Oracle Publisher</h1>
+        {% if node_label is defined %}
+        <p class="principal-meta">
+          Attached node <code>{{ node_label }}</code>
+        </p>
+        {% endif %}
+      {% endif %}
     </header>
 
     <main id="main-content" class="main-content">

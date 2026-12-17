@@ -23,7 +23,7 @@
         <li class="nm-timeline-item">
           <div class="nm-timeline-meta">
             <span>#{{ ev.seq }} · {{ ev.kind }}</span>
-            <span>{{ ev.recorded_at }}</span>
+            {% if ev.recorded_at %}<span>{{ ev.recorded_at }}</span>{% endif %}
           </div>
           <div>{{ ev.summary }}</div>
           {% if ev.operation_id %}

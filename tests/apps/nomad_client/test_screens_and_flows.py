@@ -5,7 +5,8 @@ from __future__ import annotations
 import html
 
 import pytest
-from nomad_client import InMemoryNomadPort, NomadNodePort, SdkNomadPort, SdkNotWiredError
+from nomad_client import InMemoryNomadPort, NomadNodePort, SdkNomadPort
+from nomad_client.app import DEFAULT_PUBLIC_ORIGIN
 from nomad_client.fixture_port import TERM_CID_ACT1, TERM_CID_ACT3, FixtureScenario
 
 from tests.apps.nomad_client.conftest import (
@@ -30,6 +31,7 @@ def test_every_screen_renders_at_every_fixture_state(
     assert resp.status_code == expected_status, f"{route} failed in {scenario}: {resp.status_code}"
     assert resp.headers["x-content-type-options"] == "nosniff"
     assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["referrer-policy"] == "same-origin"
     assert "default-src 'none'" in resp.headers["content-security-policy"]
 
     if route != "/stay/events":
@@ -323,20 +325,95 @@ def test_htmx_event_polling_status_codes() -> None:
     assert done.status_code == 286
 
 
-def test_csrf_and_origin_enforcement() -> None:
-    """POSTs missing CSRF or carrying a foreign Origin are rejected with 403."""
+def test_csrf_token_required() -> None:
+    """A state-changing form without its anti-forgery token is rejected."""
     client, _ = make_client("imported")
     no_csrf = client.post("/stay/checkout", data={})
     assert no_csrf.status_code == 403
+    assert no_csrf.headers["referrer-policy"] == "same-origin"
 
-    page = client.get("/stay/checkout")
+
+@pytest.mark.parametrize(
+    "scenario, form_page, submit_path, fields",
+    [
+        pytest.param(
+            "pre_import",
+            "/import",
+            "/import",
+            {"bundle_text": '{"bundle_id":"bundle-act3-w6","watermark_seq":6}'},
+            id="import",
+        ),
+        pytest.param(
+            "imported",
+            "/stay",
+            "/operations/op-3e/reconcile",
+            {},
+            id="operation-reconcile",
+        ),
+        pytest.param(
+            "imported", "/stay/access", "/stay/access/reseal", {}, id="access-reseal"
+        ),
+        pytest.param("imported", "/stay/checkout", "/stay/checkout", {}, id="checkout"),
+        pytest.param(
+            "imported",
+            "/stay/dispute",
+            "/stay/dispute/accept",
+            {
+                "dispute_id": "disp-heating-3",
+                "term_cid": TERM_CID_ACT3,
+                "hold_id": "H4-booking-3",
+            },
+            id="dispute-accept",
+        ),
+        pytest.param(
+            "imported",
+            "/mandate",
+            "/mandate/request",
+            {"max_budget_micro": "600000000", "duration_days": "7"},
+            id="mandate-request",
+        ),
+        pytest.param(
+            "pre_import",
+            "/search",
+            "/search",
+            {
+                "region_coarse": "chicago-north",
+                "check_in": "2026-12-18",
+                "check_out": "2026-12-20",
+            },
+            id="search",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "origin, expected_status",
+    [
+        pytest.param(DEFAULT_PUBLIC_ORIGIN, 200, id="configured-public-origin"),
+        pytest.param("null", 403, id="null-origin"),
+        pytest.param("http://testserver", 403, id="other-origin"),
+    ],
+)
+def test_state_changing_forms_enforce_origin_and_csrf(
+    scenario: FixtureScenario,
+    form_page: str,
+    submit_path: str,
+    fields: dict[str, str],
+    origin: str,
+    expected_status: int,
+) -> None:
+    """Each form group accepts only the configured Origin with a valid token."""
+    client, _ = make_client(scenario)
+    page = client.get(form_page)
     csrf, op_key = extract_csrf_and_op_key(page.text)
-    bad_origin = client.post(
-        "/stay/checkout",
-        data={"csrf_token": csrf, "operation_key": op_key},
-        headers={"Origin": "http://evil.localhost:9999"},
+
+    response = client.post(
+        submit_path,
+        data={"csrf_token": csrf, "operation_key": op_key, **fields},
+        headers={"Origin": origin},
     )
-    assert bad_origin.status_code == 403
+
+    assert response.status_code == expected_status
+    assert response.headers["referrer-policy"] == "same-origin"
 
 
 def test_import_file_upload_calls_port() -> None:
@@ -399,5 +476,3 @@ def test_port_protocol_conformance_and_sdk_stub() -> None:
     sdk_port = SdkNomadPort(node_url="http://nomad-node:7100/agent/v1", app_token="tok-demo")
     assert isinstance(mem_port, NomadNodePort)
     assert isinstance(sdk_port, NomadNodePort)
-    with pytest.raises(SdkNotWiredError):
-        sdk_port.get_principal()

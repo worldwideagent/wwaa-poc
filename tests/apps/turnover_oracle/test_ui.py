@@ -1,4 +1,4 @@
-"""UI and HTTP integration tests for Maya's one-screen publisher app."""
+"""UI and HTTP integration tests for Maya's one-screen publisher app (standalone mode)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 import pytest
 from fastapi.testclient import TestClient
 from turnover_oracle.app import CSRF_COOKIE_NAME, HTMX_INTEGRITY, create_app
+from turnover_oracle.config import AppSettings
 from turnover_oracle.fixtures import (
     BRIEF_INJECTION_SENTENCE,
     FixtureStateName,
@@ -21,6 +22,7 @@ ALL_FIXTURE_STATES: tuple[FixtureStateName, ...] = (
     "settled_act2",
     "hostile_input",
     "failed_invariant",
+    "lost_ack_unknown",
 )
 
 
@@ -28,68 +30,6 @@ def _extract_csrf(page_html: str) -> str:
     match = re.search(r'name="_csrf"\s+value="([^"]+)"', page_html)
     assert match is not None, "CSRF hidden input missing from rendered page"
     return match.group(1)
-
-
-@pytest.mark.apps
-@pytest.mark.parametrize("state", ALL_FIXTURE_STATES)
-def test_every_screen_renders_at_each_fixture_state(state: FixtureStateName) -> None:
-    port = InMemoryPublisherPort.for_fixture_state(state)
-    app = create_app(port)
-    client = TestClient(app)
-
-    resp = client.get("/")
-    assert resp.status_code == 200
-    body = resp.text
-
-    # Exact module identity, fee and licence terms on every state.
-    assert "SmartTurnover &amp; Acoustic/HVAC Invariant Verifier v1" in body
-    assert "wwap://maya/turnover-verifier-v1" in body
-    assert "10.000000 KNC" in body
-    assert "CONSULT_EXECUTE" in body
-    assert "AI_TRAINING" in body
-    assert "REDISTRIBUTE" in body
-
-    # Both upstream BOM contributors with their shares.
-    assert "Upstream_Acoustic_Rubric_Lab" in body
-    assert "60%" in body
-    assert "Upstream_ColdClimate_HVAC_Coop" in body
-    assert "40%" in body
-
-    # Mobile-first viewport (without disabling zoom), bottom nav, htmx SRI, footer disclaimer.
-    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in body
-    assert "maximum-scale" not in body
-    assert "user-scalable=no" not in body
-    assert 'class="bottom-nav"' in body
-    assert f'src="/static/vendor/htmx.min.js" integrity="{HTMX_INTEGRITY}"' in body
-    assert 'hx-get="/partials/live"' in body
-    assert "Unofficial proof of concept" in body
-    assert "valueless KNC test credit" in body
-
-    # Security headers present.
-    assert "default-src 'none'" in resp.headers["content-security-policy"]
-    assert resp.headers["x-frame-options"] == "DENY"
-    assert resp.headers["x-content-type-options"] == "nosniff"
-
-    # Polled partial also renders cleanly.
-    partial = client.get("/partials/live")
-    assert partial.status_code == 200
-    assert "SmartTurnover &amp; Acoustic/HVAC Invariant Verifier v1" in partial.text
-
-
-@pytest.mark.apps
-def test_settled_act2_displays_exact_node_reported_amounts() -> None:
-    port = InMemoryPublisherPort.for_fixture_state("settled_act2")
-    client = TestClient(create_app(port))
-
-    body = client.get("/").text
-    assert "7.000000 KNC" in body
-    assert "1.680000 KNC" in body
-    assert "1.120000 KNC" in body
-    assert "0.062350 KNC" in body
-    assert "0.137650 KNC" in body
-    assert "Block B4" in body
-    assert "PASS" in body
-    assert "SETTLED" in body
 
 
 class _TagInspector(HTMLParser):
@@ -120,6 +60,74 @@ class _TagInspector(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_bdi:
             self.bdi_texts.append(data)
+
+
+@pytest.mark.apps
+@pytest.mark.parametrize("state", ALL_FIXTURE_STATES)
+def test_every_screen_renders_at_each_fixture_state(state: FixtureStateName) -> None:
+    port = InMemoryPublisherPort.for_fixture_state(state)
+    app = create_app(port)
+    client = TestClient(app)
+
+    resp = client.get("/")
+    assert resp.status_code == 200
+    body = resp.text
+
+    # Standalone mode keeps its visible standalone banner.
+    assert "Standalone mode:" in body
+    assert 'class="standalone-banner"' in body
+
+    # Exact module identity, fee and licence terms on every state.
+    assert "SmartTurnover &amp; Acoustic/HVAC Invariant Verifier v1" in body
+    assert "wwap://maya/turnover-verifier-v1" in body
+    assert "10.000000 KNC" in body
+    assert "CONSULT_EXECUTE" in body
+    assert "AI_TRAINING" in body
+    assert "REDISTRIBUTE" in body
+
+    # Both upstream BOM contributors with their shares.
+    assert "Upstream_Acoustic_Rubric_Lab" in body
+    assert "60%" in body
+    assert "Upstream_ColdClimate_HVAC_Coop" in body
+    assert "40%" in body
+
+    # Mobile-first viewport (without disabling zoom), bottom nav, htmx SRI, footer disclaimer.
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in body
+    assert "maximum-scale" not in body
+    assert "user-scalable=no" not in body
+    assert 'class="bottom-nav"' in body
+    assert f'src="/static/vendor/htmx.min.js" integrity="{HTMX_INTEGRITY}"' in body
+    assert 'hx-get="/partials/live"' in body
+    assert "Unofficial proof of concept" in body
+    assert "valueless KNC test credit" in body
+
+    # Security headers including Ruling 6 Referrer-Policy: same-origin.
+    assert "default-src 'none'" in resp.headers["content-security-policy"]
+    assert resp.headers["referrer-policy"] == "same-origin"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+
+    # Polled partial also renders cleanly with Referrer-Policy: same-origin.
+    partial = client.get("/partials/live")
+    assert partial.status_code == 200
+    assert partial.headers["referrer-policy"] == "same-origin"
+    assert "SmartTurnover &amp; Acoustic/HVAC Invariant Verifier v1" in partial.text
+
+
+@pytest.mark.apps
+def test_settled_act2_displays_exact_node_reported_amounts() -> None:
+    port = InMemoryPublisherPort.for_fixture_state("settled_act2")
+    client = TestClient(create_app(port))
+
+    body = client.get("/").text
+    assert "7.000000 KNC" in body
+    assert "1.680000 KNC" in body
+    assert "1.120000 KNC" in body
+    assert "0.062350 KNC" in body
+    assert "0.137650 KNC" in body
+    assert "Block B4" in body
+    assert "PASS" in body
+    assert "SETTLED" in body
 
 
 @pytest.mark.apps
@@ -156,7 +164,8 @@ def test_hostile_counterparty_text_renders_escaped_and_inert() -> None:
 @pytest.mark.apps
 def test_publish_form_calls_port_with_expected_unsigned_drafts() -> None:
     port = InMemoryPublisherPort.for_fixture_state("unpublished")
-    client = TestClient(create_app(port))
+    settings = AppSettings(public_origin="http://publisher.localhost:8085")
+    client = TestClient(create_app(port, settings=settings))
 
     initial = client.get("/")
     assert initial.status_code == 200
@@ -166,7 +175,10 @@ def test_publish_form_calls_port_with_expected_unsigned_drafts() -> None:
     post_resp = client.post(
         "/actions/publish",
         data={"_csrf": csrf, "operation_key": "ui-op-pub-1"},
-        headers={"HX-Request": "true"},
+        headers={
+            "HX-Request": "true",
+            "Origin": "http://publisher.localhost:8085",
+        },
     )
     assert post_resp.status_code == 200
     assert "PUBLISHED" in post_resp.text
@@ -176,7 +188,7 @@ def test_publish_form_calls_port_with_expected_unsigned_drafts() -> None:
     assert port.submitted_bom_drafts[0][0] == "ui-op-pub-1:bom"
     assert port.submitted_terms_drafts[0][0] == "ui-op-pub-1:terms"
     assert port.submitted_drafts[0][0] == "ui-op-pub-1:publish"
-    assert port.submitted_drafts[0][1].suggested_action == "OFFER_PUBLISH"
+    assert port.submitted_drafts[0][1].suggested_action == "PUBLISH"
 
 
 @pytest.mark.apps
@@ -191,21 +203,53 @@ def test_poll_once_form_invokes_handler_and_updates_uses() -> None:
     resp = client.post(
         "/actions/poll-once",
         data={"_csrf": csrf},
+        headers={"Origin": "http://publisher.localhost:8085"},
         follow_redirects=True,
     )
     assert resp.status_code == 200
     assert "0 queued" in resp.text
     assert "1 recorded" in resp.text
     assert len(port.submitted_drafts) == 1
-    assert port.submitted_drafts[0][1].suggested_action == "RESULT_SUBMIT"
+    assert port.submitted_drafts[0][1].suggested_action == "ATTEST"
 
 
 @pytest.mark.apps
-def test_csrf_and_origin_protection_on_post_actions() -> None:
-    port = InMemoryPublisherPort.for_fixture_state("unpublished")
+def test_reconcile_form_in_standalone_lost_ack_unknown_state() -> None:
+    port = InMemoryPublisherPort.for_fixture_state("lost_ack_unknown")
     client = TestClient(create_app(port))
 
     initial = client.get("/")
+    assert "UNKNOWN" in initial.text
+    assert "EFFECT_UNKNOWN" in initial.text
+    csrf = _extract_csrf(initial.text)
+
+    resp = client.post(
+        "/actions/reconcile",
+        data={
+            "_csrf": csrf,
+            "operation_id": "op-attest-unknown-001",
+            "operation_key": "rec-ui-1",
+        },
+        headers={
+            "HX-Request": "true",
+            "Origin": "http://publisher.localhost:8085",
+        },
+    )
+    assert resp.status_code == 200
+    assert "Reconciled" in resp.text
+    assert "CONFIRMED" in resp.text
+    assert port.submitted_drafts == []
+    assert port.reconciled_operations == [("rec-ui-1", "op-attest-unknown-001")]
+
+
+@pytest.mark.apps
+def test_csrf_and_origin_ruling6_in_standalone_mode() -> None:
+    port = InMemoryPublisherPort.for_fixture_state("unpublished")
+    settings = AppSettings(public_origin="http://publisher.localhost:8085")
+    client = TestClient(create_app(port, settings=settings))
+
+    initial = client.get("/")
+    assert initial.headers["referrer-policy"] == "same-origin"
     csrf = _extract_csrf(initial.text)
 
     # Missing CSRF rejected.
@@ -219,16 +263,31 @@ def test_csrf_and_origin_protection_on_post_actions() -> None:
     )
     assert bad_csrf.status_code == 403
 
-    # Cross-origin POST rejected even with valid CSRF cookie & field.
+    # Ruling 6 case 1: Origin: null MUST be refused even with valid CSRF.
+    null_origin = client.post(
+        "/actions/publish",
+        data={"_csrf": csrf, "operation_key": "bad-null"},
+        headers={"Origin": "null"},
+    )
+    assert null_origin.status_code == 403
+
+    # Ruling 6 case 2: foreign origin MUST be refused even with valid CSRF.
     cross_origin = client.post(
         "/actions/publish",
         data={"_csrf": csrf, "operation_key": "bad-3"},
         headers={"Origin": "http://evil.localhost:9999"},
     )
     assert cross_origin.status_code == 403
-
-    # No port calls were executed on any rejected request.
     assert port.submitted_drafts == []
+
+    # Ruling 6 case 3: matching public_origin + matching CSRF is accepted.
+    good_origin = client.post(
+        "/actions/publish",
+        data={"_csrf": csrf, "operation_key": "good-origin-1"},
+        headers={"Origin": "http://publisher.localhost:8085", "HX-Request": "true"},
+    )
+    assert good_origin.status_code == 200
+    assert len(port.submitted_drafts) == 1
     assert client.cookies.get(CSRF_COOKIE_NAME) == csrf
 
 

@@ -1,0 +1,313 @@
+"""Agent, trip timeline, sealed delivery, checkout, and the receipt.
+
+The timeline is the node's event feed. Reconcile is offered only while the
+stage is UNKNOWN, and it is not a new booking. The access code is rendered
+from the sealed-open result and is never put back into a draft.
+"""
+
+from __future__ import annotations
+
+import secrets
+
+from fastapi import APIRouter, Depends
+from starlette.requests import Request
+from starlette.responses import Response
+
+from wwaaa_client.context import checkout_context
+from wwaaa_client.port import EventPage, EventView, LocalAgentPort, OperationView, SealedView
+from wwaaa_client.proposer import Goal
+from wwaaa_client.web.flow import (
+    booking_ready,
+    feed,
+    latest_operation,
+    panel_context,
+    port_of,
+    proposer_of,
+    quote_for_booking,
+    redirect_local,
+    submit_prepared,
+)
+from wwaaa_client.web.guards import cap_text, require_csrf, require_key, safe_cursor, valid_id
+from wwaaa_client.web.render import render_fragment, render_page
+
+reads = APIRouter()
+writes = APIRouter(dependencies=[Depends(require_csrf)])
+
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+@reads.get("/agent")
+def agent(request: Request, op: str = "") -> Response:
+    """Unsigned draft beside the gate decision. This page is not an approval."""
+    port = port_of(request)
+    page = feed(port)
+    if op != "" and not valid_id(op):
+        return _missing(request, "Agent", "The node has no operation for that id.")
+    operation = _agent_operation(port, page, op)
+    if op != "" and operation is None:
+        return _missing(request, "Agent", "The node has no operation for that id.")
+    context = panel_context(
+        operation,
+        panel_id="agent-panel",
+        live_path=_agent_live_path(operation),
+        cursor=page.next_cursor,
+        show_trip_link=True,
+    )
+    return render_page(request, "agent.html", title="Agent", **context)
+
+
+@reads.get("/agent/live")
+def agent_live(request: Request, cursor: str = "", op: str = "") -> Response:
+    """Poll target. 204 when the cursor is already current."""
+    port = port_of(request)
+    page = port.events(safe_cursor(cursor) or None)
+    if _quiet(cursor, page.events, page.next_cursor):
+        return Response(status_code=204)
+    operation = _agent_operation(port, feed(port), op if valid_id(op) else "")
+    context = _fragment_context(
+        request,
+        panel_context(
+            operation,
+            panel_id="agent-panel",
+            live_path=_agent_live_path(operation),
+            cursor=page.next_cursor,
+            show_trip_link=True,
+        ),
+    )
+    return render_fragment("operation_panel.html", **context)
+
+
+@reads.get("/trips")
+def trips(request: Request) -> Response:
+    """Event feed as a timeline. Stages come from the events, not a local clock."""
+    page = feed(port_of(request))
+    rows = [_row(event) for event in page.events]
+    return render_page(request, "trips.html", title="Trips", rows=rows)
+
+
+@reads.get("/trips/{operation_id}")
+def trip_detail(request: Request, operation_id: str) -> Response:
+    """One operation, its stages, and reconcile when the acknowledgement was lost."""
+    operation, page = _loaded(request, operation_id)
+    if operation is None or page is None:
+        return _missing(request, "Trip", "The node has no operation for that id.")
+    return render_page(
+        request,
+        "trip.html",
+        title="Trip",
+        rows=[_row(event) for event in page.events if event.operation_id == operation_id],
+        sealed_ids=_sealed_ids(page),
+        has_receipt=port_of(request).receipt(operation_id) is not None,
+        ready=booking_ready(operation),
+        **panel_context(
+            operation,
+            panel_id="trip-panel",
+            live_path="/trips/" + operation.operation_id + "/live?",
+            cursor=page.next_cursor,
+            show_trip_link=False,
+        ),
+    )
+
+
+@reads.get("/trips/{operation_id}/live")
+def trip_live(request: Request, operation_id: str, cursor: str = "") -> Response:
+    """Poll target for one trip. 204 when nothing new has landed."""
+    if not valid_id(operation_id):
+        return Response(status_code=204)
+    port = port_of(request)
+    page = port.events(safe_cursor(cursor) or None)
+    if _quiet(cursor, page.events, page.next_cursor):
+        return Response(status_code=204)
+    operation = port.operation(operation_id)
+    context = _fragment_context(
+        request,
+        panel_context(
+            operation,
+            panel_id="trip-panel",
+            live_path="/trips/" + operation_id + "/live?",
+            cursor=page.next_cursor,
+            show_trip_link=False,
+        ),
+    )
+    return render_fragment("operation_panel.html", **context)
+
+
+@writes.post("/trips/{operation_id}/reconcile")
+def reconcile(request: Request, operation_id: str) -> Response:
+    """Ask the node about the same operation. Does not submit a draft."""
+    if not valid_id(operation_id):
+        return _missing(request, "Trip", "The node has no operation for that id.")
+    key = require_key(request)
+    port = port_of(request)
+    operation = port.operation(operation_id)
+    if operation is None:
+        return _missing(request, "Trip", "The node has no operation for that id.")
+    if operation.stage == "UNKNOWN":
+        port.reconcile(operation_id, idempotency_key=key)
+    return redirect_local("/trips/" + operation.operation_id)
+
+
+@reads.get("/access/{sealed_id}")
+def access(request: Request, sealed_id: str) -> Response:
+    """Sealed delivery. Plaintext appears only after the node has opened it."""
+    sealed = None
+    if valid_id(sealed_id):
+        sealed = port_of(request).sealed(sealed_id)
+    return _access_response(request, sealed, sealed_id if valid_id(sealed_id) else "")
+
+
+@writes.post("/access/{sealed_id}/open")
+def open_access(request: Request, sealed_id: str) -> Response:
+    """Ask the node to open the delivery. This app sends no key material."""
+    if not valid_id(sealed_id):
+        return _access_response(request, None, "")
+    key = require_key(request)
+    port = port_of(request)
+    current = port.sealed(sealed_id)
+    if current is None:
+        return _access_response(request, None, sealed_id)
+    port.open_sealed(sealed_id, idempotency_key=key)
+    response = redirect_local("/access/" + sealed_id)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@reads.get("/checkout/{operation_id}")
+def checkout_get(request: Request, operation_id: str) -> Response:
+    """Checkout form once the booking is confirmed. It does not book again."""
+    operation = _operation(request, operation_id)
+    if operation is None:
+        return _missing(request, "Checkout", "The node has no operation for that id.")
+    return render_page(
+        request,
+        "checkout.html",
+        title="Checkout",
+        operation=operation,
+        ready=booking_ready(operation),
+    )
+
+
+@writes.post("/checkout/{operation_id}")
+def checkout_post(request: Request, operation_id: str) -> Response:
+    """Submit one zero-value OBSERVE draft. Listing text is not included."""
+    if not valid_id(operation_id):
+        return _missing(request, "Checkout", "The node has no operation for that id.")
+    key = require_key(request)
+    port = port_of(request)
+    operation = port.operation(operation_id)
+    if operation is None or not booking_ready(operation):
+        if operation is None:
+            return _missing(request, "Checkout", "The node has no operation for that id.")
+        return render_page(
+            request,
+            "checkout.html",
+            title="Checkout",
+            operation=operation,
+            ready=False,
+        )
+    quote = quote_for_booking(port, operation)
+    if quote is None:
+        return _missing(request, "Checkout", "No draft was submitted. QUOTE_FIELDS_MISSING")
+    result = proposer_of(request).propose(
+        Goal("checkout", "Check out", quote.offer_id),
+        checkout_context(quote),
+    )
+    if result.draft is None:
+        detail = result.error or "missing"
+        return _missing(request, "Checkout", "No draft was submitted. " + detail)
+    submit_prepared(port, result.draft, key)
+    return redirect_local("/receipts/" + operation.operation_id)
+
+
+@reads.get("/receipts/{operation_id}")
+def receipt_page(request: Request, operation_id: str) -> Response:
+    """Amounts, fee lines, and the bill of materials, as the node stored them."""
+    if not valid_id(operation_id):
+        return _missing(request, "Receipt", "The node has no receipt for that id.")
+    receipt = port_of(request).receipt(operation_id)
+    if receipt is None:
+        return _missing(request, "Receipt", "The node has no receipt for that id.")
+    return render_page(request, "receipt.html", title="Receipt", receipt=receipt)
+
+
+def _agent_operation(port: LocalAgentPort, page: EventPage, op: str) -> OperationView | None:
+    if op != "":
+        return port.operation(op)
+    return latest_operation(port, page)
+
+
+def _agent_live_path(operation: OperationView | None) -> str:
+    if operation is None or not valid_id(operation.operation_id):
+        return "/agent/live?"
+    return "/agent/live?op=" + operation.operation_id + "&"
+
+
+def _quiet(cursor: str, events: tuple[object, ...], next_cursor: str) -> bool:
+    """True when the poll already has the latest cursor."""
+    token = safe_cursor(cursor)
+    if token == "" and next_cursor == "":
+        return True
+    return token != "" and len(events) == 0
+
+
+def _fragment_context(request: Request, context: dict[str, object]) -> dict[str, object]:
+    context["csrf_token"] = request.app.state.csrf_token
+    context["idempotency_key"] = secrets.token_urlsafe(18)
+    return context
+
+
+def _row(event: EventView) -> dict[str, str]:
+    return {
+        "kind": event.kind,
+        "stage": event.stage or "",
+        "summary": cap_text(event.summary),
+        "operation_id": event.operation_id or "",
+        "sealed_id": event.sealed_id or "",
+    }
+
+
+def _sealed_ids(page: EventPage) -> list[str]:
+    found: list[str] = []
+    for event in page.events:
+        if event.sealed_id and event.sealed_id not in found:
+            found.append(event.sealed_id)
+    return found
+
+
+def _loaded(request: Request, operation_id: str) -> tuple[OperationView | None, EventPage | None]:
+    if not valid_id(operation_id):
+        return None, None
+    port = port_of(request)
+    return port.operation(operation_id), feed(port)
+
+
+def _operation(request: Request, operation_id: str) -> OperationView | None:
+    if not valid_id(operation_id):
+        return None
+    return port_of(request).operation(operation_id)
+
+
+def _access_response(request: Request, sealed: SealedView | None, sealed_id: str) -> Response:
+    opened = False
+    plaintext = ""
+    known = sealed is not None
+    shown_id = sealed_id
+    if sealed is not None:
+        opened = bool(sealed.opened and sealed.plaintext)
+        plaintext = cap_text(sealed.plaintext or "")
+        shown_id = sealed.sealed_id
+    return render_page(
+        request,
+        "access.html",
+        headers=_NO_STORE,
+        title="Access",
+        hx_history=opened,
+        known=known,
+        opened=opened,
+        plaintext=plaintext,
+        sealed_id=shown_id,
+    )
+
+
+def _missing(request: Request, title: str, message: str) -> Response:
+    return render_page(request, "error.html", title=title, message=message)

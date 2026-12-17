@@ -1,0 +1,1789 @@
+"""Local Agent API v1 contract: the sole bridge between apps and protocol.
+
+This module freezes the domain-agnostic ``/agent/v1`` FastAPI surface, its
+strict Pydantic request/response models, its bearer-token capability guard,
+and the ``NodeBackend`` protocol that the real agent node implements later.
+
+Design lineage (for honesty and auditability):
+- Spec CLI-001 / CLI-003 (p.366): untrusted application UIs never hold keys,
+  never sign, and never write directly to the ledger.
+- Spec RGT-012 (pp.110-111): three-way gate result (``ALLOW``, ``DENY``,
+  ``INDETERMINATE``); anything other than ``ALLOW`` halts execution.
+- Spec p.369: pinned ``term_cid`` binds closed ``protocol_terms`` plus opaque
+  ``app_terms``; the node canonicalises, hashes and signs terms drafts.
+- Spec p.431: operation stages and non-redispatching ``reconcile`` for
+  ``UNKNOWN`` outcomes.
+- Spec p.470: ``application/problem+json`` error payloads with closed codes.
+- Design brief & rulings: no webhooks (apps long-poll ``GET /agent/v1/events``);
+  capabilities are exactly ``read``, ``draft``, ``ingest``, ``sealed.open``;
+  one bearer token per app; FastAPI docs/redoc/openapi routes are disabled on
+  the live app; amounts and logical indices are base-10 integer strings.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from inspect import isawaitable
+from typing import Annotated, Any, Literal, Protocol
+
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute, APIRouter
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from wwaa_core.actions import LABEL_PATTERN, ActionKind
+from wwaa_core.dst import HASH_SUITE
+from wwaa_core.errors import (
+    API_ERROR_STATUS,
+    ApiErrorCode,
+    Decision,
+    ReasonCode,
+    Stage,
+    SubState,
+)
+from wwaa_core.types.bundle import CAPABILITIES
+from wwaa_core.types.model import ASSET_PATTERN, ID_PATTERN
+from wwaa_core.types.refs import ACCOUNT_REF_PATTERN
+
+API_PREFIX = "/agent/v1"
+API_VERSION = "v1"
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
+AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,19})$"
+DIGEST_PATTERN = r"^s512:[0-9a-f]{128}$"
+IDEMPOTENCY_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,128}$"
+
+AmountStr = Annotated[str, StringConstraints(pattern=AMOUNT_PATTERN)]
+IndexStr = Annotated[str, StringConstraints(pattern=AMOUNT_PATTERN)]
+DigestStr = Annotated[str, StringConstraints(pattern=DIGEST_PATTERN)]
+IdentStr = Annotated[str, StringConstraints(pattern=ID_PATTERN)]
+LabelStr = Annotated[str, StringConstraints(pattern=LABEL_PATTERN)]
+AssetIdStr = Annotated[str, StringConstraints(pattern=ASSET_PATTERN)]
+AccountRefStr = Annotated[str, StringConstraints(pattern=ACCOUNT_REF_PATTERN)]
+IdempotencyKeyStr = Annotated[str, StringConstraints(pattern=IDEMPOTENCY_KEY_PATTERN)]
+
+CapabilityName = Literal["read", "draft", "ingest", "sealed.open"]
+AccountKindName = Literal[
+    "spendable",
+    "hold",
+    "lien",
+    "bond_free",
+    "bond_frozen",
+    "commons",
+    "issuer",
+    "suspense",
+]
+HoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED"]
+ApprovalKindName = Literal[
+    "MANDATE_ISSUE",
+    "PROMOTION_APPROVAL",
+    "CLIENT_REBIND",
+    "EPOCH_BUMP",
+    "ACTION_APPROVAL",
+]
+ApprovalStatusName = Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED"]
+SpineClassName = Literal["STATE", "PROCEDURES", "INVARIANTS", "NOTES", "EPISODES"]
+PromotionTargetClassName = Literal["STATE", "PROCEDURES", "INVARIANTS", "NOTES"]
+SpineCompartmentName = Literal["PRIVATE", "MESH", "PUBLIC_ADVISORY"]
+SpineStatusName = Literal["CAPTURED", "EVALUATED", "PROMOTED", "REJECTED", "WITHDRAWN", "STALE"]
+PromotionProposalStatusName = Literal["PENDING", "NEEDS_APPROVAL", "COMMITTED", "REJECTED", "CONFLICT"]
+BomEdgeTypeName = Literal["DERIVED_FROM", "SUPPORTS", "CONTRADICTS", "SUPERSEDES", "INVALIDATES"]
+BomMaterialityName = Literal["ESSENTIAL", "CORROBORATING", "BACKGROUND", "EXECUTION_ONLY"]
+BomCompletenessName = Literal[
+    "COMPLETE_FOR_DECLARED_CLOSURE",
+    "TRUNCATED",
+    "MISSING_WITNESS",
+    "UNKNOWN_SOURCE",
+]
+EventKindName = Literal[
+    "request.quote",
+    "request.sealed_delivery",
+    "request.observation",
+    "request.evaluation",
+    "notice.acceptance",
+    "notice.dispute",
+    "operation.updated",
+    "approval.resolved",
+    "hold.updated",
+    "receipt.final",
+    "sealed.received",
+    "episode.captured",
+    "spine.status_changed",
+    "policy.epoch_changed",
+    "writer.fenced",
+    "bundle.updated",
+]
+ProblemCodeName = Literal[
+    "SCHEMA_INVALID",
+    "TOKEN_INVALID",
+    "CAPABILITY_MISSING",
+    "IDEMPOTENCY_KEY_REUSED",
+    "REVISION_CONFLICT",
+    "PROPOSAL_TOO_LARGE",
+    "UNSUPPORTED_APP_SCHEMA",
+    "QUOTA_LIMIT",
+    "VERIFICATION_UNAVAILABLE",
+    "NOT_FOUND",
+    "NOT_IMPLEMENTED",
+]
+
+# Verify frozen capability tuple alignment with wwaa_core.types.bundle.
+assert CAPABILITIES == ("read", "draft", "ingest", "sealed.open")
+
+# Closed route -> required capability map, mirrored into OpenAPI x-wwaa-capability.
+ROUTE_CAPABILITIES: dict[tuple[str, str], CapabilityName] = {
+    ("GET", f"{API_PREFIX}/health"): "read",
+    ("GET", f"{API_PREFIX}/meta"): "read",
+    ("GET", f"{API_PREFIX}/principal"): "read",
+    ("GET", f"{API_PREFIX}/balances"): "read",
+    ("GET", f"{API_PREFIX}/holds"): "read",
+    ("POST", f"{API_PREFIX}/mandate-requests"): "draft",
+    ("POST", f"{API_PREFIX}/app-schemas"): "draft",
+    ("POST", f"{API_PREFIX}/terms-drafts"): "draft",
+    ("GET", f"{API_PREFIX}/terms/{{term_cid}}"): "read",
+    ("POST", f"{API_PREFIX}/drafts"): "draft",
+    ("GET", f"{API_PREFIX}/operations"): "read",
+    ("GET", f"{API_PREFIX}/operations/{{operation_id}}"): "read",
+    ("POST", f"{API_PREFIX}/operations/{{operation_id}}/reconcile"): "draft",
+    ("GET", f"{API_PREFIX}/approvals/{{approval_request_digest}}"): "read",
+    ("GET", f"{API_PREFIX}/events"): "read",
+    ("POST", f"{API_PREFIX}/spine/episodes"): "ingest",
+    ("POST", f"{API_PREFIX}/spine/promotion-proposals"): "draft",
+    ("GET", f"{API_PREFIX}/spine/promotion-proposals/{{proposal_id}}"): "read",
+    ("GET", f"{API_PREFIX}/spine/query"): "read",
+    ("GET", f"{API_PREFIX}/spine/revisions/{{revision_digest}}"): "read",
+    ("POST", f"{API_PREFIX}/spine/bom-drafts"): "draft",
+    ("GET", f"{API_PREFIX}/spine/boms/{{bom_revision_digest}}"): "read",
+    ("POST", f"{API_PREFIX}/sealed"): "draft",
+    ("POST", f"{API_PREFIX}/sealed/{{sealed_id}}/open"): "sealed.open",
+    ("POST", f"{API_PREFIX}/bundles/export-requests"): "draft",
+    ("POST", f"{API_PREFIX}/bundles/import-requests"): "draft",
+    ("GET", f"{API_PREFIX}/bundles/{{bundle_id}}"): "read",
+}
+
+
+class _StrictModel(BaseModel):
+    """Base for closed protocol API models; rejects unknown fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProblemDetail(_StrictModel):
+    """RFC 9457 problem+json error body carrying closed error codes (spec p.470)."""
+
+    type: str
+    title: str
+    status: int = Field(ge=400, le=599)
+    detail: str
+    instance: str | None = None
+    code: ProblemCodeName
+    operation_id: IdentStr | None = None
+    retryable: bool = False
+    evidence_ref: DigestStr | None = None
+
+
+class CallerAuth(_StrictModel):
+    """Resolved bearer-token context returned by a node backend."""
+
+    account_id: IdentStr
+    node_id: IdentStr
+    app_id: IdentStr
+    capabilities: list[CapabilityName] = Field(min_length=1)
+
+
+class MoneyAmount(_StrictModel):
+    """Typed value with base-10 integer amount string (spec p.463, rule 15)."""
+
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    amount: AmountStr
+
+
+class ApprovalHandoff(_StrictModel):
+    """Hand-off link to the owner console for owner-only actions (spec p.368)."""
+
+    approval_request_digest: DigestStr
+    kind: ApprovalKindName
+    url: str = Field(min_length=1, max_length=512)
+    account_id: IdentStr
+    node_id: IdentStr
+    expires_at: IndexStr
+    status: ApprovalStatusName = "PENDING"
+
+
+class AppTermsObject(_StrictModel):
+    """Opaque application terms container; protocol hashes and never interprets body."""
+
+    app_schema_cid: DigestStr
+    body: dict[str, Any]
+
+
+class TermsFeeLine(_StrictModel):
+    """One typed fee line in protocol terms."""
+
+    fee_id: IdentStr
+    payee_account_id: IdentStr
+    amount: AmountStr
+
+
+class TermsHoldLine(_StrictModel):
+    """One typed hold line in protocol terms (flat list per frozen contract)."""
+
+    hold_id: IdentStr
+    amount: AmountStr
+    release_rule_digest: DigestStr
+    max_hold_epochs: IndexStr
+
+
+class TermsRightsDependency(_StrictModel):
+    """One rights/royalty dependency pinned inside protocol terms."""
+
+    license_digest: DigestStr
+    royalty_policy_digest: DigestStr
+    bom_revision_digest: DigestStr
+    fee: AmountStr
+    payer_account_id: IdentStr
+
+
+class ProtocolTermsInput(_StrictModel):
+    """Closed economic terms evaluated by the gate and ledger (spec p.369)."""
+
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    price: AmountStr
+    fees: list[TermsFeeLine] = Field(default_factory=list)
+    holds: list[TermsHoldLine] = Field(default_factory=list)
+    completion_predicate_digest: DigestStr
+    dispute_policy_digest: DigestStr
+    rights_dependencies: list[TermsRightsDependency] = Field(default_factory=list)
+    observation_slots: list[LabelStr] = Field(default_factory=list)
+    bond_ref: DigestStr | None = None
+
+
+class TermsDraftRequest(_StrictModel):
+    """Unsigned terms draft submitted by an app; the node canonicalises and hashes."""
+
+    protocol_terms: ProtocolTermsInput
+    app_terms: AppTermsObject
+
+
+class TermsHoldPreview(_StrictModel):
+    """Node-computed hold lock preview including carry buffer (rule 15)."""
+
+    hold_id: IdentStr
+    principal_amount: AmountStr
+    carry_amount: AmountStr
+    locked_amount: AmountStr
+    max_hold_epochs: IndexStr
+
+
+class PinnedTermsResponse(_StrictModel):
+    """Canonical pinned terms returned by the node with its term_cid and totals."""
+
+    term_cid: DigestStr
+    hash_suite: Literal["shake256-512"] = HASH_SUITE
+    protocol_terms: ProtocolTermsInput
+    app_terms: AppTermsObject
+    all_in_total: MoneyAmount
+    hold_previews: list[TermsHoldPreview] = Field(default_factory=list)
+    signed: bool = True
+
+
+class AppSchemaRegisterRequest(_StrictModel):
+    """Register an application JSON Schema document; node computes app_schema_cid."""
+
+    schema_document: dict[str, Any]
+
+
+class AppSchemaRegisterResponse(_StrictModel):
+    """Canonical digest of a registered application schema."""
+
+    app_schema_cid: DigestStr
+
+
+class HealthResponse(_StrictModel):
+    """Node liveness and current watermark summary."""
+
+    status: Literal["ok", "degraded"]
+    node_id: IdentStr
+    account_id: IdentStr
+    policy_epoch: IndexStr
+    watermark: IndexStr
+
+
+class MetaResponse(_StrictModel):
+    """API version, snapshot digest, closed action kinds and caller capabilities."""
+
+    api_version: Literal["v1"] = API_VERSION
+    openapi_digest: DigestStr
+    action_kinds: list[ActionKind]
+    capabilities: list[CapabilityName]
+
+
+class AssetLimitView(_StrictModel):
+    """Per-asset spending or fee cap in a mandate."""
+
+    asset_id: AssetIdStr
+    max_amount: AmountStr
+
+
+class MandateSummary(_StrictModel):
+    """Read view of an active mandate as seen by the owner's node."""
+
+    mandate_id: IdentStr
+    principal_id: IdentStr
+    delegate_id: IdentStr
+    policy_digest: DigestStr
+    allowed_actions: list[ActionKind]
+    recipient_rules: list[IdentStr]
+    purpose_rules: list[LabelStr]
+    data_scope: list[LabelStr]
+    per_asset_limits: list[AssetLimitView]
+    fee_limits: list[AssetLimitView]
+    budget_authority_id: IdentStr
+    expires_at: IndexStr
+    depth_remaining: IndexStr
+    parent_mandate_digest: DigestStr | None = None
+
+
+class BudgetBreakdown(_StrictModel):
+    """Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367)."""
+
+    budget_authority_id: IdentStr
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    limit_amount: AmountStr
+    spent_amount: AmountStr
+    held_amount: AmountStr
+    unknown_amount: AmountStr
+    remaining_amount: AmountStr
+
+
+class PrincipalResponse(_StrictModel):
+    """Account policy epoch, watermark, active mandates and budget breakdowns."""
+
+    account_id: IdentStr
+    node_id: IdentStr
+    policy_epoch: IndexStr
+    watermark: IndexStr
+    mandates: list[MandateSummary]
+    budgets: list[BudgetBreakdown]
+
+
+class BalanceEntry(_StrictModel):
+    """One balance row as reported by the node (rule 15)."""
+
+    account_ref: AccountRefStr
+    kind: AccountKindName
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    booked: AmountStr
+    ref_epoch: IndexStr
+    live: AmountStr
+
+
+class BalancesResponse(_StrictModel):
+    """Account balances at the node's current watermark."""
+
+    account_id: IdentStr
+    watermark: IndexStr
+    balances: list[BalanceEntry]
+
+
+class FrozenSliceView(_StrictModel):
+    """One provisionally frozen slice on an open hold."""
+
+    slice_id: IdentStr
+    hold_id: IdentStr
+    asset_id: AssetIdStr
+    amount: AmountStr
+
+
+class HoldEntry(_StrictModel):
+    """One hold row as seen by the owner's node (rule 15)."""
+
+    hold_id: IdentStr
+    term_cid: DigestStr
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    principal_amount: AmountStr
+    carry_amount: AmountStr
+    locked_amount: AmountStr
+    live_amount: AmountStr
+    state: HoldStateName
+    max_hold_epochs: IndexStr
+    frozen_slices: list[FrozenSliceView] = Field(default_factory=list)
+
+
+class HoldsResponse(_StrictModel):
+    """Holds visible to the owner's node at the current watermark."""
+
+    account_id: IdentStr
+    watermark: IndexStr
+    holds: list[HoldEntry]
+
+
+class MandateRequestInput(_StrictModel):
+    """Unsigned request asking the owner to issue a mandate on the owner console."""
+
+    allowed_actions: list[ActionKind] = Field(min_length=1)
+    recipient_rules: list[IdentStr]
+    purpose_rules: list[LabelStr]
+    data_scope: list[LabelStr]
+    per_asset_limits: list[AssetLimitView]
+    fee_limits: list[AssetLimitView] = Field(default_factory=list)
+    window_epochs: IndexStr
+    expires_at: IndexStr
+    budget_authority_id: IdentStr | None = None
+
+
+class MandateRequestResponse(_StrictModel):
+    """Always returns INDETERMINATE/NEEDS_APPROVAL with an owner-console hand-off link."""
+
+    decision: Literal["INDETERMINATE"] = "INDETERMINATE"
+    sub_state: Literal["NEEDS_APPROVAL"] = "NEEDS_APPROVAL"
+    reason_codes: list[ReasonCode]
+    approval: ApprovalHandoff
+
+
+class DraftProposedParams(_StrictModel):
+    """Parameters attached to an unsigned DraftIntent."""
+
+    term_cid: DigestStr | None = None
+    in_reply_to: DigestStr | None = None
+    app_terms: AppTermsObject | None = None
+
+
+class DraftIntentRequest(_StrictModel):
+    """Unsigned DraftIntent submitted by an app (spec p.555; node overwrites source digest)."""
+
+    proposal_id: IdentStr
+    action_kind: ActionKind
+    purpose: LabelStr
+    data_scope: list[LabelStr]
+    recipient_authority_id: IdentStr
+    proposed_params: DraftProposedParams
+    expires_at: IndexStr
+    source_manifest_digest: DigestStr | None = None
+
+
+class ReceiptSummary(_StrictModel):
+    """Finalised ledger receipt summary attached to an operation (spec p.463)."""
+
+    receipt_digest: DigestStr
+    accepted_contract_digest: DigestStr
+    allocation_digest: DigestStr
+    status: Literal["ACCEPTED", "REJECTED", "UNKNOWN"]
+    finality_basis: DigestStr
+    checkpoint_seq: IndexStr | None = None
+
+
+class DraftDecisionResponse(_StrictModel):
+    """Evaluated gate outcome for a submitted DraftIntent (spec pp.110-111, 555)."""
+
+    operation_id: IdentStr
+    original_operation_id: IdentStr
+    proposal_id: IdentStr
+    decision: Decision
+    sub_state: SubState | None = None
+    reason_codes: list[ReasonCode]
+    stage: Stage
+    action_intent_digest: DigestStr | None = None
+    term_cid: DigestStr | None = None
+    approval: ApprovalHandoff | None = None
+    signer_invoked: bool
+    bom_revision_digest: DigestStr | None = None
+    next_poll_ms: int | None = Field(default=None, ge=0, le=60000)
+
+
+class OperationResponse(_StrictModel):
+    """Full read view of an operation, its stage, exposure and receipts (spec p.431)."""
+
+    operation_id: IdentStr
+    original_operation_id: IdentStr
+    proposal_id: IdentStr
+    action_kind: ActionKind
+    decision: Decision
+    sub_state: SubState | None = None
+    reason_codes: list[ReasonCode]
+    stage: Stage
+    action_intent_digest: DigestStr | None = None
+    term_cid: DigestStr | None = None
+    exposure: list[MoneyAmount] = Field(default_factory=list)
+    receipts: list[ReceiptSummary] = Field(default_factory=list)
+    approval: ApprovalHandoff | None = None
+    signer_invoked: bool
+    reconciled: bool = False
+    bom_revision_digest: DigestStr | None = None
+    next_poll_ms: int | None = Field(default=None, ge=0, le=60000)
+
+
+class OperationsListResponse(_StrictModel):
+    """List of operations known to the node."""
+
+    operations: list[OperationResponse]
+
+
+class ReconcileRequest(_StrictModel):
+    """Optional note when requesting reconciliation of an UNKNOWN operation."""
+
+    note: str | None = Field(default=None, max_length=256)
+
+
+class EventVerification(_StrictModel):
+    """Border verification metadata attached to each feed event."""
+
+    verified: bool
+    sender_authority_id: IdentStr | None = None
+    policy_epoch: IndexStr | None = None
+    checkpoint_seq: IndexStr | None = None
+
+
+class AgentEvent(_StrictModel):
+    """One durable-cursor event delivered by long-polling GET /agent/v1/events."""
+
+    seq: IndexStr
+    event_id: IdentStr
+    kind: EventKindName
+    operation_id: IdentStr | None = None
+    episode_id: DigestStr | None = None
+    term_cid: DigestStr | None = None
+    sealed_id: IdentStr | None = None
+    verification: EventVerification
+    deadline: IndexStr | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventFeedResponse(_StrictModel):
+    """Page of ordered events plus durable cursor for the next long-poll."""
+
+    events: list[AgentEvent]
+    next_cursor: str
+    has_more: bool
+
+
+class EpisodeIngestRequest(_StrictModel):
+    """Ingest external material as a captured, unpromoted Episode (spec p.101).
+
+    Apps never supply source or taint labels: the node assigns them.
+    """
+
+    object_id: IdentStr
+    purpose: LabelStr
+    app_schema_cid: DigestStr
+    payload: dict[str, Any]
+    valid_from: IndexStr | None = None
+    valid_to: IndexStr | None = None
+
+
+class EpisodeIngestResponse(_StrictModel):
+    """Captured Episode confirmation with node-assigned source label."""
+
+    revision_digest: DigestStr
+    object_id: IdentStr
+    spine_class: Literal["EPISODES"] = "EPISODES"
+    status: Literal["CAPTURED"] = "CAPTURED"
+    source_label: LabelStr
+
+
+class PromotionProposalRequest(_StrictModel):
+    """Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469)."""
+
+    source_revision_digest: DigestStr
+    target_object_id: IdentStr
+    target_spine_class: PromotionTargetClassName
+    expected_head_digest: DigestStr | None = None
+    bom_revision_digest: DigestStr | None = None
+
+
+class PromotionProposalResponse(_StrictModel):
+    """Status of a promotion proposal and optional owner-console hand-off."""
+
+    proposal_id: IdentStr
+    source_revision_digest: DigestStr
+    target_object_id: IdentStr
+    target_spine_class: PromotionTargetClassName
+    status: PromotionProposalStatusName
+    approval: ApprovalHandoff | None = None
+    reason_codes: list[ReasonCode] = Field(default_factory=list)
+
+
+class SpineRevisionView(_StrictModel):
+    """Read view of one immutable SPINE revision and its derived status (spec pp.85-86)."""
+
+    revision_digest: DigestStr
+    object_id: IdentStr
+    spine_class: SpineClassName
+    compartment: SpineCompartmentName
+    purpose: LabelStr
+    author_principal: IdentStr
+    status: SpineStatusName
+    source_label: LabelStr
+    license_digest: DigestStr | None = None
+    supersedes: DigestStr | None = None
+    valid_from: IndexStr
+    valid_to: IndexStr | None = None
+    observed_at: IndexStr
+    recorded_at: IndexStr
+    payload_digest: DigestStr
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SpineQueryResponse(_StrictModel):
+    """Matching SPINE revisions at the node's watermark."""
+
+    revisions: list[SpineRevisionView]
+    watermark: IndexStr
+
+
+class BomRevisionRef(_StrictModel):
+    """Reference to one upstream revision in a SPINE-BOM dependency list."""
+
+    issuer: IdentStr
+    revision_id: IdentStr
+    digest: DigestStr
+
+
+class BomArtifact(_StrictModel):
+    """Artifact described by a SPINE-BOM manifest."""
+
+    kind: Literal["ANSWER", "PROCEDURE"]
+    object_id: IdentStr
+    revision_id: IdentStr
+    digest: DigestStr
+
+
+class BomLimits(_StrictModel):
+    """Closure bounds declared on a SPINE-BOM manifest."""
+
+    max_depth: IndexStr
+    max_nodes: IndexStr
+    max_edges: IndexStr
+    cycle_rule: Literal["REJECT"] = "REJECT"
+
+
+class BomRights(_StrictModel):
+    """Rights metadata attached to one BOM dependency edge."""
+
+    grant_digest: DigestStr | None = None
+    license_digest: DigestStr | None = None
+    actions: list[ActionKind] = Field(default_factory=list)
+
+
+class BomRoyalty(_StrictModel):
+    """Royalty policy reference attached to one BOM dependency edge."""
+
+    royalty_policy_digest: DigestStr | None = None
+    obligation_id: IdentStr | None = None
+
+
+class BomDependency(_StrictModel):
+    """One declared dependency edge in a SPINE-BOM manifest."""
+
+    ordinal: IndexStr
+    ref: BomRevisionRef
+    edge_type: BomEdgeTypeName
+    materiality: BomMaterialityName
+    rights: BomRights
+    royalty: BomRoyalty
+
+
+class BomUnknownDependency(_StrictModel):
+    """Unresolved dependency entry recorded in a SPINE-BOM manifest."""
+
+    hint_digest: DigestStr
+    reason: LabelStr
+
+
+class BomRevokedDependency(_StrictModel):
+    """Revoked dependency entry recorded in a SPINE-BOM manifest."""
+
+    ref: BomRevisionRef
+    withdrawal_digest: DigestStr
+
+
+class BomDraftRequest(_StrictModel):
+    """Unsigned SPINE-BOM draft submitted by an app for node sealing/digesting."""
+
+    bom_id: IdentStr
+    bom_revision: IndexStr
+    supersedes_manifest_digest: DigestStr | None = None
+    artifact: BomArtifact
+    observer_policy_digest: DigestStr
+    limits: BomLimits
+    dependencies: list[BomDependency] = Field(default_factory=list)
+    unknown_dependencies: list[BomUnknownDependency] = Field(default_factory=list)
+    revoked_dependencies: list[BomRevokedDependency] = Field(default_factory=list)
+    completeness_label: BomCompletenessName
+
+
+class BomResponse(_StrictModel):
+    """Immutable SPINE-BOM read model (spec pp.224, 416)."""
+
+    bom_revision_digest: DigestStr
+    tenant: IdentStr
+    bom_id: IdentStr
+    bom_revision: IndexStr
+    supersedes_manifest_digest: DigestStr | None = None
+    artifact: BomArtifact
+    observer_policy_digest: DigestStr
+    evidence_graph_root: DigestStr
+    evidence_as_of_position: IndexStr
+    evidence_at: IndexStr
+    limits: BomLimits
+    dependencies: list[BomDependency]
+    unknown_dependencies: list[BomUnknownDependency]
+    revoked_dependencies: list[BomRevokedDependency]
+    completeness_label: BomCompletenessName
+    royalty_policy_digest: DigestStr | None = None
+    use_receipt_digests: list[DigestStr] = Field(default_factory=list)
+
+
+class SealedCreateRequest(_StrictModel):
+    """Request sealing opaque plaintext to a recipient; crypto runs inside node/signer."""
+
+    recipient_authority_id: IdentStr
+    term_cid: DigestStr
+    in_reply_to: DigestStr | None = None
+    resource_ref: DigestStr | None = None
+    valid_not_before: IndexStr
+    valid_expires_at: IndexStr
+    plaintext: dict[str, Any]
+
+
+class SealedCreateResponse(_StrictModel):
+    """Outcome of a broker-checked sealed delivery request."""
+
+    sealed_id: IdentStr | None = None
+    operation_id: IdentStr
+    decision: Decision
+    sub_state: SubState | None = None
+    reason_codes: list[ReasonCode]
+    stage: Stage
+    signer_invoked: bool
+
+
+class SealedOpenRequest(_StrictModel):
+    """Request to open a sealed delivery addressed to this owner."""
+
+    purpose: LabelStr
+
+
+class SealedOpenResponse(_StrictModel):
+    """Decrypted opaque payload for the owner; served with Cache-Control: no-store."""
+
+    sealed_id: IdentStr
+    term_cid: DigestStr
+    sender_authority_id: IdentStr
+    episode_digest: DigestStr
+    plaintext: dict[str, Any]
+
+
+class BundleExportRequest(_StrictModel):
+    """Request active-state bundle export; always requires owner approval (spec p.370)."""
+
+    target_delegate_key_id: DigestStr
+    target_node_id: IdentStr
+
+
+class BundleImportRequest(_StrictModel):
+    """Request active-state bundle import from opaque base64 bundle bytes."""
+
+    bundle_b64: str = Field(min_length=1)
+    expected_manifest_digest: DigestStr | None = None
+
+
+class BundleImportReport(_StrictModel):
+    """Verification report comparing the node and independent verifier outputs."""
+
+    verify2_equal: bool
+    manifest_digest: DigestStr
+    items_verified: IndexStr
+    writer_fence: DigestStr | None = None
+
+
+class BundleResponse(_StrictModel):
+    """Status and opaque payload/report of an active-state bundle operation."""
+
+    bundle_id: IdentStr
+    direction: Literal["EXPORT", "IMPORT"]
+    status: Literal["NEEDS_APPROVAL", "PENDING", "READY", "IMPORTED", "REJECTED"]
+    approval: ApprovalHandoff | None = None
+    bundle_b64: str | None = None
+    import_report: BundleImportReport | None = None
+    reason_codes: list[ReasonCode] = Field(default_factory=list)
+
+
+class ApiProblemError(Exception):
+    """Structured error turned into an application/problem+json HTTP response."""
+
+    def __init__(
+        self,
+        *,
+        code: ProblemCodeName,
+        status: int,
+        title: str,
+        detail: str,
+        operation_id: str | None = None,
+        retryable: bool = False,
+        evidence_ref: str | None = None,
+        instance: str | None = None,
+    ) -> None:
+        self.code = code
+        self.status = status
+        self.title = title
+        self.detail = detail
+        self.operation_id = operation_id
+        self.retryable = retryable
+        self.evidence_ref = evidence_ref
+        self.instance = instance
+        super().__init__(detail)
+
+    @classmethod
+    def from_api_error(
+        cls,
+        code: ApiErrorCode,
+        detail: str,
+        *,
+        title: str | None = None,
+        operation_id: str | None = None,
+        retryable: bool | None = None,
+        evidence_ref: str | None = None,
+        instance: str | None = None,
+    ) -> ApiProblemError:
+        """Build an error whose HTTP status follows wwaa_core.errors.API_ERROR_STATUS."""
+        status = API_ERROR_STATUS[code]
+        default_retryable = code in {ApiErrorCode.QUOTA_LIMIT, ApiErrorCode.VERIFICATION_UNAVAILABLE}
+        return cls(
+            code=code.value,  # type: ignore[arg-type]
+            status=status,
+            title=title or code.value.replace("_", " ").title(),
+            detail=detail,
+            operation_id=operation_id,
+            retryable=default_retryable if retryable is None else retryable,
+            evidence_ref=evidence_ref,
+            instance=instance,
+        )
+
+    @classmethod
+    def not_found(cls, detail: str, *, instance: str | None = None) -> ApiProblemError:
+        """Build a 404 problem+json error."""
+        return cls(
+            code="NOT_FOUND",
+            status=404,
+            title="Not Found",
+            detail=detail,
+            retryable=False,
+            instance=instance,
+        )
+
+    @classmethod
+    def not_implemented(cls, operation_name: str, *, instance: str | None = None) -> ApiProblemError:
+        """Build a 501 problem+json error for an unimplemented backend method."""
+        return cls(
+            code="NOT_IMPLEMENTED",
+            status=501,
+            title="Not Implemented",
+            detail=f"backend method {operation_name} is not implemented",
+            retryable=False,
+            instance=instance,
+        )
+
+    def to_problem(self, instance: str | None = None) -> ProblemDetail:
+        """Convert to a validated ProblemDetail body."""
+        return ProblemDetail(
+            type=f"urn:wwaa-poc:problem:{self.code}",
+            title=self.title,
+            status=self.status,
+            detail=self.detail,
+            instance=self.instance or instance,
+            code=self.code,
+            operation_id=self.operation_id,
+            retryable=self.retryable,
+            evidence_ref=self.evidence_ref,
+        )
+
+
+class NodeBackend(Protocol):
+    """Protocol implemented by the real agent node (and test doubles).
+
+    Any method may be sync or async. Raising ``NotImplementedError`` causes the
+    router to answer HTTP 501 with an ``application/problem+json`` body.
+    """
+
+    def authenticate(self, token: str) -> CallerAuth | None | Awaitable[CallerAuth | None]: ...
+
+    def get_health(self, caller: CallerAuth) -> HealthResponse | Awaitable[HealthResponse]: ...
+
+    def get_meta(self, caller: CallerAuth) -> MetaResponse | Awaitable[MetaResponse]: ...
+
+    def get_principal(self, caller: CallerAuth) -> PrincipalResponse | Awaitable[PrincipalResponse]: ...
+
+    def get_balances(self, caller: CallerAuth) -> BalancesResponse | Awaitable[BalancesResponse]: ...
+
+    def list_holds(self, caller: CallerAuth) -> HoldsResponse | Awaitable[HoldsResponse]: ...
+
+    def request_mandate(
+        self,
+        caller: CallerAuth,
+        body: MandateRequestInput,
+        *,
+        idempotency_key: str,
+    ) -> MandateRequestResponse | Awaitable[MandateRequestResponse]: ...
+
+    def register_app_schema(
+        self,
+        caller: CallerAuth,
+        body: AppSchemaRegisterRequest,
+        *,
+        idempotency_key: str,
+    ) -> AppSchemaRegisterResponse | Awaitable[AppSchemaRegisterResponse]: ...
+
+    def submit_terms_draft(
+        self,
+        caller: CallerAuth,
+        body: TermsDraftRequest,
+        *,
+        idempotency_key: str,
+    ) -> PinnedTermsResponse | Awaitable[PinnedTermsResponse]: ...
+
+    def get_terms(
+        self,
+        caller: CallerAuth,
+        term_cid: str,
+    ) -> PinnedTermsResponse | Awaitable[PinnedTermsResponse]: ...
+
+    def submit_draft(
+        self,
+        caller: CallerAuth,
+        body: DraftIntentRequest,
+        *,
+        idempotency_key: str,
+    ) -> DraftDecisionResponse | Awaitable[DraftDecisionResponse]: ...
+
+    def list_operations(
+        self,
+        caller: CallerAuth,
+        *,
+        stage: Stage | None = None,
+        limit: int = 50,
+    ) -> OperationsListResponse | Awaitable[OperationsListResponse]: ...
+
+    def get_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+    ) -> OperationResponse | Awaitable[OperationResponse]: ...
+
+    def reconcile_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+        body: ReconcileRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse | Awaitable[OperationResponse]: ...
+
+    def get_approval(
+        self,
+        caller: CallerAuth,
+        approval_request_digest: str,
+    ) -> ApprovalHandoff | Awaitable[ApprovalHandoff]: ...
+
+    def get_events(
+        self,
+        caller: CallerAuth,
+        *,
+        cursor: str | None = None,
+        wait_ms: int = 0,
+        limit: int = 50,
+        kinds: Sequence[EventKindName] | None = None,
+    ) -> EventFeedResponse | Awaitable[EventFeedResponse]: ...
+
+    def ingest_episode(
+        self,
+        caller: CallerAuth,
+        body: EpisodeIngestRequest,
+        *,
+        idempotency_key: str,
+    ) -> EpisodeIngestResponse | Awaitable[EpisodeIngestResponse]: ...
+
+    def request_promotion(
+        self,
+        caller: CallerAuth,
+        body: PromotionProposalRequest,
+        *,
+        idempotency_key: str,
+    ) -> PromotionProposalResponse | Awaitable[PromotionProposalResponse]: ...
+
+    def get_promotion_proposal(
+        self,
+        caller: CallerAuth,
+        proposal_id: str,
+    ) -> PromotionProposalResponse | Awaitable[PromotionProposalResponse]: ...
+
+    def query_spine(
+        self,
+        caller: CallerAuth,
+        *,
+        spine_class: SpineClassName | None = None,
+        object_id: str | None = None,
+        status: SpineStatusName | None = None,
+        as_of_valid: str | None = None,
+        as_of_observed: str | None = None,
+        as_of_recorded: str | None = None,
+        limit: int = 50,
+    ) -> SpineQueryResponse | Awaitable[SpineQueryResponse]: ...
+
+    def get_spine_revision(
+        self,
+        caller: CallerAuth,
+        revision_digest: str,
+    ) -> SpineRevisionView | Awaitable[SpineRevisionView]: ...
+
+    def submit_bom_draft(
+        self,
+        caller: CallerAuth,
+        body: BomDraftRequest,
+        *,
+        idempotency_key: str,
+    ) -> BomResponse | Awaitable[BomResponse]: ...
+
+    def get_bom(
+        self,
+        caller: CallerAuth,
+        bom_revision_digest: str,
+    ) -> BomResponse | Awaitable[BomResponse]: ...
+
+    def create_sealed(
+        self,
+        caller: CallerAuth,
+        body: SealedCreateRequest,
+        *,
+        idempotency_key: str,
+    ) -> SealedCreateResponse | Awaitable[SealedCreateResponse]: ...
+
+    def open_sealed(
+        self,
+        caller: CallerAuth,
+        sealed_id: str,
+        body: SealedOpenRequest,
+        *,
+        idempotency_key: str,
+    ) -> SealedOpenResponse | Awaitable[SealedOpenResponse]: ...
+
+    def request_bundle_export(
+        self,
+        caller: CallerAuth,
+        body: BundleExportRequest,
+        *,
+        idempotency_key: str,
+    ) -> BundleResponse | Awaitable[BundleResponse]: ...
+
+    def request_bundle_import(
+        self,
+        caller: CallerAuth,
+        body: BundleImportRequest,
+        *,
+        idempotency_key: str,
+    ) -> BundleResponse | Awaitable[BundleResponse]: ...
+
+    def get_bundle(
+        self,
+        caller: CallerAuth,
+        bundle_id: str,
+    ) -> BundleResponse | Awaitable[BundleResponse]: ...
+
+
+class UnimplementedNodeBackend:
+    """Default backend whose methods raise NotImplementedError (HTTP 501).
+
+    Useful for contract testing and incremental node bring-up.
+    """
+
+    def __init__(self, tokens: dict[str, CallerAuth] | None = None) -> None:
+        self._tokens = dict(tokens or {})
+
+    def authenticate(self, token: str) -> CallerAuth | None:
+        return self._tokens.get(token)
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def _unimplemented(*_args: Any, **_kwargs: Any) -> Any:
+            raise NotImplementedError(name)
+
+        return _unimplemented
+
+
+async def _invoke(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    result = fn(*args, **kwargs)
+    if isawaitable(result):
+        return await result
+    return result
+
+
+def _problem_response(problem: ProblemDetail) -> JSONResponse:
+    return JSONResponse(
+        status_code=problem.status,
+        content=problem.model_dump(mode="json"),
+        media_type=PROBLEM_MEDIA_TYPE,
+    )
+
+
+def _error_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
+    return {
+        status: {
+            "content": {PROBLEM_MEDIA_TYPE: {"schema": {"$ref": "#/components/schemas/ProblemDetail"}}},
+        }
+        for status in statuses
+    }
+
+
+def _extract_bearer(authorization: str | None) -> str:
+    if not authorization:
+        raise ApiProblemError.from_api_error(
+            ApiErrorCode.TOKEN_INVALID,
+            "missing Authorization bearer token",
+        )
+    parts = authorization.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+        raise ApiProblemError.from_api_error(
+            ApiErrorCode.TOKEN_INVALID,
+            "Authorization header must use Bearer scheme",
+        )
+    return parts[1].strip()
+
+
+def _require_idempotency_key(
+    idempotency_key: str = Header(
+        ...,
+        alias="Idempotency-Key",
+        pattern=IDEMPOTENCY_KEY_PATTERN,
+        description="Caller-generated idempotency key required on every POST.",
+    ),
+) -> str:
+    return idempotency_key
+
+
+def _make_auth_dependency(
+    backend: NodeBackend,
+    required_capability: CapabilityName,
+) -> Callable[..., Awaitable[CallerAuth]]:
+    async def _dependency(
+        authorization: str | None = Header(default=None, alias="Authorization"),
+    ) -> CallerAuth:
+        token = _extract_bearer(authorization)
+        caller = await _invoke(backend.authenticate, token)
+        if caller is None:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.TOKEN_INVALID,
+                "bearer token is not recognised by this node",
+            )
+        if required_capability not in caller.capabilities:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.CAPABILITY_MISSING,
+                f"token lacks required capability {required_capability!r}",
+            )
+        return caller
+
+    return _dependency
+
+
+def _draft_http_status(result: DraftDecisionResponse) -> int:
+    if result.decision is Decision.DENY:
+        return 200
+    if result.decision is Decision.INDETERMINATE:
+        return 202
+    if result.stage in {Stage.CONFIRMED, Stage.SETTLED}:
+        return 200
+    return 202
+
+
+def create_agent_api_router(backend: NodeBackend) -> APIRouter:
+    """Create the ``/agent/v1`` FastAPI router bound to ``backend``."""
+    router = APIRouter(prefix=API_PREFIX)
+
+    read_auth = _make_auth_dependency(backend, "read")
+    draft_auth = _make_auth_dependency(backend, "draft")
+    ingest_auth = _make_auth_dependency(backend, "ingest")
+    sealed_open_auth = _make_auth_dependency(backend, "sealed.open")
+
+    common_read_errors = _error_responses(400, 401, 403, 404, 501, 503)
+    common_write_errors = _error_responses(400, 401, 403, 404, 409, 413, 422, 429, 501, 503)
+
+    @router.get(
+        "/health",
+        operation_id="get_health",
+        response_model=HealthResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_health(caller: CallerAuth = Depends(read_auth)) -> HealthResponse:
+        return await _invoke(backend.get_health, caller)
+
+    @router.get(
+        "/meta",
+        operation_id="get_meta",
+        response_model=MetaResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_meta(caller: CallerAuth = Depends(read_auth)) -> MetaResponse:
+        return await _invoke(backend.get_meta, caller)
+
+    @router.get(
+        "/principal",
+        operation_id="get_principal",
+        response_model=PrincipalResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_principal(caller: CallerAuth = Depends(read_auth)) -> PrincipalResponse:
+        return await _invoke(backend.get_principal, caller)
+
+    @router.get(
+        "/balances",
+        operation_id="get_balances",
+        response_model=BalancesResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_balances(caller: CallerAuth = Depends(read_auth)) -> BalancesResponse:
+        return await _invoke(backend.get_balances, caller)
+
+    @router.get(
+        "/holds",
+        operation_id="list_holds",
+        response_model=HoldsResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def list_holds(caller: CallerAuth = Depends(read_auth)) -> HoldsResponse:
+        return await _invoke(backend.list_holds, caller)
+
+    @router.post(
+        "/mandate-requests",
+        operation_id="request_mandate",
+        status_code=202,
+        response_model=MandateRequestResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def request_mandate(
+        body: MandateRequestInput,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> MandateRequestResponse:
+        return await _invoke(backend.request_mandate, caller, body, idempotency_key=idempotency_key)
+
+    @router.post(
+        "/app-schemas",
+        operation_id="register_app_schema",
+        status_code=201,
+        response_model=AppSchemaRegisterResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def register_app_schema(
+        body: AppSchemaRegisterRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> AppSchemaRegisterResponse:
+        return await _invoke(backend.register_app_schema, caller, body, idempotency_key=idempotency_key)
+
+    @router.post(
+        "/terms-drafts",
+        operation_id="submit_terms_draft",
+        status_code=201,
+        response_model=PinnedTermsResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def submit_terms_draft(
+        body: TermsDraftRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> PinnedTermsResponse:
+        return await _invoke(backend.submit_terms_draft, caller, body, idempotency_key=idempotency_key)
+
+    @router.get(
+        "/terms/{term_cid}",
+        operation_id="get_terms",
+        response_model=PinnedTermsResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_terms(
+        term_cid: DigestStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> PinnedTermsResponse:
+        return await _invoke(backend.get_terms, caller, term_cid)
+
+    @router.post(
+        "/drafts",
+        operation_id="submit_draft",
+        response_model=DraftDecisionResponse,
+        responses={
+            200: {"model": DraftDecisionResponse},
+            202: {"model": DraftDecisionResponse},
+            **common_write_errors,
+        },
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def submit_draft(
+        body: DraftIntentRequest,
+        response: Response,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> DraftDecisionResponse:
+        result: DraftDecisionResponse = await _invoke(
+            backend.submit_draft,
+            caller,
+            body,
+            idempotency_key=idempotency_key,
+        )
+        response.status_code = _draft_http_status(result)
+        return result
+
+    @router.get(
+        "/operations",
+        operation_id="list_operations",
+        response_model=OperationsListResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def list_operations(
+        stage: Stage | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        caller: CallerAuth = Depends(read_auth),
+    ) -> OperationsListResponse:
+        return await _invoke(backend.list_operations, caller, stage=stage, limit=limit)
+
+    @router.get(
+        "/operations/{operation_id}",
+        operation_id="get_operation",
+        response_model=OperationResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_operation(
+        operation_id: IdentStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> OperationResponse:
+        return await _invoke(backend.get_operation, caller, operation_id)
+
+    @router.post(
+        "/operations/{operation_id}/reconcile",
+        operation_id="reconcile_operation",
+        response_model=OperationResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def reconcile_operation(
+        operation_id: IdentStr,
+        body: ReconcileRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> OperationResponse:
+        return await _invoke(
+            backend.reconcile_operation,
+            caller,
+            operation_id,
+            body,
+            idempotency_key=idempotency_key,
+        )
+
+    @router.get(
+        "/approvals/{approval_request_digest}",
+        operation_id="get_approval",
+        response_model=ApprovalHandoff,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_approval(
+        approval_request_digest: DigestStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> ApprovalHandoff:
+        return await _invoke(backend.get_approval, caller, approval_request_digest)
+
+    @router.get(
+        "/events",
+        operation_id="get_events",
+        response_model=EventFeedResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_events(
+        cursor: str | None = Query(default=None, max_length=128),
+        wait_ms: int = Query(default=0, ge=0, le=30000),
+        limit: int = Query(default=50, ge=1, le=200),
+        kinds: list[EventKindName] | None = Query(default=None),
+        caller: CallerAuth = Depends(read_auth),
+    ) -> EventFeedResponse:
+        return await _invoke(
+            backend.get_events,
+            caller,
+            cursor=cursor,
+            wait_ms=wait_ms,
+            limit=limit,
+            kinds=kinds,
+        )
+
+    @router.post(
+        "/spine/episodes",
+        operation_id="ingest_episode",
+        status_code=201,
+        response_model=EpisodeIngestResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "ingest"},
+    )
+    async def ingest_episode(
+        body: EpisodeIngestRequest,
+        caller: CallerAuth = Depends(ingest_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> EpisodeIngestResponse:
+        return await _invoke(backend.ingest_episode, caller, body, idempotency_key=idempotency_key)
+
+    @router.post(
+        "/spine/promotion-proposals",
+        operation_id="request_promotion",
+        status_code=202,
+        response_model=PromotionProposalResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def request_promotion(
+        body: PromotionProposalRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> PromotionProposalResponse:
+        return await _invoke(backend.request_promotion, caller, body, idempotency_key=idempotency_key)
+
+    @router.get(
+        "/spine/promotion-proposals/{proposal_id}",
+        operation_id="get_promotion_proposal",
+        response_model=PromotionProposalResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_promotion_proposal(
+        proposal_id: IdentStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> PromotionProposalResponse:
+        return await _invoke(backend.get_promotion_proposal, caller, proposal_id)
+
+    @router.get(
+        "/spine/query",
+        operation_id="query_spine",
+        response_model=SpineQueryResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def query_spine(
+        spine_class: SpineClassName | None = Query(default=None),
+        object_id: IdentStr | None = Query(default=None),
+        status: SpineStatusName | None = Query(default=None),
+        as_of_valid: IndexStr | None = Query(default=None),
+        as_of_observed: IndexStr | None = Query(default=None),
+        as_of_recorded: IndexStr | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        caller: CallerAuth = Depends(read_auth),
+    ) -> SpineQueryResponse:
+        return await _invoke(
+            backend.query_spine,
+            caller,
+            spine_class=spine_class,
+            object_id=object_id,
+            status=status,
+            as_of_valid=as_of_valid,
+            as_of_observed=as_of_observed,
+            as_of_recorded=as_of_recorded,
+            limit=limit,
+        )
+
+    @router.get(
+        "/spine/revisions/{revision_digest}",
+        operation_id="get_spine_revision",
+        response_model=SpineRevisionView,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_spine_revision(
+        revision_digest: DigestStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> SpineRevisionView:
+        return await _invoke(backend.get_spine_revision, caller, revision_digest)
+
+    @router.post(
+        "/spine/bom-drafts",
+        operation_id="submit_bom_draft",
+        status_code=201,
+        response_model=BomResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def submit_bom_draft(
+        body: BomDraftRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> BomResponse:
+        return await _invoke(backend.submit_bom_draft, caller, body, idempotency_key=idempotency_key)
+
+    @router.get(
+        "/spine/boms/{bom_revision_digest}",
+        operation_id="get_bom",
+        response_model=BomResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_bom(
+        bom_revision_digest: DigestStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> BomResponse:
+        return await _invoke(backend.get_bom, caller, bom_revision_digest)
+
+    @router.post(
+        "/sealed",
+        operation_id="create_sealed",
+        status_code=202,
+        response_model=SealedCreateResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def create_sealed(
+        body: SealedCreateRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> SealedCreateResponse:
+        return await _invoke(backend.create_sealed, caller, body, idempotency_key=idempotency_key)
+
+    @router.post(
+        "/sealed/{sealed_id}/open",
+        operation_id="open_sealed",
+        response_model=SealedOpenResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "sealed.open"},
+    )
+    async def open_sealed(
+        sealed_id: IdentStr,
+        body: SealedOpenRequest,
+        response: Response,
+        caller: CallerAuth = Depends(sealed_open_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> SealedOpenResponse:
+        result: SealedOpenResponse = await _invoke(
+            backend.open_sealed,
+            caller,
+            sealed_id,
+            body,
+            idempotency_key=idempotency_key,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.post(
+        "/bundles/export-requests",
+        operation_id="request_bundle_export",
+        status_code=202,
+        response_model=BundleResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def request_bundle_export(
+        body: BundleExportRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> BundleResponse:
+        return await _invoke(backend.request_bundle_export, caller, body, idempotency_key=idempotency_key)
+
+    @router.post(
+        "/bundles/import-requests",
+        operation_id="request_bundle_import",
+        status_code=202,
+        response_model=BundleResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def request_bundle_import(
+        body: BundleImportRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> BundleResponse:
+        return await _invoke(backend.request_bundle_import, caller, body, idempotency_key=idempotency_key)
+
+    @router.get(
+        "/bundles/{bundle_id}",
+        operation_id="get_bundle",
+        response_model=BundleResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_bundle(
+        bundle_id: IdentStr,
+        caller: CallerAuth = Depends(read_auth),
+    ) -> BundleResponse:
+        return await _invoke(backend.get_bundle, caller, bundle_id)
+
+    return router
+
+
+def create_agent_api_app(backend: NodeBackend | None = None) -> FastAPI:
+    """Create the Local Agent API FastAPI application with docs/redoc/openapi disabled."""
+    resolved_backend: NodeBackend = backend if backend is not None else UnimplementedNodeBackend()
+    app = FastAPI(
+        title="WWAA PoC Local Agent API",
+        version="1.0.0",
+        description=(
+            "Domain-agnostic Local Agent API v1: the sole bridge between untrusted "
+            "application code and an owner's protocol node."
+        ),
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.include_router(create_agent_api_router(resolved_backend))
+
+    @app.exception_handler(ApiProblemError)
+    async def _handle_api_problem(request: Request, exc: ApiProblemError) -> JSONResponse:
+        return _problem_response(exc.to_problem(instance=str(request.url.path)))
+
+    @app.exception_handler(NotImplementedError)
+    async def _handle_not_implemented(request: Request, exc: NotImplementedError) -> JSONResponse:
+        name = str(exc) or request.url.path
+        err = ApiProblemError.not_implemented(name, instance=str(request.url.path))
+        return _problem_response(err.to_problem(instance=str(request.url.path)))
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
+        err = ApiProblemError.from_api_error(
+            ApiErrorCode.SCHEMA_INVALID,
+            f"request failed schema validation: {len(exc.errors())} error(s)",
+            instance=str(request.url.path),
+        )
+        return _problem_response(err.to_problem(instance=str(request.url.path)))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if exc.status_code == 404:
+            err = ApiProblemError.not_found(str(exc.detail), instance=str(request.url.path))
+        else:
+            err = ApiProblemError.from_api_error(
+                ApiErrorCode.SCHEMA_INVALID,
+                str(exc.detail),
+                instance=str(request.url.path),
+            )
+            err.status = exc.status_code
+        return _problem_response(err.to_problem(instance=str(request.url.path)))
+
+    return app
+
+
+def live_route_table(app: FastAPI) -> dict[tuple[str, str], str]:
+    """Return {(METHOD, path): operation_id} for every live HTTP route on ``app``.
+
+    Handles both direct ``APIRoute``/Starlette ``Route`` entries and FastAPI's
+    nested ``_IncludedRouter`` wrappers (``effective_route_contexts()``),
+    including routes with ``include_in_schema=False`` so no hidden route can
+    escape detection.
+    """
+    table: dict[tuple[str, str], str] = {}
+
+    def _record(path: str, methods: Any, op_id: str) -> None:
+        for method in sorted(methods or ()):
+            if method in {"HEAD", "OPTIONS"}:
+                continue
+            table[(method, path)] = op_id
+
+    for entry in app.routes:
+        if hasattr(entry, "effective_route_contexts"):
+            for ctx in entry.effective_route_contexts():
+                _record(ctx.path, ctx.methods, ctx.operation_id or ctx.name)
+        elif isinstance(entry, APIRoute):
+            _record(entry.path, entry.methods, entry.operation_id or entry.name)
+        elif hasattr(entry, "path") and hasattr(entry, "methods"):
+            _record(entry.path, entry.methods, getattr(entry, "name", ""))
+    return table
+
+
+def export_openapi_schema() -> dict[str, Any]:
+    """Export the deterministic OpenAPI schema dict for Local Agent API v1.
+
+    Adds ``x-wwaa-capabilities`` and ``components.securitySchemes.BearerAuth``
+    and removes FastAPI's unused default ``HTTPValidationError``/``ValidationError``
+    entries because every error uses ``ProblemDetail`` (application/problem+json).
+    """
+    app = create_agent_api_app()
+    schema = app.openapi()
+    schema["x-wwaa-capabilities"] = list(CAPABILITIES)
+
+    components = schema.setdefault("components", {})
+    components["securitySchemes"] = {
+        "BearerAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "Per-app bearer token scoped to a subset of read, draft, ingest, sealed.open.",
+        }
+    }
+    schema["security"] = [{"BearerAuth": []}]
+
+    # FastAPI adds 422 HTTPValidationError by default; this API uses ProblemDetail (400 SCHEMA_INVALID).
+    schemas = components.setdefault("schemas", {})
+    schemas.pop("HTTPValidationError", None)
+    schemas.pop("ValidationError", None)
+    # Ensure ProblemDetail is always included in components.schemas.
+    if "ProblemDetail" not in schemas:
+        schemas["ProblemDetail"] = ProblemDetail.model_json_schema(ref_template="#/components/schemas/{model}")
+    for path, path_item in schema.get("paths", {}).items():
+        for method, operation in path_item.items():
+            if method.lower() not in {"get", "post", "put", "patch", "delete"}:
+                continue
+            responses = operation.get("responses", {})
+            for status_key in list(responses):
+                resp = responses[status_key]
+                content = resp.get("content", {})
+                if PROBLEM_MEDIA_TYPE in content:
+                    content.pop("application/json", None)
+                elif status_key == "422":
+                    responses.pop("422", None)
+            if path == f"{API_PREFIX}/sealed/{{sealed_id}}/open" and method.lower() == "post":
+                resp_200 = responses.get("200")
+                if resp_200 is not None:
+                    resp_200["headers"] = {
+                        "Cache-Control": {
+                            "description": "Always no-store for opened sealed payloads.",
+                            "schema": {"const": "no-store", "type": "string"},
+                        }
+                    }
+            # Remove Authorization header from per-operation params (covered by BearerAuth security scheme).
+            params = operation.get("parameters")
+            if params:
+                filtered = [
+                    p for p in params if not (p.get("in") == "header" and p.get("name") == "Authorization")
+                ]
+                if filtered:
+                    operation["parameters"] = filtered
+                else:
+                    operation.pop("parameters", None)
+    return schema
+
+
+def serialize_openapi_schema(schema: dict[str, Any] | None = None) -> bytes:
+    """Byte-stable ASCII JSON matching ``tools/gen_schemas.py``."""
+    doc = export_openapi_schema() if schema is None else schema
+    text = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    return text.encode("ascii")
+
+
+def main() -> None:
+    """Emit the OpenAPI JSON snapshot to stdout (used by tools/gen_sdk.py)."""
+    import sys
+
+    sys.stdout.buffer.write(serialize_openapi_schema())
+
+
+if __name__ == "__main__":
+    main()
