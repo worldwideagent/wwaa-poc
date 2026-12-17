@@ -1,0 +1,3 @@
+[project]
+name = "wwaa-app-sdk"
+dependencies = ["httpx>=0.29", "pydantic>=2"]
