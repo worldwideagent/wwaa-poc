@@ -201,12 +201,11 @@ def test_promotion_and_epoch_bump_flows_verify_signatures(
     console_harness.node1_backend.add_card(bump_resp)
 
     with _http_client(console_harness) as client:
-        # 1. SPINE Procedures promotion approval.
+        # 1. SPINE Procedures promotion approval (only verified subject_digest rendered).
         p_page = client.get(f"/approve/{promo_resp.approval_request_digest}")
         assert p_page.status_code == 200
         assert "PROMOTION_APPROVAL" in p_page.text
-        assert "PROCEDURES" in p_page.text
-        assert "proc-verifier-1" in p_page.text
+        assert promo_payload["subject_digest"] in p_page.text
         p_csrf, p_code = extract_csrf_and_code(p_page.text)
 
         p_res = client.post(
@@ -217,14 +216,14 @@ def test_promotion_and_epoch_bump_flows_verify_signatures(
         assert p_res.status_code == 200
         assert "APPROVED" in p_res.text
 
-        # 2. Policy epoch bump shows old/new epoch and key ids, signs, and submits to ledger + node.
+        # 2. Policy epoch bump shows old/new epoch and verified policy fields, signs, and submits to ledger + node.
         b_page = client.get(f"/approve/{bump_resp.approval_request_digest}")
         assert b_page.status_code == 200
         assert "EPOCH_BUMP" in b_page.text
         assert "Old policy epoch" in b_page.text
         assert "New policy epoch" in b_page.text
         assert console_harness.primary_delegate_key_id in b_page.text
-        assert console_harness.standby_delegate_key_id in b_page.text
+        assert bump_payload["keyset_commitment"] in b_page.text
         b_csrf, b_code = extract_csrf_and_code(b_page.text)
 
         b_res = client.post(

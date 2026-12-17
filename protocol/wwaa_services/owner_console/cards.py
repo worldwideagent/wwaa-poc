@@ -21,7 +21,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text, parse_digest_text
 from wwaa_core.errors import ReasonCode
@@ -285,9 +284,10 @@ def _lookup_exponent(asset_id: str, hint_map: Mapping[str, int]) -> int:
                 reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
         return expected
-    if asset_id in hint_map:
-        return hint_map[asset_id]
-    return 0
+    raise CardVerificationError(
+        f"unregistered asset_id {asset_id!r} has no verified exponent in protocol registry",
+        reason_code=ReasonCode.UNTYPED_PROPOSAL,
+    )
 
 
 def _cross_check_limits(
@@ -327,6 +327,24 @@ def _cross_check_limits(
     return views
 
 
+def _reject_foreign_summaries(resp: ApprovalRequestCardResponse) -> None:
+    """Refuse any node summary block that does not match ``resp.kind``."""
+    allowed_by_kind: dict[str, str | None] = {
+        "MANDATE_ISSUE": "mandate_card",
+        "PROMOTION_APPROVAL": "promotion_card",
+        "EPOCH_BUMP": "policy_card",
+        "CLIENT_REBIND": "policy_card",
+        "ACTION_APPROVAL": "action_card",
+    }
+    allowed = allowed_by_kind.get(resp.kind)
+    for field_name in ("mandate_card", "promotion_card", "policy_card", "action_card"):
+        if field_name != allowed and getattr(resp, field_name) is not None:
+            raise CardVerificationError(
+                f"{resp.kind} response must not carry unbound summary {field_name}",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+
+
 def _verify_mandate_card(
     resp: ApprovalRequestCardResponse,
     payload: Mapping[str, Any],
@@ -344,11 +362,13 @@ def _verify_mandate_card(
     mc = resp.mandate_card
     if mc is None:
         return
+    expected_denied = set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(payload["allowed_actions"])
     if (
         mc.mandate_id != payload["mandate_id"]
         or mc.delegate_id != payload["delegate_id"]
         or mc.policy_digest != payload["policy_digest"]
         or [a.value for a in mc.allowed_actions] != list(payload["allowed_actions"])
+        or {a.value for a in mc.denied_rights_actions} != expected_denied
         or list(mc.recipient_rules) != list(payload["recipient_rules"])
         or list(mc.purpose_rules) != list(payload["purpose_rules"])
         or list(mc.data_scope) != list(payload["data_scope"])
@@ -385,6 +405,12 @@ def _verify_policy_card(
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if record_type == "auth.policy_update":
+        if pc.new_delegate_key_id is not None or pc.writer_fence is not None:
+            raise CardVerificationError(
+                "EPOCH_BUMP policy_card carries unbound new_delegate_key_id or writer_fence "
+                "not present in verified auth.policy_update bytes",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
         if (
             pc.active_policy_root is not None
             and pc.active_policy_root != payload["active_policy_root"]
@@ -397,6 +423,12 @@ def _verify_policy_card(
                 reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
     elif record_type == "client.rebind":
+        if pc.active_policy_root is not None or pc.keyset_commitment is not None:
+            raise CardVerificationError(
+                "CLIENT_REBIND policy_card carries unbound active_policy_root or keyset_commitment "
+                "not present in verified client.rebind bytes",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
         if (
             pc.new_delegate_key_id is not None
             and pc.new_delegate_key_id != payload["new_delegate_key_id"]
@@ -450,11 +482,13 @@ def verify_and_build_card(
     cold_root_key_id: str | None = None,
     active_delegate_key_ids: tuple[str, ...] = (),
     resolved_status: str | None = None,
+    answering_node_id: str | None = None,
 ) -> VerifiedApprovalCard:
     """Verify fetched node bytes and build a strictly typed ``VerifiedApprovalCard``.
 
-    Refuses on any digest mismatch, non-canonical encoding, schema error, or
-    card-summary discrepancy. Ignores ``resp.untrusted_app_label`` completely.
+    Refuses on any digest mismatch (including recomputed request digest),
+    non-canonical encoding, schema error, answering-node mismatch, or unbound
+    card-summary field. Ignores ``resp.untrusted_app_label`` completely.
     """
     try:
         parse_digest_text(expected_request_digest)
@@ -470,6 +504,15 @@ def verify_and_build_card(
             "node returned a different approval_request_digest than requested",
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
+
+    if answering_node_id is not None and resp.node_id != answering_node_id:
+        raise CardVerificationError(
+            f"response node_id {resp.node_id!r} does not match answering node {answering_node_id!r}",
+            reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+            status_code=403,
+        )
+
+    _reject_foreign_summaries(resp)
 
     try:
         raw_bytes = base64.b64decode(resp.canonical_payload_b64.encode("ascii"), validate=True)
@@ -512,6 +555,11 @@ def verify_and_build_card(
     if computed_digest != resp.canonical_payload_digest:
         raise CardVerificationError(
             "recomputed digest of canonical payload does not match canonical_payload_digest",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        )
+    if computed_digest != expected_request_digest:
+        raise CardVerificationError(
+            "recomputed digest of verified payload bytes does not equal approval_request_digest",
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
 
@@ -563,12 +611,7 @@ def verify_and_build_card(
         budget_authority_id = str(validated_payload["budget_authority_id"])
         actions_granted = [str(a) for a in validated_payload["allowed_actions"]]
         allowed_set = set(actions_granted)
-        denied_set = set(DEFAULT_DENIED_RIGHTS_ACTIONS) - allowed_set
-        if resp.mandate_card is not None:
-            for item in resp.mandate_card.denied_rights_actions:
-                if item.value not in allowed_set:
-                    denied_set.add(item.value)
-        denied_rights = sorted(denied_set)
+        denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - allowed_set)
         recipient_rules = tuple(str(r) for r in validated_payload["recipient_rules"])
         purpose_rules = tuple(str(p) for p in validated_payload["purpose_rules"])
         data_scope = tuple(str(d) for d in validated_payload["data_scope"])
@@ -632,7 +675,7 @@ def verify_and_build_card(
             old_policy_epoch=str(validated_payload["expected_policy_epoch"]),
             new_policy_epoch=str(validated_payload["policy_epoch"]),
             old_delegate_key_ids=tuple(known_delegates),
-            new_delegate_key_id=resp.policy_card.new_delegate_key_id if resp.policy_card else None,
+            new_delegate_key_id=None,
             active_policy_root=str(validated_payload["active_policy_root"]),
             keyset_commitment=str(validated_payload["keyset_commitment"]),
             writer_fence=None,
@@ -658,14 +701,6 @@ def verify_and_build_card(
                     role=f"Superseded delegate key #{idx}",
                     full_digest=dkid,
                     fingerprint=format_fingerprint(dkid),
-                )
-            )
-        if policy_transition.new_delegate_key_id:
-            key_fps.append(
-                KeyFingerprintView(
-                    role="New delegate key",
-                    full_digest=policy_transition.new_delegate_key_id,
-                    fingerprint=format_fingerprint(policy_transition.new_delegate_key_id),
                 )
             )
 
@@ -709,40 +744,26 @@ def verify_and_build_card(
 
     elif resp.kind == "PROMOTION_APPROVAL":
         pc = resp.promotion_card
-        actions_granted = ["SPINE_PROMOTE_PROCEDURES"]
         if pc is not None:
-            promotion = PromotionView(
-                proposal_id=pc.proposal_id,
-                source_revision_digest=pc.source_revision_digest,
-                target_object_id=pc.target_object_id,
-                target_spine_class=pc.target_spine_class,
-                expected_head_digest=pc.expected_head_digest,
-                bom_revision_digest=pc.bom_revision_digest,
-            )
-            key_fps.append(
-                KeyFingerprintView(
-                    role="Source revision digest",
-                    full_digest=pc.source_revision_digest,
-                    fingerprint=format_fingerprint(pc.source_revision_digest),
+            if pc.source_revision_digest != validated_payload["subject_digest"]:
+                raise CardVerificationError(
+                    "promotion_card.source_revision_digest does not match signed subject_digest",
+                    reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 )
+            raise CardVerificationError(
+                "promotion_card supplies unbound fields (proposal_id, target_object_id, "
+                "target_spine_class, expected_head_digest, bom_revision_digest) not bound "
+                "by verified spine.owner_approval bytes",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
-            if pc.bom_revision_digest:
-                key_fps.append(
-                    KeyFingerprintView(
-                        role="SPINE-BOM revision digest",
-                        full_digest=pc.bom_revision_digest,
-                        fingerprint=format_fingerprint(pc.bom_revision_digest),
-                    )
-                )
-        else:
-            promotion = PromotionView(
-                proposal_id=None,
-                source_revision_digest=resp.subject_digest,
-                target_object_id=None,
-                target_spine_class="PROCEDURES",
-                expected_head_digest=None,
-                bom_revision_digest=None,
+        actions_granted = ["SPINE_PROMOTE_PROCEDURES"]
+        key_fps.append(
+            KeyFingerprintView(
+                role="Subject revision digest",
+                full_digest=validated_payload["subject_digest"],
+                fingerprint=format_fingerprint(validated_payload["subject_digest"]),
             )
+        )
 
     elif resp.kind == "ACTION_APPROVAL":
         if record_type == "action_intent":
@@ -793,24 +814,20 @@ def verify_and_build_card(
                 },
             )
         else:
-            ac = resp.action_card
-            if ac is not None:
-                actions_granted = [ac.action_kind.value]
-                denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
-                recipient_rules = (ac.recipient_authority_id,)
-                term_cid = ac.term_cid
-                for lim in ac.all_in_asset_limits:
-                    amounts.append(
-                        AmountView(
-                            category="All-in limit",
-                            asset_id=lim.asset_id,
-                            exponent=lim.exponent,
-                            raw_units=lim.max_amount,
-                            exact_decimal=format_exact_amount(lim.max_amount, lim.exponent),
-                        )
-                    )
-            else:
-                actions_granted = [ActionKind.OBSERVE.value]
+            if resp.action_card is not None:
+                raise CardVerificationError(
+                    "digest-only ACTION_APPROVAL cannot carry an unbound action_card summary; "
+                    "supply verified canonical action_intent bytes",
+                    reason_code=ReasonCode.UNTYPED_PROPOSAL,
+                )
+            actions_granted = []
+            key_fps.append(
+                KeyFingerprintView(
+                    role="Action subject digest",
+                    full_digest=validated_payload["subject_digest"],
+                    fingerprint=format_fingerprint(validated_payload["subject_digest"]),
+                )
+            )
 
     expires_epoch_int = parse_index(resp.expires_at)
     clock_unavailable = current_epoch is None

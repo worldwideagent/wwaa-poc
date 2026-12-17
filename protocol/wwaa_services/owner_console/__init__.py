@@ -52,6 +52,7 @@ from wwaa_services.owner_console.service import (
     ApprovalOutcomeResult,
     InboxItemView,
     OwnerConsoleService,
+    build_signed_context,
 )
 
 __all__ = [
@@ -84,6 +85,7 @@ __all__ = [
     "SessionSecurityStore",
     "VerifiedApprovalCard",
     "build_arg_parser",
+    "build_signed_context",
     "build_templates",
     "config_from_cli",
     "create_app",

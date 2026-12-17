@@ -35,6 +35,7 @@ class OutcomeEntry:
     node_id: str
     outcome: str
     canonical_payload_digest: str | None
+    signed_record_type: str | None
     cold_root_key_id: str | None
     signature_len: int | None
     cold_audit_seq: int | None
@@ -54,6 +55,7 @@ class OutcomeEntry:
             "node_id": self.node_id,
             "outcome": self.outcome,
             "canonical_payload_digest": self.canonical_payload_digest,
+            "signed_record_type": self.signed_record_type,
             "cold_root_key_id": self.cold_root_key_id,
             "signature_len": self.signature_len,
             "cold_audit_seq": self.cold_audit_seq,
@@ -121,6 +123,7 @@ class OutcomeAuditLog:
             node_id=str(record["node_id"]),
             outcome=str(record["outcome"]),
             canonical_payload_digest=record.get("canonical_payload_digest"),
+            signed_record_type=record.get("signed_record_type"),
             cold_root_key_id=record.get("cold_root_key_id"),
             signature_len=record.get("signature_len"),
             cold_audit_seq=record.get("cold_audit_seq"),
@@ -158,6 +161,7 @@ class OutcomeAuditLog:
         node_id: str,
         outcome: str,
         canonical_payload_digest: str | None = None,
+        signed_record_type: str | None = None,
         cold_root_key_id: str | None = None,
         signature_len: int | None = None,
         cold_audit_seq: int | None = None,
@@ -175,6 +179,7 @@ class OutcomeAuditLog:
             "node_id": node_id,
             "outcome": outcome,
             "canonical_payload_digest": canonical_payload_digest,
+            "signed_record_type": signed_record_type,
             "cold_root_key_id": cold_root_key_id,
             "signature_len": signature_len,
             "cold_audit_seq": cold_audit_seq,

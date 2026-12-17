@@ -46,7 +46,6 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerApprovalSubmission,
     OwnerClient,
     PolicyUpdateApprovalCard,
-    PromotionApprovalCard,
     create_owner_app,
 )
 from wwaa_services.bootstrap import (
@@ -519,7 +518,7 @@ def make_mandate_card_response(
         mandate = validate("auth.mandate", mandate)
     raw_bytes = dumps(mandate)
     payload_digest = digest_text(record_digest("auth.mandate", mandate))
-    req_digest = make_approval_request_digest(f"{request_seed}:{payload_digest}")
+    req_digest = payload_digest
     resp = ApprovalRequestCardResponse(
         approval_request_digest=req_digest,
         kind="MANDATE_ISSUE",
@@ -571,7 +570,6 @@ def make_promotion_card_response(
 ) -> tuple[ApprovalRequestCardResponse, dict[str, Any]]:
     """Construct a valid ``PROMOTION_APPROVAL`` card response."""
     source_rev = "s512:" + ("88" * 64)
-    bom_rev = "s512:" + ("89" * 64)
     owner_approval = validate(
         "spine.owner_approval",
         {
@@ -585,7 +583,7 @@ def make_promotion_card_response(
     )
     raw_bytes = dumps(owner_approval)
     payload_digest = digest_text(record_digest("spine.owner_approval", owner_approval))
-    req_digest = make_approval_request_digest(f"{request_seed}:{payload_digest}")
+    req_digest = payload_digest
     resp = ApprovalRequestCardResponse(
         approval_request_digest=req_digest,
         kind="PROMOTION_APPROVAL",
@@ -596,21 +594,14 @@ def make_promotion_card_response(
         status="PENDING",
         canonical_payload_b64=base64.b64encode(raw_bytes).decode("ascii"),
         canonical_payload_digest=payload_digest,
-        promotion_card=PromotionApprovalCard(
-            proposal_id="promo-1",
-            source_revision_digest=source_rev,
-            target_object_id="proc-verifier-1",
-            target_spine_class="PROCEDURES",
-            expected_head_digest=None,
-            bom_revision_digest=bom_rev,
-        ),
+        promotion_card=None,
     )
     return resp, owner_approval
 
 
 def make_epoch_bump_card_response(
     *,
-    new_delegate_key_id: str,
+    new_delegate_key_id: str | None = None,
     account_id: str = OWNER_PRIMARY,
     node_id: str = NODE_PRIMARY,
     expected_epoch: str = "1",
@@ -619,6 +610,7 @@ def make_epoch_bump_card_response(
     request_seed: str = "epoch-bump-1",
 ) -> tuple[ApprovalRequestCardResponse, dict[str, Any]]:
     """Construct a valid ``EPOCH_BUMP`` card response."""
+    _ = new_delegate_key_id
     new_ks_commit = "s512:" + ("91" * 64)
     policy_update = validate(
         "auth.policy_update",
@@ -634,7 +626,7 @@ def make_epoch_bump_card_response(
     )
     raw_bytes = dumps(policy_update)
     payload_digest = digest_text(record_digest("auth.policy_update", policy_update))
-    req_digest = make_approval_request_digest(f"{request_seed}:{payload_digest}")
+    req_digest = payload_digest
     resp = ApprovalRequestCardResponse(
         approval_request_digest=req_digest,
         kind="EPOCH_BUMP",
@@ -650,7 +642,7 @@ def make_epoch_bump_card_response(
             policy_epoch=new_epoch,
             active_policy_root=POLICY_ROOT_E2,
             keyset_commitment=new_ks_commit,
-            new_delegate_key_id=new_delegate_key_id,
+            new_delegate_key_id=None,
             predecessor_update_digest=None,
         ),
     )
@@ -682,7 +674,7 @@ def make_rebind_card_response(
     )
     raw_bytes = dumps(rebind)
     payload_digest = digest_text(record_digest("client.rebind", rebind))
-    req_digest = make_approval_request_digest(f"{request_seed}:{payload_digest}")
+    req_digest = payload_digest
     resp = ApprovalRequestCardResponse(
         approval_request_digest=req_digest,
         kind="CLIENT_REBIND",
@@ -742,7 +734,7 @@ def make_action_card_response(
     )
     raw_bytes = dumps(intent)
     payload_digest = digest_text(record_digest("action_intent", intent))
-    req_digest = make_approval_request_digest(f"{request_seed}:{payload_digest}")
+    req_digest = payload_digest
     resp = ApprovalRequestCardResponse(
         approval_request_digest=req_digest,
         kind="ACTION_APPROVAL",

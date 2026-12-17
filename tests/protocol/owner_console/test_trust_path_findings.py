@@ -38,14 +38,15 @@ from wwaa_services.ledger_node.contract import (
 )
 from wwaa_services.owner_console import (
     AccountSigningContext,
+    ConsoleProblemError,
     OutcomeAuditLog,
     OwnerConsoleService,
     SessionSecurityStore,
+    build_signed_context,
     create_app,
     verify_and_build_card,
     verify_outcome_log,
 )
-from wwaa_services.owner_console.service import _build_signed_context
 
 from .conftest import (
     NODE_PRIMARY,
@@ -178,10 +179,6 @@ def _build_console_with_backends(
 
 
 @pytest.mark.crypto
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 1: approve_request re-fetches and signs a swapped payload after code check",
-)
 def test_finding_1_swap_after_code_check_is_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -251,10 +248,6 @@ def test_finding_1_swap_after_code_check_is_refused(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 1: approval_request_digest is compared as an echoed string instead of recomputed from payload bytes",
-)
 def test_finding_1_echoed_request_digest_must_equal_recomputed_payload_digest(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -288,16 +281,113 @@ def test_finding_1_echoed_request_digest_must_equal_recomputed_payload_digest(
         seq_client.close()
 
 
+@pytest.mark.unit
+def test_finding_1_swap_between_get_and_post_is_refused(
+    tmp_path: Any,
+    console_harness: ConsoleHarness,
+) -> None:
+    """Node double serves benign MANDATE on fetch 1 (GET) and swaps to CLIENT_REBIND on fetch 2 (POST)."""
+    mandate_resp, _mandate_body = make_mandate_card_response(
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-f1-swap-2",
+        max_amount="50000000",
+    )
+    mandate_dig = mandate_resp.approval_request_digest
+    rebind_resp, _rebind_body = make_rebind_card_response(
+        new_delegate_key_id=console_harness.standby_delegate_key_id,
+    )
+    swapped = rebind_resp.model_copy(update={"approval_request_digest": mandate_dig})
+
+    swap_backend = _SwappingOwnerBackend([mandate_resp, swapped])
+    seq_bk = FakeSequencerBackend(
+        current_epoch=10,
+        observed_epoch=10,
+        max_status_age=24,
+        genesis=console_harness.cold_device.genesis,
+    )
+    app, _svc, _log, clients, seq_client = _build_console_with_backends(
+        console_harness,
+        tmp_path=tmp_path,
+        owner_backends={NODE_PRIMARY: swap_backend},
+        sequencer_backend=seq_bk,
+    )
+    before = _cold_owner_count(console_harness, OWNER_PRIMARY)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as client:
+            page = client.get(f"/approve/{mandate_dig}")
+            assert page.status_code == 200
+            csrf_token, approval_code = extract_csrf_and_code(page.text)
+
+            res = client.post(
+                f"/approve/{mandate_dig}",
+                headers={"Origin": PUBLIC_ORIGIN},
+                data={
+                    "csrf_token": csrf_token,
+                    "decision": "approve",
+                    "approval_code": approval_code,
+                },
+            )
+            assert res.status_code == 422
+            assert ReasonCode.PAYLOAD_DIGEST_MISMATCH.value in res.json()["reason_codes"]
+            assert swap_backend.submissions == []
+            assert seq_bk.policy_updates == []
+            assert _cold_owner_count(console_harness, OWNER_PRIMARY) == before
+    finally:
+        for c in clients:
+            c.close()
+        seq_client.close()
+
+
+@pytest.mark.unit
+def test_finding_1_approve_request_refetch_with_expected_card_refuses_swap(
+    tmp_path: Any,
+    console_harness: ConsoleHarness,
+) -> None:
+    """If approve_request re-fetches with expected_card set, any card mismatch is refused before signing."""
+    mandate_resp, _ = make_mandate_card_response(
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-f1-expected-1",
+    )
+    other_resp, _ = make_mandate_card_response(
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-f1-expected-2",
+        max_amount="999000000",
+    )
+    backend = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    backend.add_card(mandate_resp)
+    backend.add_card(other_resp)
+    _app, svc, _log, clients, seq_client = _build_console_with_backends(
+        console_harness,
+        tmp_path=tmp_path,
+        owner_backends={NODE_PRIMARY: backend},
+    )
+    before = _cold_owner_count(console_harness, OWNER_PRIMARY)
+    try:
+        card_a = svc.fetch_verified_card(mandate_resp.approval_request_digest)
+        with pytest.raises(ConsoleProblemError) as exc_info:
+            svc.approve_request(
+                approval_request_digest=other_resp.approval_request_digest,
+                approval_code="AAAA-BBBB",
+                expected_card=card_a,
+            )
+        assert exc_info.value.status == 422
+        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in exc_info.value.reason_codes
+        assert _cold_owner_count(console_harness, OWNER_PRIMARY) == before
+    finally:
+        for c in clients:
+            c.close()
+        seq_client.close()
+
+
 # ---------------------------------------------------------------------------
 # Finding 4: unbound node summaries shown under "Verified bytes only"
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 4: promotion_card fields (and lying source_revision_digest) are rendered without binding",
-)
 def test_finding_4_promotion_unbound_or_lying_summary_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -399,10 +489,6 @@ def test_finding_4_promotion_unbound_or_lying_summary_refused(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 4: digest-only ACTION_APPROVAL renders unbound action_card fields",
-)
 def test_finding_4_digest_only_action_approval_with_action_card_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -466,10 +552,6 @@ def test_finding_4_digest_only_action_approval_with_action_card_refused(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 4: EPOCH_BUMP renders unbound policy_card.new_delegate_key_id",
-)
 def test_finding_4_epoch_bump_unbound_new_delegate_key_id_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -535,10 +617,6 @@ def test_finding_4_epoch_bump_unbound_new_delegate_key_id_refused(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 5: console accepts requests from any node and lets foreign node shadow owner node",
-)
 def test_finding_5_foreign_node_refused_and_cannot_shadow_owner_node(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -601,10 +679,6 @@ def test_finding_5_foreign_node_refused_and_cannot_shadow_owner_node(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 5: node binding after client rebind is not enforced against attested ledger state",
-)
 def test_finding_5_rebound_standby_node_accepted_and_superseded_node_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -689,16 +763,66 @@ def test_finding_5_rebound_standby_node_accepted_and_superseded_node_refused(
         seq_client.close()
 
 
+@pytest.mark.unit
+def test_finding_5_owner_scoped_fetch_asks_only_owner_candidate_nodes(
+    tmp_path: Any,
+    console_harness: ConsoleHarness,
+) -> None:
+    """When expected_owner is known, foreign nodes are never contacted at all."""
+    sec_policy_root = console_harness.cold_device.genesis.account(OWNER_SECONDARY).active_policy_root
+    assert sec_policy_root is not None
+    genuine_resp, _ = make_mandate_card_response(
+        account_id=OWNER_SECONDARY,
+        node_id=NODE_SECONDARY,
+        cold_key_id=console_harness.cold_device.owner2_key_id,
+        policy_digest=sec_policy_root,
+        mandate_id="mandate-owner2-only",
+    )
+
+    class _CountingOwnerBackend(FakeOwnerBackend):
+        def __init__(self, *, node_id: str, account_id: str | None) -> None:
+            super().__init__(node_id=node_id, account_id=account_id)
+            self.fetch_calls = 0
+
+        def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
+            self.fetch_calls += 1
+            return super().get_approval_request(approval_request_digest)
+
+    node1_bk = _CountingOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    node2_bk = _CountingOwnerBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    node2_bk.add_card(genuine_resp)
+
+    _app, svc, _log, clients, seq_client = _build_console_with_backends(
+        console_harness,
+        tmp_path=tmp_path,
+        owner_backends={NODE_PRIMARY: node1_bk, NODE_SECONDARY: node2_bk},
+    )
+    try:
+        card = svc.fetch_verified_card(
+            genuine_resp.approval_request_digest,
+            expected_owner=OWNER_SECONDARY,
+        )
+        assert card.account_id == OWNER_SECONDARY
+        assert card.node_id == NODE_SECONDARY
+        assert node1_bk.fetch_calls == 0
+        assert node2_bk.fetch_calls == 1
+
+        items, _recent = svc.list_inbox(owner_filter=OWNER_SECONDARY)
+        assert len(items) == 1
+        assert items[0].approval_request_digest == genuine_resp.approval_request_digest
+        assert node1_bk.fetch_calls == 0
+    finally:
+        for c in clients:
+            c.close()
+        seq_client.close()
+
+
 # ---------------------------------------------------------------------------
 # Finding 11: post-signature ledger submission and node delivery failures logged
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.crypto
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding 11: post-signature ledger submission and node delivery failures are not written to audit log",
-)
 def test_finding_11_post_signature_ledger_and_delivery_failures_are_logged(
     tmp_path: Any,
     console_harness: ConsoleHarness,
@@ -896,7 +1020,7 @@ def test_ruling_14_signed_context_fields_pinned_for_every_approval_kind(
             current_epoch=10,
             cold_root_key_id=console_harness.cold_device.owner1_key_id,
         )
-        ctx = _build_signed_context(card=card, acct_ctx=acct_ctx)
+        ctx = build_signed_context(card=card, acct_ctx=acct_ctx)
         expected_pdigest = digest_text(record_digest(card.signed_record_type, card.signed_record))
 
         assert ctx["schema"] == "wwaa-poc/signed.context/1"

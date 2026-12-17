@@ -70,10 +70,13 @@ def generate_approval_code() -> str:
 
 @dataclass(slots=True)
 class ApprovalChallenge:
-    """Per-approval confirmation code bound to one session and one canonical payload."""
+    """Per-approval confirmation code bound to session, account, node, kind, and payload digest."""
 
     code: str
     code_digest: str
+    account_id: str
+    node_id: str
+    kind: str
     canonical_payload_digest: str
     consumed: bool = False
 
@@ -109,14 +112,20 @@ class SessionSecurityStore:
         *,
         session_id: str,
         approval_request_digest: str,
+        account_id: str,
+        node_id: str,
+        kind: str,
         canonical_payload_digest: str,
     ) -> str:
-        """Return an active confirmation code for ``(session_id, approval_request_digest)``."""
+        """Return an active confirmation code bound to session, account, node, kind, and payload."""
         key = (session_id, approval_request_digest)
         existing = self._challenges.get(key)
         if (
             existing is not None
             and not existing.consumed
+            and existing.account_id == account_id
+            and existing.node_id == node_id
+            and existing.kind == kind
             and existing.canonical_payload_digest == canonical_payload_digest
         ):
             return existing.code
@@ -127,6 +136,9 @@ class SessionSecurityStore:
                 self._challenges[key] = ApprovalChallenge(
                     code=code,
                     code_digest=cdig,
+                    account_id=account_id,
+                    node_id=node_id,
+                    kind=kind,
                     canonical_payload_digest=canonical_payload_digest,
                 )
                 return code
@@ -137,6 +149,9 @@ class SessionSecurityStore:
         *,
         session_id: str,
         approval_request_digest: str,
+        account_id: str,
+        node_id: str,
+        kind: str,
         canonical_payload_digest: str,
         supplied_code: str | None,
     ) -> tuple[bool, str]:
@@ -159,8 +174,13 @@ class SessionSecurityStore:
             return False, "No active approval confirmation challenge for this session."
         if challenge.consumed:
             return False, "Per-approval confirmation code has already been used."
-        if challenge.canonical_payload_digest != canonical_payload_digest:
-            return False, "Approval payload digest changed since the confirmation code was issued."
+        if (
+            challenge.account_id != account_id
+            or challenge.node_id != node_id
+            or challenge.kind != kind
+            or challenge.canonical_payload_digest != canonical_payload_digest
+        ):
+            return False, "Approval card binding changed since the confirmation code was issued."
         if not secrets.compare_digest(cleaned, challenge.code):
             return False, "Per-approval confirmation code does not match."
 

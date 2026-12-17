@@ -255,6 +255,9 @@ def create_app(
             approval_code = store.issue_challenge(
                 session_id=request.state.session_id,
                 approval_request_digest=card.approval_request_digest,
+                account_id=card.account_id,
+                node_id=card.node_id,
+                kind=card.kind,
                 canonical_payload_digest=card.canonical_payload_digest,
             )
         return _render(
@@ -342,6 +345,9 @@ def create_app(
         ok_code, code_detail = store.verify_and_consume_code(
             session_id=request.state.session_id,
             approval_request_digest=card.approval_request_digest,
+            account_id=card.account_id,
+            node_id=card.node_id,
+            kind=card.kind,
             canonical_payload_digest=card.canonical_payload_digest,
             supplied_code=supplied_code,
         )
@@ -368,6 +374,7 @@ def create_app(
         outcome = service.approve_request(
             approval_request_digest=card.approval_request_digest,
             approval_code=supplied_code.strip(),
+            verified_card=card,
         )
         return _render(request, "result.html", {"outcome": outcome})
 

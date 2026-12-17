@@ -242,7 +242,10 @@ main {
 
 .status-rejected,
 .status-expired,
-.status-refused {
+.status-refused,
+.status-submission_failed,
+.status-delivery_failed,
+.status-signature_verify_failed {
   background: var(--err-bg);
   color: var(--err-ink);
 }
