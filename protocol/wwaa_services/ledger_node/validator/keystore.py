@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import os
 import secrets
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -55,17 +56,36 @@ def _atomic_write_secret(path: Path, data: bytes) -> None:
             os.close(fd)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
 
 
-def _load_or_generate_keypair(path: Path, suite_id: str) -> tuple[KeyPair, dict[str, Any], str]:
-    """Load an existing keypair from ``path`` or generate and persist a fresh one."""
+def _load_or_generate_keypair(
+    path: Path,
+    suite_id: str,
+    *,
+    allow_generate: bool,
+) -> tuple[KeyPair, dict[str, Any], str]:
+    """Load an existing 0600 keypair from ``path`` or generate on first start only.
+
+    Refuses loose file permissions (any group/other bits set) instead of
+    silently repairing them, and refuses to silently mint a new identity when
+    ``allow_generate`` is False (Ruling 12, findings 23 and 24).
+    """
     spec = SIG_SUITES[suite_id]
     if path.exists():
-        os.chmod(path, 0o600)
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if (mode & 0o077) != 0:
+            raise PermissionError(
+                f"validator secret key file {path} has mode {oct(mode)}; expected 0600 (no group/other access)"
+            )
         raw = path.read_bytes()
         doc = loads_strict(raw, reject_noncanonical=True)
         if not isinstance(doc, dict) or doc.get("schema") != _KEY_FILE_SCHEMA:
@@ -78,6 +98,11 @@ def _load_or_generate_keypair(path: Path, suite_id: str) -> tuple[KeyPair, dict[
             raise ValueError(f"key length mismatch in {path}")
         kp = KeyPair(public_key=pk, secret_key=sk)
     else:
+        if not allow_generate:
+            raise FileNotFoundError(
+                f"validator secret key {path} is missing while a public record or genesis "
+                "already pins an identity; refusing to silently mint a new key"
+            )
         kp = generate_sig_keypair(suite_id)
         doc = {
             "schema": _KEY_FILE_SCHEMA,
@@ -125,6 +150,7 @@ class ValidatorKeystore:
         keys_dir: Path,
         pub_dir: Path,
         signing_profile: SigningProfile = SigningProfile.PRODUCTION_128S,
+        genesis_path: Path | None = None,
     ) -> None:
         self.validator_id = validator_id
         self.keys_dir = Path(keys_dir)
@@ -134,9 +160,17 @@ class ValidatorKeystore:
         self.keys_dir.mkdir(parents=True, exist_ok=True)
         self.pub_dir.mkdir(parents=True, exist_ok=True)
 
+        # Refuse silent key re-minting once a public record or genesis already exists.
+        identity_pinned = (self.pub_dir / "validator_public_key.json").exists() or (
+            genesis_path is not None and Path(genesis_path).exists()
+        )
+        allow_generate = not identity_pinned
+
         # Always ensure a real 128s signing key exists on disk (mode 0600).
         kp_s, rec_s, kid_s = _load_or_generate_keypair(
-            self.keys_dir / _KEY_FILE_128S, SUITE_SLH_DSA_128S
+            self.keys_dir / _KEY_FILE_128S,
+            SUITE_SLH_DSA_128S,
+            allow_generate=allow_generate,
         )
         self._key_128s = LoadedValidatorKey(
             suite_id=SUITE_SLH_DSA_128S,
@@ -148,7 +182,9 @@ class ValidatorKeystore:
         self._key_128f: LoadedValidatorKey | None = None
         if self.signing_profile is SigningProfile.TEST_128F:
             kp_f, rec_f, kid_f = _load_or_generate_keypair(
-                self.keys_dir / _KEY_FILE_128F, SUITE_SLH_DSA_128F
+                self.keys_dir / _KEY_FILE_128F,
+                SUITE_SLH_DSA_128F,
+                allow_generate=allow_generate,
             )
             self._key_128f = LoadedValidatorKey(
                 suite_id=SUITE_SLH_DSA_128F,

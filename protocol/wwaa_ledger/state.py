@@ -15,20 +15,19 @@ from __future__ import annotations
 from typing import Any
 
 from wwaa_core.canonical import dumps, format_amount, format_index
-from wwaa_core.dst import digest, digest_text
+from wwaa_core.dst import digest, digest_text, tag_for
 
 from wwaa_ledger.journal import Journal
 
-# Pending registry entries. CHANGE REQUESTS names each tag.
 _TAGS = {
-    "balances": "wwaa-poc/v1/ledger.substate.balances",
-    "holds": "wwaa-poc/v1/ledger.substate.holds",
-    "bonds": "wwaa-poc/v1/ledger.substate.bonds",
-    "budgets": "wwaa-poc/v1/ledger.substate.budgets",
-    "policy": "wwaa-poc/v1/ledger.substate.policy",
-    "log": "wwaa-poc/v1/ledger.substate.log",
+    "balances": tag_for("ledger.substate.balances"),
+    "holds": tag_for("ledger.substate.holds"),
+    "bonds": tag_for("ledger.substate.bonds"),
+    "budgets": tag_for("ledger.substate.budgets"),
+    "policy": tag_for("ledger.substate.policy"),
+    "log": tag_for("ledger.substate.log"),
 }
-_ROOT_TAG = "wwaa-poc/v1/ledger.substate.root"
+_ROOT_TAG = tag_for("ledger.substate.root")
 
 
 def _hash(tag: str, document: dict[str, Any]) -> str:

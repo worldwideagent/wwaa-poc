@@ -114,16 +114,14 @@ def _sign_obs_statement(
     return stmt, sig_block, env
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [1, 2]: direct bond_release/unfreeze admitted without ownership check",
-)
 def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """Sam cannot release Alex's bond; accounts cannot send bond_unfreeze or bond_slash directly."""
+    """Sam cannot release Alex's bond; accounts cannot send ledger-only payloads; owners can release free cover and sweep own spendable."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
         bond_terms_digest = next(iter(ledger.genesis.initial_bond_terms.keys()))
         alex_bond_before = _acct_booked(client.get_ledger_account("alex"), "bond_free:alex")
 
@@ -153,46 +151,219 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
             idempotency_key="idem-steal-alex-bond",
         )
         assert steal_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in steal_res.reason_codes
         assert _acct_booked(client.get_ledger_account("alex"), "bond_free:alex") == alex_bond_before
 
-        # Attack 2: Account tries to send bond_unfreeze directly.
-        unfreeze_payload = validate(
-            "ledger.payload.bond_unfreeze",
+        # Attack 2: Account tries to send ledger-only direct payloads (unfreeze, slash, freeze, post, decision, issue_fixture).
+        ledger_only_cases: list[tuple[str, dict[str, Any]]] = [
+            (
+                "ledger.payload.bond_unfreeze",
+                validate(
+                    "ledger.payload.bond_unfreeze",
+                    {
+                        "schema": "wwaa-poc/ledger.payload.bond_unfreeze/1",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "frozen_account": "bond_frozen:alex",
+                        "bond_account": "bond_free:alex",
+                        "amount": "1000000",
+                        "decision_digest": digest_text(digest("wwaa-poc/v1/decision.record", b"fake")),
+                    },
+                ),
+            ),
+            (
+                "ledger.payload.bond_freeze",
+                validate(
+                    "ledger.payload.bond_freeze",
+                    {
+                        "schema": "wwaa-poc/ledger.payload.bond_freeze/1",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "bond_account": "bond_free:alex",
+                        "frozen_account": "bond_frozen:alex",
+                        "amount": "1000000",
+                        "decision_digest": digest_text(digest("wwaa-poc/v1/decision.record", b"fake-f")),
+                    },
+                ),
+            ),
+            (
+                "ledger.payload.bond_slash",
+                validate(
+                    "ledger.payload.bond_slash",
+                    {
+                        "schema": "wwaa-poc/ledger.payload.bond_slash/1",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "frozen_account": "bond_frozen:alex",
+                        "payee_account": "commons:reserve",
+                        "amount": "1000000",
+                        "decision_digest": digest_text(digest("wwaa-poc/v1/decision.record", b"fake-s")),
+                    },
+                ),
+            ),
+            (
+                "ledger.payload.bond_post",
+                validate(
+                    "ledger.payload.bond_post",
+                    {
+                        "schema": "wwaa-poc/ledger.payload.bond_post/1",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "bond_terms_digest": bond_terms_digest,
+                        "payer_account": "spendable:alex",
+                        "bond_account": "bond_free:alex",
+                        "amount": "1000000",
+                    },
+                ),
+            ),
+            (
+                "ledger.payload.decision_record",
+                validate(
+                    "ledger.payload.decision_record",
+                    {
+                        "schema": "wwaa-poc/ledger.payload.decision_record/1",
+                        "decision_record_digest": digest_text(digest("wwaa-poc/v1/decision.record", b"fake-d")),
+                    },
+                ),
+            ),
+            (
+                "ledger.payload.issue_fixture",
+                validate(
+                    "ledger.payload.issue_fixture",
+                    {
+                        "schema": "wwaa-poc/ledger.payload.issue_fixture/1",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "beneficiary_account": "spendable:alex",
+                        "amount": "1000000",
+                    },
+                ),
+            ),
+        ]
+        for idx, (ptype, body) in enumerate(ledger_only_cases):
+            op_id = f"op-direct-refuse-{idx}"
+            env = sign_wwap_envelope(
+                crypto_rig,
+                ledger.genesis,
+                account_id="alex",
+                payload_type=ptype,
+                payload=body,
+                operation_id=op_id,
+            )
+            res = client.submit_ledger_op(
+                LedgerOpRequest(operation_id=op_id, envelope=env),
+                idempotency_key=f"idem-direct-refuse-{idx}",
+            )
+            assert res.status == "REJECTED", ptype
+            assert ReasonCode.GRANT_RESTRICTED in res.reason_codes, ptype
+
+        # Attack 3: Sam tries to sweep Alex's spendable account.
+        sweep_policy_digest = digest_text(digest("wwaa-poc/v1/ledger.payload.demurrage_sweep", b"pol"))
+        bad_sweep = validate(
+            "ledger.payload.demurrage_sweep",
             {
-                "schema": "wwaa-poc/ledger.payload.bond_unfreeze/1",
+                "schema": "wwaa-poc/ledger.payload.demurrage_sweep/1",
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
-                "frozen_account": "bond_frozen:alex",
-                "bond_account": "bond_free:alex",
-                "amount": "1000000",
-                "decision_digest": digest_text(digest("wwaa-poc/v1/decision.record", b"fake")),
+                "source_account": "spendable:alex",
+                "collector_account": "commons:collector",
+                "amount": "1",
+                "policy_digest": sweep_policy_digest,
+                "interval_epochs": "1",
+                "balance_version": "1",
+                "accrual_key": "accrual-bad-1",
             },
         )
-        unfreeze_env = sign_wwap_envelope(
-            crypto_rig,
-            ledger.genesis,
-            account_id="alex",
-            payload_type="ledger.payload.bond_unfreeze",
-            payload=unfreeze_payload,
-            operation_id="op-direct-unfreeze",
+        bad_sweep_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-bad-sweep",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="ledger.payload.demurrage_sweep",
+                    payload=bad_sweep,
+                    operation_id="op-bad-sweep",
+                ),
+            ),
+            idempotency_key="idem-bad-sweep",
         )
-        unf_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-direct-unfreeze", envelope=unfreeze_env),
-            idempotency_key="idem-direct-unfreeze",
+        assert bad_sweep_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in bad_sweep_res.reason_codes
+
+        # Authorised owner BOND_RELEASE (Alex releases part of own unlocked free bond with no open holds).
+        own_rel = validate(
+            "ledger.payload.bond_release",
+            {
+                "schema": "wwaa-poc/ledger.payload.bond_release/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "bond_terms_digest": bond_terms_digest,
+                "bond_account": "bond_free:alex",
+                "payee_account": "spendable:alex",
+                "amount": "1000000",
+            },
         )
-        assert unf_res.status == "REJECTED"
-        assert ReasonCode.GRANT_RESTRICTED in unf_res.reason_codes
+        own_rel_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-alex-own-bond-rel",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="ledger.payload.bond_release",
+                    payload=own_rel,
+                    operation_id="op-alex-own-bond-rel",
+                ),
+            ),
+            idempotency_key="idem-alex-own-bond-rel",
+        )
+        assert own_rel_res.status == "FINAL"
+        assert _acct_booked(client.get_ledger_account("alex"), "spendable:alex") == 1_000_000
+
+        # Authorised owner DEMURRAGE_SWEEP (Sam sweeps own spendable account after +1h).
+        hooks.advance_clock(ClockAdvanceRequest(hours=1, reason="accrue decay"), idempotency_key="clk-f1-1h")
+        sam_acct_1h = client.get_ledger_account("sam")
+        sam_row_1h = next(r for r in sam_acct_1h.accounts if r.account_ref == "spendable:sam")
+        accrued_sam = parse_amount(sam_row_1h.booked) - parse_amount(sam_row_1h.live)
+        assert accrued_sam > 0
+        own_sweep = validate(
+            "ledger.payload.demurrage_sweep",
+            {
+                "schema": "wwaa-poc/ledger.payload.demurrage_sweep/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "source_account": "spendable:sam",
+                "collector_account": "commons:collector",
+                "amount": str(accrued_sam),
+                "policy_digest": sweep_policy_digest,
+                "interval_epochs": "1",
+                "balance_version": "1",
+                "accrual_key": "accrual-sam-1",
+            },
+        )
+        own_sweep_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-sam-own-sweep",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="ledger.payload.demurrage_sweep",
+                    payload=own_sweep,
+                    operation_id="op-sam-own-sweep",
+                ),
+            ),
+            idempotency_key="idem-sam-own-sweep",
+        )
+        assert own_sweep_res.status == "FINAL"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [3]: co-signed observation not bound to hold/slot and reusable",
-)
 def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
 ) -> None:
-    """Completion observation settles only act1-primary; reusing it on act1-secondary or T2 is refused."""
+    """Completion observation settles only act1-primary; reusing it on act1-secondary or T2 is refused, and Act 1 reaches golden numbers."""
     act1 = golden["act1"]
     primary = act1["primary"]
     secondary = act1["secondary"]
@@ -203,6 +374,25 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         assert hooks is not None
 
         terms, term_cid = build_act1_terms(ledger.genesis, golden)
+
+        # Unauthorised HOLD_OPEN: bond obligor (Alex) cannot open a hold against own bond.
+        self_open = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-f3-alex-self-open",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="terms",
+                    payload=terms,
+                    operation_id="op-f3-alex-self-open",
+                ),
+            ),
+            idempotency_key="idem-f3-alex-self-open",
+        )
+        assert self_open.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in self_open.reason_codes
+
         open_env = sign_wwap_envelope(
             crypto_rig,
             ledger.genesis,
@@ -240,6 +430,37 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
             idempotency_key="idem-f3-obs1",
         )
         assert obs_res.status in {"ACCEPTED", "FINAL"}
+        assert obs_res.checkpoint_seq is not None
+
+        # Unauthorised HOLD_SETTLE: payer (Sam) cannot instruct HOLD_SETTLE.
+        sam_settle = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "act1-primary",
+                "op": "HOLD_SETTLE",
+                "amount": str(primary["principal"]),
+                "basis_digest": obs_digest,
+            },
+        )
+        sam_settle_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-f3-sam-settle",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="vouch.instruction",
+                    payload=sam_settle,
+                    operation_id="op-f3-sam-settle",
+                ),
+            ),
+            idempotency_key="idem-f3-sam-settle",
+        )
+        assert sam_settle_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in sam_settle_res.reason_codes
 
         # Legitimate settlement of act1-primary succeeds.
         settle_pri = validate(
@@ -347,16 +568,58 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         assert steal_sec2_res.status == "REJECTED"
         assert client.get_ledger_hold("act1-secondary").state == "OPEN"
 
+        # Act 1 regression: advance +24h to +96h, payer (Sam) releases act1-secondary after claim window,
+        # and Act 1 golden numbers remain exact!
+        hooks.advance_clock(
+            ClockAdvanceRequest(
+                hours=secondary["terminal_epoch"] - primary["terminal_epoch"],
+                reason="f3 +96h",
+            ),
+            idempotency_key="clk-f3-96",
+        )
+        rel_sec = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "act1-secondary",
+                "op": "HOLD_RELEASE",
+                "amount": str(secondary["principal"]),
+                "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"act1-cw-96")),
+            },
+        )
+        rel_sec_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-f3-rel-sec",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="vouch.instruction",
+                    payload=rel_sec,
+                    operation_id="op-f3-rel-sec",
+                ),
+            ),
+            idempotency_key="idem-f3-rel-sec",
+        )
+        assert rel_sec_res.status == "FINAL"
+        assert client.get_ledger_hold("act1-secondary").state == "RELEASED"
+        assert _acct_booked(client.get_ledger_account("alex"), "spendable:alex") == primary["payee_amount"]
+        expected_min_decay = (
+            primary["hold_decay"]
+            + primary["lien_decay"]
+            + secondary["hold_decay"]
+            + secondary["lien_decay"]
+        )
+        assert _acct_booked(client.get_ledger_account("commons:collector"), "commons:collector") >= expected_min_decay
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [8, 10]: HOLD_REFUND_BREACH accepts any unrelated decision digest",
-)
+
 def test_finding_8_10_breach_refund_refuses_unrelated_decision(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
 ) -> None:
-    """An equivocation decision on a bond must NOT authorise Sam to breach-refund an open hold."""
+    """An equivocation decision on a bond must NOT authorise Sam to breach-refund; payee admission DOES."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
 
@@ -415,7 +678,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
         )
         assert ev_res.status == "FINAL"
         journal_page = client.get_ledger_journal(limit=100)
-        dec_tx = next(e.transaction for e in journal_page.entries if e.op == "DECISION_RECORD")
+        dec_tx = next(e.transaction for e in journal_page.entries if e.transaction["op"] == "DECISION_RECORD")
         unrelated_decision = dec_tx["decision_ref"]
         assert unrelated_decision is not None
 
@@ -468,17 +731,45 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
         assert ReasonCode.PRINCIPAL_MISMATCH in ref_res.reason_codes
         assert client.get_ledger_hold("act1-primary").state == "OPEN"
 
+        # 3. Authorised HOLD_REFUND_BREACH: payee (Alex) admits breach and refunds Sam.
+        good_refund = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "act1-primary",
+                "op": "HOLD_REFUND_BREACH",
+                "amount": str(golden["act1"]["primary"]["principal"]),
+                "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_refund_breach", b"admit")),
+            },
+        )
+        good_ref_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-f8-good-refund",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="vouch.instruction",
+                    payload=good_refund,
+                    operation_id="op-f8-good-refund",
+                ),
+            ),
+            idempotency_key="idem-f8-good-refund",
+        )
+        assert good_ref_res.status == "FINAL"
+        assert client.get_ledger_hold("act1-primary").state == "RELEASED"
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [11]: equivocation verified without bodies and replayable when swapped",
-)
+
 def test_finding_11_equivocation_requires_bodies_and_deduplicates(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """Equivocation requires both bodies, matches by declared slot across op ids, and rejects replays."""
+    """Equivocation requires both bodies, matches by declared slot across op ids, rejects replays, and auto-slashes after response window."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
         subj = digest_text(digest("wwaa-poc/v1/terms", b"f11-subj"))
 
         # 1. Submitting equivocation.evidence WITHOUT registering the two bodies MUST be refused.
@@ -587,6 +878,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
             idempotency_key="idem-f11-real",
         )
         assert res_real.status == "FINAL"
+        assert _acct_booked(client.get_ledger_account("alex"), "bond_frozen:alex") > 0
 
         # 3. Swapping (second, first) for the same key + body pair MUST be rejected as duplicate.
         ev_swapped = build_equivocation_evidence(
@@ -613,11 +905,17 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
         )
         assert res_swapped.status == "REJECTED"
 
+        # 4. Advancing clock past response_window_epochs automatically executes ledger-principal BOND_SLASH.
+        bond_terms = next(iter(ledger.genesis.initial_bond_terms.values()))
+        resp_win = int(bond_terms["response_window_epochs"])
+        hooks.advance_clock(
+            ClockAdvanceRequest(hours=resp_win + 1, reason="response window elapsed"),
+            idempotency_key="clk-f11-slash",
+        )
+        assert _acct_booked(client.get_ledger_account("alex"), "bond_frozen:alex") == 0
+        assert _acct_booked(client.get_ledger_account("commons:reserve"), "commons:reserve") > 0
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [15]: validator re-execution of client.rebind picks first keyset in block",
-)
+
 def test_finding_15_two_policy_updates_including_rebind_in_one_block(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -711,10 +1009,6 @@ def test_finding_15_two_policy_updates_including_rebind_in_one_block(
         assert r1.checkpoint_seq == r2.checkpoint_seq == "1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [19]: client.rebind accepts unsigned new_keyset replacing cold root",
-)
 def test_finding_19_rebind_refuses_unsigned_new_keyset(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -775,15 +1069,43 @@ def test_finding_19_rebind_refuses_unsigned_new_keyset(
         assert err.value.status_code in (400, 403, 422)
         assert client.get_account_status("sam").keyset["cold_root_key_id"] == st_sam.keyset["cold_root_key_id"]
 
+        # Unauthorised POLICY_UPDATE: delegate key signing auth.policy_update is refused (POLICY_UPDATE_NOT_COLD_ROOT).
+        pol_body = validate(
+            "auth.policy_update",
+            {
+                "schema": "wwaa-poc/auth.policy_update/1",
+                "account_id": "sam",
+                "expected_policy_epoch": "1",
+                "policy_epoch": "2",
+                "active_policy_root": digest_text(digest("wwaa-poc/v1/auth.policy_update", b"del-bad")),
+                "predecessor_update_digest": None,
+                "keyset_commitment": st_sam.policy_state["keyset_commitment"],
+            },
+        )
+        del_env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="auth.policy_update",
+            payload=pol_body,
+            operation_id="op-del-pol-bad",
+        )
+        with pytest.raises(LedgerClientError) as del_pol_err:
+            client.submit_policy_update(
+                PolicyUpdateRequest(
+                    record_type="auth.policy_update",
+                    body=pol_body,
+                    signature=del_env["att"][0],
+                ),
+                idempotency_key="idem-del-pol-bad",
+            )
+        assert ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT in del_pol_err.value.reason_codes
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [20]: ledger enforces no mandate registration or budget cap on HOLD_OPEN",
-)
+
 def test_finding_20_mandate_registration_enforces_ledger_budget(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """Registering a 600 KNC cold-signed mandate causes a 1,900 KNC terms hold to fail BUDGET_EXCEEDED."""
+    """Registering a 600 KNC cold-signed mandate allows <=600 KNC and refuses 1,900 KNC with BUDGET_EXCEEDED."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
         st_sam = client.get_account_status("sam")
@@ -818,6 +1140,22 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                 },
             },
         )
+        # Unauthorised: delegate key cannot register auth.mandate (cold root required).
+        del_mandate_env = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="sam",
+            payload_type="auth.mandate",
+            payload=mandate_body,
+            operation_id="op-reg-mandate-del-bad",
+        )
+        del_m_res = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-reg-mandate-del-bad", envelope=del_mandate_env),
+            idempotency_key="idem-reg-mandate-del-bad",
+        )
+        assert del_m_res.status == "REJECTED"
+        assert ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT in del_m_res.reason_codes
+
         m_mat = prepare_signed_context(
             suite_id=SUITE_SLH_DSA_128S,
             execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
@@ -900,3 +1238,48 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
         )
         assert big_res.status == "REJECTED"
         assert ReasonCode.BUDGET_EXCEEDED in big_res.reason_codes
+
+        # A 400 KNC hold within the 600 KNC cap succeeds!
+        ok_terms = pin(
+            {
+                "hash_suite": "shake256-512",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "price": "400000000",
+                "fees": [],
+                "holds": [
+                    {
+                        "hold_id": "hold-within-f20",
+                        "amount": "400000000",
+                        "release_rule_digest": digest_text(digest("wwaa-poc/v1/terms", b"r2")),
+                        "max_hold_epochs": "24",
+                        "default_action": "release",
+                    }
+                ],
+                "completion_predicate_digest": digest_text(digest("wwaa-poc/v1/terms", b"p2")),
+                "dispute_policy_digest": digest_text(digest("wwaa-poc/v1/terms", b"d2")),
+                "rights_dependencies": [],
+                "observation_slots": [],
+                "bond_ref": bond_ref,
+            },
+            {
+                "schema": "wwaa-poc/app_terms/1",
+                "app_schema_cid": digest_text(digest("wwaa-poc/v1/app_schema", b"{}")),
+                "body": {"k": "within"},
+            },
+        ).terms
+        ok_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-f20-within",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=ok_terms,
+                    operation_id="op-f20-within",
+                ),
+            ),
+            idempotency_key="idem-f20-within",
+        )
+        assert ok_res.status == "FINAL"

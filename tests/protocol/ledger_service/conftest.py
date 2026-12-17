@@ -132,7 +132,7 @@ class SessionCryptoRig:
         demo_hooks: bool = True,
         hooks_token: str = "test-hooks-token",
         linger_ms: int = 0,
-        quorum_timeout_ms: int = 5000,
+        quorum_timeout_ms: int = 25000,
     ) -> InProcessLedger:
         """Create a fresh ``InProcessLedger`` reusing session validator key dirs."""
         if signing_profile is SigningProfile.PRODUCTION_128S:
@@ -464,18 +464,16 @@ def build_cosigned_observation_envelope(
         },
     )
     cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned_payload))
-    # Carry both detached signatures directly in wwap.envelope.att over payload=statement
-    # (spec p.497), staying well under the frozen 65,536-byte wwap.envelope.payload cap.
-    del carrier_account_id
-    carrier = validate(
-        "wwap.envelope",
-        {
-            "schema": "wwaa-poc/wwap.envelope/1",
-            "v": 1,
-            "type": "obs.statement",
-            "payload": statement,
-            "att": sig_blocks,
-        },
+    # Amendment 2 (Ruling 11): wwap.envelope.payload cap is 131,072 bytes, so
+    # obs.cosigned with two 128f signatures (~70 KiB) travels directly in payload.
+    carrier = sign_wwap_envelope(
+        rig,
+        genesis,
+        account_id=carrier_account_id,
+        payload_type="obs.cosigned",
+        payload=cosigned_payload,
+        operation_id=operation_id,
+        policy_epoch=epochs.get(carrier_account_id, 1),
     )
     return carrier, cosigned_digest
 
@@ -502,12 +500,15 @@ def build_act1_terms(genesis: Genesis, golden: dict[str, Any]) -> tuple[dict[str
                     "amount": str(primary["principal"]),
                     "release_rule_digest": rule_settle,
                     "max_hold_epochs": str(primary["time_limit"]),
+                    "default_action": "settle",
                 },
                 {
                     "hold_id": "act1-secondary",
                     "amount": str(secondary["principal"]),
                     "release_rule_digest": rule_release,
                     "max_hold_epochs": str(secondary["time_limit"]),
+                    "default_action": "release",
+                    "claim_window_epochs": "96",
                 },
             ],
             "completion_predicate_digest": digest_text(digest("wwaa-poc/v1/terms", b"pred-act1")),

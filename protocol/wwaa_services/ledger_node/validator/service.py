@@ -33,9 +33,10 @@ from typing import Any
 
 from fastapi import FastAPI
 from wwaa_core.canonical import dumps, format_index, parse_index
+from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode
 from wwaa_ledger.checkpoint import build_checkpoint, verify_checkpoint
-from wwaa_ledger.journal import JournalError
+from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.state import substate_digests
 
@@ -57,6 +58,7 @@ from wwaa_services.ledger_node.sequencer.translation import (
     clone_journal_in_memory,
     open_threadsafe_journal,
     reexecute_proposal_transactions,
+    replica_substates,
 )
 from wwaa_services.ledger_node.validator.keystore import ValidatorKeystore
 from wwaa_services.ledger_node.validator.store import EquivocationRefusedError, ValidatorVoteStore
@@ -66,6 +68,21 @@ def _log_validator_event(validator_id: str, event: str, **fields: Any) -> None:
     record = {"service": validator_id, "event": event, **fields}
     sys.stdout.write(json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n")
     sys.stdout.flush()
+
+
+_JOURNAL_COMPARTMENTS = frozenset({"balances", "bonds", "budgets", "holds", "log", "policy"})
+
+
+def _journal_compartments_from_manifest(manifest: dict[str, Any]) -> dict[str, str]:
+    return {
+        str(leaf["label"]): str(leaf["revision_root"])
+        for leaf in manifest["compartments"]
+        if str(leaf["label"]) in _JOURNAL_COMPARTMENTS
+    }
+
+
+def _genesis_content_digest(genesis: Genesis) -> str:
+    return digest_text(digest(tag_for("genesis"), genesis.canonical_bytes))
 
 
 class ValidatorService:
@@ -85,16 +102,37 @@ class ValidatorService:
             keys_dir=config.keys_dir,
             pub_dir=config.pub_dir,
             signing_profile=config.signing_profile,
+            genesis_path=config.genesis_path,
         )
         self._vote_store = ValidatorVoteStore(config.data_dir / "validator_votes.sqlite3")
         self._journal = open_threadsafe_journal(config.data_dir / "replica.sqlite3")
-        self._genesis: Genesis | None = genesis
+        self._genesis: Genesis | None = None
         self._meta: ReplicaMetadata | None = None
-        if self._genesis is not None:
-            self._init_metadata_locked(self._genesis)
+        self._replica_error: str | None = None
+        self._staged_cache: (
+            tuple[int, str, str | None, Journal, ReplicaMetadata, dict[str, str]] | None
+        ) = None
+
+        try:
+            initial_genesis = genesis
+            if initial_genesis is None and config.genesis_path.is_file():
+                initial_genesis = load_genesis(config.genesis_path)
+            if initial_genesis is not None:
+                self._bind_genesis_locked(initial_genesis, raise_on_error=True)
+        except Exception:
+            self._journal.close()
+            self._vote_store.close()
+            raise
+
+    def _clear_staged_cache_locked(self) -> None:
+        if self._staged_cache is not None:
+            cached_journal = self._staged_cache[3]
+            self._staged_cache = None
+            cached_journal.close()
 
     def close(self) -> None:
         with self._lock:
+            self._clear_staged_cache_locked()
             self._journal.close()
             self._vote_store.close()
 
@@ -119,8 +157,107 @@ class ValidatorService:
         app = create_validator_app(self)
         return install_json_request_logging(app, service_id=self.validator_id)
 
+    def _bind_genesis_locked(self, genesis: Genesis, *, raise_on_error: bool) -> None:
+        """Verify validator key matches genesis, pin vote-store identity, and reconcile crash intents."""
+        expected_key_id: str | None = None
+        for member in genesis.validators.members:
+            if member.validator_id == self.validator_id:
+                expected_key_id = member.key_id
+                break
+        if expected_key_id is None or expected_key_id != self.key_id:
+            msg = (
+                f"validator {self.validator_id!r} active key {self.key_id} does not match "
+                f"genesis-pinned key {expected_key_id!r}"
+            )
+            self._replica_error = msg
+            if raise_on_error:
+                raise ValueError(msg)
+            return
+
+        g_digest = _genesis_content_digest(genesis)
+        try:
+            self._vote_store.bind_identity(genesis_digest=g_digest, key_id=self.key_id)
+        except ValueError as exc:
+            self._replica_error = str(exc)
+            if raise_on_error:
+                raise
+            return
+
+        # Re-open journal with ledger_principal enforced now that genesis is known.
+        self._journal._ledger_principal = genesis.ledger.issuer  # noqa: SLF001
+        self._genesis = genesis
+        self._reconcile_pending_final_locked(raise_on_corruption=raise_on_error)
+        self._init_metadata_locked(genesis)
+        # Verify replica SQLite matches finalised head when no pending final remains.
+        if self._replica_error is None:
+            head = self._vote_store.head()
+            if head is not None:
+                fin = self._vote_store.get_finalized(head.sequence)
+                if fin is not None:
+                    expected_j = _journal_compartments_from_manifest(fin["compartment_manifest"])
+                    actual_j = substate_digests(self._journal)
+                    if actual_j != expected_j:
+                        msg = (
+                            f"validator {self.validator_id!r} replica journal does not match "
+                            f"finalised head sequence {head.sequence}"
+                        )
+                        self._replica_error = msg
+                        if raise_on_error:
+                            raise RuntimeError(msg)
+
+    def _reconcile_pending_final_locked(self, *, raise_on_corruption: bool) -> None:
+        """Detect and repair a half-applied final block left by a crash between DB writes."""
+        pending = self._vote_store.get_pending_final()
+        if pending is None:
+            return
+        actual_j = substate_digests(self._journal)
+        pending_j = _journal_compartments_from_manifest(
+            pending["finalized_dict"]["compartment_manifest"]
+        )
+        if actual_j == pending_j:
+            try:
+                self._vote_store.record_finalized(
+                    sequence=pending["sequence"],
+                    body_digest=pending["body_digest"],
+                    issued_at=pending["issued_at"],
+                    finalized_dict=pending["finalized_dict"],
+                    meta_dict=pending["meta_dict"],
+                )
+            except Exception as exc:
+                self._replica_error = f"failed to promote pending final {pending['sequence']}: {exc}"
+                if raise_on_corruption:
+                    raise RuntimeError(self._replica_error) from exc
+                return
+            self._meta = ReplicaMetadata.from_dict(pending["meta_dict"])
+            self._replica_error = None
+            return
+
+        head = self._vote_store.head()
+        head_matches = False
+        if head is None:
+            head_matches = self._journal.transaction_count() == 0
+        else:
+            fin = self._vote_store.get_finalized(head.sequence)
+            if fin is not None:
+                head_matches = actual_j == _journal_compartments_from_manifest(
+                    fin["compartment_manifest"]
+                )
+        if head_matches:
+            self._vote_store.clear_pending_final()
+            self._replica_error = None
+            return
+
+        msg = (
+            f"validator {self.validator_id!r} replica journal matches neither head nor "
+            f"pending final sequence {pending['sequence']}"
+        )
+        self._replica_error = msg
+        if raise_on_corruption:
+            raise RuntimeError(msg)
+
     def _ensure_genesis_locked(self) -> tuple[Genesis, ReplicaMetadata]:
         if self._genesis is not None and self._meta is not None:
+            self._reconcile_pending_final_locked(raise_on_corruption=False)
             return self._genesis, self._meta
         if not self.config.genesis_path.is_file():
             raise LedgerProblemError(
@@ -142,9 +279,17 @@ class ValidatorService:
                 reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                 retryable=False,
             ) from exc
-        self._genesis = loaded
-        self._init_metadata_locked(loaded)
-        assert self._meta is not None
+        self._bind_genesis_locked(loaded, raise_on_error=False)
+        if self._replica_error is not None or self._meta is None:
+            raise LedgerProblemError(
+                code="VERIFICATION_UNAVAILABLE",
+                status=503,
+                title="Validator Identity or Replica Error",
+                detail=self._replica_error or "validator not initialized",
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                retryable=False,
+            )
+        assert self._genesis is not None
         return self._genesis, self._meta
 
     def _init_metadata_locked(self, genesis: Genesis) -> None:
@@ -159,8 +304,18 @@ class ValidatorService:
             head = self._vote_store.head()
             head_seq = "0" if head is None else format_index(head.sequence)
             head_digest = None if head is None else head.body_digest
+            pending_exists = self._vote_store.get_pending_final() is not None
+            key_mismatch = (
+                self._genesis is not None
+                and self.key_id not in self._genesis.validators.validator_set["key_ids"]
+            )
+            status = (
+                "degraded"
+                if (self._replica_error is not None or pending_exists or key_mismatch)
+                else "ok"
+            )
             return ValidatorHealthResponse(
-                status="ok",
+                status=status,
                 validator_id=self.validator_id,
                 validator_key_id=self.key_id,
                 head_sequence=head_seq,
@@ -194,6 +349,10 @@ class ValidatorService:
         del idempotency_key
         with self._lock:
             genesis, meta = self._ensure_genesis_locked()
+            if self._replica_error is not None:
+                return self._reject_proposal(
+                    body, ReasonCode.VERIFICATION_UNAVAILABLE, self._replica_error
+                )
             seq = parse_index(body.body["sequence"])
 
             # 1. Profile & execution domain checks.
@@ -270,6 +429,7 @@ class ValidatorService:
             # 4. Re-execute every transaction on an isolated staged replica copy.
             staged_journal = clone_journal_in_memory(self._journal)
             staged_meta = meta.clone()
+            keep_staged = False
             prior_leaves = staged_meta.history_leaves()
             checkpoint_anchor = (
                 genesis.ledger.genesis_checkpoint_digest if expected_prev is None else expected_prev
@@ -283,7 +443,7 @@ class ValidatorService:
                     checkpoint_anchor=checkpoint_anchor,
                 )
                 staged_journal.verify_conservation()
-                local_substates = substate_digests(staged_journal)
+                local_substates = replica_substates(staged_journal, staged_meta)
                 local_proposed = build_checkpoint(
                     height=seq,
                     previous_checkpoint_digest=expected_prev,
@@ -299,97 +459,114 @@ class ValidatorService:
                     genesis_sequence=0,
                 )
             except TranslationRejected as exc:
+                staged_journal.close()
                 return self._reject_proposal(body, exc.reason, exc.detail)
             except (JournalError, ValueError) as exc:
-                return self._reject_proposal(body, ReasonCode.PAYLOAD_DIGEST_MISMATCH, str(exc))
-            finally:
                 staged_journal.close()
+                return self._reject_proposal(body, ReasonCode.PAYLOAD_DIGEST_MISMATCH, str(exc))
 
-            # 5. Compare every sub-state digest, manifest, roots, and body bytes.
-            proposed_manifest_dict = body.compartment_manifest.model_dump(mode="json", by_alias=True)
-            proposed_compartments = {
-                leaf["label"]: leaf["revision_root"]
-                for leaf in proposed_manifest_dict["compartments"]
-            }
-            if proposed_compartments != local_substates:
-                return self._reject_proposal(
-                    body,
-                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    "sub-state digests do not match validator re-execution",
-                )
-            if local_proposed.tx_root != body.tx_root:
-                return self._reject_proposal(
-                    body,
-                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    "tx_root does not match validator re-execution",
-                )
-            if dumps(local_proposed.compartment_manifest) != dumps(proposed_manifest_dict):
-                return self._reject_proposal(
-                    body,
-                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    "compartment_manifest does not match validator re-execution",
-                )
-            if local_proposed.body_digest != body.body_digest or dumps(local_proposed.body) != dumps(
-                body.body
-            ):
-                return self._reject_proposal(
-                    body,
-                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    "checkpoint body or body_digest does not match validator re-execution",
-                )
-
-            # 6. Record (sequence -> body_digest) durably BEFORE signing!
-            proposal_snapshot = body.model_dump(mode="json", by_alias=True)
             try:
-                prior_record = self._vote_store.record_vote_intent(
+                # 5. Compare every sub-state digest, manifest, roots, and body bytes.
+                proposed_manifest_dict = body.compartment_manifest.model_dump(
+                    mode="json", by_alias=True
+                )
+                proposed_compartments = {
+                    leaf["label"]: leaf["revision_root"]
+                    for leaf in proposed_manifest_dict["compartments"]
+                }
+                if proposed_compartments != local_substates:
+                    return self._reject_proposal(
+                        body,
+                        ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                        "sub-state digests do not match validator re-execution",
+                    )
+                if local_proposed.tx_root != body.tx_root:
+                    return self._reject_proposal(
+                        body,
+                        ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                        "tx_root does not match validator re-execution",
+                    )
+                if dumps(local_proposed.compartment_manifest) != dumps(proposed_manifest_dict):
+                    return self._reject_proposal(
+                        body,
+                        ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                        "compartment_manifest does not match validator re-execution",
+                    )
+                if local_proposed.body_digest != body.body_digest or dumps(
+                    local_proposed.body
+                ) != dumps(body.body):
+                    return self._reject_proposal(
+                        body,
+                        ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                        "checkpoint body or body_digest does not match validator re-execution",
+                    )
+
+                # 6. Record (sequence -> body_digest) durably BEFORE signing!
+                proposal_snapshot = body.model_dump(mode="json", by_alias=True)
+                try:
+                    prior_record = self._vote_store.record_vote_intent(
+                        sequence=seq,
+                        body_digest=local_proposed.body_digest,
+                        proposal=proposal_snapshot,
+                    )
+                except EquivocationRefusedError as exc:
+                    _log_validator_event(
+                        self.validator_id,
+                        "equivocation_refused",
+                        sequence=seq,
+                        voted_digest=exc.existing_digest,
+                        conflicting_digest=exc.proposed_digest,
+                    )
+                    return self._reject_proposal(
+                        body, ReasonCode.COORDINATE_ALREADY_SIGNED, str(exc)
+                    )
+
+                if prior_record is not None and prior_record.vote is not None:
+                    return ValidatorProposalResponse(
+                        validator_id=self.validator_id,
+                        sequence=format_index(seq),
+                        body_digest=local_proposed.body_digest,
+                        signing_profile=self.signing_profile.value,  # type: ignore[arg-type]
+                        accepted=True,
+                        vote=prior_record.vote,
+                    )
+
+                # 7. Sign with real SLH-DSA key and store the completed vote.
+                vote = create_validator_vote(
+                    local_proposed.body,
+                    key_record=self.keystore.key_record,
+                    sign_fn=self.keystore.sign_fn,
+                    validator_id=self.validator_id,
+                    execution_domain_digest=genesis.ledger.execution_domain_digest,
+                    signing_profile=self.signing_profile,
+                )
+                self._vote_store.store_signed_vote(
                     sequence=seq,
                     body_digest=local_proposed.body_digest,
-                    proposal=proposal_snapshot,
+                    vote=vote,
                 )
-            except EquivocationRefusedError as exc:
-                _log_validator_event(
-                    self.validator_id,
-                    "equivocation_refused",
-                    sequence=seq,
-                    voted_digest=exc.existing_digest,
-                    conflicting_digest=exc.proposed_digest,
+                # Cache verified staged state so submit_validator_final avoids redundant re-execution.
+                self._clear_staged_cache_locked()
+                self._staged_cache = (
+                    seq,
+                    local_proposed.body_digest,
+                    expected_prev,
+                    staged_journal,
+                    staged_meta,
+                    local_substates,
                 )
-                return self._reject_proposal(
-                    body, ReasonCode.COORDINATE_ALREADY_SIGNED, str(exc)
-                )
-
-            if prior_record is not None and prior_record.vote is not None:
+                keep_staged = True
                 return ValidatorProposalResponse(
                     validator_id=self.validator_id,
                     sequence=format_index(seq),
                     body_digest=local_proposed.body_digest,
                     signing_profile=self.signing_profile.value,  # type: ignore[arg-type]
                     accepted=True,
-                    vote=prior_record.vote,
+                    vote=vote,
                 )
-
-            # 7. Sign with real SLH-DSA key and store the completed vote.
-            vote = create_validator_vote(
-                local_proposed.body,
-                key_record=self.keystore.key_record,
-                sign_fn=self.keystore.sign_fn,
-                validator_id=self.validator_id,
-                execution_domain_digest=genesis.ledger.execution_domain_digest,
-                signing_profile=self.signing_profile,
-            )
-            self._vote_store.store_signed_vote(
-                sequence=seq,
-                body_digest=local_proposed.body_digest,
-                vote=vote,
-            )
-            return ValidatorProposalResponse(
-                validator_id=self.validator_id,
-                sequence=format_index(seq),
-                body_digest=local_proposed.body_digest,
-                signing_profile=self.signing_profile.value,  # type: ignore[arg-type]
-                accepted=True,
-                vote=vote,
-            )
+            finally:
+                if not keep_staged:
+                    staged_journal.close()
 
     def submit_validator_final(
         self,
@@ -400,6 +577,16 @@ class ValidatorService:
         del idempotency_key
         with self._lock:
             genesis, meta = self._ensure_genesis_locked()
+            if self._replica_error is not None:
+                head_err = self._vote_store.head()
+                return ValidatorFinalResponse(
+                    validator_id=self.validator_id,
+                    sequence=str(body.finalized_checkpoint.body["sequence"]),
+                    body_digest=body.finalized_checkpoint.body_digest,
+                    applied=False,
+                    head_sequence="0" if head_err is None else format_index(head_err.sequence),
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                )
             finalized = body.finalized_checkpoint.to_finalized_checkpoint()
             seq = parse_index(finalized.body["sequence"])
             head = self._vote_store.head()
@@ -472,19 +659,37 @@ class ValidatorService:
                 genesis.ledger.genesis_checkpoint_digest if expected_prev is None else expected_prev
             )
 
-            # 4. Verify on a staged copy first, then commit atomically onto durable replica.
-            staged_journal = clone_journal_in_memory(self._journal)
-            staged_meta = meta.clone()
+            # 4. Reuse verified staged copy from proposal voting when exact (seq, body_digest, prev)
+            # matches; otherwise re-execute deterministically on a fresh staged copy.
+            cached = self._staged_cache
+            if (
+                cached is not None
+                and cached[0] == seq
+                and cached[1] == finalized.body_digest
+                and cached[2] == expected_prev
+            ):
+                self._staged_cache = None
+                staged_journal = cached[3]
+                staged_meta = cached[4]
+                precomputed_substates: dict[str, str] | None = cached[5]
+            else:
+                self._clear_staged_cache_locked()
+                staged_journal = clone_journal_in_memory(self._journal)
+                staged_meta = meta.clone()
+                precomputed_substates = None
             try:
-                reexecute_proposal_transactions(
-                    genesis=genesis,
-                    journal=staged_journal,
-                    meta=staged_meta,
-                    proposal=proposal,
-                    checkpoint_anchor=checkpoint_anchor,
-                )
-                staged_journal.verify_conservation()
-                staged_substates = substate_digests(staged_journal)
+                if precomputed_substates is None:
+                    reexecute_proposal_transactions(
+                        genesis=genesis,
+                        journal=staged_journal,
+                        meta=staged_meta,
+                        proposal=proposal,
+                        checkpoint_anchor=checkpoint_anchor,
+                    )
+                    staged_journal.verify_conservation()
+                    staged_substates = replica_substates(staged_journal, staged_meta)
+                else:
+                    staged_substates = precomputed_substates
                 final_compartments = {
                     leaf["label"]: leaf["revision_root"]
                     for leaf in finalized.compartment_manifest["compartments"]
@@ -498,7 +703,21 @@ class ValidatorService:
                         head_sequence=cur_head_seq_str,
                         reason_codes=[ReasonCode.PAYLOAD_DIGEST_MISMATCH],
                     )
-                # Atomic single-transaction commit of the verified replica state to disk.
+                for ps in staged_meta.account_policy_states.values():
+                    if ps["checkpoint_digest"] == checkpoint_anchor:
+                        ps["checkpoint_digest"] = finalized.body_digest
+                finalized_dict = finalized.to_dict()
+                meta_dict = staged_meta.to_dict()
+                issued_at_int = parse_index(finalized.body["issued_at"])
+                # Write-ahead intent BEFORE touching replica.sqlite3 so any crash between
+                # backup() and record_finalized() is detected and repaired automatically.
+                self._vote_store.stage_pending_final(
+                    sequence=seq,
+                    body_digest=finalized.body_digest,
+                    issued_at=issued_at_int,
+                    finalized_dict=finalized_dict,
+                    meta_dict=meta_dict,
+                )
                 staged_journal.connection.backup(self._journal.connection)
             except (TranslationRejected, JournalError, ValueError):
                 return ValidatorFinalResponse(
@@ -512,18 +731,27 @@ class ValidatorService:
             finally:
                 staged_journal.close()
 
-            for ps in staged_meta.account_policy_states.values():
-                if ps["checkpoint_digest"] == checkpoint_anchor:
-                    ps["checkpoint_digest"] = finalized.body_digest
-            self._meta = staged_meta
+            try:
+                self._vote_store.record_finalized(
+                    sequence=seq,
+                    body_digest=finalized.body_digest,
+                    issued_at=issued_at_int,
+                    finalized_dict=finalized_dict,
+                    meta_dict=meta_dict,
+                )
+            except Exception as exc:
+                self._replica_error = f"failed to commit finalized head {seq}: {exc}"
+                return ValidatorFinalResponse(
+                    validator_id=self.validator_id,
+                    sequence=format_index(seq),
+                    body_digest=finalized.body_digest,
+                    applied=False,
+                    head_sequence=cur_head_seq_str,
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                )
 
-            self._vote_store.record_finalized(
-                sequence=seq,
-                body_digest=finalized.body_digest,
-                issued_at=parse_index(finalized.body["issued_at"]),
-                finalized_dict=finalized.to_dict(),
-                meta_dict=staged_meta.to_dict(),
-            )
+            self._meta = staged_meta
+            self._replica_error = None
             return ValidatorFinalResponse(
                 validator_id=self.validator_id,
                 sequence=format_index(seq),

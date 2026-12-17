@@ -265,19 +265,44 @@ class StoredOperation(tuple):
 
 
 class Journal:
-    """One replica of the book. Open a fresh database and apply a transaction list to it."""
+    """One replica of the book. Open a fresh or existing database and apply operations to it."""
 
-    def __init__(self, connection: sqlite3.Connection) -> None:
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        ledger_principal: str | None = None,
+    ) -> None:
         self._conn = connection
+        self._ledger_principal = ledger_principal
+
+    @property
+    def ledger_principal(self) -> str | None:
+        """Configured ledger authority principal id, or ``None`` for standalone mode."""
+        return self._ledger_principal
 
     @classmethod
-    def open(cls, path: str | Path = ":memory:") -> Journal:
-        """Create a journal and install the schema. ``:memory:`` is one replica."""
-        connection = sqlite3.connect(str(path), isolation_level=None)
+    def open(
+        cls,
+        path: str | Path = ":memory:",
+        *,
+        check_same_thread: bool = True,
+        ledger_principal: str | None = None,
+    ) -> Journal:
+        """Open a journal, installing the schema only on a fresh/empty database."""
+        connection = sqlite3.connect(
+            str(path),
+            isolation_level=None,
+            check_same_thread=check_same_thread,
+        )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        connection.executescript(SCHEMA_SQL)
-        return cls(connection)
+        existing = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger_clock'"
+        ).fetchone()
+        if existing is None:
+            connection.executescript(SCHEMA_SQL)
+        return cls(connection, ledger_principal=ledger_principal)
 
     def close(self) -> None:
         """Close the connection. Further calls fail."""

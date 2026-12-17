@@ -17,6 +17,7 @@ import pytest
 from wwaa_core.canonical import dumps, format_hex, parse_amount, parse_index
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
+from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.wwap import pin, prepare_signed_context
@@ -25,10 +26,14 @@ from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
 from wwaa_services.bootstrap import build_genesis, load_peers, load_seed, read_public_directories
 from wwaa_services.ledger_node.config import ValidatorConfig, parse_address_port, reject_wildcard_bind
 from wwaa_services.ledger_node.contract import (
+    FinalizedCheckpointView,
     LedgerClientError,
     LedgerOpRequest,
+    ValidatorFinalRequest,
+    ValidatorProposalRequest,
 )
 from wwaa_services.ledger_node.core import DEFAULT_VALIDATOR_IDS, InProcessLedger
+from wwaa_services.ledger_node.sequencer.translation import replica_substates
 from wwaa_services.ledger_node.validator.keystore import ValidatorKeystore
 from wwaa_services.ledger_node.validator.service import ValidatorService
 
@@ -95,10 +100,6 @@ def _single_hold_terms(
     return pinned.terms, pinned.term_cid
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [4, 5]: sequencer and validators crash on restart over existing data",
-)
 def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
@@ -156,10 +157,6 @@ def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
         assert clk_after.new_epoch == "3"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [6]: co-batched duplicate op replays into block and halts commit",
-)
 def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -221,13 +218,10 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
         assert clk.checkpoint_seq == "2"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [7, 12, 14]: registrations never reach validators; Act 2 settle halts chain",
-)
 def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
+    tmp_path: Path,
 ) -> None:
     """Act 2 settlement with rights_dependencies finalises on all three validators with golden numbers."""
     act2 = golden["act2"]
@@ -395,11 +389,120 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
         assert _acct_booked(client.get_ledger_account("hvac-coop"), "spendable:hvac-coop") == act2["upstream_second"]
         assert _acct_booked(client.get_ledger_account("commons:reserve"), "commons:reserve") == act2["commons_net"]
 
+        # Replay ONLY the block archive into two brand-new ValidatorService instances from genesis
+        # and verify identical state digests (including the registry compartment) and head digest.
+        live_v1 = ledger._validators["validator-1"]  # noqa: SLF001
+        live_substates = replica_substates(live_v1._journal, live_v1._meta)  # noqa: SLF001
+        live_head = live_v1._vote_store.head()  # noqa: SLF001
+        assert live_head is not None
+        head_seq = live_head.sequence
+        assert head_seq >= 5
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [9, 13]: time limits block clock, payer claim-window release and HOLD_DISPOSE missing",
-)
+        genesis_path = tmp_path / "replay_genesis.json"
+        genesis_path.write_bytes(ledger.genesis.canonical_bytes)
+        for val_idx, vid in enumerate(("validator-1", "validator-2"), start=1):
+            fresh_v = ValidatorService(
+                ValidatorConfig(
+                    validator_id=vid,
+                    keys_dir=crypto_rig.val_keys_128f[vid],
+                    data_dir=tmp_path / f"replay_val_{val_idx}_data",
+                    pub_dir=tmp_path / f"replay_val_{val_idx}_pub",
+                    genesis_path=genesis_path,
+                    bind_address=f"127.0.0.{20 + val_idx}",
+                    port=7300,
+                    signing_profile=SigningProfile.TEST_128F,
+                )
+            )
+            try:
+                for seq in range(0, head_seq + 1):
+                    prop_dict = ledger._sequencer._store.get_proposal_archive(seq)  # noqa: SLF001
+                    fin_dict = ledger._sequencer._store.get_checkpoint(seq)  # noqa: SLF001
+                    assert prop_dict is not None and fin_dict is not None
+                    prop_req = ValidatorProposalRequest.model_validate(prop_dict)
+                    fin_req = ValidatorFinalRequest(
+                        finalized_checkpoint=FinalizedCheckpointView.model_validate(fin_dict)
+                    )
+                    v_reply = fresh_v.submit_validator_proposal(
+                        prop_req, idempotency_key=f"replay-prop-{vid}-{seq}"
+                    )
+                    assert v_reply.accepted, (vid, seq, v_reply.reason_codes, v_reply.detail)
+                    f_reply = fresh_v.submit_validator_final(
+                        fin_req, idempotency_key=f"replay-fin-{vid}-{seq}"
+                    )
+                    assert f_reply.applied, (vid, seq, f_reply.detail)
+                assert fresh_v._vote_store.head() == live_head  # noqa: SLF001
+                assert replica_substates(fresh_v._journal, fresh_v._meta) == live_substates  # noqa: SLF001
+            finally:
+                fresh_v.close()
+
+
+def test_finding_7_12_14_deterministic_rejection_abandons_pending_block(
+    crypto_rig: SessionCryptoRig,
+) -> None:
+    """When two validators deterministically reject a proposal, the pending block is abandoned and the chain continues."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
+
+        def _reject_reply(req: httpx.Request) -> dict[str, Any]:
+            import json
+
+            prop = json.loads(req.content.decode("utf-8"))
+            return {
+                "validator_id": "validator-x",
+                "sequence": prop["body"]["sequence"],
+                "body_digest": prop["body_digest"],
+                "signing_profile": "test-128f",
+                "accepted": False,
+                "vote": None,
+                "reason_codes": [ReasonCode.PAYLOAD_DIGEST_MISMATCH.value],
+                "detail": "injected deterministic mismatch",
+            }
+
+        saved_transports: dict[str, httpx.BaseTransport] = {}
+        for vid in ("validator-1", "validator-2"):
+            vc = ledger._sequencer._validators[vid]  # noqa: SLF001
+            saved_transports[vid] = vc._http._transport  # noqa: SLF001
+            vc._http._transport = _FaultyValidatorTransport(  # noqa: SLF001
+                saved_transports[vid], "wrong_slot", wrong_vote_fn=_reject_reply
+            )
+
+        terms, _ = _single_hold_terms(
+            ledger.genesis,
+            hold_id="hold-det-reject",
+            amount=10_000_000,
+            max_hold_epochs=24,
+            default_action="release",
+        )
+        rej_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-det-reject",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=terms,
+                    operation_id="op-det-reject",
+                ),
+            ),
+            idempotency_key="idem-det-reject",
+        )
+        assert rej_res.status == "REJECTED"
+        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in rej_res.reason_codes
+        assert ledger._sequencer._store.get_pending_proposal() is None  # noqa: SLF001
+
+        # Restore validators and verify the chain immediately commits Block 1.
+        for vid, tr in saved_transports.items():
+            ledger._sequencer._validators[vid]._http._transport = tr  # noqa: SLF001
+        clk = hooks.advance_clock(
+            ClockAdvanceRequest(hours=1, reason="after deterministic rejection"),
+            idempotency_key="clk-after-det-reject",
+        )
+        assert clk.checkpoint_seq == "1"
+
+
 def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
@@ -488,6 +591,36 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             ).status
             == "FINAL"
         )
+        # Unauthorised HOLD_RELEASE: payer (Sam) tries to release BEFORE claim_window_epochs=2 elapses.
+        early_rel = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "hold-claim-win",
+                "op": "HOLD_RELEASE",
+                "amount": "10000000",
+                "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"too-early")),
+            },
+        )
+        early_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-cw-early-rel",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="vouch.instruction",
+                    payload=early_rel,
+                    operation_id="op-cw-early-rel",
+                ),
+            ),
+            idempotency_key="idem-cw-early-rel",
+        )
+        assert early_res.status == "REJECTED"
+        assert ReasonCode.NOT_YET_VALID in early_res.reason_codes
+
         hooks.advance_clock(ClockAdvanceRequest(hours=2, reason="claim window passed"), idempotency_key="clk-cw-2")
         rel_payload = validate(
             "vouch.instruction",
@@ -560,6 +693,27 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                 "opened_at": "2",
             },
         )
+        # Unauthorised HOLD_FREEZE_SLICE: signer claiming to be another claimant_authority_id is refused.
+        bad_intent = dict(case_intent)
+        bad_intent["claimant_authority_id"] = "alex"
+        bad_intent["respondent_authority_id"] = "sam"
+        bad_freeze_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-disp-freeze-bad",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="dispute.case_intent",
+                    payload=bad_intent,
+                    operation_id="op-disp-freeze-bad",
+                ),
+            ),
+            idempotency_key="idem-disp-freeze-bad",
+        )
+        assert bad_freeze_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in bad_freeze_res.reason_codes
+
         assert (
             client.submit_ledger_op(
                 LedgerOpRequest(
@@ -678,6 +832,23 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                     },
                 )
             )
+        # Unauthorised HOLD_DISPOSE: single-signature dispute.disposition MUST be refused.
+        single_sig_env = validate(
+            "wwap.envelope",
+            {
+                "schema": "wwaa-poc/wwap.envelope/1",
+                "v": 1,
+                "type": "dispute.disposition",
+                "payload": disp_body,
+                "att": [sig_blocks[0]],
+            },
+        )
+        single_res = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-disp-single-bad", envelope=single_sig_env),
+            idempotency_key="idem-disp-single-bad",
+        )
+        assert single_res.status == "REJECTED"
+
         disp_env = validate(
             "wwap.envelope",
             {
@@ -693,18 +864,17 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             idempotency_key="idem-disp-final",
         )
         assert disp_res.status == "FINAL"
-        assert client.get_ledger_hold("hold-act3").state == "DISPOSED"
+        hold_after = client.get_ledger_hold("hold-act3")
+        assert hold_after.state in {"RELEASED", "SETTLED"}
+        assert hold_after.booked == "0"
+        assert hold_after.frozen_slices == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [16, 17, 22]: validator two-file final non-atomic; stranded replica reports ok",
-)
 def test_finding_16_17_22_validator_crash_between_writes_recovers_and_healthz_honest(
     crypto_rig: SessionCryptoRig,
     tmp_path: Path,
 ) -> None:
-    """Simulated failure between replica backup and vote-store commit recovers and never masks degraded health."""
+    """Simulated failure between replica backup and vote-store commit recovers on restart and never masks degraded health."""
     persist_dir = tmp_path / "val_crash"
     with InProcessLedger(
         genesis=crypto_rig.genesis_128f,
@@ -713,45 +883,47 @@ def test_finding_16_17_22_validator_crash_between_writes_recovers_and_healthz_ho
         base_dir=persist_dir,
     ) as ledger:
         assert ledger.hooks_client is not None
-        # Inject a one-shot crash on validator-2 right when committing vote-store final for Block 1.
+        # Inject a persistent crash on validator-2 right when committing vote-store final for Block 1
+        # (simulating power loss after replica.sqlite3 backup and before vote_store.record_finalized).
         v2 = ledger._validators["validator-2"]  # noqa: SLF001
-        orig_record = v2._vote_store.record_finalized  # noqa: SLF001
-        tripped = {"done": False}
 
-        def _fail_once(*args: Any, **kwargs: Any) -> Any:
-            if not tripped["done"]:
-                tripped["done"] = True
-                raise OSError("simulated power loss between replica.sqlite3 and vote_store")
-            return orig_record(*args, **kwargs)
+        def _fail_record(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("simulated power loss between replica.sqlite3 and vote_store")
 
-        v2._vote_store.record_finalized = _fail_once  # type: ignore[method-assign]  # noqa: SLF001
+        v2._vote_store.record_finalized = _fail_record  # type: ignore[method-assign]  # noqa: SLF001
         clk1 = ledger.hooks_client.advance_clock(
             ClockAdvanceRequest(hours=1, reason="block 1"),
             idempotency_key="clk-crash-1",
         )
         assert clk1.checkpoint_seq == "1"
 
-        # Immediately after the interrupted write, validator-2 either recovered or is NOT falsely ok.
+        # Immediately after the interrupted write, validator-2 MUST report degraded health (never falsely ok).
         h2 = ledger.validator_clients["validator-2"].get_healthz()
-        if h2.head_sequence != "1":
-            assert h2.status == "degraded"
+        assert h2.status == "degraded"
 
-        # Restore write capability and advance to Block 2: validator-2 must recover and reach head 2!
-        v2._vote_store.record_finalized = orig_record  # type: ignore[method-assign]  # noqa: SLF001
-        clk2 = ledger.hooks_client.advance_clock(
+    # Restart the ENTIRE cluster on the same persist_dir: validator-2 must recover Block 1 at startup
+    # from its durable pending_final record, report ok at head 1, and participate in Block 2!
+    with InProcessLedger(
+        genesis=crypto_rig.genesis_128f,
+        validator_keys_dirs=crypto_rig.val_keys_128f,
+        signing_profile=SigningProfile.TEST_128F,
+        base_dir=persist_dir,
+    ) as ledger2:
+        h2_restarted = ledger2.validator_clients["validator-2"].get_healthz()
+        assert h2_restarted.status == "ok"
+        assert h2_restarted.head_sequence == "1"
+
+        assert ledger2.hooks_client is not None
+        clk2 = ledger2.hooks_client.advance_clock(
             ClockAdvanceRequest(hours=1, reason="block 2"),
             idempotency_key="clk-crash-2",
         )
         assert clk2.checkpoint_seq == "2"
-        h2_after = ledger.validator_clients["validator-2"].get_healthz()
+        h2_after = ledger2.validator_clients["validator-2"].get_healthz()
         assert h2_after.status == "ok"
         assert h2_after.head_sequence == "2"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [18]: await_finality=false parks in memory and returns 404 on status",
-)
 def test_finding_18_await_finality_false_is_durable_immediately(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -800,10 +972,6 @@ class _FaultyValidatorTransport(httpx.BaseTransport):
         return self._inner.handle_request(request)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [21]: malformed 200 reply or wrong-slot vote aborts quorum collection",
-)
 def test_finding_21_bad_validator_reply_and_wrong_slot_vote_do_not_abort_quorum(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -812,8 +980,8 @@ def test_finding_21_bad_validator_reply_and_wrong_slot_vote_do_not_abort_quorum(
         assert ledger.hooks_client is not None
         # Variant A: validator-3 returns HTTP 200 {}.
         v3_client = ledger._sequencer._validators["validator-3"]  # noqa: SLF001
-        orig_transport = v3_client._client._transport  # noqa: SLF001
-        v3_client._client._transport = _FaultyValidatorTransport(orig_transport, "malformed_200")  # noqa: SLF001
+        orig_transport = v3_client._http._transport  # noqa: SLF001
+        v3_client._http._transport = _FaultyValidatorTransport(orig_transport, "malformed_200")  # noqa: SLF001
 
         clk1 = ledger.hooks_client.advance_clock(
             ClockAdvanceRequest(hours=1, reason="f21 malformed 200"),
@@ -863,7 +1031,7 @@ def test_finding_21_bad_validator_reply_and_wrong_slot_vote_do_not_abort_quorum(
                 "detail": None,
             }
 
-        v3_client._client._transport = _FaultyValidatorTransport(  # noqa: SLF001
+        v3_client._http._transport = _FaultyValidatorTransport(  # noqa: SLF001
             orig_transport, "wrong_slot", wrong_vote_fn=_make_wrong_slot_reply
         )
         clk2 = ledger.hooks_client.advance_clock(
@@ -873,10 +1041,6 @@ def test_finding_21_bad_validator_reply_and_wrong_slot_vote_do_not_abort_quorum(
         assert clk2.checkpoint_seq == "2"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [23]: validator does not bind its key or vote history to genesis",
-)
 def test_finding_23_validator_refuses_mismatched_genesis(
     crypto_rig: SessionCryptoRig,
     tmp_path: Path,
@@ -884,7 +1048,7 @@ def test_finding_23_validator_refuses_mismatched_genesis(
     """Once genesis names a validator's key or a vote store binds a genesis, mismatch is refused at start."""
     # Generate a brand-new validator-1 key and build a second genesis with a different key for validator-1.
     alt_keys = tmp_path / "alt_val1_keys"
-    alt_pub = tmp_path / "alt_val1_pub"
+    alt_pub = tmp_path / "alt_pubs" / "validator-1"
     ValidatorKeystore(
         validator_id="validator-1",
         keys_dir=alt_keys,
@@ -925,10 +1089,6 @@ def test_finding_23_validator_refuses_mismatched_genesis(
         ValidatorService(vcfg)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [24]: keystore repairs loose permissions and silently mints new key",
-)
 def test_finding_24_keystore_refuses_loose_mode_and_silent_remint(
     tmp_path: Path,
 ) -> None:
@@ -965,10 +1125,6 @@ def test_finding_24_keystore_refuses_loose_mode_and_silent_remint(
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [25]: wildcard refusal uses five-string denylist; equivalents pass",
-)
 def test_finding_25_wildcard_bind_equivalent_spellings_refused() -> None:
     """Equivalent unspecified/wildcard spellings (0, 0.0.0, ::0, ::ffff:0.0.0.0) are all refused."""
     for bad in ("0", "0.0.0", "00.0.0.0", "::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0", "localhost"):
@@ -978,10 +1134,6 @@ def test_finding_25_wildcard_bind_equivalent_spellings_refused() -> None:
         parse_address_port("tcp:0:7200", default_port=7200)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 finding [26]: quorum collection breaks at threshold=2, never recording 3-of-3",
-)
 def test_finding_26_healthy_cluster_records_three_signatures(
     crypto_rig: SessionCryptoRig,
 ) -> None:

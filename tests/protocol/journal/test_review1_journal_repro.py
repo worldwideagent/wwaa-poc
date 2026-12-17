@@ -12,10 +12,6 @@ from tests.protocol.journal.conftest import Script, amount, index, marker, pack
 pytestmark = pytest.mark.ledger
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [1, 2]: journal handlers lack principal ownership and lock checks",
-)
 def test_finding_1_2_journal_ownership_checks(journal: Journal) -> None:
     """Journal handlers independently refuse unauthorised bond release, unfreeze, and sweep."""
     script = Script(journal, "own")
@@ -117,11 +113,62 @@ def test_finding_1_2_journal_ownership_checks(journal: Journal) -> None:
     with pytest.raises(JournalError):
         journal.apply(tx_unfreeze, payload_unfreeze)
 
+    # 5. Enrolled account (Sam) must NOT be able to sweep Alex's spendable balance.
+    script.advance(1)
+    alex_row = journal.account("spendable:alex")
+    assert alex_row is not None
+    tx_bad_sweep, payload_bad_sweep = pack(
+        "own-bad-sweep",
+        "DEMURRAGE_SWEEP",
+        {
+            "source_account": "spendable:alex",
+            "collector_account": "commons:collector",
+            "amount": amount(1),
+            "policy_digest": marker("sweep-pol"),
+            "interval_epochs": index(1),
+            "balance_version": index(alex_row.version),
+            "accrual_key": "accrual-bad-1",
+        },
+        principal="sam",
+    )
+    with pytest.raises(JournalError):
+        journal.apply(tx_bad_sweep, payload_bad_sweep)
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-REVIEW-1 findings [4, 5]: Journal.open re-executes SCHEMA_SQL on existing DB",
-)
+    # 6. Commons account is accepted as a bond claimant under Amendment 2.
+    j_commons = Journal.open()
+    try:
+        sc = Script(j_commons, "commons")
+        sc.apply("ISSUE_FIXTURE", {"beneficiary_account": "spendable:alex", "amount": amount(100_000_000)})
+        sc.apply(
+            "BOND_POST",
+            {
+                "bond_terms_digest": marker("commons-bond"),
+                "payer_account": "spendable:alex",
+                "bond_account": "bond_free:alex",
+                "amount": amount(100_000_000),
+            },
+            {"claimant_account": "commons:reserve"},
+        )
+        assert j_commons.bond("bond_free:alex").claimant_account == "commons:reserve"
+        # Owner releasing unlocked free bond cover to own spendable account succeeds!
+        tx_ok_rel, payload_ok_rel = pack(
+            "own-ok-release",
+            "BOND_RELEASE",
+            {
+                "bond_terms_digest": marker("commons-bond"),
+                "bond_account": "bond_free:alex",
+                "payee_account": "spendable:alex",
+                "amount": amount(25_000_000),
+            },
+            principal="alex",
+        )
+        j_commons.apply(tx_ok_rel, payload_ok_rel)
+        assert j_commons.account("spendable:alex").booked == 25_000_000
+        j_commons.verify()
+    finally:
+        j_commons.close()
+
+
 def test_finding_4_5_journal_reopen_existing_file(tmp_path: Path) -> None:
     """Journal.open can reopen an existing SQLite file without re-creating tables."""
     db_path = tmp_path / "persisted.sqlite3"
