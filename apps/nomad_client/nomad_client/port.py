@@ -10,7 +10,8 @@ Spec references (not copied; cited by page from the design notes):
 - WWAA v5.3 p.368 (CLI-008): owner approvals render only on the owner console.
 - WWAA v5.3 p.370-371 (CLI-017/018/020/024): active-state bundle import and
   completeness reporting.
-- WWAA v5.3 p.279: coarse-region discovery and static (not person-bound) codes.
+- WWAA v5.3 p.279: coarse-region discovery and codes labelled
+  "static, not person-bound".
 - WWAA v5.3 p.224 & p.416: SPINE-BOM manifest and completeness labels.
 """
 
