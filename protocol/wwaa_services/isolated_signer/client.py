@@ -85,12 +85,6 @@ def _serialize_recheck_context(
     recheck_context: Mapping[str, Any] | None = None,
     mandate_chain: Sequence[Any] | None = None,
     public_keys: Mapping[str, Mapping[str, Any]] | None = None,
-    current_epoch: int | None = None,
-    amount: int | None = None,
-    fee_amount: int | None = None,
-    asset_id: str | None = None,
-    action_kind: str | None = None,
-    per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
 ) -> dict[str, Any] | None:
     ctx: dict[str, Any] = dict(recheck_context) if recheck_context is not None else {}
     if mandate_chain is not None:
@@ -105,24 +99,6 @@ def _serialize_recheck_context(
         ctx["mandate_chain"] = serialized_chain
     if public_keys is not None:
         ctx["public_keys"] = {kid: dict(rec) for kid, rec in public_keys.items()}
-    if current_epoch is not None:
-        ctx["current_epoch"] = current_epoch
-    if amount is not None:
-        ctx["amount"] = amount
-    if fee_amount is not None:
-        ctx["fee_amount"] = fee_amount
-    if asset_id is not None:
-        ctx["asset_id"] = asset_id
-    if action_kind is not None:
-        ctx["action_kind"] = action_kind
-    if per_action_limits is not None:
-        ctx["per_action_limits"] = {
-            digest_key: [
-                {"action_kind": act, "asset_id": asset, "max_amount": cap}
-                for (act, asset), cap in sorted(caps.items())
-            ]
-            for digest_key, caps in per_action_limits.items()
-        }
     return ctx or None
 
 
@@ -284,12 +260,6 @@ class IsolatedSignerClient:
         recheck_context: Mapping[str, Any] | None = None,
         mandate_chain: Sequence[Any] | None = None,
         public_keys: Mapping[str, Mapping[str, Any]] | None = None,
-        current_epoch: int | None = None,
-        amount: int | None = None,
-        fee_amount: int | None = None,
-        asset_id: str | None = None,
-        action_kind: str | None = None,
-        per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
         """Request a ``SIGN_DISPATCH`` signature over ``m`` bound to ``dispatch.envelope``."""
@@ -309,12 +279,6 @@ class IsolatedSignerClient:
             recheck_context=recheck_context,
             mandate_chain=mandate_chain,
             public_keys=public_keys,
-            current_epoch=current_epoch,
-            amount=amount,
-            fee_amount=fee_amount,
-            asset_id=asset_id,
-            action_kind=action_kind,
-            per_action_limits=per_action_limits,
         )
         if merged_ctx is not None:
             req["recheck_context"] = merged_ctx
@@ -355,12 +319,6 @@ class IsolatedSignerClient:
         recheck_context: Mapping[str, Any] | None = None,
         mandate_chain: Sequence[Any] | None = None,
         public_keys: Mapping[str, Mapping[str, Any]] | None = None,
-        current_epoch: int | None = None,
-        amount: int | None = None,
-        fee_amount: int | None = None,
-        asset_id: str | None = None,
-        action_kind: str | None = None,
-        per_action_limits: Mapping[str, Mapping[tuple[str, str], int | str]] | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
         """Request a ``SIGN_CHILD_MANDATE`` signature over ``m`` bound to ``auth.child_mandate``."""
@@ -380,12 +338,6 @@ class IsolatedSignerClient:
             recheck_context=recheck_context,
             mandate_chain=mandate_chain,
             public_keys=public_keys,
-            current_epoch=current_epoch,
-            amount=amount,
-            fee_amount=fee_amount,
-            asset_id=asset_id,
-            action_kind=action_kind,
-            per_action_limits=per_action_limits,
         )
         if merged_ctx is not None:
             req["recheck_context"] = merged_ctx
@@ -398,6 +350,7 @@ class IsolatedSignerClient:
         m: Mapping[str, Any],
         payload: Mapping[str, Any],
         evidence: Mapping[str, Any] | None = None,
+        owner_approval: Mapping[str, Any] | None = None,
         owner_approval_signature: Mapping[str, Any] | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
@@ -414,6 +367,8 @@ class IsolatedSignerClient:
             "payload_type": "spine.promotion_decision",
             "payload": dict(payload),
         }
+        if owner_approval is not None:
+            req["owner_approval"] = dict(owner_approval)
         if owner_approval_signature is not None:
             req["owner_approval_signature"] = dict(owner_approval_signature)
         return self.call("adjudicator", req)

@@ -11,10 +11,10 @@ frozen records:
    - ``payload`` (canonical JSON record whose ``record_digest`` must equal
      ``m["payload_digest"]``)
 2. Stateless re-check evidence on ``SIGN_DISPATCH`` and ``SIGN_CHILD_MANDATE``:
-   - ``recheck_context`` (optional canonical JSON dict carrying the resolved
-     ``mandate_chain``, ``public_keys``, logical ``current_epoch``, ``amount``,
-     ``fee_amount``, ``asset_id``, ``action_kind``, and ``per_action_limits``
-     passed to ``wwaa_core.broker:recheck_stateless``)
+   - ``recheck_context`` (optional canonical JSON dict; the daemon reads only
+     ``mandate_chain`` and non-cold-root intermediate ``public_keys``, and
+     ignores caller-asserted ``current_epoch``, ``amount``, ``fee_amount``,
+     ``asset_id``, ``action_kind``, and ``per_action_limits``)
 3. Enclosing signed envelope verification on ``KEM_DECAPSULATE``:
    - ``envelope`` (``wwap.envelope`` wrapping an ``access.release`` record whose
      9,752-byte FrodoKEM ciphertext currently exceeds ``WwapEnvelope``'s 8,192 B
@@ -24,8 +24,12 @@ frozen records:
    - ``policy_update`` (``auth.policy_update`` or ``client.rebind``)
    - ``cold_root_signature`` (``signature.block`` signed by the pinned cold root)
    - ``activate_pending_key`` (optional bool to promote a prepared delegate key)
-5. Optional cold-root approval signature on ``SIGN_SPINE_DECISION``:
-   - ``owner_approval_signature`` (optional ``signature.block``)
+5. Owner approval on ``SIGN_SPINE_DECISION``:
+   - ``owner_approval`` (optional ``spine.owner_approval`` record; required for
+     ``PROCEDURES`` ``PROMOTE`` decisions to bind ``subject_digest`` to
+     ``payload.target_revision_digest``)
+   - ``owner_approval_signature`` (optional ``signature.block`` signed by the
+     pinned cold root)
 6. Counter snapshot on ``GET_STATS`` responses:
    - ``stats`` (object carrying socket accept, signature, refusal, and audit
      counters plus the current policy epoch)
@@ -87,7 +91,9 @@ ALLOWED_REQUEST_EXTENSIONS: dict[SignerOp, frozenset[str]] = {
     SignerOp.SIGN_DISPATCH: frozenset({"payload_type", "payload", "recheck_context"}),
     SignerOp.SIGN_WWAP_ENVELOPE: frozenset({"payload_type", "payload"}),
     SignerOp.SIGN_CHILD_MANDATE: frozenset({"payload_type", "payload", "recheck_context"}),
-    SignerOp.SIGN_SPINE_DECISION: frozenset({"payload_type", "payload", "owner_approval_signature"}),
+    SignerOp.SIGN_SPINE_DECISION: frozenset(
+        {"payload_type", "payload", "owner_approval", "owner_approval_signature"}
+    ),
     SignerOp.APPLY_POLICY_UPDATE: frozenset(
         {"policy_update", "cold_root_signature", "activate_pending_key"}
     ),
@@ -364,6 +370,11 @@ def _validate_request_extensions(op: SignerOp, ext: dict[str, Any]) -> dict[str,
             out["recheck_context"] = validate_recheck_context(ext["recheck_context"])
         elif "recheck_context" in ext:
             out["recheck_context"] = None
+
+        if "owner_approval" in ext and ext["owner_approval"] is not None:
+            out["owner_approval"] = validate("spine.owner_approval", ext["owner_approval"])
+        elif "owner_approval" in ext:
+            out["owner_approval"] = None
 
         if "owner_approval_signature" in ext and ext["owner_approval_signature"] is not None:
             out["owner_approval_signature"] = validate(

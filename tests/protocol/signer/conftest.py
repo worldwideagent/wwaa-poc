@@ -261,6 +261,7 @@ def launch_isolated_signer(
     allowed_uids: list[int] | None = None,
     recheck_hook: str | None = None,
     cold_root_key_file: Path | None = None,
+    genesis_path: Path | None = None,
     account_id: str | None = OWNER_A,
     extra_env: dict[str, str] | None = None,
     wait_ready: bool = True,
@@ -304,6 +305,8 @@ def launch_isolated_signer(
         cmd += ["--recheck-hook", recheck_hook]
     if cold_root_key_file is not None:
         cmd += ["--cold-root-key-file", str(cold_root_key_file)]
+    if genesis_path is not None:
+        cmd += ["--genesis-path", str(genesis_path)]
     if account_id is not None:
         cmd += ["--account-id", account_id]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -382,7 +385,8 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             "ctx": pu_ctx,
         }
 
-        # 2. Owner approval for OWNER_A (128s)
+        # 2. Owner approval for OWNER_A (128s) using owner-console signed-context convention
+        # (authority_id = account_id, audience = node_id; Ruling 14 "Memory").
         approval = example_for("spine.owner_approval")
         approval["account_id"] = OWNER_A
         approval_digest = digest_text(record_digest("spine.owner_approval", approval))
@@ -391,7 +395,9 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             purpose=SignPurpose.APPROVAL,
             payload_digest=approval_digest,
             suite_id=SUITE_SLH_DSA_128S,
-            operation_id="op-approval-1",
+            authority_id=OWNER_A,
+            audience=approval["node_id"],
+            operation_id=f"approval-{approval_digest[5:21]}",
         )
         approval_res = cold_client.sign_approval(
             account_id=OWNER_A,

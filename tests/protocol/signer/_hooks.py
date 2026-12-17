@@ -24,6 +24,7 @@ def _record_invocation(
     *,
     key_role: KeyRole | None,
     current_epoch: int | None,
+    policy_epoch: int | None,
     payload_type: str | None,
     amount: int | None,
 ) -> None:
@@ -36,6 +37,7 @@ def _record_invocation(
         "suite_id": key_record.get("suite_id"),
         "key_role": key_role.value if key_role is not None else None,
         "current_epoch": current_epoch,
+        "policy_epoch": policy_epoch,
         "payload_type": payload_type,
         "amount": amount,
     }
@@ -50,6 +52,7 @@ def allow_hook(
     key_role: KeyRole | None = None,
     allowed_ops: Set[SignerOp] | None = None,
     current_epoch: int | None = None,
+    policy_epoch: int | None = None,
     payload_type: str | None = None,
     payload_body: Mapping[str, Any] | bytes | None = None,
     mandate_chain: Sequence[Any] | None = None,
@@ -78,6 +81,7 @@ def allow_hook(
         key_record,
         key_role=key_role,
         current_epoch=current_epoch,
+        policy_epoch=policy_epoch,
         payload_type=payload_type,
         amount=amount,
     )
@@ -91,6 +95,7 @@ def allow_tuple_hook(
     key_role: KeyRole | None = None,
     allowed_ops: Set[SignerOp] | None = None,
     current_epoch: int | None = None,
+    policy_epoch: int | None = None,
     payload_type: str | None = None,
     payload_body: Mapping[str, Any] | bytes | None = None,
     mandate_chain: Sequence[Any] | None = None,
@@ -109,6 +114,7 @@ def allow_tuple_hook(
         key_role,
         allowed_ops,
         current_epoch,
+        policy_epoch,
         payload_type,
         payload_body,
         mandate_chain,
@@ -130,6 +136,7 @@ def refuse_budget_hook(
     key_role: KeyRole | None = None,
     allowed_ops: Set[SignerOp] | None = None,
     current_epoch: int | None = None,
+    policy_epoch: int | None = None,
     payload_type: str | None = None,
     payload_body: Mapping[str, Any] | bytes | None = None,
     mandate_chain: Sequence[Any] | None = None,
@@ -158,6 +165,7 @@ def refuse_budget_hook(
         key_record,
         key_role=key_role,
         current_epoch=current_epoch,
+        policy_epoch=policy_epoch,
         payload_type=payload_type,
         amount=amount,
     )
