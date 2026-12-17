@@ -296,6 +296,10 @@ class AccountPolicyState(Record):
     """Block-attested account policy. Borders read the epoch from here, not from the envelope.
 
     Spec p.576 and review U-09. ``checkpoint_digest`` names the block that attested it.
+    An enrolled account's first policy epoch is 1: genesis writes the update
+    from epoch 0 to epoch 1. ``update_digest`` is the digest of the policy
+    update that set the current epoch. Omitting it leaves a document that
+    predates the field valid.
     """
 
     type_id = "account.policy_state"
@@ -308,6 +312,7 @@ class AccountPolicyState(Record):
         digest("active_policy_root"),
         digest("predecessor_update_digest", null=True),
         digest("checkpoint_digest"),
+        digest("update_digest", optional=True),
     )
     example = ex(
         type_id,

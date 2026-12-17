@@ -1,0 +1,29 @@
+{
+  "$id": "wwaa-poc/v1/ledger.supplement.hold_settle",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Supplement beside ``ledger.payload.hold_settle``: a fee and its weights.",
+  "properties": {
+    "fee": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
+    "schema": {
+      "const": "wwaa-poc/ledger.supplement.hold_settle/1"
+    },
+    "weights": {
+      "items": {
+        "description": "Opaque to protocol code. It is hashed and never interpreted.",
+        "type": "object"
+      },
+      "maxItems": 256,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "title": "ledger.supplement.hold_settle",
+  "type": "object"
+}

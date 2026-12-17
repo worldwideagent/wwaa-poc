@@ -284,7 +284,8 @@
             "sdk",
             "tests/apps/openstay_host",
             "tests/stubnode",
-            "third_party/htmx"
+            "third_party/htmx",
+            "scenarios/narrative/act1.json"
           ],
           "pythonpath": [
             "apps/openstay_host",
@@ -313,7 +314,8 @@
             "sdk",
             "tests/apps/wwaaa_client",
             "tests/stubnode",
-            "third_party/htmx"
+            "third_party/htmx",
+            "scenarios/narrative/act1.json"
           ],
           "pythonpath": [
             "apps/wwaaa_client",
@@ -817,6 +819,34 @@
           ],
           "pytest": [
             "tests/scenarios/narrative"
+          ]
+        }
+      ]
+    },
+    "TIER": {
+      "owns": [
+        "tools/test_all.py",
+        "tools/tier_measure.py",
+        "tools/tier_plan.py",
+        "tests/tiers.json",
+        "tests/tools/tiers/",
+        "mk/TIER.mk",
+        "docs/design/TEST-TIERS.md"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "tools",
+            "tests/tools/tiers",
+            "tests/tiers.json",
+            "OWNERS.json"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/tools/tiers"
           ]
         }
       ]

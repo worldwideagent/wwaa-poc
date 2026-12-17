@@ -34,7 +34,13 @@ def test_settings_defaults_and_bind(monkeypatch: object) -> None:
     from pytest import MonkeyPatch
 
     assert isinstance(monkeypatch, MonkeyPatch)
-    for name in ("WWAA_UI_BIND", "WWAA_NODE_URL", "WWAA_APP_TOKEN", "WWAA_PUBLIC_ORIGIN"):
+    for name in (
+        "WWAA_UI_BIND",
+        "WWAA_NODE_URL",
+        "WWAA_APP_TOKEN",
+        "WWAA_APP_TOKEN_FILE",
+        "WWAA_PUBLIC_ORIGIN",
+    ):
         monkeypatch.delenv(name, raising=False)
     settings = Settings.from_env()
     assert settings.ui_bind == "127.0.0.1:8081"

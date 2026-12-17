@@ -8,9 +8,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import PAGE_PATHS, FakeLedger, FakeNode
+from conftest import PAGE_PATHS, FakeLedger, FakeNode, ProtocolState
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from wwaa_services.inspector import create_app
 from wwaa_services.inspector.config import Settings, parse_node_urls
 
 SECURITY_HEADERS = {
@@ -119,13 +120,10 @@ def test_configuration_has_cli_equivalents_and_rejects_wildcards(monkeypatch: py
     monkeypatch.setenv("WWAA_UI_BIND", "127.0.0.1:18080")
     monkeypatch.setenv("WWAA_LEDGER_URL", "http://ledger-sequencer:7200")
     monkeypatch.setenv("WWAA_PUBLIC_ORIGIN", "http://inspector.localhost:18080")
-    monkeypatch.setenv("WWAA_NODE_URLS", "node-a=http://node-a:7000,node-b=http://node-b:7000")
+    monkeypatch.setenv("WWAA_NODE_URLS", "node-a=http://ignored.example:7000")
     settings = Settings.from_environment()
     assert settings.listener() == ("127.0.0.1", 18080)
-    assert settings.node_urls == {
-        "node-a": "http://node-a:7000",
-        "node-b": "http://node-b:7000",
-    }
+    assert settings.node_urls is None
     assert parse_node_urls(["node-a=http://node-a:7000"]) == {"node-a": "http://node-a:7000"}
     with pytest.raises(ValueError, match="one configured address"):
         Settings(bind="0.0.0.0:8080")
@@ -133,11 +131,30 @@ def test_configuration_has_cli_equivalents_and_rejects_wildcards(monkeypatch: py
         Settings(ledger_url="http://token@ledger-sequencer:7200")
 
 
-@pytest.mark.xfail(
-    reason="CR-INSPECT-02: wwaa_ledger.journal and ledger_node.core.py are not on this branch",
-    strict=False,
-)
-def test_in_process_real_journal_backend_is_available() -> None:
-    from wwaa_ledger import journal
+def test_genesis_supplies_trust_anchors_and_default_peer_urls(
+    protocol_state: ProtocolState,
+    ledger: FakeLedger,
+) -> None:
+    app = create_app(ledger, anchors=protocol_state.anchors)
+    assert app.state.node_urls == protocol_state.anchors.node_urls
+    assert app.state.node_urls == {
+        node_id: peer.url for node_id, peer in protocol_state.genesis.peers.nodes.items()
+    }
+    assert protocol_state.anchors.ledger_url == protocol_state.genesis.peers.sequencer.url
+    assert protocol_state.anchors.key_records == protocol_state.genesis.validator_keys_by_id()
+    assert protocol_state.anchors.genesis_digest == protocol_state.genesis.digest_text
+    assert protocol_state.anchors.demo_hooks_enabled is True
 
-    assert journal is not None
+
+def test_journal_pages_read_real_sqlite_views(client: TestClient, ledger: FakeLedger) -> None:
+    assert ledger.book.transaction_count() == 4
+    assert len(ledger.entries()) == 4
+    assert len(ledger.get_ledger_journal().entries) == 4
+    assert ledger.get_healthz().status == "ok"
+    before = ledger.journal_view_reads
+    response = client.get("/ledger/journal")
+    assert response.status_code == 200, response.text
+    assert ledger.journal_view_reads > before
+    assert ledger.book.operation("tx-4") is not None
+    assert ledger.book.postings_for("tx-4")
+    assert "utilization-event-2" in response.text

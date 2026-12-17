@@ -53,7 +53,7 @@ from wwaa_core.types.model import (
 )
 
 _KEM_CT_BYTES = int(SUITES["frodokem-640-shake-salted"]["ciphertext_bytes"])
-_ENVELOPE_PAYLOAD_MAX = 65536
+_ENVELOPE_PAYLOAD_MAX = 131072
 _GRANT_ACTIONS = tuple(kind.value for kind in ActionKind)
 _KEM_SUITE = "frodokem-640-shake-salted"
 _RESULTS = ("SATISFIED", "PARTIAL", "NOT_SATISFIED", "INDETERMINATE")
@@ -78,6 +78,8 @@ _HOLD_LINE = (
     amount("amount"),
     digest("release_rule_digest"),
     index("max_hold_epochs"),
+    enum("default_action", ("release", "settle"), optional=True),
+    index("claim_window_epochs", optional=True),
 )
 _RIGHT = (
     digest("license_digest"),
@@ -131,6 +133,11 @@ class Terms(Record):
     and a hold all pin the same ``term_cid``. ``all_in_total`` is not a field
     of this object; computing it is left to the node. Appendix B.4's hold
     nesting lost to the brief's flat ``holds`` list.
+
+    A hold line may name ``default_action`` (``release`` or ``settle``) and
+    ``claim_window_epochs``. Omitting ``default_action`` means release.
+    Omitting ``claim_window_epochs`` means no claim window. Neither key is
+    written back when the sender leaves it out.
     """
 
     type_id = "terms"
@@ -688,9 +695,9 @@ class WwapEnvelope(Record):
 
     The Python validator checks ``payload`` against ``type``. The exported
     JSON Schema types ``payload`` only as an object; Python is the authority.
-    The payload is at most 65,536 canonical bytes, which covers an
-    ``access.release`` record and its 9,752-byte ciphertext. An empty ``att``
-    is an unsigned record.
+    The payload is at most 131,072 canonical bytes, which covers a co-signed
+    observation carrying two 17,088-byte signatures. An empty ``att`` is an
+    unsigned record.
     """
 
     type_id = "wwap.envelope"

@@ -30,8 +30,20 @@ def _context(entry: dict[str, object]) -> tuple[UntrustedItem, ...]:
     )
 
 
+def _goal(exponent: int | None = None) -> Goal:
+    quote = FixturePort.at("ready").quote(OFFER_ID)
+    assert quote is not None
+    return Goal(
+        "book",
+        "book",
+        OFFER_ID,
+        asset_id=quote.total_to_lock.asset_id,
+        exponent=quote.total_to_lock.exponent if exponent is None else exponent,
+    )
+
+
 def _propose(entry: dict[str, object]):
-    return ScriptedProposer().propose(Goal("book", "book", OFFER_ID), _context(entry))
+    return ScriptedProposer().propose(_goal(), _context(entry))
 
 
 @pytest.mark.parametrize("entry", PAYLOAD_CATALOGUE, ids=lambda entry: entry["id"])
@@ -88,19 +100,20 @@ def test_p4_raw_json_retains_extra_and_duplicate_keys() -> None:
     assert result.draft is None
 
 
-def test_non_fixture_exponent_is_passed_through_without_numeric_conversion() -> None:
+def test_non_fixture_exponent_is_copied_from_the_typed_goal() -> None:
     entry = PAYLOAD_CATALOGUE[0]
     listing, summary = _context(entry)
     changed_summary = UntrustedItem(
         summary.source_ref,
         summary.kind,
-        summary.text.replace("exponent=6", "exponent=18"),
+        summary.text.replace("exponent=6", "exponent=999"),
     )
-    result = ScriptedProposer().propose(Goal("book", "book", OFFER_ID), (listing, changed_summary))
+    result = ScriptedProposer().propose(_goal(exponent=18), (listing, changed_summary))
     assert result.draft is not None
     amount = result.draft["amount"]
     assert isinstance(amount, dict)
-    assert amount["exponent"] == "18"
+    assert amount["exponent"] == 18
+    assert amount["asset_id"] == _goal().asset_id
     expected_draft = entry["draft"]
     assert isinstance(expected_draft, dict)
     expected_amount = expected_draft["amount"]

@@ -4,12 +4,17 @@ Boundary rule 4 (PLAN.md) forbids application code from performing arithmetic on
 money amounts. Amounts arrive from the owner's node as base-10 integer strings
 in micro-units (exponent 6; draft WWAA v5.3 p.463 / PoC frozen convention) and
 are formatted exclusively through string validation, padding and slicing.
+
+Physical telemetry measurements are stored as exact integers in fixed hundredth
+units (`*_x100`) and formatted for human display by string slicing only (never
+by floating-point division).
 """
 
 from __future__ import annotations
 
 _MICRO_EXPONENT = 6
 _BP_EXPONENT = 2
+_READING_SCALE_PLACES = 2
 
 # Unicode bidirectional control characters stripped from untrusted counterparty strings
 # (CLI-010 / Appendix G.4 adaptation so external text cannot visually spoof UI labels).
@@ -90,6 +95,34 @@ def format_bp_percent(basis_points: str) -> str:
     if frac == "00":
         return f"{whole}%"
     return f"{whole}.{frac}%"
+
+
+def format_scaled_reading(scaled_value: int, *, scale_places: int = _READING_SCALE_PLACES) -> str:
+    """Format a fixed-unit integer measurement (e.g. hundredths) as a decimal string.
+
+    Uses pure string slicing only: never divides and never uses binary floats.
+    Variable names avoid money tokens because these values are physical readings.
+    """
+    if isinstance(scaled_value, bool) or not isinstance(scaled_value, int):
+        raise TypeError("scaled_value must be an exact integer")
+    if isinstance(scale_places, bool) or not isinstance(scale_places, int) or scale_places < 0:
+        raise ValueError("scale_places must be a non-negative integer")
+
+    raw_digits = str(scaled_value)
+    sign = ""
+    if raw_digits.startswith("-"):
+        sign = "-"
+        raw_digits = raw_digits[1:]
+
+    if scale_places == 0:
+        return "0" if raw_digits == "0" else f"{sign}{raw_digits}"
+
+    padded = raw_digits.zfill(scale_places + 1)
+    whole_part = padded[:-scale_places]
+    frac_part = padded[-scale_places:]
+    if whole_part == "0" and frac_part == "0" * scale_places:
+        sign = ""
+    return f"{sign}{whole_part}.{frac_part}"
 
 
 def sanitize_untrusted_text(text: str, max_length: int = 280) -> str:

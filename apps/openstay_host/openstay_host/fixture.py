@@ -402,19 +402,19 @@ class InMemoryHostDataPort:
     def submit_draft(self, draft: DraftIntent, *, operation_key: str) -> Operation:
         """Record an unsigned draft and advance its application-only fixture state."""
         self.draft_requests.append((draft, operation_key))
-        if draft.action_kind == "OFFER_PUBLISH":
+        if draft.action_kind == "PUBLISH":
             self._title = str(draft.app_terms.body["title"])
             self._description = str(draft.app_terms.body["description"])
             self._coarse_region = str(draft.app_terms.body["coarse_region"])
             self._advance(FixtureState.PUBLISHED)
             return _operation("op-offer-publish-1", OperationStage.CONFIRMED)
-        if draft.action_kind == "QUOTE_ISSUE":
+        if draft.action_kind == "QUOTE_OFFER":
             self._advance(FixtureState.QUOTED)
             return _operation("op-quote-issue-1", OperationStage.CONFIRMED)
         if draft.action_kind == "OBSERVE":
             self._advance(FixtureState.OBSERVED)
             return _operation("op-observation-1", OperationStage.SETTLED)
-        if draft.action_kind == "HOLD_INSTRUCT":
+        if draft.action_kind == "HOLD_RELEASE":
             self._advance(FixtureState.RELEASED)
             return _operation("op-hold-release-1", OperationStage.SETTLED)
         return _operation(

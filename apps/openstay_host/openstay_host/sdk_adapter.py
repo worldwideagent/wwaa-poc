@@ -52,12 +52,6 @@ from .sdk_translation import (
 )
 
 _Result = TypeVar("_Result")
-_ACTIONS = {
-    "OFFER_PUBLISH": "PUBLISH",
-    "QUOTE_ISSUE": "QUOTE_OFFER",
-    "OBSERVE": "OBSERVE",
-    "HOLD_INSTRUCT": "HOLD_RELEASE",
-}
 _POSTING_LABELS = {
     "payee_amount": "Settlement payee amount",
     "demurrage": "Demurrage",
@@ -93,6 +87,7 @@ class SdkHostDataPort:
         self._cursor: str | None = None
         self._events: dict[str, Event] = {}
         self._error: str | None = None
+        self._last_contact_succeeded = False
         self._lock = Lock()
         self._stop = ThreadEvent()
         self._thread: Thread | None = None
@@ -109,6 +104,11 @@ class SdkHostDataPort:
             return self._error
 
     @property
+    def last_contact_succeeded(self) -> bool:
+        """Report the last attempted node call without performing another call."""
+        return self._last_contact_succeeded
+
+    @property
     def is_polling(self) -> bool:
         """Report whether the lifecycle-managed event worker is running."""
         return self._thread is not None and self._thread.is_alive()
@@ -116,6 +116,7 @@ class SdkHostDataPort:
     def _record_error(self, message: str | None) -> None:
         with self._lock:
             self._error = message
+            self._last_contact_succeeded = message is None
 
     def _call(self, call: Callable[[], _Result]) -> _Result:
         try:
@@ -272,7 +273,7 @@ class SdkHostDataPort:
 
     def _submit_draft(self, draft: DraftIntent, operation_key: str) -> Operation:
         schema_cid = self._ensure_schema()
-        action_kind = _ACTIONS.get(draft.action_kind, draft.action_kind)
+        action_kind = draft.action_kind
         recipient = draft.recipient_authority_id
         if recipient is None:
             if action_kind != "PUBLISH":
