@@ -18,6 +18,7 @@ from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128S
 from wwaa_core.types import validate
 from wwaa_ledger.checkpoint import (
     FinalizedCheckpoint,
+    compartment_manifest_digest,
     deserialize_chain,
     serialize_chain,
     verify_chain,
@@ -105,6 +106,9 @@ def test_committed_golden_three_block_chain_128s_verifies_from_stored_bytes() ->
     assert len(blocks) == 3
     for block in blocks:
         assert block.signing_profile is SigningProfile.PRODUCTION_128S
+        validate("finalized.checkpoint", block.to_dict())
+        validate("compartment.manifest", block.compartment_manifest)
+        assert compartment_manifest_digest(block.compartment_manifest) == block.body["compartment_manifest_digest"]
         for vote in block.signatures:
             validate("validator.signature", vote)
 
