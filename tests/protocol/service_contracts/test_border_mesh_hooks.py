@@ -41,6 +41,8 @@ from wwaa_services.agent_node.hooks_contract import (
 )
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
+    ApprovalRequestSummary,
     AssetLimitSummary,
     DemoHookLogEntry,
     InspectClient,
@@ -225,6 +227,29 @@ def test_border_client_roundtrip_and_two_services_in_one_process() -> None:
 
 
 class _MockOwnerBackend:
+    def list_approval_requests(
+        self,
+        *,
+        status: Any = None,
+    ) -> ApprovalRequestsListResponse:
+        items = [
+            ApprovalRequestSummary(
+                approval_request_digest=D1,
+                kind="MANDATE_ISSUE",
+                account_id="acct-a",
+                status="PENDING",
+            ),
+            ApprovalRequestSummary(
+                approval_request_digest=D2,
+                kind="PROMOTION_APPROVAL",
+                account_id="acct-a",
+                status="APPROVED",
+            ),
+        ]
+        if status is not None:
+            items = [item for item in items if item.status == status]
+        return ApprovalRequestsListResponse(requests=items)
+
     def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         return ApprovalRequestCardResponse(
             approval_request_digest=approval_request_digest,
@@ -369,6 +394,7 @@ def test_owner_and_inspect_501_strictness_and_roundtrips() -> None:
     )
     with OwnerClient("http://node-a:7000", transport=SyncASGITransport(owner_unimpl)) as client:
         for call in (
+            lambda: client.list_approval_requests(),
             lambda: client.get_approval_request(D1),
             lambda: client.submit_owner_approval(sub, idempotency_key="k-1"),
         ):
@@ -392,6 +418,13 @@ def test_owner_and_inspect_501_strictness_and_roundtrips() -> None:
     # Round-trip owner client.
     owner_app = create_owner_app(_MockOwnerBackend())
     with OwnerClient("http://node-a:7000", transport=SyncASGITransport(owner_app)) as client:
+        inbox_all = client.list_approval_requests()
+        assert len(inbox_all.requests) == 2
+        assert inbox_all.requests[0].approval_request_digest == D1
+        assert inbox_all.requests[0].account_id == "acct-a"
+        inbox_pending = client.list_approval_requests(status="PENDING")
+        assert len(inbox_pending.requests) == 1
+        assert inbox_pending.requests[0].status == "PENDING"
         card = client.get_approval_request(D1)
         assert card.mandate_card is not None
         assert card.mandate_card.per_asset_limits[0].max_amount == "600000000"
