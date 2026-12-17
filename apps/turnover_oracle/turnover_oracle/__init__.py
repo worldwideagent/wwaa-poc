@@ -21,6 +21,7 @@ from turnover_oracle.formatting import (
     format_bp_percent,
     format_knc_display,
     format_micro_knc,
+    format_scaled_reading,
     sanitize_untrusted_text,
 )
 from turnover_oracle.handler import (
@@ -69,6 +70,7 @@ from turnover_oracle.predicate import (
     TurnoverInvariants,
     UnsignedPredicateResult,
     evaluate_turnover_predicate,
+    parse_scaled_reading,
 )
 from turnover_oracle.sdk_port import APP_TERMS_SCHEMA_DOCUMENT, SdkPublisherDataPort
 
@@ -123,6 +125,8 @@ __all__ = [
     "format_bp_percent",
     "format_knc_display",
     "format_micro_knc",
+    "format_scaled_reading",
+    "parse_scaled_reading",
     "publish_module_to_node",
     "sanitize_untrusted_text",
 ]

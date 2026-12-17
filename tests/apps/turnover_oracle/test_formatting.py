@@ -7,6 +7,7 @@ from turnover_oracle.formatting import (
     format_bp_percent,
     format_knc_display,
     format_micro_knc,
+    format_scaled_reading,
     sanitize_untrusted_text,
 )
 from turnover_oracle.models import MoneyAmount
@@ -65,6 +66,33 @@ def test_format_micro_knc_rejects_non_integer_strings_and_numbers() -> None:
 )
 def test_format_bp_percent(bp: str, expected: str) -> None:
     assert format_bp_percent(bp) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.apps
+@pytest.mark.parametrize(
+    ("scaled_value", "expected"),
+    [
+        (0, "0.00"),
+        (35, "0.35"),
+        (500, "5.00"),
+        (1600, "16.00"),
+        (5240, "52.40"),
+        (7500, "75.00"),
+        (-250, "-2.50"),
+    ],
+)
+def test_format_scaled_reading_by_slicing(scaled_value: int, expected: str) -> None:
+    assert format_scaled_reading(scaled_value) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.apps
+def test_format_scaled_reading_rejects_floats_and_bools() -> None:
+    with pytest.raises(TypeError):
+        format_scaled_reading(75.0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        format_scaled_reading(True)  # type: ignore[arg-type]
 
 
 @pytest.mark.unit

@@ -182,15 +182,15 @@ def _pending_evaluation_event(seq: int = 1) -> AgentEvent:
             "utilization_event_id": "util-act2-b2-live",
             "telemetry": {
                 "acoustic": {
-                    "peak_db": 58.2,
-                    "avg_db": 41.0,
+                    "peak_db_x100": 5820,
+                    "avg_db_x100": 4100,
                     "measurement_window_minutes": 60,
                 },
                 "hvac": {
-                    "indoor_temp_c": 20.5,
-                    "pipe_temp_c": 14.2,
-                    "ventilation_ach": 0.55,
-                    "humidity_pct": 44.0,
+                    "indoor_temp_c_x100": 2050,
+                    "pipe_temp_c_x100": 1420,
+                    "ventilation_ach_x100": 55,
+                    "humidity_pct_x100": 4400,
                 },
                 "stay_ref": "booking-2-historic-two-flat",
                 "observation_slot": "slot-checkout-b2",

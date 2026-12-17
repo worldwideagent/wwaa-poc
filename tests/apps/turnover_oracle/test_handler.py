@@ -105,12 +105,12 @@ def test_handler_loop_submits_fail_result_when_invariant_violated() -> None:
         counterparty_label="Alex",
         payload={
             "telemetry": {
-                "acoustic": {"peak_db": 55.0, "avg_db": 40.0},
+                "acoustic": {"peak_db_x100": 5500, "avg_db_x100": 4000},
                 "hvac": {
-                    "indoor_temp_c": 14.0,
-                    "pipe_temp_c": 2.0,
-                    "ventilation_ach": 0.5,
-                    "humidity_pct": 45.0,
+                    "indoor_temp_c_x100": 1400,
+                    "pipe_temp_c_x100": 200,
+                    "ventilation_ach_x100": 50,
+                    "humidity_pct_x100": 4500,
                 },
                 "stay_ref": "stay-cold",
             }
@@ -142,12 +142,12 @@ def test_handler_loop_declines_missed_deadline_without_auto_accept() -> None:
         deadline="10",
         payload={
             "telemetry": {
-                "acoustic": {"peak_db": 50.0, "avg_db": 40.0},
+                "acoustic": {"peak_db_x100": 5000, "avg_db_x100": 4000},
                 "hvac": {
-                    "indoor_temp_c": 20.0,
-                    "pipe_temp_c": 12.0,
-                    "ventilation_ach": 0.5,
-                    "humidity_pct": 45.0,
+                    "indoor_temp_c_x100": 2000,
+                    "pipe_temp_c_x100": 1200,
+                    "ventilation_ach_x100": 50,
+                    "humidity_pct_x100": 4500,
                 },
             }
         },
@@ -182,12 +182,12 @@ def test_handler_loop_rejects_raw_audio_and_skips_non_evaluation_events() -> Non
             episode_id=FIXTURE_EVAL_EPISODE_DIGEST,
             payload={
                 "telemetry": {
-                    "acoustic": {"peak_db": 50.0, "avg_db": 40.0, "raw_audio": "forbidden"},
+                    "acoustic": {"peak_db_x100": 5000, "avg_db_x100": 4000, "raw_audio": "forbidden"},
                     "hvac": {
-                        "indoor_temp_c": 20.0,
-                        "pipe_temp_c": 10.0,
-                        "ventilation_ach": 0.5,
-                        "humidity_pct": 45.0,
+                        "indoor_temp_c_x100": 2000,
+                        "pipe_temp_c_x100": 1000,
+                        "ventilation_ach_x100": 50,
+                        "humidity_pct_x100": 4500,
                     },
                 }
             },
