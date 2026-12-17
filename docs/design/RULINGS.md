@@ -353,3 +353,53 @@ These were decided by the integrator when a merged package or a cross-check rais
       that acceptance with its cold root; the cold device produces those signatures at its
       first start and bootstrap verifies them. Until then the documents say "recorded", not
       "signed".
+15. **Rules that follow from independent review 1 of the agent node**
+    (`docs/design/reviews/NODE-REVIEW-1.md`; finding numbers in brackets). Ruling 14 covers
+    what is signed [2, 19] and what confirms an operation [3, 17, 18]; this ruling covers the
+    node's own conduct.
+    - **One place asks the delegate signer** [1, 5, 6, 10, 22]. The only code path in the node
+      that sends a signing request to the delegate socket is the `ALLOW` branch of draft
+      submission. No read handler, border handler, timer or reconcile path does. A hold is
+      released by a gated draft from an application (or by the ledger itself at its limit,
+      ruling 12), never by the node on a read. Settlement on a co-signed observation needs no
+      new signature: the node submits the co-signed observation, which authenticates itself, as
+      evidence; it keeps an operation record for that submission and reads the ledger's answer.
+      A test counts signer accepts against `ALLOW` decisions over every route.
+    - **Written down before it is signed** [14, 15, 16, 21]. Before the signer is asked, the
+      operation row exists with the decision and the exact bytes to be signed. Before anything
+      is sent, the signed envelope is stored. A failure after either point leaves the operation
+      `UNKNOWN` with its reservation held; a retry re-sends the stored bytes and never asks for
+      a second signature. The same holds for a sealed delivery.
+    - **One draft, one operation** [13, 23]. An operation is identified by its application and
+      the digest of its draft. The same draft under another idempotency key returns the
+      existing operation; nothing replaces a stored operation.
+    - **An application proposes; it does not promote** [4, 20, 30]. A promotion into State is
+      committed only for a closed list of facts the node verified itself (its own pinned terms
+      after its owner's accepted quote is final; a hold after the ledger's final effect; the
+      list is in code and documented). Every other promotion, into any class, waits for the
+      owner's approval, and the approval record binds every value the owner's card shows. An
+      application request alone never reaches the adjudicator socket.
+    - **A peer's message is an Episode** [8, 9, 11, 26, 29]. Inbound messages write Episodes and
+      nothing else unless the sender is the counterparty that the node's own pinned terms name
+      for that term id. Terms are pinned only by the owner's own accepted quote, never on a
+      peer's say-so. The hold a co-signed observation settles is chosen by the slot and hold
+      line the terms name, never by position. A sealed delivery attaches to terms only when its
+      sender is those terms' provider. A statement the node signs for an observation is one the
+      gate was shown.
+    - **Owner acts are single-use and ordered** [7, 24, 25]. An approval request is immutable
+      and is decided once; only a pending request can be rejected, and a rejection destroys
+      nothing. A policy update is applied to the signer only after the ledger's final
+      acceptance, and applying it can be retried. A rejection carries no signature, so a mesh
+      peer can refuse a pending request on the owner's behalf: a stated limitation.
+    - **State the node acts on is attested** [31]. The account state the gate and the border
+      use is accepted only together with a finalised checkpoint whose validator signatures the
+      node verified against the genesis keys, and never one older than the newest checkpoint the
+      node has seen. Anything else is `INDETERMINATE`. Until the ledger offers a proof that
+      ties an account's state to the checkpoint's root, the content of that state is taken from
+      the sequencer at that checkpoint: a stated limitation.
+    - **Housekeeping** [12, 27, 28, 32]. A long-poll never blocks other requests or listeners.
+      The border's operation-status route answers for operations a peer delivered. A draft that
+      fails the schema is recorded as `DENY` with validated identifiers only, needs a valid
+      token, is bounded in size, and never answers anything but `DENY`. Bind addresses are
+      parsed, the unspecified address is refused in every spelling, and the three listeners
+      are distinct.
