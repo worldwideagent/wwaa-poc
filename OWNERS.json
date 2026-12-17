@@ -373,6 +373,35 @@
           ]
         }
       ]
+    },
+    "DOCS": {
+      "title": "Reviewer-facing documents, the POC-DEC reconciliation register and the documentation honesty check",
+      "plane": "documents",
+      "owns": [
+        "README.md",
+        "ARCHITECTURE.md",
+        "LIMITATIONS_AND_RECONCILIATION.md",
+        "SECURITY.md",
+        "docs/register/",
+        "tools/docs_check.py",
+        "tests/docs/",
+        "mk/DOCS.mk"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "tools",
+            "tests/docs"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/docs"
+          ]
+        }
+      ]
     }
   }
 }
