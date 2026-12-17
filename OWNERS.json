@@ -429,6 +429,7 @@
           "mounts": [
             "scenarios",
             "tests/scenarios",
+            "protocol/schemas/registry",
             "tests/fixtures/contract",
             "tools"
           ],
@@ -488,8 +489,7 @@
         "protocol/wwaa_core/__init__.py",
         "protocol/wwaa_ledger/__init__.py",
         "protocol/wwaa_services/__init__.py",
-        "mk/INTEG.mk",
-        "tools/test_all.py"
+        "mk/INTEG.mk"
       ],
       "checks": [
         {
@@ -839,6 +839,35 @@
           ],
           "pytest": [
             "tests/tools/tiers"
+          ]
+        }
+      ]
+    },
+    "PROBE": {
+      "title": "Runtime boundary probes against the running stack (rules 7 to 11, 14, 15)",
+      "owns": [
+        "tools/boundary_stack.py",
+        "tools/stack_probe/",
+        "tests/boundary/stack/",
+        "mk/PROBE.mk",
+        "docs/design/STACK-PROBES.md"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "tools",
+            "tests/boundary/stack",
+            "deploy/services.manifest.json",
+            "protocol/schemas/openapi",
+            "OWNERS.json",
+            "BOUNDARIES.md"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/boundary/stack"
           ]
         }
       ]
