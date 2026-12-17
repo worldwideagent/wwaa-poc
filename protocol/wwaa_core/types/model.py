@@ -8,7 +8,8 @@ canonical bytes of an existing document. A value that may be JSON null is
 
 The Python validator is the authority. Exported JSON Schema mirrors it and is
 weaker for opaque objects (it cannot express the float ban; the parser already
-rejected floats before a schema library would see them).
+rejected floats before a schema library would see them). A constant field
+compares type and value, so a JSON boolean does not satisfy an integer.
 """
 
 from __future__ import annotations
@@ -241,8 +242,9 @@ def _validate_field(field: Field, value: Any, path: str, depth: int) -> Any:
 
 def _validate_kind(kind: str, args: dict[str, Any], value: Any, path: str, depth: int) -> Any:
     if kind == "const":
-        if value != args["value"]:
-            raise SchemaError(path, f"expected {args['value']!r}")
+        expected = args["value"]
+        if type(value) is not type(expected) or value != expected:
+            raise SchemaError(path, f"expected {expected!r}")
         return value
     if kind == "enum":
         if not isinstance(value, str) or value not in args["values"]:
