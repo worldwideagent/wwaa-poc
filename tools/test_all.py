@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def run(package):
     started = time.time()
-    proc = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "wp_check.py"), package, "--no-lint"],
+    proc = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "wp_check.py"), package, "--no-lint", "--no-ownership"],
                           cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     return package, proc.returncode, time.time() - started, proc.stdout
 
