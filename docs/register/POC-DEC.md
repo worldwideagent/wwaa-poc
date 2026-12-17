@@ -24,12 +24,12 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-03 — Tagged 64-byte SHAKE256 digests identify objects
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Use SHAKE256 for content identifiers and Merkle structures rather than a fixed-length hash.
 - **Specification:** The draft requires explicit cryptographic suite and digest identification (v5.3 p.441, CRY-004; DEC-166 p.75) and gives Merkle framing (pp.94 and 485).
-- **Proof of concept:** The independent verifier implements the frozen tagged 64-byte digest and Merkle rules; the primary canonical and digest module is planned.
+- **Proof of concept:** The independent verifier and primary core modules implement the frozen tagged 64-byte digest rules; independent Merkle verification and primary strict canonical JSON also exist.
 - **Why:** A registered tag and explicit output length make object domains unambiguous in this PoC.
-- **Evidence:** protocol/wwaa_verify2/digest.py and tests/verify2/test_digest.py exist; protocol/wwaa_core/canonical.py (planned)
+- **Evidence:** protocol/wwaa_core/canonical.py, protocol/wwaa_core/dst.py, protocol/wwaa_verify2/digest.py, tests/protocol/contracts/, and tests/verify2/test_digest.py
 
 ## POC-DEC-04 — A SQL journal and signed checkpoint blocks replace a native chain
 
@@ -162,7 +162,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** planned
 - **Design brief:** Move a live operation to an independent rival client and prove interoperability.
 - **Specification:** CLI-020 and CLI-024 require independent implementation evidence rather than a reader alone (v5.3 pp.370-371).
-- **Proof of concept:** The planned Nomad app shares the protocol runtime and SDK; only the verify-only primitives exist today, and full bundle verification is planned.
+- **Proof of concept:** The standalone Nomad app uses built-in sample data; its node-connected version will share the protocol runtime and SDK. Verify-only primitives exist, and real bundle verification is planned.
 - **Why:** Separate application code can demonstrate export, writer fencing, and rebind while leaving the independent-runtime requirements unmet.
 - **Evidence:** protocol/wwaa_verify2/ and tests/verify2/ exist; exit-drill and dual-report stack tests (planned; M3)
 
@@ -261,16 +261,16 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** planned
 - **Design brief:** Use a flat repository, one root Dockerfile and compose file, and bare host pytest.
 - **Specification:** The draft leaves deployment process separation to implementations (v5.3 p.366); no repository layout is prescribed.
-- **Proof of concept:** The protocol, SDK, application, and harness trees follow the approved plan; per-plane images and containerised checks exist only for merged packages, while applications and compose services are planned.
+- **Proof of concept:** The protocol, application, and harness trees follow the approved plan; three standalone applications and demo control exist on sample data, while the SDK, guest app, node services, and compose services are planned.
 - **Why:** Separate distributions make imports and installed capabilities inspectable and keep application tests away from protocol code.
-- **Evidence:** Makefile, deploy/base/Dockerfile, and tools/wp_check.py exist; apps/, sdk/, scenarios/, and compose services (planned; M0 and M1)
+- **Evidence:** Makefile, deploy/base/Dockerfile, tools/wp_check.py, apps/, and scenarios/ exist; sdk/, the guest app, and compose services (planned; M0 and M1)
 
 ## POC-DEC-30 — A static access code is not person-bound access
 
 - **Status:** planned
 - **Design brief:** Seal a keypad code to the booked guest and present it as access for that person.
 - **Specification:** A shared static code cannot support a person-bound access claim (v5.3 p.279).
-- **Proof of concept:** Sealed-box primitives exist, but the planned simulated lock uses a static code and labels that limitation; identity binding to a physical person is not implemented.
+- **Proof of concept:** Sealed-box primitives exist, but the planned simulated lock uses a static code with the exact label 'static, not person-bound'; identity binding to a physical person is not implemented.
 - **Why:** Encrypting a shared string for a recipient does not establish who later presents it at a physical lock.
 - **Evidence:** protocol/wwaa_core/crypto_pq/sealed.py exists; simulated access-delivery scenario (planned; M1)
 

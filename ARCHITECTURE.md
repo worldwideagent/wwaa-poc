@@ -6,20 +6,22 @@ This document distinguishes code on the current branch from the approved design.
 
 `protocol/wwaa_core/crypto_pq/` contains liboqs-backed signature and KEM operations and the sealed-box primitive. `protocol/wwaa_verify2/` independently implements canonical JSON, tagged digests, Merkle verification, canonical reports, and SLH-DSA verification using only the standard library. `protocol/wwaa_core/demurrage_q64.py`, `protocol/wwaa_core/accrual_spec.py`, and `protocol/wwaa_core/vouch/` implement pure integer arithmetic.
 
-`deploy/base/Dockerfile` defines separate protocol and application image lineages. `tools/wp_check.py` runs package tests with no network and read-only source mounts. The application, SDK, service, scenario, and compose trees are not present yet.
+`protocol/wwaa_core/types/`, `protocol/wwaa_core/canonical.py`, `protocol/wwaa_core/dst.py`, and the signer and ledger contract modules freeze typed records, closed registries, canonical bytes, digest tags, and operation shapes. `docs/design/CONTRACTS.md` indexes those contracts and their limits. `BOUNDARIES.md` describes the static plane, dependency, import, AST, vocabulary, and htmx checks that now exist and the runtime checks that remain planned.
 
-## Planes and the bridge — planned (M0 contracts, M1 runtime)
+Three applications under `apps/` and the demo control under `scenarios/control/` run on built-in sample data through in-memory ports. They are not connected to a node, and their displayed protocol outcomes are fixtures. Immutable story fixtures live under `scenarios/fixtures/`. `deploy/base/Dockerfile` defines separate protocol and application image lineages, and `tools/wp_check.py` runs package tests with no network and read-only source mounts. The SDK, node services, and compose tree are not present yet.
 
-| Plane | Planned responsibility | Must not contain |
+## Planes — exists (M0-M3, partial); node bridge planned (M1)
+
+| Plane | Current state | Responsibility and boundary |
 |---|---|---|
-| `protocol/` | Keys, mandates, envelopes, SPINE memory, VOUCH clearing, checkpoint blocks | Any application-domain semantics |
-| `sdk/wwaa_app_sdk` (planned) | Application-side Local Agent API models, client, and event polling | Keys, hashing, signatures, or money arithmetic |
-| `apps/` (planned) | Mobile-friendly server-rendered domain workflows | Protocol imports or ledger internals |
-| `scenarios/` (planned) | Scripted users, demo controls, and attacks | A second path around the application-to-node API |
+| `protocol/` | Contracts and primitives exist; services are planned | Keys, mandates, envelopes, SPINE memory, VOUCH clearing, and checkpoint blocks; no application-domain semantics |
+| `sdk/wwaa_app_sdk` (planned) | Planned M0/M1 | Application-side Local Agent API models, client, and event polling; no keys, hashing, signatures, or money arithmetic |
+| `apps/` | Three standalone applications exist on built-in sample data | Mobile-friendly server-rendered domain workflows; no protocol imports, node connection, or ledger internals |
+| `scenarios/` | Story fixtures and a standalone demo control exist | Scripted fixtures and controls; no real node-driven story or attack execution |
 
-The only application-to-protocol bridge is each owner's Local Agent API. Rental data will cross inside an opaque application-terms object that the protocol hashes but does not interpret. The API has only `read`, `draft`, `ingest`, and `sealed.open` capabilities; there is no signing, key, promotion-commit, or ledger-write capability.
+The only application-to-protocol bridge will be each owner's Local Agent API. Rental data will cross inside an opaque application-terms object that the protocol hashes but does not interpret. The API has only `read`, `draft`, `ingest`, and `sealed.open` capabilities; there is no signing, key, promotion-commit, or ledger-write capability.
 
-The boundary rules and their executable checks belong to [BOUNDARIES.md](BOUNDARIES.md) (planned; M0).
+The existing static boundary rules and their executable checks are described in `BOUNDARIES.md`; its runtime checks remain milestone gates.
 
 ## Draft, gate, and signer control flow — planned (M1)
 
@@ -41,7 +43,7 @@ app or proposer       owner node                    signer
 
 A denied or uncertain draft stops before the signer socket. Outbound signed envelopes go from the node to peer nodes and the ledger. Inbound envelopes are verified at the node border and captured as Episodes; applications poll their own node's event feed, and nodes do not call applications. Owner-only mandate, policy-epoch, promotion, and rebind approvals use a separate owner console and cold-root signature.
 
-Today only the underlying signature, KEM, and sealed-box functions exist. There is no gate, node API, signer daemon, or owner console on this branch (POC-DEC-14, POC-DEC-17).
+Today the underlying crypto functions and frozen contract types exist. There is no gate, node API, signer daemon, or owner console on this branch (POC-DEC-14, POC-DEC-17).
 
 ## Containers and networks — planned (M0 topology, M1-M4 services)
 
