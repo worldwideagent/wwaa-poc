@@ -38,17 +38,6 @@ class AppSettings:
         _, port = _split_bind(self.ui_bind)
         return port
 
-    @property
-    def allowed_origins(self) -> frozenset[str]:
-        """Origins permitted for unsafe HTTP methods (Origin header check)."""
-        origins = {self.public_origin.rstrip("/")}
-        # Also allow loopback forms corresponding to the configured port.
-        port = self.bind_port
-        origins.add(f"http://127.0.0.1:{port}")
-        origins.add(f"http://localhost:{port}")
-        origins.add(f"http://publisher.localhost:{port}")
-        return frozenset(origins)
-
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> AppSettings:
         """Build settings from environment variables."""
