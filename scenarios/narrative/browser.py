@@ -341,12 +341,13 @@ class Browser:
             content_type = response.headers.get("content-type", "")
             if "text/html" not in content_type.lower():
                 raise BrowserError(f"expected an HTML page, received {content_type or 'no content type'}")
+            document = parse_document(response.text)
             page = Page(
                 browser=self,
                 url=target,
-                text=parse_document(response.text).text,
+                text=document.text,
                 referrer_policy=response.headers.get("referrer-policy", "strict-origin-when-cross-origin"),
-                document=parse_document(response.text),
+                document=document,
             )
             self._discover(page)
             self._page = page

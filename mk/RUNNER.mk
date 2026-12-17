@@ -1,6 +1,6 @@
 # Work package RUNNER: scripted users driving the Act 1 web pages.
 
-.PHONY: runner-test runner-lint runner-list
+.PHONY: runner-test runner-lint
 
 ## runner-test: run ownership, ruff, and narrative tests in the offline app-test image
 runner-test:
@@ -9,7 +9,3 @@ runner-test:
 ## runner-lint: run ownership and ruff only for package RUNNER
 runner-lint:
 	@python3 tools/wp_check.py RUNNER --no-tests
-
-## runner-list: print the Act 1 page-action rows without contacting a page
-runner-list:
-	@python3 -m scenarios.narrative act1 --list

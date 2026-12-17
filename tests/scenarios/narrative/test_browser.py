@@ -96,9 +96,12 @@ def test_owner_approval_types_back_visible_code() -> None:
     """The replaceable console driver reads a code card and submits its approval form."""
     site = FakeApprovalSite()
     with Browser("sam", ("http://owner.test/",), transport=SyncASGITransport(site)) as browser:
+        browser.open_entry("http://owner.test")
+        card = browser.click("Review mandate")
+        assert "739104" in card.text
+        assert "739104" not in card.excerpt()
         page = OwnerConsoleApproval().approve(browser, "http://owner.test")
         page.expect("Mandate approved")
-        assert "739104" not in page.excerpt()
     assert len(site.submissions) == 1
     assert site.submissions[0]["origin"] == "http://owner.test"
     assert "approval_code=739104" in site.submissions[0]["body"]
