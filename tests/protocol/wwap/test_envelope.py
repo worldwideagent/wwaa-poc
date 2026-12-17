@@ -8,11 +8,10 @@ from dataclasses import replace
 import pytest
 from wwaa_core.canonical import CanonicalError, dumps
 from wwaa_core.errors import Decision, ReasonCode, SubState
-from wwaa_core.types import SchemaError
+from wwaa_core.types import SchemaError, validate
 from wwaa_core.types.examples import D
 from wwaa_core.wwap import (
     MemoryNonceStore,
-    PendingReason,
     prepare_signed_context,
     signed_context_bytes,
     verify_envelope,
@@ -196,7 +195,7 @@ def test_payload_tamper_is_digest_mismatch_even_though_the_signature_still_match
     tampered["payload"]["topic_prefix"] = "poc-other"
     result = _verify(world, tampered)
     assert result.decision is Decision.DENY
-    assert result.parsed_reason() is PendingReason.PAYLOAD_DIGEST_MISMATCH
+    assert result.parsed_reason() is ReasonCode.PAYLOAD_DIGEST_MISMATCH
 
 
 def test_replay_is_rejected_and_keeps_the_first_admission(world) -> None:
@@ -204,7 +203,7 @@ def test_replay_is_rejected_and_keeps_the_first_admission(world) -> None:
     assert _verify(world, store=store).decision is Decision.ALLOW
     again = _verify(world, store=store)
     assert again.decision is Decision.DENY
-    assert again.parsed_reason() is PendingReason.NONCE_REPLAY
+    assert again.parsed_reason() is ReasonCode.NONCE_REPLAY
 
 
 def test_wrong_audience_is_rejected_and_does_not_consume_the_nonce(world) -> None:
@@ -218,10 +217,10 @@ def test_wrong_audience_is_rejected_and_does_not_consume_the_nonce(world) -> Non
 def test_validity_window_is_inclusive_in_ledger_epochs(world) -> None:
     early = _verify(world, ledger_epoch=9)
     assert early.decision is Decision.DENY
-    assert early.parsed_reason() is PendingReason.NOT_YET_VALID
+    assert early.parsed_reason() is ReasonCode.NOT_YET_VALID
     late = _verify(world, ledger_epoch=21)
     assert late.decision is Decision.DENY
-    assert late.parsed_reason() is PendingReason.VALIDITY_EXPIRED
+    assert late.parsed_reason() is ReasonCode.VALIDITY_EXPIRED
     for epoch in (10, 15, 20):
         assert _verify(world, ledger_epoch=epoch).decision is Decision.ALLOW
 
@@ -299,6 +298,32 @@ def test_bool_ledger_epoch_is_rejected(world) -> None:
     with pytest.raises(TypeError):
         _verify(world, store=store, ledger_epoch=True)
     assert _verify(world, store=store).decision is Decision.ALLOW
+
+
+def test_payload_one_byte_over_the_cap_is_refused() -> None:
+    """65,536 canonical payload bytes pass the cap. 65,537 do not.
+
+    ``{"pad":"<n a's>"}`` is n+10 bytes. The under-cap body is then refused as
+    the wrong record type, which is a different error from the byte cap.
+    """
+    under = {"pad": "a" * (65536 - 10)}
+    over = {"pad": "a" * (65537 - 10)}
+    assert len(dumps(under)) == 65536
+    assert len(dumps(over)) == 65537
+    envelope = {
+        "schema": schema("wwap.envelope"),
+        "v": 1,
+        "type": "route.interest",
+        "payload": under,
+        "att": [],
+    }
+    with pytest.raises(SchemaError) as under_err:
+        validate("wwap.envelope", envelope)
+    assert "byte cap" not in str(under_err.value)
+    envelope["payload"] = over
+    with pytest.raises(SchemaError) as over_err:
+        validate("wwap.envelope", envelope)
+    assert "byte cap" in str(over_err.value)
 
 
 def test_missing_signature_block_is_rejected(world) -> None:

@@ -4,9 +4,10 @@ Spec p.497: several detached signatures over one body. This PoC requires
 exactly two, from two distinct key ids the caller names. Verification reports
 which of those key ids has no valid signature.
 
-The frozen ``obs.statement`` record has no ``observation_slot`` field
-(see ``_pending_contract``). The declared slot is compared to ``kind``, which
-uses the same namespaced-label grammar as ``terms.observation_slots``.
+``observation_slot`` is the frozen field (contract amendment 1, ruling 7).
+``kind`` is a separate label and is not the slot. When ``declared_slots`` is
+passed, it is the pinned terms' ``observation_slots``; a statement whose slot
+is outside that set is refused before any signature is checked.
 
 Public keys come from the caller-supplied map, not from the signature block.
 A block whose key id is absent, whose payload digest is not the statement
@@ -23,9 +24,9 @@ from typing import Any
 
 from wwaa_core.canonical import dumps, parse_hex
 from wwaa_core.crypto_pq.public import verify
+from wwaa_core.errors import ReasonCode
 from wwaa_core.types import SchemaError, validate
 from wwaa_core.types.signing import SignPurpose
-from wwaa_core.wwap._pending_contract import PendingReason
 from wwaa_core.wwap.envelope import payload_digest_for
 
 _WWAP_PURPOSE = SignPurpose.WWAP_ENVELOPE.value
@@ -42,7 +43,7 @@ class CosignReport:
 
     ok: bool
     missing: tuple[str, ...]
-    reason_code: str | None
+    reason_code: ReasonCode | None
     present_key_ids: tuple[str, ...]
 
 
@@ -52,8 +53,15 @@ def verify_cosigned(
     slot: str,
     expected_key_ids: tuple[str, str],
     keys: Mapping[str, Mapping[str, Any]],
+    declared_slots: tuple[str, ...] | None = None,
 ) -> CosignReport:
     """Require two valid signatures on ``slot`` and name any key that is absent.
+
+    ``slot`` is compared to ``statement["observation_slot"]``, not to ``kind``.
+    ``declared_slots``, when omitted, is treated as ``(slot,)`` so a caller that
+    already named the slot still verifies. When the caller passes the pinned
+    terms' observation slots, a slot outside that set is ``SLOT_MISMATCH``
+    before any signature check.
 
     One signature is a refusal whose ``missing`` entry is the key that did not
     sign. Two signatures that verify under the same key are a refusal even
@@ -62,19 +70,20 @@ def verify_cosigned(
     if len(expected_key_ids) != 2:
         raise ValueError("co-signing declares exactly two key ids")
     if expected_key_ids[0] == expected_key_ids[1]:
-        return _report(False, (), PendingReason.COSIGN_SAME_KEY.value, ())
+        return _report(False, (), ReasonCode.COSIGN_SAME_KEY, ())
 
     try:
         statement = validate("obs.statement", payload["statement"])
     except (SchemaError, KeyError, TypeError):
-        return _report(False, expected_key_ids, PendingReason.COSIGN_MISSING.value, ())
-    if statement["kind"] != slot:
-        return _report(False, expected_key_ids, PendingReason.SLOT_MISMATCH.value, ())
+        return _report(False, expected_key_ids, ReasonCode.COSIGN_MISSING, ())
+    allowed = (slot,) if declared_slots is None else declared_slots
+    if statement["observation_slot"] != slot or slot not in allowed:
+        return _report(False, expected_key_ids, ReasonCode.SLOT_MISMATCH, ())
 
     statement_digest = payload_digest_for("obs.statement", statement)
     blocks = payload.get("att")
     if not isinstance(blocks, list):
-        return _report(False, expected_key_ids, PendingReason.COSIGN_MISSING.value, ())
+        return _report(False, expected_key_ids, ReasonCode.COSIGN_MISSING, ())
 
     verified: list[str] = []
     for block in blocks:
@@ -85,9 +94,9 @@ def verify_cosigned(
     distinct = set(verified)
     missing = tuple(key_id for key_id in expected_key_ids if key_id not in distinct)
     if len(verified) != len(distinct):
-        return _report(False, missing, PendingReason.COSIGN_SAME_KEY.value, tuple(verified))
+        return _report(False, missing, ReasonCode.COSIGN_SAME_KEY, tuple(verified))
     if missing or distinct != set(expected_key_ids):
-        return _report(False, missing, PendingReason.COSIGN_MISSING.value, tuple(verified))
+        return _report(False, missing, ReasonCode.COSIGN_MISSING, tuple(verified))
     return _report(True, (), None, expected_key_ids)
 
 
@@ -126,7 +135,7 @@ def _verified_signer(
 def _report(
     ok: bool,
     missing: tuple[str, ...],
-    reason: str | None,
+    reason: ReasonCode | None,
     present: tuple[str, ...],
 ) -> CosignReport:
     return CosignReport(ok=ok, missing=missing, reason_code=reason, present_key_ids=present)
