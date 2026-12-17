@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block title %}{{ snapshot.module_title }} · Maya Publisher{% endblock %}
+
+{% block content %}
+<div
+  id="live-region"
+  hx-get="/partials/live"
+  hx-trigger="every 2s"
+  hx-swap="innerHTML"
+  aria-live="polite"
+>
+  {% include "partials/live_content.html" %}
+</div>
+{% endblock %}

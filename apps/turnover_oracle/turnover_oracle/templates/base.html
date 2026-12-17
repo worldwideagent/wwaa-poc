@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"allowEval":false,"selfRequestsOnly":true}'>
+  <title>{% block title %}Maya Publisher · Turnover Oracle{% endblock %}</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/htmx.min.js" integrity="{{ htmx_integrity }}" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <div class="phone-shell">
+    <header class="app-header">
+      <div class="header-top">
+        <span class="app-badge">WWAA-PoC · Publisher</span>
+        <span class="mode-chip">
+          {% if snapshot.principal.connection_mode == "node_sdk" %}Node SDK{% else %}Demo Fixture{% endif %}
+        </span>
+      </div>
+      <h1 class="app-heading">{{ snapshot.principal.display_name }}</h1>
+      <p class="principal-meta">
+        Account <code>{{ snapshot.principal.account_id }}</code> ·
+        Epoch <strong>{{ snapshot.principal.policy_epoch }}</strong> ·
+        Watermark <strong>{{ snapshot.principal.watermark }}</strong>
+      </p>
+    </header>
+
+    <main id="main-content" class="main-content">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="poc-footer" role="contentinfo">
+      <p>
+        <strong>Unofficial proof of concept:</strong> Independent implementation of ideas from the
+        public draft WWAA v5.3 specification. Not reviewed or endorsed by the spec publisher; no
+        affiliation with Airbnb, Mozilla, or NIST. All fees, balances and payouts use
+        <strong>valueless KNC test credit</strong>. This app holds no signing keys.
+      </p>
+    </footer>
+  </div>
+
+  <nav class="bottom-nav" aria-label="Publisher sections">
+    <a class="nav-item" href="#module">Module</a>
+    <a class="nav-item" href="#bom">BOM</a>
+    <a class="nav-item" href="#uses">Uses</a>
+    <a class="nav-item" href="#earnings">Earnings</a>
+  </nav>
+</body>
+</html>
