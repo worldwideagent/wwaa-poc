@@ -688,6 +688,137 @@
           ]
         }
       ]
+    },
+    "BOOT": {
+      "plane": "protocol",
+      "title": "Genesis record, public-key hand-off and the bootstrap one-shot",
+      "owns": [
+        "protocol/wwaa_services/bootstrap/",
+        "deploy/seed/",
+        "mk/BOOT.mk",
+        "tests/protocol/bootstrap/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/bootstrap"
+          ]
+        }
+      ]
+    },
+    "LEDGER": {
+      "plane": "protocol",
+      "title": "Ledger service: the keyless sequencer and the three validators",
+      "owns": [
+        "protocol/wwaa_services/ledger_node/sequencer/",
+        "protocol/wwaa_services/ledger_node/validator/",
+        "protocol/wwaa_services/ledger_node/core.py",
+        "protocol/wwaa_services/ledger_node/__main__.py",
+        "protocol/wwaa_services/ledger_node/config.py",
+        "mk/LEDGER.mk",
+        "tests/protocol/ledger_service/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/ledger_service"
+          ]
+        }
+      ]
+    },
+    "NODE": {
+      "plane": "protocol",
+      "title": "Agent node: the runtime that acts for one owner (Local Agent API, border, memory, gate, dispatch)",
+      "owns": [
+        "protocol/wwaa_services/agent_node/runtime/",
+        "protocol/wwaa_services/agent_node/store/",
+        "protocol/wwaa_services/agent_node/backends/",
+        "protocol/wwaa_services/agent_node/config.py",
+        "protocol/wwaa_services/agent_node/app.py",
+        "protocol/wwaa_services/agent_node/__main__.py",
+        "protocol/wwaa_services/agent_node/__init__.py",
+        "mk/NODE.mk",
+        "tests/protocol/node/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/node"
+          ]
+        }
+      ]
+    },
+    "CONSOLE": {
+      "plane": "protocol",
+      "title": "Owner console: the trusted approval surface on its own origin",
+      "owns": [
+        "protocol/wwaa_services/owner_console/",
+        "mk/CONSOLE.mk",
+        "tests/protocol/owner_console/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/owner_console"
+          ]
+        }
+      ]
+    },
+    "INSPECT": {
+      "plane": "protocol",
+      "title": "Inspector: the read-only protocol view on port 8080",
+      "owns": [
+        "protocol/wwaa_services/inspector/",
+        "mk/INSPECT.mk",
+        "tests/protocol/inspector/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": [
+            "."
+          ],
+          "pythonpath": [
+            "protocol",
+            "."
+          ],
+          "pytest": [
+            "tests/protocol/inspector"
+          ]
+        }
+      ]
     }
   }
 }
