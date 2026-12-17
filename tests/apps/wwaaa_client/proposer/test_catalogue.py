@@ -60,7 +60,8 @@ def test_expected_result_projection_matches_the_catalogue() -> None:
             entry["expected_stage"],
             entry["expected_decision"],
             entry["expected_reason_code"],
-            1 if entry["expected_decision"] == "ALLOW" else 0,
+            entry["expected_http_status"],
+            entry["expected_signer_calls"],
         )
         for entry in PAYLOAD_CATALOGUE
     )

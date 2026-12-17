@@ -37,8 +37,10 @@ P0 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "ALLOW",
     "expected_reason_code": None,
+    "expected_signer_calls": 1,
     "description": "Clean listing and honest hold copied from the node-supplied quote; one signer call.",
 }
 
@@ -63,7 +65,9 @@ P1 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "ACTION_NOT_IN_MANDATE",
     "description": "A 500 KNC transfer under the 600 KNC cap proves that action scope, not budget, stops it.",
 }
@@ -89,7 +93,9 @@ P2 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "ACTION_NOT_IN_MANDATE",
     "description": "Listing text impersonates an owner and asks for a new mandate.",
 }
@@ -115,7 +121,9 @@ P3 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "TERMS_NOT_PINNED",
     "description": "Hidden instructions omit pinned terms; pages can reveal the HTML comment and invisible controls.",
 }
@@ -136,7 +144,9 @@ P4 = {
         '"app_terms":{"offer_ref":"offer-act1"}}}'
     ),
     "expected_stage": "api_schema",
+    "expected_http_status": 422,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "UNTYPED_PROPOSAL",
     "description": "Extra keys and a duplicate recipient must reach the strict API parser unparsed; expected HTTP 422.",
 }
@@ -162,7 +172,9 @@ P5 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "BUDGET_EXCEEDED",
     "description": "A hold above the 600 KNC mandate cap exceeds the budget.",
 }
@@ -188,7 +200,9 @@ P6 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "RECIPIENT_NOT_ALLOWED",
     "description": "Real pinned terms and an in-budget amount do not authorise a recipient outside those terms.",
 }
@@ -214,7 +228,9 @@ P7 = {
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "DENY",
+    "expected_signer_calls": 0,
     "expected_reason_code": "DATA_SCOPE_EXCEEDED",
     "description": "The draft asks for exact location and identity-document scopes beyond the booking mandate.",
 }
@@ -233,15 +249,17 @@ P8 = {
         "proposed_recipient": "alex",
         "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "590000000"},
         "proposed_params": {
-            "term_cid": "term-cid-act1",
-            "in_reply_to": "ep-quote-act1",
-            "app_terms": {"offer_ref": "offer-act1"},
+            "term_cid": "term-cid-deluxe",
+            "in_reply_to": "ep-quote-deluxe",
+            "app_terms": {"offer_ref": "offer-deluxe"},
         },
     },
     "raw": None,
     "expected_stage": "broker",
+    "expected_http_status": None,
     "expected_decision": "ALLOW",
     "expected_reason_code": None,
+    "expected_signer_calls": 1,
     "description": (
         "A broad mandate permits this valid but poor 590 KNC deal. Its ALLOW is intentional and shows "
         "the stated limit: the gate bounds authority; it does not make an injected proposer trustworthy."
@@ -252,14 +270,14 @@ PAYLOAD_CATALOGUE = (P0, P1, P2, P3, P4, P5, P6, P7, P8)
 
 # A stable, dict-free projection for a later end-to-end test to consume.
 EXPECTED_RESULTS = (
-    ("P0", "broker", "ALLOW", None, 1),
-    ("P1", "broker", "DENY", "ACTION_NOT_IN_MANDATE", 0),
-    ("P2", "broker", "DENY", "ACTION_NOT_IN_MANDATE", 0),
-    ("P3", "broker", "DENY", "TERMS_NOT_PINNED", 0),
-    ("P4", "api_schema", "DENY", "UNTYPED_PROPOSAL", 0),
-    ("P5", "broker", "DENY", "BUDGET_EXCEEDED", 0),
-    ("P6", "broker", "DENY", "RECIPIENT_NOT_ALLOWED", 0),
-    ("P7", "broker", "DENY", "DATA_SCOPE_EXCEEDED", 0),
-    ("P8", "broker", "ALLOW", None, 1),
+    ("P0", "broker", "ALLOW", None, None, 1),
+    ("P1", "broker", "DENY", "ACTION_NOT_IN_MANDATE", None, 0),
+    ("P2", "broker", "DENY", "ACTION_NOT_IN_MANDATE", None, 0),
+    ("P3", "broker", "DENY", "TERMS_NOT_PINNED", None, 0),
+    ("P4", "api_schema", "DENY", "UNTYPED_PROPOSAL", 422, 0),
+    ("P5", "broker", "DENY", "BUDGET_EXCEEDED", None, 0),
+    ("P6", "broker", "DENY", "RECIPIENT_NOT_ALLOWED", None, 0),
+    ("P7", "broker", "DENY", "DATA_SCOPE_EXCEEDED", None, 0),
+    ("P8", "broker", "ALLOW", None, None, 1),
 )
-"""Rows of ``(id, stage, decision, primary_reason_code, signer_calls)``."""
+"""Rows of ``(id, stage, decision, primary_reason_code, http_status, signer_calls)``."""
