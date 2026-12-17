@@ -403,3 +403,25 @@ These were decided by the integrator when a merged package or a cross-check rais
       token, is bounded in size, and never answers anything but `DENY`. Bind addresses are
       parsed, the unspecified address is refused in every spelling, and the three listeners
       are distinct.
+16. **Decisions on questions the trust-path fix rounds raised.**
+    - **A mandate names its delegate key.** `auth.mandate` and `auth.child_mandate` carry the
+      key id of the delegate they are issued to (`delegate_key_id`). The gate and the signer
+      bind a mandate to a key by that field; a label with no key is a refusal (finding 20).
+      A mandate issued before a rebind names the old key and is dead with it; a new mandate is
+      issued to the new key.
+    - **An acceptance does not name its own authorisation.** `commerce.acceptance` is the
+      outbound record of an accepted quote and is fixed before the gate decides (ruling 14),
+      so it cannot contain the digest of an intent that in turn names it. Its
+      `action_intent_digest`, `authorization_digest` and `dispatch_envelope_digest` become
+      optional and are no longer produced; the acceptance is bound to its authorisation by
+      the signed context (`payload_digest`, `mandate_digest`).
+    - **The signer knows who the ledger is from genesis.** For a record whose table rule says
+      the audience is the ledger, the signer refuses unless the signed context's audience is
+      the ledger issuer named in the genesis file it pinned from. The caller does not supply it.
+    - **A standby runtime's signer** (one that genesis names with no owner yet) pins a cold
+      root only when it is shown a `client.rebind` that verifies under the cold root genesis
+      lists for that account and that names this signer's own delegate key. Until then it has
+      no pin and refuses everything that depends on one. Needed for Act 3, not for Act 1.
+    - **Fix rounds that depend on each other build on the integration branch.** While
+      `integ/*` exists, a work package whose callers or callees changed merges that branch,
+      not `main`; the package check measures the package's own changes against it.
