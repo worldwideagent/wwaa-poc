@@ -18,7 +18,7 @@ import copy
 from typing import Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.dst import FIXTURE_ASSET_ID, SIGNATURE_SUITES, SUITES
+from wwaa_core.dst import FIXTURE_ASSET_ID, RECORD_TYPES, SIGNATURE_SUITES, SUITES
 from wwaa_core.errors import (
     BORDER_REASONS,
     DENY_REASONS,
@@ -391,6 +391,11 @@ class ActionIntent(Record):
 
     Field set from the spec's sketch on p.555 as recorded in research note 05.
     ``client_profile`` is kept as that sketch writes it.
+
+    ``effect_payload_type`` and ``effect_payload_digest`` name the outbound
+    record. Both, or neither. The type is a registered record name. When both
+    are present, the signed context's ``payload_digest`` equals
+    ``effect_payload_digest``. The example omits both keys.
     """
 
     type_id = "action_intent"
@@ -417,6 +422,8 @@ class ActionIntent(Record):
         ident("audience"),
         hexbytes("nonce", min_bytes=16, max_bytes=64),
         index("expires_at"),
+        enum("effect_payload_type", RECORD_TYPES, optional=True),
+        digest("effect_payload_digest", optional=True),
     )
     example = ex(
         type_id,
@@ -441,6 +448,16 @@ class ActionIntent(Record):
         nonce=H(0x22, 16),
         expires_at="100",
     )
+
+    @staticmethod
+    def check(obj: dict[str, Any]) -> None:
+        has_type = "effect_payload_type" in obj
+        has_digest = "effect_payload_digest" in obj
+        if has_type != has_digest:
+            raise SchemaError(
+                "action_intent",
+                "effect_payload_type and effect_payload_digest are supplied together",
+            )
 
 
 class Authorization(Record):

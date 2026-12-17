@@ -1,0 +1,9 @@
+{
+  "note": "registered, not produced, accepted nowhere",
+  "sign_purposes": [
+    "DISPATCH"
+  ],
+  "signer_ops": [
+    "SIGN_DISPATCH"
+  ]
+}

@@ -24,7 +24,7 @@ from typing import Any
 
 from wwaa_core.actions import is_namespaced_label
 from wwaa_core.canonical import CanonicalError, parse_amount
-from wwaa_core.dst import RECORD_TYPES, DigestError, parse_digest_text
+from wwaa_core.dst import RECORD_TYPES, DigestError, digest_text, object_digest, parse_digest_text
 from wwaa_core.errors import Decision, DecisionError, ReasonCode
 from wwaa_core.types.examples import H, ex
 from wwaa_core.types.model import (
@@ -34,6 +34,7 @@ from wwaa_core.types.model import (
     arr,
     boolean,
     digest,
+    digest_body,
     enum,
     hexbytes,
     ident,
@@ -47,7 +48,11 @@ from wwaa_core.types.model import (
 
 
 class SignerOp(Enum):
-    """Every socket operation. Which socket accepts which op is in the service modules."""
+    """Every socket operation. Which socket accepts which op is in the service modules.
+
+    ``SIGN_DISPATCH`` remains registered. Ruling 14 marks it registered, not
+    produced, accepted nowhere. ``signing_use.v1.json`` is the note tools read.
+    """
 
     SIGN_DISPATCH = "SIGN_DISPATCH"
     SIGN_WWAP_ENVELOPE = "SIGN_WWAP_ENVELOPE"
@@ -82,7 +87,11 @@ class KeyRole(Enum):
 
 
 class SignPurpose(Enum):
-    """Closed purposes that may appear in a signed context."""
+    """Closed purposes that may appear in a signed context.
+
+    ``DISPATCH`` remains registered. Ruling 14 marks it registered, not
+    produced, accepted nowhere. ``signing_use.v1.json`` is the note tools read.
+    """
 
     DISPATCH = "DISPATCH"
     WWAP_ENVELOPE = "WWAP_ENVELOPE"
@@ -124,10 +133,20 @@ PURPOSE_ALLOWLIST: dict[KeyRole, frozenset[SignPurpose]] = {
     KeyRole.VALIDATOR: frozenset({SignPurpose.CHECKPOINT}),
 }
 
+# Ruling 14. The names remain in the enums above. Tools read this note and
+# assert that no producer emits them.
+SIGNING_USE_NOTE = "registered, not produced, accepted nowhere"
+NOT_PRODUCED: dict[str, tuple[str, ...]] = {
+    "sign_purposes": (SignPurpose.DISPATCH.value,),
+    "signer_ops": (SignerOp.SIGN_DISPATCH.value,),
+}
+
 _EVIDENCE = (
     arr("mandate_chain", item("digest"), min_items=0),
     digest("approval_digest", null=True),
     digest("policy_head_digest", null=True),
+    ref("action_intent", "action_intent", optional=True),
+    ref("authorization", "authorization", optional=True),
 )
 _REQUEST_BODY_MAX = 262144
 _EXTENSION_NAMES = (
@@ -208,6 +227,14 @@ class SignerRequest(Record):
     rows. Each row names ``key_id``, ``observation_slot`` and ``body_digest``,
     and may name ``term_cid``. The delegate daemon's durable store is not
     this field.
+
+    On ``SIGN_WWAP_ENVELOPE``, ``evidence.action_intent`` and
+    ``evidence.authorization`` are the full records, supplied together, beside
+    ``mandate_chain``. The outbound record is ``payload_type`` and ``payload``,
+    which this request already carries; a request that includes the evidence
+    pair also carries that pair. When the intent names
+    ``effect_payload_digest``, it equals ``m.payload_digest`` and the object
+    digest of the payload. The example omits the evidence records.
     """
 
     type_id = "signer.request"
@@ -497,6 +524,7 @@ def _check_request_extensions(obj: dict[str, Any]) -> None:
         obj["recheck_context"] = _check_recheck(obj["recheck_context"])
     _check_policy_pair(obj)
     _check_envelope_pair(obj)
+    _check_gated_evidence(obj)
 
 
 def _check_payload_pair(obj: dict[str, Any], op: str) -> None:
@@ -532,6 +560,55 @@ def _check_policy_pair(obj: dict[str, Any]) -> None:
             "expected auth.policy_update or client.rebind schema",
         )
     obj["policy_update"] = validate(type_id, raw)
+
+
+def _record_digest_text(type_id: str, body: dict[str, Any]) -> str:
+    return digest_text(object_digest(type_id, digest_body(type_id, body)))
+
+
+def _check_gated_evidence(obj: dict[str, Any]) -> None:
+    """Full intent and authorization beside the mandate chain, on an envelope sign."""
+    evidence = obj["evidence"]
+    has_intent = "action_intent" in evidence
+    has_authorization = "authorization" in evidence
+    if has_intent != has_authorization:
+        raise SchemaError(
+            "signer.request.evidence",
+            "action_intent and authorization are supplied together",
+        )
+    if not has_intent:
+        return
+    if obj["type"] != SignerOp.SIGN_WWAP_ENVELOPE.value:
+        raise SchemaError(
+            "signer.request.evidence",
+            "action_intent and authorization belong on SIGN_WWAP_ENVELOPE",
+        )
+    if not _given(obj, "payload_type") or not _given(obj, "payload"):
+        raise SchemaError("signer.request", "a gated envelope carries payload_type and payload")
+    intent = evidence["action_intent"]
+    authorization = evidence["authorization"]
+    if authorization["action_intent_digest"] != _record_digest_text("action_intent", intent):
+        raise SchemaError(
+            "signer.request.evidence.authorization.action_intent_digest",
+            "authorization must name the action intent",
+        )
+    if "effect_payload_digest" not in intent:
+        return
+    if obj["m"] is not None and obj["m"]["payload_digest"] != intent["effect_payload_digest"]:
+        raise SchemaError(
+            "signer.request.m.payload_digest",
+            "payload_digest must equal effect_payload_digest",
+        )
+    if intent["effect_payload_type"] != obj["payload_type"]:
+        raise SchemaError(
+            "signer.request.payload_type",
+            "payload_type must equal effect_payload_type",
+        )
+    if _record_digest_text(obj["payload_type"], obj["payload"]) != intent["effect_payload_digest"]:
+        raise SchemaError(
+            "signer.request.evidence.action_intent.effect_payload_digest",
+            "effect_payload_digest must equal the outbound record",
+        )
 
 
 def _check_envelope_pair(obj: dict[str, Any]) -> None:

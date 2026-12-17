@@ -10,6 +10,11 @@ must be on the key role's allow-list. There is no raw-bytes signing call.
 ``GET_PUBLIC`` and ``GET_STATS`` are on every socket, including the cold
 device. Reference C3's ``SIGN_PROMOTION_APPROVAL`` is not an operation; a
 promotion approval is ``SIGN_APPROVAL`` on the cold socket.
+
+``SIGN_DISPATCH`` and purpose ``DISPATCH`` remain registered. Ruling 14 marks
+both registered, not produced, accepted nowhere. ``signing_use.v1.json`` is
+the note a later check reads. This module still names ``SIGN_DISPATCH`` on
+the delegate socket so the registered operation can be admitted.
 """
 
 from __future__ import annotations

@@ -57,6 +57,13 @@ class ReasonCode(Enum):
     DENY-class border codes, then the finding ``EQUIVOCATION_PROVEN``.
     ``EXTENSION_MISSING`` is a PoC addition. C1 retired
     ``RIGHTS_INDETERMINATE`` in favour of ``VERIFICATION_UNAVAILABLE``.
+    ``OPERATION_ID_MISMATCH`` is the ledger refusal when a signed context
+    names a different operation id from the request.
+    ``APPROVAL_CONSUMED`` is the refusal when an approval was already used.
+    ``PAYLOAD_DIGEST_MISMATCH`` is the gate refusal when a proposed outbound
+    record does not match the draft and pinned terms. A promotion whose
+    expected head moved is the API error ``REVISION_CONFLICT``, not a new
+    reason code. ``HEAD_CONFLICT`` remains retired.
     """
 
     UNTYPED_PROPOSAL = "UNTYPED_PROPOSAL"
@@ -98,6 +105,8 @@ class ReasonCode(Enum):
     SLOT_MISMATCH = "SLOT_MISMATCH"
     EQUIVOCATION_PROVEN = "EQUIVOCATION_PROVEN"
     EXTENSION_MISSING = "EXTENSION_MISSING"
+    OPERATION_ID_MISMATCH = "OPERATION_ID_MISMATCH"
+    APPROVAL_CONSUMED = "APPROVAL_CONSUMED"
 
 
 class ApiErrorCode(Enum):
@@ -179,12 +188,15 @@ BORDER_REASONS: frozenset[ReasonCode] = frozenset(
         ReasonCode.COSIGN_MISSING,
         ReasonCode.COSIGN_SAME_KEY,
         ReasonCode.SLOT_MISMATCH,
+        ReasonCode.OPERATION_ID_MISMATCH,
     }
 )
 
 FINDING_REASONS: frozenset[ReasonCode] = frozenset({ReasonCode.EQUIVOCATION_PROVEN})
 
-POC_REASONS: frozenset[ReasonCode] = frozenset({ReasonCode.EXTENSION_MISSING})
+POC_REASONS: frozenset[ReasonCode] = frozenset(
+    {ReasonCode.EXTENSION_MISSING, ReasonCode.APPROVAL_CONSUMED}
+)
 
 # Primary indeterminate code must match the sub-state (C1's rows).
 SUBSTATE_REASONS: dict[SubState, frozenset[ReasonCode]] = {
