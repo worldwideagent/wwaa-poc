@@ -53,10 +53,10 @@
   ],
   "packages": {
     "0B": {
-      "collected_count": 248,
+      "collected_count": 305,
       "container_count": 1,
-      "fast_total_seconds": 2.29,
-      "measured_total_seconds": 2.29,
+      "fast_total_seconds": 0.96,
+      "measured_total_seconds": 0.96,
       "measurement_status": "ok",
       "slow": [],
       "slow_total_seconds": 0
@@ -71,10 +71,10 @@
       "slow_total_seconds": 0
     },
     "0D": {
-      "collected_count": 37,
+      "collected_count": 41,
       "container_count": 1,
-      "fast_total_seconds": 0.44,
-      "measured_total_seconds": 0.44,
+      "fast_total_seconds": 0.65,
+      "measured_total_seconds": 0.65,
       "measurement_status": "ok",
       "slow": [],
       "slow_total_seconds": 0
@@ -129,16 +129,19 @@
     "BOOT": {
       "collected_count": 23,
       "container_count": 1,
-      "fast_total_seconds": 10.52,
+      "fast_total_seconds": 4.61,
       "measured_total_seconds": 55.24,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_determinism_mode_0444_idempotence_and_no_secret_leak",
+        "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_does_not_import_secret_crypto_module",
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_env_vars_and_inline_peers_match_cli_flags",
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_refuses_to_replace_existing_genesis_on_different_inputs",
-        "tests/protocol/bootstrap/test_genesis.py::test_gate_allows_real_cold_signed_mandate_for_every_owner"
+        "tests/protocol/bootstrap/test_genesis.py::test_gate_allows_real_cold_signed_mandate_for_every_owner",
+        "tests/protocol/bootstrap/test_genesis.py::test_quorum_verification_with_loaded_genesis_128f_profile",
+        "tests/protocol/bootstrap/test_genesis.py::test_quorum_verification_with_loaded_genesis_production_128s"
       ],
-      "slow_total_seconds": 44.72
+      "slow_total_seconds": 50.63
     },
     "CHAIN": {
       "collected_count": 52,
@@ -154,14 +157,17 @@
     "CONSOLE": {
       "collected_count": 20,
       "container_count": 1,
-      "fast_total_seconds": 9.07,
+      "fast_total_seconds": 3.16,
       "measured_total_seconds": 17.15,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/owner_console/test_approval_flows.py::test_mandate_issue_end_to_end_verifies_with_crypto_pq_public",
-        "tests/protocol/owner_console/test_approval_flows.py::test_promotion_and_epoch_bump_flows_verify_signatures"
+        "tests/protocol/owner_console/test_approval_flows.py::test_promotion_and_epoch_bump_flows_verify_signatures",
+        "tests/protocol/owner_console/test_config_audit_boundaries.py::test_cli_module_entrypoint_help_and_runtime_builder",
+        "tests/protocol/owner_console/test_config_audit_boundaries.py::test_owner_console_never_imports_crypto_pq_secret",
+        "tests/protocol/owner_console/test_security_and_hostile.py::test_wrong_missing_and_reused_approval_code_refused"
       ],
-      "slow_total_seconds": 8.08
+      "slow_total_seconds": 13.99
     },
     "CTRL": {
       "collected_count": 48,
@@ -205,7 +211,7 @@
     "INSPECT": {
       "collected_count": 86,
       "container_count": 1,
-      "fast_total_seconds": 5.23,
+      "fast_total_seconds": 3.41,
       "measured_total_seconds": 11.66,
       "measurement_status": "ok",
       "slow": [
@@ -229,9 +235,10 @@
         "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/app.css]",
         "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/icon.svg]",
         "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/vendor/htmx.min.js]",
+        "tests/protocol/inspector/test_security.py::test_module_entry_point_exposes_all_cli_settings",
         "tests/protocol/inspector/test_verification.py::test_vote_profile_markers_for_production_and_test_blocks"
       ],
-      "slow_total_seconds": 6.43
+      "slow_total_seconds": 8.25
     },
     "INTEG": {
       "collected_count": 37,
@@ -242,24 +249,14 @@
       "slow": [],
       "slow_total_seconds": 0
     },
-    "JOURNAL": {
-      "collected_count": 18,
-      "container_count": 1,
-      "fast_total_seconds": 1.94,
-      "measured_total_seconds": 7.06,
-      "measurement_status": "ok",
-      "slow": [
-        "tests/protocol/journal/test_story.py::test_attack_sixty_days"
-      ],
-      "slow_total_seconds": 5.12
-    },
     "LEDGER": {
-      "collected_count": 12,
-      "container_count": 1,
-      "fast_total_seconds": 11.07,
-      "measured_total_seconds": 52.93,
+      "collected_count": 30,
+      "container_count": 2,
+      "fast_total_seconds": 10.86,
+      "measured_total_seconds": 59.99,
       "measurement_status": "ok",
       "slow": [
+        "tests/protocol/journal/test_story.py::test_attack_sixty_days",
         "tests/protocol/ledger_service/test_act1_and_replay.py::test_act1_money_flow_golden_numbers_and_chain_verification",
         "tests/protocol/ledger_service/test_act1_and_replay.py::test_idempotency_replay_posts_nothing_and_conflict_is_409",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_clock_forward_only_and_hook_absent_without_flag",
@@ -267,9 +264,10 @@
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_status_route_builds_real_gate_snapshot_and_evaluates_mandate",
         "tests/protocol/ledger_service/test_quorum_and_validators.py::test_one_validator_stopped_still_finalises_with_two_signatures",
         "tests/protocol/ledger_service/test_quorum_and_validators.py::test_production_128s_block_finality_and_profile_separation",
+        "tests/protocol/ledger_service/test_quorum_and_validators.py::test_tampered_state_digest_refused_by_all_three_validators",
         "tests/protocol/ledger_service/test_quorum_and_validators.py::test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return"
       ],
-      "slow_total_seconds": 41.86
+      "slow_total_seconds": 49.13
     },
     "MONEY": {
       "collected_count": 39,
@@ -280,14 +278,33 @@
       "slow": [],
       "slow_total_seconds": 0
     },
+    "NODE": {
+      "collected_count": 15,
+      "container_count": 1,
+      "fast_total_seconds": 16.84,
+      "measured_total_seconds": 100.93,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/node/test_stage1_store_config_routes.py::test_stage1_live_route_tables_equal_committed_snapshots",
+        "tests/protocol/node/test_stage2_mandate_gate_counters.py::test_stage2_mandate_approval_and_forged_signature_refusal",
+        "tests/protocol/node/test_stage3_border_memory_events.py::test_stage3_attack43_policy_epoch_bump_rejects_old_envelope_and_settles_prior_hold",
+        "tests/protocol/node/test_stage3_border_memory_events.py::test_stage3_border_capture_replay_tamper_and_long_poll",
+        "tests/protocol/node/test_stage4_act1_e2e.py::test_stage4_act1_end_to_end_golden_numbers_and_reconcile",
+        "tests/protocol/node/test_stage5_6_invariance_promotion_inspect_hooks.py::test_stage5_app_terms_mutation_invariance_rule6",
+        "tests/protocol/node/test_stage5_6_invariance_promotion_inspect_hooks.py::test_stage5_spine_state_and_procedures_promotion_and_bom"
+      ],
+      "slow_total_seconds": 84.09
+    },
     "P1": {
       "collected_count": 21,
       "container_count": 1,
-      "fast_total_seconds": 5.74,
+      "fast_total_seconds": 3.99,
       "measured_total_seconds": 5.74,
       "measurement_status": "ok",
-      "slow": [],
-      "slow_total_seconds": 0
+      "slow": [
+        "tests/protocol/crypto/test_selftest_and_hygiene.py::test_selftest_passes_and_does_not_touch_sign_counter"
+      ],
+      "slow_total_seconds": 1.75
     },
     "RUNNER": {
       "collected_count": 16,
@@ -323,7 +340,7 @@
       "slow_total_seconds": 4.29
     },
     "TIER": {
-      "collected_count": 14,
+      "collected_count": 30,
       "container_count": 1,
       "fast_total_seconds": 0.0,
       "measured_total_seconds": 0.0,
@@ -350,52 +367,52 @@
       "slow_total_seconds": 0
     }
   },
-  "predicted_fast_seconds": 39.752649,
+  "predicted_fast_seconds": 39.992649,
   "predicted_slots": [
     {
-      "load_seconds": 39.602649,
+      "load_seconds": 38.930842,
       "packages": [
-        "A3",
-        "SPINE",
-        "SIGNER",
-        "A4",
-        "MONEY",
-        "DOCS",
-        "INTEG"
+        "NODE",
+        "GATE",
+        "A1",
+        "INSPECT",
+        "0B",
+        "DOCS"
       ]
     },
     {
-      "load_seconds": 39.752649,
+      "load_seconds": 39.992649,
       "packages": [
-        "LEDGER",
-        "CTRL",
-        "INSPECT",
+        "A3",
+        "SPINE",
         "0C",
-        "JOURNAL",
-        "Y1",
+        "A4",
+        "MONEY",
+        "0D",
         "TIER"
       ]
     },
     {
-      "load_seconds": 39.150842,
+      "load_seconds": 39.394456,
       "packages": [
-        "BOOT",
-        "CHAIN",
-        "P1",
+        "LEDGER",
+        "CTRL",
         "A2",
+        "P1",
         "WWAP",
-        "RUNNER"
+        "Y1",
+        "INTEG"
       ]
     },
     {
-      "load_seconds": 39.554456,
+      "load_seconds": 39.024456,
       "packages": [
-        "CONSOLE",
         "0S",
-        "GATE",
-        "A1",
-        "0B",
-        "0D",
+        "CHAIN",
+        "SIGNER",
+        "BOOT",
+        "CONSOLE",
+        "RUNNER",
         "FIX"
       ]
     }

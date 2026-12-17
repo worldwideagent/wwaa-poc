@@ -22,7 +22,7 @@ topo-smoke:
 	python3 deploy/smoke/topo_smoke.py
 
 up:
-	docker compose -p wwaa-poc -f docker-compose.yml up -d --wait --wait-timeout 180 --no-build --pull never
+	docker compose -p wwaa-poc -f docker-compose.yml up -d --wait --wait-timeout 240 --no-build --pull never
 	@python3 -c 'import importlib.util, os; spec = importlib.util.spec_from_file_location("mc", "tools/manifest_check.py"); mc = importlib.util.module_from_spec(spec); spec.loader.exec_module(mc); m = mc.load_manifest("."); env = mc.interpolation_env("."); print("Local pages (127.0.0.1):"); [print("  %-22s http://127.0.0.1:%s  (%s)" % (p["backend"], env.get(p["env"]) or p["default"], p["alias"])) for p in m["published_ports"]]'
 
 down:

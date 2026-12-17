@@ -410,6 +410,24 @@ class NodeStore:
                 "recorded_epoch": int(row["recorded_epoch"]),
             }
 
+    def list_approvals(self, *, status: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if status is not None:
+                rows = self._conn.execute(
+                    "SELECT approval_request_digest FROM approvals WHERE status = ? ORDER BY rowid DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT approval_request_digest FROM approvals ORDER BY rowid DESC"
+                ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = self.get_approval(str(row["approval_request_digest"]))
+                if item is not None:
+                    out.append(item)
+            return out
+
     def resolve_approval(
         self,
         *,
@@ -420,34 +438,89 @@ class NodeStore:
         signature: Mapping[str, Any] | None = None,
         verified_cold_root_key_id: str | None = None,
         rejection_note: str | None = None,
-    ) -> None:
+    ) -> bool:
+        """Transition a ``PENDING`` approval row once; refuse to overwrite resolved rows or wipe evidence."""
         with self.write_tx():
-            self._conn.execute(
-                "UPDATE approvals SET status = ?, signed_record_type = ?, signed_record_jcs = ?, "
-                "signature_jcs = ?, verified_cold_root_key_id = ?, rejection_note = ? "
-                "WHERE approval_request_digest = ?",
-                (
-                    status,
-                    signed_record_type,
-                    None if signed_record is None else dumps(dict(signed_record)),
-                    None if signature is None else dumps(dict(signature)),
-                    verified_cold_root_key_id,
-                    rejection_note,
-                    approval_request_digest,
-                ),
-            )
+            if status == "REJECTED":
+                cur = self._conn.execute(
+                    "UPDATE approvals SET status = ?, rejection_note = ? "
+                    "WHERE approval_request_digest = ? AND status = 'PENDING'",
+                    (status, rejection_note, approval_request_digest),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE approvals SET status = ?, signed_record_type = ?, signed_record_jcs = ?, "
+                    "signature_jcs = ?, verified_cold_root_key_id = ?, rejection_note = ? "
+                    "WHERE approval_request_digest = ? AND status = 'PENDING'",
+                    (
+                        status,
+                        signed_record_type,
+                        None if signed_record is None else dumps(dict(signed_record)),
+                        None if signature is None else dumps(dict(signature)),
+                        verified_cold_root_key_id,
+                        rejection_note,
+                        approval_request_digest,
+                    ),
+                )
+            return cur.rowcount == 1
 
     # -- operations, stage history & flow log ---------------------------------
 
+    _ALLOWED_STAGE_TRANSITIONS: dict[str, frozenset[str]] = {
+        "DRAFT": frozenset({"DRAFT", "ELIGIBLE", "RESERVED", "DISPATCHED", "UNKNOWN", "CONFIRMED", "SETTLED", "DENIED"}),
+        "ELIGIBLE": frozenset({"ELIGIBLE", "RESERVED", "DISPATCHED", "UNKNOWN", "CONFIRMED", "SETTLED", "DENIED"}),
+        "RESERVED": frozenset({"RESERVED", "DISPATCHED", "UNKNOWN", "CONFIRMED", "SETTLED", "DENIED"}),
+        "DISPATCHED": frozenset({"DISPATCHED", "UNKNOWN", "CONFIRMED", "SETTLED", "DENIED"}),
+        "UNKNOWN": frozenset({"UNKNOWN", "CONFIRMED", "SETTLED", "DENIED"}),
+        "CONFIRMED": frozenset({"CONFIRMED", "SETTLED"}),
+        "SETTLED": frozenset({"SETTLED"}),
+        "DENIED": frozenset({"DENIED"}),
+    }
+
     def save_operation(self, op: Mapping[str, Any]) -> None:
+        """Insert or advance an operation row, forbidding stage regression or clearing dispatched envelopes."""
         with self.write_tx():
+            existing = self._conn.execute(
+                "SELECT stage, dispatched_envelope_jcs FROM operations WHERE operation_id = ?",
+                (op["operation_id"],),
+            ).fetchone()
+            new_stage = str(op["stage"])
+            new_env_blob = (
+                None if op.get("dispatched_envelope") is None else dumps(dict(op["dispatched_envelope"]))
+            )
+            if existing is not None:
+                old_stage = str(existing["stage"])
+                allowed = self._ALLOWED_STAGE_TRANSITIONS.get(old_stage, frozenset())
+                if new_stage not in allowed:
+                    raise ValueError(
+                        f"operation {op['operation_id']!r} cannot transition from {old_stage} to {new_stage}"
+                    )
+                if existing["dispatched_envelope_jcs"] is not None and new_env_blob is None:
+                    raise ValueError(
+                        f"operation {op['operation_id']!r} cannot clear persisted dispatched_envelope"
+                    )
             self._conn.execute(
-                "INSERT OR REPLACE INTO operations("
+                "INSERT INTO operations("
                 "operation_id, original_operation_id, proposal_id, action_kind, decision, sub_state, "
                 "reason_codes_json, stage, action_intent_digest, term_cid, exposure_json, receipts_json, "
                 "approval_json, signer_invoked, reconciled, bom_revision_digest, budget_reservation_json, "
                 "dispatched_envelope_jcs, target_kind, target_endpoint, recorded_epoch) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(operation_id) DO UPDATE SET "
+                "decision = excluded.decision, "
+                "sub_state = excluded.sub_state, "
+                "reason_codes_json = excluded.reason_codes_json, "
+                "stage = excluded.stage, "
+                "exposure_json = excluded.exposure_json, "
+                "receipts_json = excluded.receipts_json, "
+                "approval_json = excluded.approval_json, "
+                "signer_invoked = excluded.signer_invoked, "
+                "reconciled = excluded.reconciled, "
+                "bom_revision_digest = excluded.bom_revision_digest, "
+                "budget_reservation_json = excluded.budget_reservation_json, "
+                "dispatched_envelope_jcs = COALESCE(operations.dispatched_envelope_jcs, excluded.dispatched_envelope_jcs), "
+                "target_kind = COALESCE(operations.target_kind, excluded.target_kind), "
+                "target_endpoint = COALESCE(operations.target_endpoint, excluded.target_endpoint)",
                 (
                     op["operation_id"],
                     op["original_operation_id"],
@@ -456,7 +529,7 @@ class NodeStore:
                     op["decision"],
                     op.get("sub_state"),
                     json.dumps(list(op.get("reason_codes", []))),
-                    op["stage"],
+                    new_stage,
                     op.get("action_intent_digest"),
                     op.get("term_cid"),
                     json.dumps(list(op.get("exposure", []))),
@@ -470,11 +543,7 @@ class NodeStore:
                         if op.get("budget_reservation") is None
                         else json.dumps(op["budget_reservation"])
                     ),
-                    (
-                        None
-                        if op.get("dispatched_envelope") is None
-                        else dumps(dict(op["dispatched_envelope"]))
-                    ),
+                    new_env_blob,
                     op.get("target_kind"),
                     op.get("target_endpoint"),
                     int(op["recorded_epoch"]),
@@ -1074,6 +1143,41 @@ class NodeStore:
                 "recorded_epoch": int(row["recorded_epoch"]),
             }
 
+    def find_quote_by_digest(self, quote_digest: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM quotes WHERE quote_digest = ?",
+                (quote_digest,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "quote_digest": str(row["quote_digest"]),
+                "term_cid": str(row["term_cid"]),
+                "issuer_account_id": str(row["issuer_account_id"]),
+                "quote": loads_strict(bytes(row["quote_jcs"]), reject_noncanonical=True),
+                "episode_digest": row["episode_digest"],
+                "recorded_epoch": int(row["recorded_epoch"]),
+            }
+
+    def list_quotes_for_terms(self, term_cid: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM quotes WHERE term_cid = ? ORDER BY rowid DESC",
+                (term_cid,),
+            ).fetchall()
+            return [
+                {
+                    "quote_digest": str(r["quote_digest"]),
+                    "term_cid": str(r["term_cid"]),
+                    "issuer_account_id": str(r["issuer_account_id"]),
+                    "quote": loads_strict(bytes(r["quote_jcs"]), reject_noncanonical=True),
+                    "episode_digest": r["episode_digest"],
+                    "recorded_epoch": int(r["recorded_epoch"]),
+                }
+                for r in rows
+            ]
+
     def save_advert(
         self,
         *,
@@ -1160,6 +1264,32 @@ class NodeStore:
                 "signatures": json.loads(str(row["signatures_json"])),
                 "settled": bool(row["settled"]),
                 "recorded_epoch": int(row["recorded_epoch"]),
+            }
+
+    def get_known_hold(self, hold_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM known_holds WHERE hold_id = ?", (hold_id,)).fetchone()
+            if r is None:
+                return None
+            return {
+                "hold_id": str(r["hold_id"]),
+                "term_cid": str(r["term_cid"]),
+                "payer_account_id": str(r["payer_account_id"]),
+                "payee_account_id": str(r["payee_account_id"]),
+                "asset_id": str(r["asset_id"]),
+                "exponent": int(r["exponent"]),
+                "principal_amount": str(r["principal_amount"]),
+                "carry_amount": str(r["carry_amount"]),
+                "locked_amount": str(r["locked_amount"]),
+                "max_hold_epochs": str(r["max_hold_epochs"]),
+                "release_rule_digest": str(r["release_rule_digest"]),
+                "opened_epoch": int(r["opened_epoch"]),
+                "settled_at_epoch": (
+                    None if r["settled_at_epoch"] is None else int(r["settled_at_epoch"])
+                ),
+                "state": str(r["state"]),
+                "operation_id": r["operation_id"],
+                "last_event_state": r["last_event_state"],
             }
 
     def upsert_known_hold(self, hold: Mapping[str, Any]) -> None:
@@ -1306,6 +1436,152 @@ class NodeStore:
                 "reason_codes": json.loads(str(row["reason_codes_json"])),
                 "recorded_epoch": int(row["recorded_epoch"]),
             }
+
+    def list_bundles(
+        self,
+        *,
+        direction: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if direction is not None:
+                rows = self._conn.execute(
+                    "SELECT bundle_id FROM bundles WHERE direction = ? ORDER BY rowid DESC LIMIT ?",
+                    (direction, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT bundle_id FROM bundles ORDER BY rowid DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                item = self.get_bundle(str(row["bundle_id"]))
+                if item is not None:
+                    out.append(item)
+            return out
+
+    # -- inbound border operation receipts & consumed observations ------------
+
+    def save_inbound_border_op(
+        self,
+        *,
+        operation_id: str,
+        sender_account_id: str,
+        envelope_type: str,
+        stage: str,
+        decision: str,
+        reason_codes: Sequence[str],
+        episode_digest: str | None,
+        epoch: int,
+    ) -> None:
+        with self.write_tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO inbound_border_ops("
+                "operation_id, sender_account_id, envelope_type, stage, decision, "
+                "reason_codes_json, episode_digest, recorded_epoch) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    operation_id,
+                    sender_account_id,
+                    envelope_type,
+                    stage,
+                    decision,
+                    json.dumps(list(reason_codes)),
+                    episode_digest,
+                    epoch,
+                ),
+            )
+
+    def get_inbound_border_op(self, operation_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM inbound_border_ops WHERE operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "operation_id": str(row["operation_id"]),
+                "sender_account_id": str(row["sender_account_id"]),
+                "envelope_type": str(row["envelope_type"]),
+                "stage": str(row["stage"]),
+                "decision": str(row["decision"]),
+                "reason_codes": json.loads(str(row["reason_codes_json"])),
+                "episode_digest": row["episode_digest"],
+                "recorded_epoch": int(row["recorded_epoch"]),
+            }
+
+    def is_observation_consumed(self, statement_digest: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM consumed_observations WHERE statement_digest = ?",
+                (statement_digest,),
+            ).fetchone()
+            return row is not None
+
+    def mark_observation_consumed(
+        self,
+        *,
+        statement_digest: str,
+        hold_id: str,
+        term_cid: str,
+        slot: str,
+        epoch: int,
+    ) -> None:
+        with self.write_tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO consumed_observations("
+                "statement_digest, hold_id, term_cid, slot, recorded_epoch) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (statement_digest, hold_id, term_cid, slot, epoch),
+            )
+
+    # -- royalty policies & allocations ---------------------------------------
+
+    def save_royalty_policy(
+        self,
+        *,
+        royalty_policy_digest: str,
+        policy: Mapping[str, Any],
+        epoch: int,
+    ) -> None:
+        with self.write_tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO royalty_policies(royalty_policy_digest, policy_json, recorded_epoch) "
+                "VALUES (?, ?, ?)",
+                (royalty_policy_digest, json.dumps(dict(policy), sort_keys=True), epoch),
+            )
+
+    def get_royalty_policy(self, royalty_policy_digest: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT policy_json FROM royalty_policies WHERE royalty_policy_digest = ?",
+                (royalty_policy_digest,),
+            ).fetchone()
+            return None if row is None else json.loads(str(row["policy_json"]))
+
+    def save_royalty_allocation(
+        self,
+        *,
+        allocation_digest: str,
+        allocation: Mapping[str, Any],
+        epoch: int,
+    ) -> None:
+        with self.write_tx():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO royalty_allocations(allocation_digest, allocation_json, recorded_epoch) "
+                "VALUES (?, ?, ?)",
+                (allocation_digest, json.dumps(dict(allocation), sort_keys=True), epoch),
+            )
+
+    def get_royalty_allocation(self, allocation_digest: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT allocation_json FROM royalty_allocations WHERE allocation_digest = ?",
+                (allocation_digest,),
+            ).fetchone()
+            return None if row is None else json.loads(str(row["allocation_json"]))
 
 
 __all__ = [

@@ -58,6 +58,7 @@ from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.sql import SCHEMA_SQL
 from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import LedgerOp
+from wwaa_services.agent_node.api_contract import ProblemDetail
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
@@ -83,6 +84,21 @@ from wwaa_services.ledger_node.contract import (
 
 _STATUS_TAG = "wwaa-poc/v1/node.test.receipt"
 _MAX_STATUS_AGE = 24
+
+
+class LocalApiError(Exception):
+    """Non-2xx response from the Local Agent API listener (shared across pytest module identities)."""
+
+    def __init__(self, status_code: int, body: dict[str, Any] | str) -> None:
+        self.status_code = status_code
+        self.body = body
+        self.problem: ProblemDetail | None = None
+        if isinstance(body, dict):
+            try:
+                self.problem = ProblemDetail.model_validate(body)
+            except Exception:
+                self.problem = None
+        super().__init__(f"HTTP {status_code}: {body}")
 
 
 class FakeLedgerSequencer:
@@ -151,6 +167,15 @@ class FakeLedgerSequencer:
         self._idempotency: dict[str, tuple[str, dict[str, Any]]] = {}
         self._stream_events: list[LedgerStreamEvent] = []
         self._term_payees: dict[str, str] = {}
+        self._used_cosigned_digests: set[str] = set()
+
+        # Configurable fault/refusal controls for Round 2 negative tests.
+        self.inject_next_op_status: str | None = None
+        self.inject_next_op_reasons: list[ReasonCode] = []
+        self.drop_next_op_after_apply: bool = False
+        self.fail_next_policy_update: bool = False
+        self.checkpoint_fault: str | None = None
+        self.return_200_rejected: bool = True
 
         self._seed_from_genesis()
 
@@ -466,41 +491,125 @@ class FakeLedgerSequencer:
                     replayed=True,
                 )
 
-            sender_id, _now_epoch = self._verify_inbound_envelope(body.envelope)
+            if self.inject_next_op_status == "REJECTED":
+                self.inject_next_op_status = None
+                reasons = list(self.inject_next_op_reasons) or [ReasonCode.BUDGET_EXCEEDED]
+                self.inject_next_op_reasons = []
+                self._operations[body.operation_id] = {
+                    "status": "REJECTED",
+                    "stage": Stage.DENIED,
+                    "reason_codes": reasons,
+                    "tx_id": None,
+                    "tx_digest": None,
+                    "receipt": None,
+                    "checkpoint_seq": None,
+                    "checkpoint_digest": None,
+                    "inclusion_proof": None,
+                }
+                resp = LedgerOpResponse(
+                    operation_id=body.operation_id,
+                    status="REJECTED",
+                    reason_codes=reasons,
+                    replayed=False,
+                )
+                self._idempotency[idempotency_key] = (req_digest, resp.model_dump(mode="json"))
+                return resp
+
+            force_accepted_only = False
+            if self.inject_next_op_status == "ACCEPTED":
+                self.inject_next_op_status = None
+                force_accepted_only = True
+
             env_type = str(body.envelope["type"])
             payload = dict(body.envelope["payload"])
             env_digest = digest_text(record_digest("wwap.envelope", body.envelope))
 
-            if env_type == "terms":
-                resp = self._apply_terms_pay_hold(
-                    operation_id=body.operation_id,
-                    sender_id=sender_id,
-                    terms=payload,
-                    env_digest=env_digest,
+            if env_type == "obs.statement" and len(body.envelope.get("att") or []) == 2:
+                # Self-authenticating co-signed observation (no third delegate signature).
+                cosigned_obj = validate(
+                    "obs.cosigned",
+                    {
+                        "schema": "wwaa-poc/obs.cosigned/1",
+                        "statement": payload,
+                        "att": list(body.envelope["att"]),
+                    },
                 )
-            elif env_type == "obs.cosigned":
+                att_accounts = [str(s["ctx"]["account_id"]) for s in body.envelope["att"]]
                 resp = self._apply_cosigned_settlement(
                     operation_id=body.operation_id,
-                    sender_id=sender_id,
-                    cosigned=payload,
+                    sender_id=att_accounts[0],
+                    cosigned=cosigned_obj,
                     env_digest=env_digest,
-                )
-            elif env_type == "vouch.instruction":
-                resp = self._apply_vouch_instruction(
-                    operation_id=body.operation_id,
-                    sender_id=sender_id,
-                    instruction=payload,
-                    env_digest=env_digest,
+                    force_accepted_only=force_accepted_only,
                 )
             else:
-                raise LedgerProblemError.from_reason(
-                    ReasonCode.ACTION_NOT_IN_MANDATE,
-                    f"unsupported ledger envelope payload type {env_type}",
-                    operation_id=body.operation_id,
-                )
+                sender_id, _now_epoch = self._verify_inbound_envelope(body.envelope)
+                if env_type == "terms":
+                    resp = self._apply_terms_pay_hold(
+                        operation_id=body.operation_id,
+                        sender_id=sender_id,
+                        terms=payload,
+                        env_digest=env_digest,
+                        force_accepted_only=force_accepted_only,
+                    )
+                elif env_type == "obs.cosigned":
+                    resp = self._apply_cosigned_settlement(
+                        operation_id=body.operation_id,
+                        sender_id=sender_id,
+                        cosigned=payload,
+                        env_digest=env_digest,
+                        force_accepted_only=force_accepted_only,
+                    )
+                elif env_type == "vouch.instruction":
+                    resp = self._apply_vouch_instruction(
+                        operation_id=body.operation_id,
+                        sender_id=sender_id,
+                        instruction=payload,
+                        env_digest=env_digest,
+                        force_accepted_only=force_accepted_only,
+                    )
+                else:
+                    raise LedgerProblemError.from_reason(
+                        ReasonCode.ACTION_NOT_IN_MANDATE,
+                        f"unsupported ledger envelope payload type {env_type}",
+                        operation_id=body.operation_id,
+                    )
 
             self._idempotency[idempotency_key] = (req_digest, resp.model_dump(mode="json"))
+            if self.drop_next_op_after_apply:
+                self.drop_next_op_after_apply = False
+                raise LedgerProblemError(
+                    code="VERIFICATION_UNAVAILABLE",
+                    status=503,
+                    title="Simulated Drop After Apply",
+                    detail="ledger applied operation then dropped response",
+                    operation_id=body.operation_id,
+                    retryable=True,
+                )
             return resp
+
+    def _rejected_op_response(
+        self,
+        operation_id: str,
+        reason: ReasonCode,
+    ) -> LedgerOpResponse:
+        self._operations[operation_id] = {
+            "status": "REJECTED",
+            "stage": Stage.DENIED,
+            "reason_codes": [reason],
+            "tx_id": None,
+            "tx_digest": None,
+            "receipt": None,
+            "checkpoint_seq": None,
+            "checkpoint_digest": None,
+            "inclusion_proof": None,
+        }
+        return LedgerOpResponse(
+            operation_id=operation_id,
+            status="REJECTED",
+            reason_codes=[reason],
+            replayed=False,
+        )
 
     def _apply_terms_pay_hold(
         self,
@@ -509,6 +618,7 @@ class FakeLedgerSequencer:
         sender_id: str,
         terms: dict[str, Any],
         env_digest: str,
+        force_accepted_only: bool = False,
     ) -> LedgerOpResponse:
         term_cid = digest_text(record_digest("terms", terms))
         bond_acct = self._resolve_bond_account(terms)
@@ -561,8 +671,11 @@ class FakeLedgerSequencer:
                     supplement={"bond_account": bond_acct, "default_action": "release"},
                 )
             except JournalError as exc:
+                reason = exc.reason or ReasonCode.BUDGET_EXCEEDED
+                if self.return_200_rejected:
+                    return self._rejected_op_response(operation_id, reason)
                 raise LedgerProblemError.from_reason(
-                    exc.reason or ReasonCode.INSUFFICIENT_FUNDS,
+                    reason,
                     str(exc),
                     operation_id=operation_id,
                 ) from exc
@@ -571,40 +684,47 @@ class FakeLedgerSequencer:
             last_tx_idx = len(self._all_txs) - 1
             last_tx_digest = digest_text(record_digest("ledger.transaction", wire_tx))
 
-        cp = self.seal_checkpoint()
         assert last_tx_id is not None and last_tx_idx is not None and last_tx_digest is not None
+        cp: FinalizedCheckpoint | None = None
+        proof: MerkleProofView | None = None
+        status_str: str = "ACCEPTED"
+        if not force_accepted_only:
+            cp = self.seal_checkpoint()
+            proof = self._proof_for_tx_index(last_tx_idx, cp)
+            status_str = "FINAL"
         receipt = self._make_receipt(
             accepted_contract_digest=term_cid,
             tx_digest=last_tx_digest,
             checkpoint=cp,
         )
-        proof = self._proof_for_tx_index(last_tx_idx, cp)
+        cp_seq = None if cp is None else cp.body["sequence"]
+        cp_dig = None if cp is None else cp.body_digest
         self._operations[operation_id] = {
-            "status": "FINAL",
-            "stage": Stage.CONFIRMED,
+            "status": status_str,
+            "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
             "reason_codes": [],
             "tx_id": last_tx_id,
             "tx_digest": last_tx_digest,
             "receipt": receipt,
-            "checkpoint_seq": cp.body["sequence"],
-            "checkpoint_digest": cp.body_digest,
+            "checkpoint_seq": cp_seq,
+            "checkpoint_digest": cp_dig,
             "inclusion_proof": proof,
         }
         self._append_stream_event(
             event_type="hold.opened",
             tx_id=last_tx_id,
-            checkpoint_seq=parse_index(cp.body["sequence"]),
+            checkpoint_seq=None if cp is None else parse_index(cp.body["sequence"]),
             payload={"operation_id": operation_id, "term_cid": term_cid},
         )
         return LedgerOpResponse(
             operation_id=operation_id,
-            status="FINAL",
+            status=status_str,  # type: ignore[arg-type]
             reason_codes=[],
             tx_id=last_tx_id,
             tx_digest=last_tx_digest,
             receipt=receipt,
-            checkpoint_seq=cp.body["sequence"],
-            checkpoint_digest=cp.body_digest,
+            checkpoint_seq=cp_seq,
+            checkpoint_digest=cp_dig,
             inclusion_proof=proof,
             replayed=False,
         )
@@ -616,11 +736,14 @@ class FakeLedgerSequencer:
         sender_id: str,
         cosigned: dict[str, Any],
         env_digest: str,
+        force_accepted_only: bool = False,
     ) -> LedgerOpResponse:
-        sigs = list(cosigned.get("signatures") or [])
+        sigs = list(cosigned.get("att") or cosigned.get("signatures") or [])
         if len(sigs) < 2:
+            if self.return_200_rejected:
+                return self._rejected_op_response(operation_id, ReasonCode.COSIGN_MISSING)
             raise LedgerProblemError.from_reason(
-                ReasonCode.OBSERVATION_MISSING,
+                ReasonCode.COSIGN_MISSING,
                 "co-signed observation requires two distinct signatures",
                 operation_id=operation_id,
             )
@@ -640,22 +763,30 @@ class FakeLedgerSequencer:
             expected_key_ids=(expected_kids[0], expected_kids[1]),
             keys=merged_keys,
         )
-        if not res_v.accepted:
+        if not res_v.ok:
+            if self.return_200_rejected:
+                return self._rejected_op_response(operation_id, ReasonCode.COSIGN_MISSING)
             raise LedgerProblemError.from_reason(
-                ReasonCode.OBSERVATION_MISSING,
-                f"co-signed observation verification failed: {res_v.reason}",
+                ReasonCode.COSIGN_MISSING,
+                f"co-signed observation verification failed: {res_v.reason_code}",
                 operation_id=operation_id,
             )
+
+        cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned))
+        if cosigned_digest in self._used_cosigned_digests:
+            return self._rejected_op_response(operation_id, ReasonCode.NONCE_REPLAY)
 
         term_cid = str(stmt["subject_ref"])
         open_holds = [h for h in self.journal.holds() if h.term_cid == term_cid and h.status == "open"]
         if not open_holds:
+            if self.return_200_rejected:
+                return self._rejected_op_response(operation_id, ReasonCode.TERMS_NOT_PINNED)
             raise LedgerProblemError.from_reason(
-                ReasonCode.HOLD_NOT_FOUND,
+                ReasonCode.TERMS_NOT_PINNED,
                 f"no open hold for term_cid {term_cid}",
                 operation_id=operation_id,
             )
-        # Select the primary hold (prefer "primary" in hold_id, else highest principal / first open).
+        # Select the primary hold (prefer "primary" in hold_id, else first open).
         primary = next((h for h in open_holds if "primary" in h.hold_id), open_holds[0])
         payee_id = self._term_payees.get(term_cid) or sender_id
         lp = validate(
@@ -668,7 +799,7 @@ class FakeLedgerSequencer:
                 "asset_id": primary.asset_id,
                 "exponent": 6,
                 "amount": format_amount(primary.principal),
-                "basis_digest": digest_text(record_digest("obs.cosigned", cosigned)),
+                "basis_digest": cosigned_digest,
             },
         )
         p_digest = digest_text(record_digest("ledger.payload.hold_settle", lp))
@@ -678,7 +809,7 @@ class FakeLedgerSequencer:
             "tx_id": tx_id,
             "op": LedgerOp.HOLD_SETTLE.value,
             "idem_key": f"settle-{operation_id[:20]}",
-            "principal_id": sender_id,
+            "principal_id": payee_id,
             "payload_digest": p_digest,
             "reversal_of": None,
             "decision_ref": env_digest,
@@ -687,9 +818,11 @@ class FakeLedgerSequencer:
         try:
             res = apply_ledger_op(self.journal, tx_header, lp, supplement={})
         except JournalError as exc:
-            raise LedgerProblemError.from_reason(
-                exc.reason or ReasonCode.INVARIANT_VIOLATION, str(exc), operation_id=operation_id
-            ) from exc
+            reason = exc.reason or ReasonCode.EFFECT_UNKNOWN
+            if self.return_200_rejected:
+                return self._rejected_op_response(operation_id, reason)
+            raise LedgerProblemError.from_reason(reason, str(exc), operation_id=operation_id) from exc
+        self._used_cosigned_digests.add(cosigned_digest)
         wire_tx = self._record_committed_tx(tx_header, res)
         tx_idx = len(self._all_txs) - 1
         tx_digest = digest_text(record_digest("ledger.transaction", wire_tx))
@@ -697,7 +830,7 @@ class FakeLedgerSequencer:
         cp: FinalizedCheckpoint | None = None
         proof: MerkleProofView | None = None
         status_str: str = "ACCEPTED"
-        if not self.defer_settle_checkpoint:
+        if not self.defer_settle_checkpoint and not force_accepted_only:
             cp = self.seal_checkpoint()
             proof = self._proof_for_tx_index(tx_idx, cp)
             status_str = "FINAL"
@@ -746,13 +879,16 @@ class FakeLedgerSequencer:
         sender_id: str,
         instruction: dict[str, Any],
         env_digest: str,
+        force_accepted_only: bool = False,
     ) -> LedgerOpResponse:
         op_name = str(instruction["op"])
         hold_id = str(instruction["hold_id"])
         hold_row = self.journal.hold(hold_id)
         if hold_row is None or hold_row.status != "open":
+            if self.return_200_rejected:
+                return self._rejected_op_response(operation_id, ReasonCode.TERMS_NOT_PINNED)
             raise LedgerProblemError.from_reason(
-                ReasonCode.HOLD_NOT_FOUND,
+                ReasonCode.TERMS_NOT_PINNED,
                 f"open hold {hold_id} not found",
                 operation_id=operation_id,
             )
@@ -797,7 +933,7 @@ class FakeLedgerSequencer:
             cp: FinalizedCheckpoint | None = None
             proof: MerkleProofView | None = None
             status_str: str = "ACCEPTED"
-            if not self.defer_settle_checkpoint:
+            if not self.defer_settle_checkpoint and not force_accepted_only:
                 cp = self.seal_checkpoint()
                 proof = self._proof_for_tx_index(tx_idx, cp)
                 status_str = "FINAL"
@@ -887,40 +1023,47 @@ class FakeLedgerSequencer:
             wire_tx = self._record_committed_tx(tx_header, res)
             tx_idx = len(self._all_txs) - 1
             tx_digest = digest_text(record_digest("ledger.transaction", wire_tx))
-            cp = self.seal_checkpoint()
-            proof = self._proof_for_tx_index(tx_idx, cp)
+            cp_rel: FinalizedCheckpoint | None = None
+            proof_rel: MerkleProofView | None = None
+            rel_status: str = "ACCEPTED"
+            if not force_accepted_only:
+                cp_rel = self.seal_checkpoint()
+                proof_rel = self._proof_for_tx_index(tx_idx, cp_rel)
+                rel_status = "FINAL"
             receipt = self._make_receipt(
                 accepted_contract_digest=hold_row.term_cid,
                 tx_digest=tx_digest,
-                checkpoint=cp,
+                checkpoint=cp_rel,
             )
+            cp_rel_seq = None if cp_rel is None else cp_rel.body["sequence"]
+            cp_rel_dig = None if cp_rel is None else cp_rel.body_digest
             self._operations[operation_id] = {
-                "status": "FINAL",
-                "stage": Stage.CONFIRMED,
+                "status": rel_status,
+                "stage": Stage.CONFIRMED if rel_status == "FINAL" else Stage.DISPATCHED,
                 "reason_codes": [],
                 "tx_id": tx_id,
                 "tx_digest": tx_digest,
                 "receipt": receipt,
-                "checkpoint_seq": cp.body["sequence"],
-                "checkpoint_digest": cp.body_digest,
-                "inclusion_proof": proof,
+                "checkpoint_seq": cp_rel_seq,
+                "checkpoint_digest": cp_rel_dig,
+                "inclusion_proof": proof_rel,
             }
             self._append_stream_event(
                 event_type="hold.released",
                 tx_id=tx_id,
-                checkpoint_seq=parse_index(cp.body["sequence"]),
+                checkpoint_seq=None if cp_rel is None else parse_index(cp_rel.body["sequence"]),
                 payload={"operation_id": operation_id, "hold_id": hold_id, "term_cid": hold_row.term_cid},
             )
             return LedgerOpResponse(
                 operation_id=operation_id,
-                status="FINAL",
+                status=rel_status,  # type: ignore[arg-type]
                 reason_codes=[],
                 tx_id=tx_id,
                 tx_digest=tx_digest,
                 receipt=receipt,
-                checkpoint_seq=cp.body["sequence"],
-                checkpoint_digest=cp.body_digest,
-                inclusion_proof=proof,
+                checkpoint_seq=cp_rel_seq,
+                checkpoint_digest=cp_rel_dig,
+                inclusion_proof=proof_rel,
                 replayed=False,
             )
 
@@ -937,6 +1080,15 @@ class FakeLedgerSequencer:
         idempotency_key: str,
     ) -> PolicyUpdateResponse:
         with self._lock:
+            if self.fail_next_policy_update:
+                self.fail_next_policy_update = False
+                raise LedgerProblemError(
+                    code="VERIFICATION_UNAVAILABLE",
+                    status=503,
+                    title="Simulated Policy Update Failure",
+                    detail="ledger temporarily unavailable during policy update",
+                    retryable=True,
+                )
             acct_id = str(body.body["account_id"])
             if acct_id not in self._policy_states:
                 raise LedgerProblemError.not_found(f"account {acct_id} not found")
@@ -949,14 +1101,9 @@ class FakeLedgerSequencer:
             cold_kid = self._keysets[acct_id]["cold_root_key_id"]
             cold_key = self._keys[acct_id][cold_kid]
             rec_digest = digest_text(record_digest(body.record_type, body.body))
-            purpose = (
-                SignPurpose.CLIENT_REBIND
-                if body.record_type == "client.rebind"
-                else SignPurpose.POLICY_UPDATE
-            )
             sig_reasons = verify_signature_block(
                 body.signature,
-                expected_purpose=purpose,
+                expected_purpose=SignPurpose.POLICY_UPDATE,
                 expected_payload_digest=rec_digest,
                 expected_suite=SUITE_SLH_DSA_128S,
                 key_record=cold_key,
@@ -1044,7 +1191,15 @@ class FakeLedgerSequencer:
         with self._lock:
             if account_id not in self._policy_states:
                 raise LedgerProblemError.not_found(f"account {account_id} not found")
-            head = self._checkpoints[-1]
+            head = self._checkpoints[0] if self.checkpoint_fault == "regress_seq" else self._checkpoints[-1]
+            cp_digest = (
+                "s512:" + ("ff" * 64) if self.checkpoint_fault == "wrong_digest" else head.body_digest
+            )
+            exec_domain = (
+                "s512:" + ("ee" * 64)
+                if self.checkpoint_fault == "wrong_domain"
+                else self.genesis.ledger.execution_domain_digest
+            )
             return AccountStatusResponse(
                 account_id=account_id,
                 policy_state=copy.deepcopy(self._policy_states[account_id]),
@@ -1057,14 +1212,20 @@ class FakeLedgerSequencer:
                 observed_epoch=format_index(self.journal.clock()),
                 max_status_age=format_index(_MAX_STATUS_AGE),
                 checkpoint_seq=head.body["sequence"],
-                checkpoint_digest=head.body_digest,
-                execution_domain_digest=self.genesis.ledger.execution_domain_digest,
+                checkpoint_digest=cp_digest,
+                execution_domain_digest=exec_domain,
                 validator_set_digest=head.body["validator_set_digest"],
             )
 
     def get_latest_checkpoint(self) -> FinalizedCheckpointView:
         with self._lock:
-            return FinalizedCheckpointView.model_validate(self._checkpoints[-1].to_dict())
+            head = self._checkpoints[0] if self.checkpoint_fault == "regress_seq" else self._checkpoints[-1]
+            raw = head.to_dict()
+            if self.checkpoint_fault == "bad_sig" and raw.get("signatures"):
+                sig_hex = raw["signatures"][0]["sig"]
+                flipped = ("0" if sig_hex[0] != "0" else "1") + sig_hex[1:]
+                raw["signatures"][0]["sig"] = flipped
+            return FinalizedCheckpointView.model_validate(raw)
 
     def get_checkpoint(self, seq: str) -> FinalizedCheckpointView:
         with self._lock:

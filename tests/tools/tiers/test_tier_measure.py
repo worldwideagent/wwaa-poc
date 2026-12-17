@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from tools.test_all import parse_summary_counts
 from tools.tier_measure import measure_package, parse_durations
 
 SAMPLE = """
@@ -41,3 +42,13 @@ def test_failed_package_is_recorded_with_its_durations() -> None:
     assert record["tests"] == {"tests/x.py::test_failed": 0.25}
     assert captured["env"]["WP_TEST_SLOTS"] == "1"
     assert captured["env"]["WP_PYTEST_ARGS"] == "--durations=0 --durations-min=0 -q"
+
+
+def test_measurement_records_shared_summary_counts() -> None:
+    output = "0.25s call     tests/x.py::test_failed\n7 failed, 8 passed in 114.02s (0:01:54)\n"
+
+    def fake_runner(*args, **kwargs):
+        return SimpleNamespace(returncode=1, stdout=output)
+
+    record = measure_package("BAD", 1, runner=fake_runner)
+    assert record["summary_counts"] == parse_summary_counts(output)

@@ -7,11 +7,12 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import dumps
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text
-from wwaa_core.errors import Decision, ReasonCode
+from wwaa_core.errors import Decision, ReasonCode, Stage
 from wwaa_core.types import validate
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
@@ -212,20 +213,26 @@ def test_stage3_stale_watermark_returns_indeterminate(cluster: NodeTestCluster) 
     # Inbound border envelope while watermark is stale -> 503 INDETERMINATE / STATUS_WATERMARK_STALE.
     cluster.alex.engine.status.sync_holds_and_clock()
     # Alex dispatches a fresh valid signed QUOTE_OFFER addressed to Sam;
-    # Sam's border rejects it with 503 STATUS_WATERMARK_STALE because Sam's watermark is stale.
+    # Sam's border rejects it with 503 STATUS_WATERMARK_STALE so Alex records Stage.UNKNOWN (Finding #16),
+    # and probing Sam's border directly returns HTTP 503 STATUS_WATERMARK_STALE.
+    quote_while_stale = cluster.alex.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="s3-stale-quote",
+            action_kind=ActionKind.QUOTE_OFFER,
+            recipient_authority_id="sam",
+            purpose="openstay:quote",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="168",
+        ),
+        idempotency_key="s3-stale-quote",
+    )
+    assert quote_while_stale.stage is Stage.UNKNOWN
+    assert quote_while_stale.decision is Decision.INDETERMINATE
+    alex_op = cluster.alex.engine.store.get_operation(quote_while_stale.operation_id)
+    assert alex_op is not None and alex_op["dispatched_envelope"] is not None
     with pytest.raises(ServiceClientError) as border_stale:
-        cluster.alex.app_client.submit_draft(
-            DraftIntentRequest(
-                proposal_id="s3-stale-quote",
-                action_kind=ActionKind.QUOTE_OFFER,
-                recipient_authority_id="sam",
-                purpose="openstay:quote",
-                data_scope=["openstay:terms_summary"],
-                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
-                expires_at="168",
-            ),
-            idempotency_key="s3-stale-quote",
-        )
+        cluster.sam.border_client.post_quotes(alex_op["dispatched_envelope"])
     assert border_stale.value.status_code == 503
     assert ReasonCode.STATUS_WATERMARK_STALE in border_stale.value.reason_codes
 
@@ -328,11 +335,18 @@ def test_stage3_attack43_policy_epoch_bump_rejects_old_envelope_and_settles_prio
         assert pay.decision is Decision.ALLOW
 
         # 2. Capture a validly signed epoch-1 envelope addressed to Alex (before bumping epoch)
-        # by temporarily removing Alex from Sam's peer directory so its nonce is NOT spent yet.
-        cluster.sam.engine._peer_clients.pop("alex", None)
-        saved_peer_transport = cluster.sam.engine._peer_transports.pop("alex", None)
-        cluster.sam.engine.store._conn.execute("DELETE FROM peers WHERE account_id = 'alex'")
-        cluster.sam.engine.store._conn.commit()
+        # using a dropping transport so its nonce is NOT spent at Alex's border yet.
+        class _DropTransport(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                raise httpx.ConnectError("simulated offline peer", request=request)
+
+        saved_peer_transport = cluster.sam.engine._peer_transports["alex"]
+        cluster.sam.engine.register_peer(
+            account_id="alex",
+            node_id="alex-node",
+            base_url="http://alex-node:7000",
+            transport=_DropTransport(),
+        )
         old_epoch_op = cluster.sam.app_client.submit_draft(
             DraftIntentRequest(
                 proposal_id="a43-held-epoch1",
@@ -345,7 +359,7 @@ def test_stage3_attack43_policy_epoch_bump_rejects_old_envelope_and_settles_prio
             ),
             idempotency_key="a43-held-epoch1",
         )
-        assert old_epoch_op.decision is Decision.ALLOW
+        assert old_epoch_op.stage is Stage.UNKNOWN
         stored_old = cluster.sam.engine.store.get_operation(old_epoch_op.operation_id)
         assert stored_old is not None and stored_old["dispatched_envelope"] is not None
         old_epoch_env = stored_old["dispatched_envelope"]
@@ -385,7 +399,7 @@ def test_stage3_attack43_policy_epoch_bump_rejects_old_envelope_and_settles_prio
             expires_at="168",
         )
         ack = cluster.approve_on_console(cluster.sam, handoff.approval_request_digest)
-        assert ack.accepted is True
+        assert ack.outcome == "APPROVED"
         assert cluster.ledger_backend.get_account_status("sam").policy_state["policy_epoch"] == "2"
 
         # 4. Deliver the validly signed epoch-1 envelope to Alex's border -> REFUSED!
