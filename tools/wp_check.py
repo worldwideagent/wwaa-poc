@@ -6,12 +6,14 @@
 3. Tests: pytest in the package's test image with no network and read-only mounts.
 
 Host-side tool: Python 3.9 standard library and the docker CLI only.
-Options: --no-tests, --no-lint, K=<pytest -k expression> through the environment.
+Options: --no-tests, --no-lint, K=<pytest -k expression> and WP_PYTEST_ARGS=<extra pytest arguments>
+through the environment; WP_TEST_SLOTS=1..4 sets the machine-wide number of test containers at once.
 """
 import fnmatch
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -29,6 +31,12 @@ def owned(path, patterns):
         elif fnmatch.fnmatchcase(path, pat):
             return True
     return False
+
+
+def test_slots():
+    """Machine-wide test containers at once: 3 unless WP_TEST_SLOTS says 1 to 4 (the tier runner raises it on a quiet machine)."""
+    raw = os.environ.get("WP_TEST_SLOTS", "3")
+    return int(raw) if raw in ("1", "2", "3", "4") else 3
 
 
 class Slot:
@@ -100,7 +108,7 @@ def docker_run(root, pk, image_prefix, argv, common):
         dst = "/work" if m == "." else "/work/" + m
         cmd += ["-v", "%s:%s:ro" % (src, dst)]
     cmd += ["%s/%s:local" % (image_prefix, pk["image"])] + argv
-    with Slot(common, "test", 3):
+    with Slot(common, "test", test_slots()):
         return subprocess.call(cmd)
 
 
@@ -175,6 +183,9 @@ def main():
             argv = ["python", "-m", "pytest", "-p", "no:cacheprovider"] + check["pytest"]
             if os.environ.get("K"):
                 argv += ["-k", os.environ["K"]]
+            if os.environ.get("WP_PYTEST_ARGS"):
+                # extra pytest arguments from the tier tools (for example --durations=0 or --deselect ids)
+                argv += shlex.split(os.environ["WP_PYTEST_ARGS"])
             print("== pytest in %s: %s" % (check["image"], " ".join(check["pytest"])))
             rc = docker_run(root, check, prefix, argv, common)
             if rc != 0:

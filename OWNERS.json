@@ -822,6 +822,34 @@
           ]
         }
       ]
+    },
+    "TIER": {
+      "owns": [
+        "tools/test_all.py",
+        "tools/tier_measure.py",
+        "tools/tier_plan.py",
+        "tests/tiers.json",
+        "tests/tools/tiers/",
+        "mk/TIER.mk",
+        "docs/design/TEST-TIERS.md"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": [
+            "tools",
+            "tests/tools/tiers",
+            "tests/tiers.json",
+            "OWNERS.json"
+          ],
+          "pythonpath": [
+            "."
+          ],
+          "pytest": [
+            "tests/tools/tiers"
+          ]
+        }
+      ]
     }
   }
 }
