@@ -34,15 +34,16 @@ def install_security(app: FastAPI, public_origin: str | None) -> None:
                 response.headers["Referrer-Policy"] = "same-origin"
                 return response
 
-        session_id = request.cookies.get(_SESSION_COOKIE, "")
-        csrf_token = request.app.state.csrf_sessions.get(session_id)
-        is_new_session = csrf_token is None
+        health_check = request.method == "GET" and request.url.path == "/healthz"
+        session_id = "" if health_check else request.cookies.get(_SESSION_COOKIE, "")
+        csrf_token = None if health_check else request.app.state.csrf_sessions.get(session_id)
+        is_new_session = not health_check and csrf_token is None
         if is_new_session:
             session_id = token_urlsafe(24)
             csrf_token = token_urlsafe(32)
             request.app.state.csrf_sessions[session_id] = csrf_token
-        request.state.csrf_session_valid = not is_new_session
-        request.state.csrf_token = csrf_token
+        request.state.csrf_session_valid = not health_check and not is_new_session
+        request.state.csrf_token = csrf_token or ""
 
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"

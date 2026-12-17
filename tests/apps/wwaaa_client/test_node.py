@@ -235,6 +235,53 @@ def test_banner_is_standalone_only_without_a_node() -> None:
     assert LISTING_TITLE not in page.text
 
 
+def test_healthz_is_200_when_the_node_is_unreachable_without_calling_it() -> None:
+    recorder = RecordingTransport(_Dead())
+    port = SdkLocalAgentPort(_NODE, "secret-test-token", transport=recorder)
+    app = create_app(port, _settings("secret-test-token"))
+    client = TestClient(app, base_url="http://10.213.77.83:8081")
+    try:
+        response = client.get("/healthz")
+    finally:
+        client.close()
+        port.close()
+    assert response.status_code == 200
+    assert response.json() == {
+        "app": "wwaaa-client-app",
+        "mode": "node",
+        "node_contact_succeeded": False,
+    }
+    assert response.headers["cache-control"] == "no-store"
+    assert "set-cookie" not in response.headers
+    assert recorder.calls == []
+    assert _NODE not in response.text
+    assert "secret-test-token" not in response.text
+
+
+def test_healthz_reports_the_last_successful_node_contact_without_new_calls() -> None:
+    stub = build_act1_stub_node()
+    port, recorder = _bind(stub)
+    client = TestClient(create_app(port, _settings(stub.token)))
+    try:
+        before = client.get("/healthz")
+        assert before.json()["node_contact_succeeded"] is False
+        assert recorder.calls == []
+        port.principal()
+        calls_after_contact = len(recorder.calls)
+        after = client.get("/healthz")
+    finally:
+        client.close()
+        port.close()
+    assert before.status_code == 200
+    assert after.status_code == 200
+    assert after.json() == {
+        "app": "wwaaa-client-app",
+        "mode": "node",
+        "node_contact_succeeded": True,
+    }
+    assert len(recorder.calls) == calls_after_contact
+
+
 def test_unreachable_401_and_403_stay_on_the_page() -> None:
     """A dead node, a bad token, and a token with no capability do not open sample data."""
     dead = SdkLocalAgentPort(_NODE, "token", transport=_Dead())
@@ -321,6 +368,7 @@ def test_guest_act1_through_the_pages() -> None:
         assert "standalone" not in mandate.text
         assert "Node sam-node:7100" in mandate.text
         assert "http://" not in mandate.text
+        assert "Request mandate" in mandate.text
         principal = port.principal()
         assert principal.limit.amount == act1.ACT1_MANDATE_LIMIT
         assert principal.remaining.amount == act1.ACT1_MANDATE_LIMIT
@@ -328,6 +376,7 @@ def test_guest_act1_through_the_pages() -> None:
         _shown(principal.remaining.amount, principal.remaining.exponent, mandate.text)
         asked = _post(client, "/mandate", mandate.text)
         assert asked.status_code == 200
+        assert "Approval requested" in asked.text
         assert "INDETERMINATE" in asked.text
         assert "NEEDS_APPROVAL" in asked.text
         assert "APPROVAL_REQUIRED" in asked.text

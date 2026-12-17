@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import HTMLResponse
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.staticfiles import StaticFiles
 
 from wwaaa_client.fixture import FixturePort
@@ -88,6 +88,21 @@ def create_app(port: LocalAgentPort, settings: Settings | None = None) -> FastAP
     app.state.proposer = ScriptedProposer()
     app.state.csrf_token = secrets.token_urlsafe(32)
     app.state.inbox = getattr(port, "inbox", None)
+
+    @app.get("/healthz")
+    def healthz() -> JSONResponse:
+        """Report process liveness from local state without contacting the node."""
+        standalone = chosen.node_url == "" and chosen.app_token == ""
+        payload: dict[str, str | bool] = {
+            "app": "wwaaa-client-app",
+            "mode": "standalone" if standalone else "node",
+        }
+        if not standalone:
+            payload["node_contact_succeeded"] = bool(
+                getattr(port, "node_contact_succeeded", False)
+            )
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
     _install_handlers(app)
     app.include_router(browse.reads)
     app.include_router(browse.writes)
@@ -164,14 +179,15 @@ class HostGate:
 
     Published names are the configured public origin's host, plus localhost
     and 127.0.0.1 on that same port. The page is served on the bind address
-    as well as the public name (ruling 6).
+    as well as the public name (ruling 6). The unauthenticated liveness route
+    also answers on the container's private health-check address.
     """
 
     def __init__(self, app: object) -> None:
         self.app = app
 
     async def __call__(self, scope: dict, receive: object, send: object) -> None:
-        if scope["type"] != "http":
+        if scope["type"] != "http" or scope.get("path") == "/healthz":
             await self.app(scope, receive, send)  # type: ignore[operator]
             return
         request = Request(scope)
