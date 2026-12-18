@@ -18,7 +18,7 @@ from tools.stack_probe.core import (
     published_ports,
     running_containers,
 )
-from tools.stack_probe.html import Crawl, FormMarker, PageParser, crawl, crawl_issues
+from tools.stack_probe.html import Crawl, FormMarker, PageParser, crawl, crawl_issues, script_asset_issues
 
 TRUSTED_BACKENDS = ("owner-console", "inspector")
 INSPECTOR_HTMX = "/static/vendor/htmx.min.js"
@@ -67,12 +67,14 @@ def trusted_content(access: StackAccess, manifest: Dict, options: Optional[Stack
         count += len(result.pages)
         allowed = INSPECTOR_HTMX if backend == "inspector" else None
         problems.extend(crawl_issues(result, allowed_script=allowed))
+        problems.extend(script_asset_issues(access, description["port"], result))
     if problems:
         return failures(11, "pages.trusted-content", problems, "", opts)
     if unavailable:
         return outcome(11, "pages.trusted-content", NOT_RUN, "; ".join(unavailable), opts)
     return outcome(11, "pages.trusted-content", "PASS", (
-        "%d trusted pages: console script-free; inspector limited to vendored htmx" % count), opts)
+        "%d trusted pages: console script-free; inspector htmx is sha384-pinned and indicator styles are off" % count
+    ), opts)
 
 
 def same_origin(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
@@ -87,11 +89,17 @@ def same_origin(access: StackAccess, manifest: Dict, options: Optional[StackProb
             continue
         count += len(result.pages)
         problems.extend(crawl_issues(result, check_scripts=False))
+        problems.extend(script_asset_issues(access, description["port"], result))
     if problems:
         return failures(11, "pages.same-origin", problems, "", opts)
     if unavailable:
         return outcome(11, "pages.same-origin", NOT_RUN, "; ".join(unavailable), opts)
-    return outcome(11, "pages.same-origin", "PASS", "%d pages across seven origins reference only their own origin" % count, opts)
+    return outcome(
+        11, "pages.same-origin", "PASS",
+        "%d pages across seven origins reference only their own origin; same-origin scripts match sha384; "
+        "htmx pages set includeIndicatorStyles false" % count,
+        opts,
+    )
 
 
 def security_headers(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
