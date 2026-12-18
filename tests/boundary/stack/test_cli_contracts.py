@@ -28,7 +28,7 @@ def test_every_runtime_boundary_rule_has_a_probe():
     text = (ROOT / "BOUNDARIES.md").read_text(encoding="utf-8")
     for rule in (7, 8, 9, 10, 11, 14, 15):
         row = next(line for line in text.splitlines() if line.startswith("| %d |" % rule))
-        assert "planned; M1" in row
+        assert "make boundaries-stack RULE=%d" % rule in row
         assert any(probe.rule == rule for probe in PROBES)
 
 
