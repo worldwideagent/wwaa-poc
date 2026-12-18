@@ -365,6 +365,7 @@ class ReplicaMetadata:
     royalty_policies: dict[str, dict[str, Any]] = field(default_factory=dict)
     use_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     used_utilization_events: set[str] = field(default_factory=set)
+    rights_fee_charged_holds: set[str] = field(default_factory=set)
     registered_mandates: dict[str, dict[str, Any]] = field(default_factory=dict)
     signed_bodies: dict[str, dict[str, Any]] = field(default_factory=dict)
     equivocation_findings: set[tuple[str, str, str]] = field(default_factory=set)
@@ -419,6 +420,7 @@ class ReplicaMetadata:
             royalty_policies=copy.deepcopy(self.royalty_policies),
             use_receipts=copy.deepcopy(self.use_receipts),
             used_utilization_events=set(self.used_utilization_events),
+            rights_fee_charged_holds=set(self.rights_fee_charged_holds),
             registered_mandates=copy.deepcopy(self.registered_mandates),
             signed_bodies=copy.deepcopy(self.signed_bodies),
             equivocation_findings=set(self.equivocation_findings),
@@ -461,6 +463,7 @@ class ReplicaMetadata:
             "royalty_policies": self.royalty_policies,
             "use_receipts": self.use_receipts,
             "used_utilization_events": sorted(self.used_utilization_events),
+            "rights_fee_charged_holds": sorted(self.rights_fee_charged_holds),
             "registered_mandates": self.registered_mandates,
             "signed_bodies": self.signed_bodies,
             "equivocation_findings": sorted(
@@ -514,6 +517,7 @@ class ReplicaMetadata:
             "royalty_policies": copy.deepcopy(self.royalty_policies),
             "use_receipts": copy.deepcopy(self.use_receipts),
             "used_utilization_events": sorted(self.used_utilization_events),
+            "rights_fee_charged_holds": sorted(self.rights_fee_charged_holds),
             "registered_mandates": copy.deepcopy(self.registered_mandates),
             "signed_bodies": copy.deepcopy(self.signed_bodies),
             "equivocation_findings": sorted(
@@ -546,6 +550,7 @@ class ReplicaMetadata:
             royalty_policies=copy.deepcopy(dict(data["royalty_policies"])),
             use_receipts=copy.deepcopy(dict(data["use_receipts"])),
             used_utilization_events=set(data["used_utilization_events"]),
+            rights_fee_charged_holds=set(data.get("rights_fee_charged_holds", ())),
             registered_mandates=copy.deepcopy(dict(data.get("registered_mandates", {}))),
             signed_bodies=copy.deepcopy(dict(data.get("signed_bodies", {}))),
             equivocation_findings={
@@ -764,6 +769,8 @@ def _find_unused_rights_split(
     rights_deps = pinned.terms.get("rights_dependencies", [])
     if not rights_deps:
         return True, None
+    if len(rights_deps) > 1:
+        return False, None
     dep = rights_deps[0]
     rpol_digest = str(dep["royalty_policy_digest"])
     bom_digest = str(dep["bom_revision_digest"])
@@ -821,8 +828,10 @@ def _plan_due_hold_default(
         rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=False)
         fee_fits = supplement is None or parse_amount(supplement["fee"]) <= exhausted
         if rights_ok and fee_fits:
-            # Consume receipt now that we are committing to settle.
+            # Consume receipt now that we are committing to settle, and record fee charged per hold (S3).
             _, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+            if supplement is not None:
+                meta.rights_fee_charged_holds.add(hold_row.hold_id)
             derived_id = derive_system_tx_id("time-limit-settle", hold_row.hold_id, str(epoch))
             final_tx_id = tx_id or derived_id
             final_idem = idem_key or derived_id
@@ -931,11 +940,31 @@ def _plan_due_slice_default(
     live = value_at(Account(hold_row.booked, hold_row.ref_epoch), epoch)
 
     if hold_row.default_action == "settle":
-        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=False)
+        # Ruling 20 (S3): a rights fee is charged at most once per hold line; if the line's
+        # fee was already charged on an earlier remainder settle, dispose the slice to the payee
+        # without consuming a second receipt or charging a second fee.
+        fee_already_charged = hold_row.hold_id in meta.rights_fee_charged_holds
+        if fee_already_charged:
+            rights_ok, supplement = True, None
+        else:
+            rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=False)
         if rights_ok and supplement is not None:
             settle_basis = min(hold_row.frozen_slice, live)
-            if parse_amount(supplement["fee"]) <= settle_basis:
+            if settle_basis > 0:
                 _, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+                assert supplement is not None
+                # Ruling 20 (S4 decay variant): if post-limit decay reduced live below the pinned
+                # fee, cap the fee at settle_basis instead of falling through to release to payer.
+                if parse_amount(supplement["fee"]) > settle_basis:
+                    supplement = validate(
+                        "ledger.supplement.hold_settle",
+                        {
+                            "schema": "wwaa-poc/ledger.supplement.hold_settle/1",
+                            "fee": format_amount(settle_basis),
+                            "weights": supplement["weights"],
+                        },
+                    )
+                meta.rights_fee_charged_holds.add(hold_row.hold_id)
                 derived_id = derive_system_tx_id("slice-limit-settle", hold_row.hold_id, str(epoch))
                 final_tx_id = tx_id or derived_id
                 final_idem = idem_key or derived_id
@@ -2240,8 +2269,14 @@ def _dispatch_authenticated_envelope(
                     ReasonCode.SLOT_MISMATCH,
                     f"hold line {line['hold_id']!r} settle_slot {slot_val!r} is not in terms.observation_slots",
                 )
-        # R7: refuse terms whose rights dependency fee exceeds any settle-eligible hold line.
+        # R7 / Ruling 20 (S13): at most one rights dependency per terms record (PoC limitation),
+        # and refuse terms whose rights dependency fee exceeds any settle-eligible hold line.
         rights_deps = payload.get("rights_dependencies", [])
+        if len(rights_deps) > 1:
+            raise TranslationRejected(
+                ReasonCode.GRANT_RESTRICTED,
+                "terms may declare at most one rights dependency (PoC limitation, Ruling 20 S13)",
+            )
         if rights_deps:
             total_dep_fee = sum(parse_amount(dep["fee"]) for dep in rights_deps)
             for line in holds_list:
@@ -2618,13 +2653,19 @@ def _plan_hold_instruction(
         meta.consumed_observations.add(obs.cosigned_digest)
         meta.consumed_observations.add(obs.statement_digest)
 
-        # Optional Act 2 rights fee split (frozen ledger.supplement.hold_settle, R3 canonical scan).
-        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=True)
-        if not rights_ok:
-            raise TranslationRejected(
-                ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
-                "rights dependency requires registered royalty_policy and an unused rights.use_receipt",
-            )
+        # Optional Act 2 rights fee split (frozen ledger.supplement.hold_settle, R3 canonical scan,
+        # Ruling 20 S3: charged at most once per hold line).
+        if hold_id in meta.rights_fee_charged_holds:
+            rights_ok, supplement = True, None
+        else:
+            rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+            if not rights_ok:
+                raise TranslationRejected(
+                    ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
+                    "rights dependency requires registered royalty_policy and an unused rights.use_receipt",
+                )
+            if supplement is not None:
+                meta.rights_fee_charged_holds.add(hold_id)
 
         settle_payload = validate(
             PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
@@ -2838,6 +2879,23 @@ def _plan_dispute_freeze(
             ReasonCode.PRINCIPAL_MISMATCH,
             "dispute freeze claimant_authority_id must match signer",
         )
+    # Ruling 20 (S4): on a settleable line whose rights fee has not yet been charged, refuse a
+    # partial freeze that would leave less than the line's pinned fee undisputed.
+    hold_line = _hold_line_for(pinned, hold_id)
+    rights_deps = pinned.terms.get("rights_dependencies", [])
+    line_settleable = (
+        str(hold_line.get("default_action", "release")) == "settle"
+        or hold_line.get("settle_slot") is not None
+    )
+    if rights_deps and line_settleable and hold_id not in meta.rights_fee_charged_holds:
+        held_amount = parse_amount(payload["held_amount"])
+        pinned_fee = sum(parse_amount(dep["fee"]) for dep in rights_deps)
+        undisputed = hold_row.principal - held_amount
+        if 0 < undisputed < pinned_fee:
+            raise TranslationRejected(
+                ReasonCode.FEE_LIMIT_EXCEEDED,
+                f"freeze leaves undisputed remainder {undisputed} below pinned rights fee {pinned_fee}",
+            )
     slice_id = derive_line_id("slice", str(payload["case_id"]))
     freeze_payload = validate(
         PAYLOAD_TYPE[LedgerOp.HOLD_FREEZE_SLICE],
