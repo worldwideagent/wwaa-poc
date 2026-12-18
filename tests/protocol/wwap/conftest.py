@@ -46,6 +46,7 @@ EPOCH = 1
 NOT_BEFORE = 10
 EXPIRES_AT = 20
 LEDGER_EPOCH = 15
+LEDGER = "ledger-issuer"
 EXECUTION_DOMAIN = D(1)
 SLOT = "poc:alpha"
 KIND = "poc:mark"
@@ -120,6 +121,54 @@ def _block(payload: dict[str, Any], payload_type: str, **kwargs: Any) -> dict[st
     )
 
 
+def _signed_pair(
+    statement: dict[str, Any],
+    *,
+    audience_a: str,
+    audience_b: str,
+    operation_a: str,
+    operation_b: str,
+    sender_secret: bytes,
+    other_secret: bytes,
+    sender_key_id: str,
+    other_key_id: str,
+    commitment: str,
+    other_commitment: str,
+    common: dict[str, Any],
+) -> dict[str, Any]:
+    """Two real signatures over one statement. Each block names the audience it is given."""
+    block_a = _block(
+        statement,
+        "obs.statement",
+        secret_key=sender_secret,
+        key_id=sender_key_id,
+        account_id=SENDER,
+        authority_id="authority-a",
+        audience=audience_a,
+        operation_id=operation_a,
+        nonce=secrets.token_bytes(16),
+        keyset_commitment=commitment,
+        **common,
+    )
+    block_b = _block(
+        statement,
+        "obs.statement",
+        secret_key=other_secret,
+        key_id=other_key_id,
+        account_id=AUDIENCE,
+        authority_id="authority-b",
+        audience=audience_b,
+        operation_id=operation_b,
+        nonce=secrets.token_bytes(16),
+        keyset_commitment=other_commitment,
+        **common,
+    )
+    return validate(
+        "obs.cosigned",
+        {"schema": schema("obs.cosigned"), "statement": statement, "att": [block_a, block_b]},
+    )
+
+
 @dataclass(frozen=True)
 class World:
     """Real keys and the signed objects the tests tamper. Built once per session."""
@@ -133,6 +182,8 @@ class World:
     sealed_operation_id: str
     statement: dict[str, Any]
     cosigned: dict[str, Any]
+    peer_cosigned: dict[str, Any]
+    ledger_cosigned: dict[str, Any]
     same_key: dict[str, Any]
     sender_key_id: str
     other_key_id: str
@@ -144,6 +195,7 @@ class World:
     slot: str
     sender: str
     audience: str
+    ledger_id: str
     ledger_epoch: int
 
 
@@ -318,6 +370,33 @@ def world() -> World:
         "obs.cosigned",
         {"schema": schema("obs.cosigned"), "statement": statement, "att": [block_a, block_b]},
     )
+    pair_keys = {
+        "sender_secret": sender_kp.secret_key,
+        "other_secret": other_kp.secret_key,
+        "sender_key_id": sender_key_id,
+        "other_key_id": other_key_id,
+        "commitment": commitment,
+        "other_commitment": other_commitment,
+        "common": common,
+    }
+    # Each block names the other party: the retired peer-to-peer form.
+    peer_cosigned = _signed_pair(
+        statement,
+        audience_a=AUDIENCE,
+        audience_b=SENDER,
+        operation_a="op-obs-peer-a",
+        operation_b="op-obs-peer-b",
+        **pair_keys,
+    )
+    # Both blocks name the ledger.
+    ledger_cosigned = _signed_pair(
+        statement,
+        audience_a=LEDGER,
+        audience_b=LEDGER,
+        operation_a="op-obs-ledger-a",
+        operation_b="op-obs-ledger-b",
+        **pair_keys,
+    )
     same_key = {"statement": statement, "att": [block_a, block_a_again]}
 
     return World(
@@ -330,6 +409,8 @@ def world() -> World:
         sealed_operation_id=SEALED_OPERATION,
         statement=statement,
         cosigned=cosigned,
+        peer_cosigned=peer_cosigned,
+        ledger_cosigned=ledger_cosigned,
         same_key=same_key,
         sender_key_id=sender_key_id,
         other_key_id=other_key_id,
@@ -341,5 +422,6 @@ def world() -> World:
         slot=SLOT,
         sender=SENDER,
         audience=AUDIENCE,
+        ledger_id=LEDGER,
         ledger_epoch=LEDGER_EPOCH,
     )
