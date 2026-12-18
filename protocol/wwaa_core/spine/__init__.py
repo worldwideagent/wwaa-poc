@@ -22,6 +22,7 @@ from wwaa_core.spine.model import (
 from wwaa_core.spine.store import (
     CapabilityError,
     ChainError,
+    GenesisSeedError,
     HeadConflict,
     PromotionError,
     RequestNotFound,
@@ -37,6 +38,7 @@ __all__ = [
     "ChainHead",
     "ChainReport",
     "CommitResult",
+    "GenesisSeedError",
     "Head",
     "HeadConflict",
     "KeySnapshot",

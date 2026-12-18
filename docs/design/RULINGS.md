@@ -500,3 +500,88 @@ These were decided by the integrator when a merged package or a cross-check rais
       checks the whole schema, not one table.
     - **Tests prove nothing moved** [R15]. A test of a refused operation asserts that balances,
       holds, bonds, registrations and the journal's row count are unchanged, not only the status.
+19. **A co-signed observation is addressed to the ledger** (raised by the agent node's round 3,
+    change request CR-GATE-01 / CR-WWAP-01; decided after three independent read-only
+    assessments, by security, by consistency with reviewed code, and by protocol meaning, all of
+    which chose this option).
+    - The conflict: the gate's effect table made each party address its block of an
+      `obs.statement` to the other party, while `verify_cosigned`, the ledger and
+      `dispute.disposition` require every block to be addressed to the verifier that acts on it.
+      No pair could verify, so settlement on a co-signed observation could never happen (it failed
+      closed; nothing was exploitable).
+    - **The rule.** Every signature block over an `obs.statement`, sent alone or inside
+      `obs.cosigned`, names the genesis ledger issuer as its audience. The ledger is the party that
+      moves money on it; the counterparty is where the block is delivered and pre-verified, not its
+      audience. `verify_cosigned` is unchanged. This settles trust-path review 1 finding 17's "one
+      stated audience rule" for observations, and refines ruling 14's "its audience is the real
+      recipient": for an observation, the recipient that matters is the ledger.
+    - **The counterparty's border** verifies an incoming `obs.statement` exactly as the ledger will
+      (audience equal to the genesis ledger issuer, window, keys), for this record type only; every
+      other type keeps "addressed to me". Before it captures an Episode or raises an event it
+      refuses the block unless it holds pinned terms for `subject_ref`, the slot is declared in
+      them, and the sender is the counterparty those terms or its known holds name (having sent a
+      quote naming the terms is not enough). A forwarded statement from a non-party is refused with
+      no Episode and no event.
+    - **One body per coordinate.** A node that has signed a statement for (key, `term_cid`, slot)
+      re-signs that exact body on any retry and never builds a different one (a second body would
+      hand the counterparty equivocation evidence against it). It records its own block as soon as
+      the signed envelope is stored, not only on the peer's acknowledgement, so the payee can
+      complete the pair and settle without waiting for the payer.
+    - **Two ledger guards, preconditions of this rule, not follow-ups.** (1) Before any nonce is
+      recorded, a pair is registered only if `subject_ref` names pinned terms, the slot is one of
+      their observation slots, and the two signers are exactly that payer and payee; otherwise it
+      is refused and nothing changes. (2) Registering a lone statement body (kept for equivocation
+      evidence) records no nonce. Without them, the holder of one honest block could burn its nonce
+      and leave the hold to its default.
+    - **The pair is evidence, not a ticket.** The ledger accepts evidence already registered for
+      the same statement digest and the same two parties as registered (idempotent), derives the
+      settle operation's id in its own namespace (ruling 18, R2), and checks the writer fence of
+      each block, as the disposition path does.
+20. **Rules that follow from the second re-review of the ledger's fix rounds**
+    (`docs/design/reviews/LEDGER-RECHECK-2.md`; finding numbers S1-S18 in brackets). Three fix
+    rounds in a row have each closed what they were asked to close and introduced new defects
+    where the changes interact. These rules remove the two classes most of the new defects belong
+    to, instead of patching each case, and add a test that would have caught them.
+    - **The ledger derives every identifier it stores** [S1, S5, S6, S14, S15]. A caller's
+      operation id and idempotency key are scoped to the signing account (two accounts may use the
+      same string) and enter the ledger only as inputs to a ledger-derived digest, under a
+      registered tag, in the ledger's own namespace; no caller string appears raw in a transaction
+      id, an idempotency key or any other stored key. A multi-signature registration is named by
+      its record digest. Validators re-derive every identifier from the signed envelopes and refuse
+      a proposal whose identifiers differ; they never copy one from the proposal. The reserved
+      prefix check stays as a second line, not the defence.
+    - **The sequencer never proposes what a validator would refuse for a caller's reason** [S1].
+      Before batching, the sequencer runs the same verification function the validators run on
+      each operation; a caller-caused refusal is answered to the caller and never enters a block.
+      A validator refusal is then always a fault or a bug, so ruling 18's halt stands.
+    - **A rights fee is charged once per hold line** [S3, S4, S13]. The line records in replica
+      state (covered by the state digest) that its fee was charged, when value first moves to the
+      payee; a later slice default or disposition never asks for a second use receipt and never
+      charges the fee again. A freeze that would leave less than the line's fee undisputed is
+      refused with `FEE_LIMIT_EXCEEDED`. A hold line names at most one rights dependency; terms
+      with more are refused (a recorded limitation of the PoC).
+    - **Past a hold's limit, decay is explicit** [S12, S18]. The payer's rebate is fixed at the
+      limit epoch; decay after the limit reduces the frozen slice and falls on whoever the slice
+      is finally paid to, and the effects of that transaction record the shortfall against the
+      award. Nothing is reduced silently.
+    - **Every account's checkpoint anchor moves with every final block** [S2], as before fix
+      round 3; the patch for policy updates applies on top of that, identically on the sequencer
+      and every validator.
+    - **The deployed flow registers mandates** [S7]. The ledger registers a mandate from the
+      owner's cold-root-signed `auth.mandate` record as the owner's node submits it when the
+      approval arrives (ruling 18): the signature is the cold root of the account the mandate
+      names as principal, the record's audience is its delegate (the ledger is not), and
+      registration is idempotent by record digest and scoped to that account.
+    - **Health tells the truth and does not latch** [S9, S10, S11, S16]. Every storage error on
+      every path, including the genesis bind and journal clones, is caught, answered as
+      unavailable and reported as degraded; a failed read inside a health answer degrades that
+      answer only. A halted sequencer's health names the halted height and the validators' reason
+      codes; that the operator must reset it is a recorded limitation.
+    - **How the ledger proves it** [S17 and the pattern of all three re-reviews]. A differential
+      property test generates random sequences of operations (including hostile identifiers:
+      `sys`, `sys:`, case and Unicode variants, collisions with derived ids; multi-epoch clock
+      jumps; freezes and dispositions around hold limits; co-batched registrations) and runs them
+      through the sequencer and every validator replica: whatever the sequencer accepts, every
+      validator accepts with byte-identical blocks; every final block conserves value per asset;
+      a refused operation changes nothing. Its example count is bounded for the fast tier and
+      raised by an environment variable for longer runs.

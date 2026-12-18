@@ -190,6 +190,7 @@ def build_root_mandate(
     budget_authority_id: str,
     expires_at: int | str,
     issuer_key_id: str,
+    delegate_key_id: str | None = None,
     depth_remaining: int | str = 0,
     window_epochs: int | str = 0,
     refund_rule_digest: str | None = None,
@@ -207,7 +208,8 @@ def build_root_mandate(
     Rights flags ``allow_ai_training`` and ``allow_redistribution`` default to
     ``False`` (denied). ``expires_at`` and ``window_epochs`` are ledger logical
     clock epochs (hours), distinct from an account's ``policy_epoch`` counter.
-    The returned dict is validated against the frozen ``auth.mandate`` schema.
+    When ``delegate_key_id`` is given (Ruling 16), it is stored on the body and
+    validated against the frozen ``auth.mandate`` schema.
     """
     body: dict[str, Any] = {
         "schema": ROOT_MANDATE_SCHEMA,
@@ -245,6 +247,8 @@ def build_root_mandate(
     }
     if per_action_limits is not None:
         body["per_action_limits"] = _normalize_per_action_limits(per_action_limits)
+    if delegate_key_id is not None:
+        body["delegate_key_id"] = delegate_key_id
     return validate(ROOT_MANDATE_TYPE, body)
 
 
@@ -254,6 +258,7 @@ def build_child_mandate(
     mandate_id: str,
     delegate_id: str,
     issuer_key_id: str,
+    delegate_key_id: str | None = None,
     audience: str | None = None,
     policy_digest: str | None = None,
     allowed_actions: Sequence[str | ActionKind] | None = None,
@@ -282,6 +287,9 @@ def build_child_mandate(
 
     Defaults inherit fields from ``parent`` and decrement ``depth_remaining``
     by 1 (clamped at 0 if ``validate_attenuation=False``). When
+    ``delegate_key_id`` is given (Ruling 16), it is stored on the child body;
+    when omitted and ``delegate_id == parent["delegate_id"]``, the child
+    inherits ``parent["delegate_key_id"]`` if present. When
     ``validate_attenuation=True`` (the default), any widening relative to
     ``parent`` raises ``DecisionError(Decision.DENY, (ReasonCode.DELEGATION_WIDENING,))``.
     """
@@ -391,6 +399,13 @@ def build_child_mandate(
             for row in validated_parent["per_action_limits"]
             if row["action_kind"] in child_action_set and row["asset_id"] in child_asset_set
         ]
+    if delegate_key_id is not None:
+        body["delegate_key_id"] = delegate_key_id
+    elif (
+        "delegate_key_id" in validated_parent
+        and delegate_id == validated_parent["delegate_id"]
+    ):
+        body["delegate_key_id"] = validated_parent["delegate_key_id"]
     validated_child = validate(CHILD_MANDATE_TYPE, body)
     if validate_attenuation:
         reasons = check_attenuation(validated_parent, validated_child)

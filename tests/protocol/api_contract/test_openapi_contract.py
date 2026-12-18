@@ -256,8 +256,27 @@ _AMOUNT_FIELD_NAMES = frozenset(
         "live",
         "disputed_amount",
         "gross_amount",
+        "payee_amount",
+        "demurrage",
+        "rebate",
+        "returned",
+        "payer_net_cost",
+        "max_total",
     }
 )
+
+
+def _display_string_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap a nullable display field so pattern and description stay visible."""
+    if schema.get("type") == "string":
+        return schema
+    branches = [branch for branch in schema.get("anyOf", ()) if branch.get("type") == "string"]
+    if len(branches) == 1:
+        merged = dict(branches[0])
+        if "description" not in merged and isinstance(schema.get("description"), str):
+            merged["description"] = schema["description"]
+        return merged
+    return schema
 
 
 def _collect_reachable_schema_names(
@@ -308,7 +327,7 @@ def test_every_response_amount_field_has_required_display_twin() -> None:
             assert display_name in props, f"{name}.{prop_name} missing sibling {display_name}"
             if prop_name in required:
                 assert display_name in required, f"{name}.{display_name} must be required"
-            display_schema = props[display_name]
+            display_schema = _display_string_schema(props[display_name])
             assert display_schema.get("type") == "string", f"{name}.{display_name} must be string"
             assert "pattern" in display_schema, f"{name}.{display_name} missing display format pattern"
             desc = display_schema.get("description", "")

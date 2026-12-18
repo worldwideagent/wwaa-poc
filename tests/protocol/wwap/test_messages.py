@@ -53,9 +53,6 @@ def test_constructors_return_unsigned_envelopes() -> None:
         acceptance(
             term_cid=D(30),
             quote_payload=quoted["payload"],
-            action_intent_digest=D(35),
-            authorization_digest=D(37),
-            dispatch_envelope_digest=D(62),
             max_total=500_000_000,
         ),
         hold_instruction(hold_id="hold-1", op="HOLD_RELEASE", amount=400_000_000, basis_digest=D(64)),
@@ -96,6 +93,54 @@ def test_constructors_return_unsigned_envelopes() -> None:
         assert body["v"] == 1
         assert _round_trip(body)["type"] == body["type"]
         assert _round_trip(body)["payload"] == body["payload"]
+
+
+_RETIRED_ACCEPTANCE_DIGESTS = (
+    "action_intent_digest",
+    "authorization_digest",
+    "dispatch_envelope_digest",
+)
+
+
+def _quoted() -> dict:
+    return quote(
+        lines=_LINES,
+        total=500_000_000,
+        amount_breakdown_digest=D(61),
+        term_cid=D(30),
+        expires_at=80,
+    )
+
+
+def test_acceptance_omits_retired_authorisation_digests() -> None:
+    """An acceptance validates with quote_digest and max_total, and names no authorisation."""
+    envelope = acceptance(
+        term_cid=D(30),
+        quote_payload=_quoted()["payload"],
+        max_total=500_000_000,
+    )
+    payload = envelope["payload"]
+    assert validate("commerce.acceptance", payload)["quote_digest"] == payload["quote_digest"]
+    for name in _RETIRED_ACCEPTANCE_DIGESTS:
+        assert name not in payload
+
+
+def test_acceptance_rejects_a_retired_authorisation_digest() -> None:
+    """A caller that still passes one of the retired digests gets TypeError."""
+    quoted = _quoted()["payload"]
+    retired = {
+        "action_intent_digest": D(35),
+        "authorization_digest": D(37),
+        "dispatch_envelope_digest": D(62),
+    }
+    for name, value in retired.items():
+        with pytest.raises(TypeError, match=f"unexpected keyword argument '{name}'"):
+            acceptance(
+                term_cid=D(30),
+                quote_payload=quoted,
+                max_total=500_000_000,
+                **{name: value},
+            )
 
 
 def test_quote_rejects_a_total_that_is_not_the_sum_of_the_lines() -> None:
