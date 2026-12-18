@@ -147,7 +147,10 @@ def test_r2_f01_f10_f22_border_cosign_no_delegate_sign(cluster: NodeTestCluster)
     assert cluster.alex.engine.signer_accept_count - alex_accepts_before == 1
     assert cluster.alex.engine.signer_accept_count == cluster.alex.engine.allow_decision_count
     # And Alex recorded a durable operation row for the evidence settlement submission!
-    settle_op = cluster.alex.engine.store.get_operation("settle-hold-act1-primary")
+    slot = pinned.protocol_terms.observation_slots[0]
+    obs = cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+    assert obs is not None
+    settle_op = cluster.alex.engine.store.get_operation(str(obs["statement_digest"])[5:])
     assert settle_op is not None
     assert settle_op["signer_invoked"] is False
 
@@ -192,7 +195,7 @@ def test_r2_f10_settlement_checks_ledger_rejected_and_accepted(cluster: NodeTest
     obs_row = cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
     assert obs_row is not None
     assert obs_row["settled"] is False
-    settle_op = cluster.alex.engine.store.get_operation("settle-hold-act1-primary")
+    settle_op = cluster.alex.engine.store.get_operation(str(obs_row["statement_digest"])[5:])
     assert settle_op is not None
     assert settle_op["stage"] == Stage.DENIED.value
     assert cluster.alex.engine.signer_accept_count == cluster.alex.engine.allow_decision_count

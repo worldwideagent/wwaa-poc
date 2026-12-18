@@ -393,8 +393,11 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
         assert obs_sam.decision is Decision.ALLOW
         assert obs_alex.decision is Decision.ALLOW
 
-        # Verify Alex built and finalized the §10c unsigned settle-h1 op with NO SLOT_MISMATCH.
-        settle_op = cluster.alex.app_client.get_operation("settle-h1")
+        # Verify Alex built and finalized the unsigned evidence settlement with NO SLOT_MISMATCH.
+        slot = pinned.protocol_terms.observation_slots[0]
+        obs = cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+        assert obs is not None
+        settle_op = cluster.alex.app_client.get_operation(str(obs["statement_digest"])[5:])
         assert settle_op.stage is Stage.CONFIRMED
         assert settle_op.decision is Decision.ALLOW
         assert settle_op.signer_invoked is False

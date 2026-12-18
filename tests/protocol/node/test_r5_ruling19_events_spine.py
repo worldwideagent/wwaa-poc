@@ -885,7 +885,10 @@ def test_r5_item5_cosigned_evidence_settlement_on_inprocess_ledger(
     holds = {h.hold_id: h.state for h in fresh_real_cluster.sam.app_client.list_holds().holds}
     assert holds["hold-act1-primary"] == "SETTLED"
     assert holds["hold-act1-secondary"] == "OPEN"
-    settle_op = fresh_real_cluster.alex.app_client.get_operation("settle-hold-act1-primary")
+    slot = pinned.protocol_terms.observation_slots[0]
+    obs = fresh_real_cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+    assert obs is not None
+    settle_op = fresh_real_cluster.alex.app_client.get_operation(str(obs["statement_digest"])[5:])
     assert settle_op.stage is Stage.CONFIRMED
     assert settle_op.decision is Decision.ALLOW
     assert settle_op.signer_invoked is False

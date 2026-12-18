@@ -5,11 +5,18 @@ Each test states whether it runs against ``InProcessLedger`` or ``FakeLedgerSequ
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
+from wwaa_core.actions import ActionKind
 from wwaa_core.dst import FIXTURE_ASSET_ID
-from wwaa_services.ledger_node.contract import LedgerClientError, LedgerHoldResponse
+from wwaa_core.errors import Decision, Stage, SubState
+from wwaa_services.agent_node.api_contract import DraftIntentRequest, DraftProposedParams
+from wwaa_services.ledger_node.contract import LedgerClientError, LedgerHoldResponse, LedgerOpRequest
 
 from tests.protocol.node.conftest import NodeTestCluster
-from tests.stubnode.act1 import ACT1_PRIMARY_BOND_LIEN_RELEASED
+from tests.protocol.node.test_r5_ruling19_events_spine import _setup_open_act1_holds
+from tests.stubnode.act1 import ACT1_HOLD_PRIMARY_ID, ACT1_PRIMARY_BOND_LIEN_RELEASED
 
 _TERM = "s512:" + ("ab" * 64)
 
@@ -120,3 +127,144 @@ def test_r14_list_holds_omits_row_when_ledger_read_fails(cluster: NodeTestCluste
     assert [h.hold_id for h in listed] == ["hold-r14-unread"]
     assert listed[0].state == "OPEN"
     assert listed[0].live_amount == reported.live_amount
+
+
+def _cosign_checkout(cluster: NodeTestCluster, term_cid: str, suffix: str) -> None:
+    for node, recip in ((cluster.sam, "alex"), (cluster.alex, "sam")):
+        res = node.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id=f"r14-obs-{suffix}-{recip}",
+                action_kind=ActionKind.OBSERVE,
+                recipient_authority_id=recip,
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=term_cid),
+                expires_at="200",
+            ),
+            idempotency_key=f"r14-obs-{suffix}-{recip}",
+        )
+        assert res.decision is Decision.ALLOW
+
+
+def _statement_hex(cluster: NodeTestCluster, term_cid: str, slot: str) -> str:
+    obs = cluster.alex.engine.store.get_observation(f"{term_cid}:{slot}")
+    assert obs is not None
+    digest = str(obs["statement_digest"])
+    assert digest.startswith("s512:") and len(digest) == 5 + 128
+    return digest[5:]
+
+
+def _patch_settle_submit(
+    cluster: NodeTestCluster,
+    replacement: Callable[..., Any],
+) -> Callable[..., Any]:
+    original = cluster.alex.engine.ledger.submit_ledger_op
+
+    def _wrapped(body: LedgerOpRequest, *, idempotency_key: str) -> Any:
+        payload = body.envelope.get("payload") if isinstance(body.envelope, dict) else None
+        if isinstance(payload, dict) and payload.get("op") == "HOLD_SETTLE":
+            return replacement(body, idempotency_key=idempotency_key)
+        return original(body, idempotency_key=idempotency_key)
+
+    cluster.alex.engine.ledger.submit_ledger_op = _wrapped  # type: ignore[method-assign]
+    return original
+
+
+def test_r14_evidence_settlement_id_is_statement_digest(cluster: NodeTestCluster) -> None:
+    """Ledger: FakeLedgerSequencer. Evidence settlement ids are the co-signed statement digest, not settle-<hold_id>."""
+    pinned = _setup_open_act1_holds(cluster, suffix="nlsec02-id")
+    seen: list[tuple[str, str]] = []
+
+    def _record(body: LedgerOpRequest, *, idempotency_key: str) -> Any:
+        seen.append((body.operation_id, idempotency_key))
+        raise AssertionError("stop before apply")
+
+    original = _patch_settle_submit(cluster, _record)
+    try:
+        cluster.advance_clock(72)
+        _cosign_checkout(cluster, pinned.term_cid, "nlsec02-id")
+    finally:
+        cluster.alex.engine.ledger.submit_ledger_op = original  # type: ignore[method-assign]
+    assert seen, "payee did not submit an evidence settlement"
+    op_id, idem = seen[0]
+    hex_id = _statement_hex(cluster, pinned.term_cid, pinned.protocol_terms.observation_slots[0])
+    assert op_id == hex_id
+    assert idem == hex_id
+    assert not op_id.startswith("settle-")
+
+
+def test_r14_settlement_409_while_open_stays_unknown(cluster: NodeTestCluster) -> None:
+    """Ledger: FakeLedgerSequencer. A 409 on an still-open hold is UNKNOWN, not DENIED."""
+    pinned = _setup_open_act1_holds(cluster, suffix="nlsec02-409")
+
+    def _conflict(body: LedgerOpRequest, *, idempotency_key: str) -> Any:
+        del body, idempotency_key
+        raise LedgerClientError(status_code=409, code="IDEMPOTENCY_KEY_REUSED", detail="planted")
+
+    original = _patch_settle_submit(cluster, _conflict)
+    try:
+        cluster.advance_clock(72)
+        _cosign_checkout(cluster, pinned.term_cid, "nlsec02-409")
+    finally:
+        cluster.alex.engine.ledger.submit_ledger_op = original  # type: ignore[method-assign]
+    slot = pinned.protocol_terms.observation_slots[0]
+    hex_id = _statement_hex(cluster, pinned.term_cid, slot)
+    op = cluster.alex.engine.store.get_operation(hex_id)
+    assert op is not None
+    assert op["stage"] == Stage.UNKNOWN.value
+    assert op["decision"] == Decision.INDETERMINATE.value
+    assert op["sub_state"] == SubState.PENDING.value
+    assert op["stage"] != Stage.DENIED.value
+    obs = cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+    assert obs is not None and obs["settled"] is False
+    hold = cluster.alex.engine.ledger.get_ledger_hold(ACT1_HOLD_PRIMARY_ID)
+    assert hold.state == "OPEN"
+
+
+def test_r14_settlement_409_reconciles_settled_hold(cluster: NodeTestCluster) -> None:
+    """Ledger: FakeLedgerSequencer. A 409 whose hold read is SETTLED confirms the settlement instead of denying it."""
+    pinned = _setup_open_act1_holds(cluster, suffix="nlsec02-replay")
+    cluster.advance_clock(72)
+    _cosign_checkout(cluster, pinned.term_cid, "nlsec02-replay")
+    slot = pinned.protocol_terms.observation_slots[0]
+    obs = cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+    assert obs is not None and obs["settled"] is True
+    hex_id = str(obs["statement_digest"])[5:]
+    store = cluster.alex.engine.store
+    real_get = store.get_operation
+    real_consumed = store.is_observation_consumed
+
+    def _hide_get(operation_id: str) -> dict[str, Any] | None:
+        del operation_id
+        return None
+
+    def _hide_consumed(statement_digest: str) -> bool:
+        del statement_digest
+        return False
+
+    def _conflict(body: LedgerOpRequest, *, idempotency_key: str) -> Any:
+        assert body.operation_id == hex_id
+        assert idempotency_key == hex_id
+        raise LedgerClientError(status_code=409, code="IDEMPOTENCY_KEY_REUSED", detail="replay")
+
+    store.get_operation = _hide_get  # type: ignore[method-assign]
+    store.is_observation_consumed = _hide_consumed  # type: ignore[method-assign]
+    original = _patch_settle_submit(cluster, _conflict)
+    try:
+        cluster.alex.engine.border._maybe_settle_cosigned_observation(
+            obs_key=f"{pinned.term_cid}:{slot}",
+            term_cid=pinned.term_cid,
+            slot=slot,
+            statement=obs["statement"],
+            statement_digest=str(obs["statement_digest"]),
+            sigs=obs["signatures"],
+            epoch=int(obs["recorded_epoch"]),
+        )
+    finally:
+        store.get_operation = real_get  # type: ignore[method-assign]
+        store.is_observation_consumed = real_consumed  # type: ignore[method-assign]
+        cluster.alex.engine.ledger.submit_ledger_op = original  # type: ignore[method-assign]
+    op = store.get_operation(hex_id)
+    assert op is not None
+    assert op["stage"] == Stage.CONFIRMED.value
+    assert op["decision"] == Decision.ALLOW.value
