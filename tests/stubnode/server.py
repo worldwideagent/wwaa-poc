@@ -70,7 +70,9 @@ from tests.stubnode.act1 import (
     act2_allocation,
     act2_royalty_policy,
     fixture_digest,
+    format_stub_display,
     mandate_summary_for,
+    pinned_protocol_terms_view,
 )
 from tests.stubnode.validator import MatchedOperation, OpenApiValidator, SchemaValidationError
 
@@ -328,10 +330,15 @@ class StubNode:
             "asset_id": FIXTURE_ASSET_ID,
             "exponent": FIXTURE_ASSET_EXPONENT,
             "limit_amount": self.persona.budget_limit,
+            "limit_amount_display": format_stub_display(self.persona.budget_limit),
             "spent_amount": "0",
+            "spent_amount_display": format_stub_display("0"),
             "held_amount": "0",
+            "held_amount_display": format_stub_display("0"),
             "unknown_amount": "0",
+            "unknown_amount_display": format_stub_display("0"),
             "remaining_amount": self.persona.budget_limit,
+            "remaining_amount_display": format_stub_display(self.persona.budget_limit),
         }
         self._balances: list[dict[str, Any]] = [
             {
@@ -340,8 +347,10 @@ class StubNode:
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
                 "booked": self.persona.initial_spendable,
+                "booked_display": format_stub_display(self.persona.initial_spendable),
                 "ref_epoch": "0",
                 "live": self.persona.initial_spendable,
+                "live_display": format_stub_display(self.persona.initial_spendable),
             }
         ]
         if self.persona.bond_free is not None:
@@ -352,8 +361,10 @@ class StubNode:
                     "asset_id": FIXTURE_ASSET_ID,
                     "exponent": FIXTURE_ASSET_EXPONENT,
                     "booked": self.persona.bond_free,
+                    "booked_display": format_stub_display(self.persona.bond_free),
                     "ref_epoch": "0",
                     "live": self.persona.bond_free,
+                    "live_display": format_stub_display(self.persona.bond_free),
                 }
             )
         self._holds: list[dict[str, Any]] = []
@@ -384,12 +395,13 @@ class StubNode:
         self._terms[ACT1_TERM_CID] = {
             "term_cid": ACT1_TERM_CID,
             "hash_suite": "shake256-512",
-            "protocol_terms": copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS),
+            "protocol_terms": pinned_protocol_terms_view(ACT1_DEFAULT_PROTOCOL_TERMS),
             "app_terms": copy.deepcopy(ACT1_DEFAULT_APP_TERMS),
             "all_in_total": {
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
                 "amount": ACT1_TOTAL_LOCKED,
+                "amount_display": format_stub_display(ACT1_TOTAL_LOCKED),
             },
             "hold_previews": copy.deepcopy(ACT1_HOLD_PREVIEWS),
             "signed": True,
@@ -498,6 +510,14 @@ class StubNode:
         """Inject one validated inbound event onto the stub node's event feed."""
         self._seq += 1
         default_sender = ACT1_SAM_ACCOUNT if self.persona.name == "provider" else ACT1_ALEX_ACCOUNT
+        dispute_copy: dict[str, Any] | None = None
+        if dispute is not None:
+            dispute_copy = copy.deepcopy(dispute)
+            if "disputed_amount" in dispute_copy and "disputed_amount_display" not in dispute_copy:
+                dispute_copy["disputed_amount_display"] = format_stub_display(
+                    dispute_copy["disputed_amount"],
+                    dispute_copy.get("asset_id", FIXTURE_ASSET_ID),
+                )
         event: dict[str, Any] = {
             "seq": str(self._seq),
             "event_id": f"evt-{self._seq}",
@@ -513,7 +533,7 @@ class StubNode:
                 "checkpoint_seq": checkpoint_seq,
             },
             "deadline": deadline,
-            "dispute": copy.deepcopy(dispute) if dispute is not None else None,
+            "dispute": dispute_copy,
             "payload": copy.deepcopy(payload or {}),
         }
         self.validator.validate_value(event, {"$ref": "#/components/schemas/AgentEvent"}, "push_event")
@@ -886,6 +906,7 @@ class StubNode:
                     instance=raw_path,
                 )
             pterms = copy.deepcopy(body["protocol_terms"])
+            asset_id = pterms["asset_id"]
             is_act1_default = (
                 pterms["price"] == ACT1_PRIMARY_PRINCIPAL and len(pterms.get("holds", [])) == 2
             )
@@ -895,15 +916,21 @@ class StubNode:
                     {
                         "hold_id": pterms["holds"][0]["hold_id"],
                         "principal_amount": ACT1_PRIMARY_PRINCIPAL,
+                        "principal_amount_display": format_stub_display(ACT1_PRIMARY_PRINCIPAL, asset_id),
                         "carry_amount": ACT1_PRIMARY_CARRY,
+                        "carry_amount_display": format_stub_display(ACT1_PRIMARY_CARRY, asset_id),
                         "locked_amount": ACT1_PRIMARY_LOCKED,
+                        "locked_amount_display": format_stub_display(ACT1_PRIMARY_LOCKED, asset_id),
                         "max_hold_epochs": pterms["holds"][0]["max_hold_epochs"],
                     },
                     {
                         "hold_id": pterms["holds"][1]["hold_id"],
                         "principal_amount": ACT1_SECONDARY_PRINCIPAL,
+                        "principal_amount_display": format_stub_display(ACT1_SECONDARY_PRINCIPAL, asset_id),
                         "carry_amount": ACT1_SECONDARY_CARRY,
+                        "carry_amount_display": format_stub_display(ACT1_SECONDARY_CARRY, asset_id),
                         "locked_amount": ACT1_SECONDARY_LOCKED,
+                        "locked_amount_display": format_stub_display(ACT1_SECONDARY_LOCKED, asset_id),
                         "max_hold_epochs": pterms["holds"][1]["max_hold_epochs"],
                     },
                 ]
@@ -912,8 +939,11 @@ class StubNode:
                     {
                         "hold_id": h["hold_id"],
                         "principal_amount": h["amount"],
+                        "principal_amount_display": format_stub_display(h["amount"], asset_id),
                         "carry_amount": "0",
+                        "carry_amount_display": format_stub_display("0", asset_id),
                         "locked_amount": h["amount"],
+                        "locked_amount_display": format_stub_display(h["amount"], asset_id),
                         "max_hold_epochs": h["max_hold_epochs"],
                     }
                     for h in pterms.get("holds", [])
@@ -924,12 +954,13 @@ class StubNode:
             pinned = {
                 "term_cid": term_cid,
                 "hash_suite": "shake256-512",
-                "protocol_terms": pterms,
+                "protocol_terms": pinned_protocol_terms_view(pterms),
                 "app_terms": copy.deepcopy(body["app_terms"]),
                 "all_in_total": {
-                    "asset_id": pterms["asset_id"],
+                    "asset_id": asset_id,
                     "exponent": pterms["exponent"],
                     "amount": all_in,
+                    "amount_display": format_stub_display(all_in, asset_id),
                 },
                 "hold_previews": previews,
                 "signed": True,
@@ -1327,9 +1358,13 @@ class StubNode:
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
                 "principal_amount": ACT1_PRIMARY_PRINCIPAL,
+                "principal_amount_display": format_stub_display(ACT1_PRIMARY_PRINCIPAL),
                 "carry_amount": ACT1_PRIMARY_CARRY,
+                "carry_amount_display": format_stub_display(ACT1_PRIMARY_CARRY),
                 "locked_amount": ACT1_PRIMARY_LOCKED,
+                "locked_amount_display": format_stub_display(ACT1_PRIMARY_LOCKED),
                 "live_amount": ACT1_PRIMARY_LOCKED,
+                "live_amount_display": format_stub_display(ACT1_PRIMARY_LOCKED),
                 "state": "OPEN",
                 "max_hold_epochs": "168",
                 "frozen_slices": [],
@@ -1340,9 +1375,13 @@ class StubNode:
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
                 "principal_amount": ACT1_SECONDARY_PRINCIPAL,
+                "principal_amount_display": format_stub_display(ACT1_SECONDARY_PRINCIPAL),
                 "carry_amount": ACT1_SECONDARY_CARRY,
+                "carry_amount_display": format_stub_display(ACT1_SECONDARY_CARRY),
                 "locked_amount": ACT1_SECONDARY_LOCKED,
+                "locked_amount_display": format_stub_display(ACT1_SECONDARY_LOCKED),
                 "live_amount": ACT1_SECONDARY_LOCKED,
+                "live_amount_display": format_stub_display(ACT1_SECONDARY_LOCKED),
                 "state": "OPEN",
                 "max_hold_epochs": "168",
                 "frozen_slices": [],
@@ -1597,8 +1636,11 @@ class StubNode:
             if self.simulate_lost_ack:
                 self._lost_ack_pending_op_id = op_id
                 self._budget["unknown_amount"] = ACT1_TOTAL_LOCKED
+                self._budget["unknown_amount_display"] = format_stub_display(ACT1_TOTAL_LOCKED)
                 self._budget["remaining_amount"] = ACT1_REMAINING_WHILE_LOCKED
+                self._budget["remaining_amount_display"] = format_stub_display(ACT1_REMAINING_WHILE_LOCKED)
                 self._balances[0]["live"] = ACT1_SPENDABLE_WHILE_LOCKED
+                self._balances[0]["live_display"] = format_stub_display(ACT1_SPENDABLE_WHILE_LOCKED)
                 op_rec = {
                     "operation_id": op_id,
                     "original_operation_id": op_id,
@@ -1615,6 +1657,7 @@ class StubNode:
                             "asset_id": FIXTURE_ASSET_ID,
                             "exponent": FIXTURE_ASSET_EXPONENT,
                             "amount": ACT1_TOTAL_LOCKED,
+                            "amount_display": format_stub_display(ACT1_TOTAL_LOCKED),
                         }
                     ],
                     "receipts": [],
@@ -1652,16 +1695,24 @@ class StubNode:
                 if hold["hold_id"] == ACT1_HOLD_PRIMARY_ID:
                     hold["state"] = "SETTLED"
                     hold["live_amount"] = "0"
+                    hold["live_amount_display"] = format_stub_display("0")
                 elif hold["hold_id"] == ACT1_HOLD_SECONDARY_ID:
                     hold["state"] = "RELEASED"
                     hold["live_amount"] = "0"
+                    hold["live_amount_display"] = format_stub_display("0")
             self._budget["spent_amount"] = ACT1_PAYER_NET_COST
+            self._budget["spent_amount_display"] = format_stub_display(ACT1_PAYER_NET_COST)
             self._budget["held_amount"] = "0"
+            self._budget["held_amount_display"] = format_stub_display("0")
             self._budget["unknown_amount"] = "0"
+            self._budget["unknown_amount_display"] = format_stub_display("0")
             self._budget["remaining_amount"] = ACT1_REMAINING_AFTER_SETTLE
+            self._budget["remaining_amount_display"] = format_stub_display(ACT1_REMAINING_AFTER_SETTLE)
             self._balances[0]["booked"] = ACT1_SPENDABLE_AFTER_SETTLE
+            self._balances[0]["booked_display"] = format_stub_display(ACT1_SPENDABLE_AFTER_SETTLE)
             self._balances[0]["ref_epoch"] = "96"
             self._balances[0]["live"] = ACT1_SPENDABLE_AFTER_SETTLE
+            self._balances[0]["live_display"] = format_stub_display(ACT1_SPENDABLE_AFTER_SETTLE)
 
             receipt = {
                 "receipt_digest": ACT1_RECEIPT_DIGEST,
@@ -1778,9 +1829,12 @@ class StubNode:
                 if hold["hold_id"] == ACT1_HOLD_PRIMARY_ID:
                     hold["state"] = "SETTLED"
                     hold["live_amount"] = "0"
+                    hold["live_amount_display"] = format_stub_display("0")
             self._balances[0]["booked"] = ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE
+            self._balances[0]["booked_display"] = format_stub_display(ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE)
             self._balances[0]["ref_epoch"] = "72"
             self._balances[0]["live"] = ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE
+            self._balances[0]["live_display"] = format_stub_display(ACT1_PROVIDER_SPENDABLE_AFTER_SETTLE)
             self._append_event(
                 "hold.updated",
                 operation_id=op_id,
@@ -1812,6 +1866,7 @@ class StubNode:
                 if hold["hold_id"] == ACT1_HOLD_SECONDARY_ID:
                     hold["state"] = "RELEASED"
                     hold["live_amount"] = "0"
+                    hold["live_amount_display"] = format_stub_display("0")
             self._append_event(
                 "hold.updated",
                 operation_id=op_id,
@@ -1869,11 +1924,16 @@ class StubNode:
     ) -> dict[str, Any]:
         self._watermark = "2"
         self._budget["unknown_amount"] = "0"
+        self._budget["unknown_amount_display"] = format_stub_display("0")
         self._budget["held_amount"] = ACT1_TOTAL_LOCKED
+        self._budget["held_amount_display"] = format_stub_display(ACT1_TOTAL_LOCKED)
         self._budget["remaining_amount"] = ACT1_REMAINING_WHILE_LOCKED
+        self._budget["remaining_amount_display"] = format_stub_display(ACT1_REMAINING_WHILE_LOCKED)
         self._balances[0]["booked"] = ACT1_SPENDABLE_WHILE_LOCKED
+        self._balances[0]["booked_display"] = format_stub_display(ACT1_SPENDABLE_WHILE_LOCKED)
         self._balances[0]["ref_epoch"] = "2"
         self._balances[0]["live"] = ACT1_SPENDABLE_WHILE_LOCKED
+        self._balances[0]["live_display"] = format_stub_display(ACT1_SPENDABLE_WHILE_LOCKED)
         self._holds = self._open_act1_holds_list(term_cid)
         op_rec = {
             "operation_id": op_id,
@@ -1891,6 +1951,7 @@ class StubNode:
                     "asset_id": FIXTURE_ASSET_ID,
                     "exponent": FIXTURE_ASSET_EXPONENT,
                     "amount": ACT1_TOTAL_LOCKED,
+                    "amount_display": format_stub_display(ACT1_TOTAL_LOCKED),
                 }
             ],
             "receipts": [],
