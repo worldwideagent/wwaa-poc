@@ -6,9 +6,16 @@
   {% for row in rows %}
     <li>
       {% if row.title %}<span class="kind">{{ row.title }}</span>{% endif %}
-      <span class="kind">{{ row.kind }}</span>
-      {% if row.stage %}
-        <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
+      {% if row.stage_words %}
+        <span class="kind">{{ row.stage_words }}</span>
+        {% if row.amount_display %}
+          <span data-wwaa-amount="{{ row.amount_display }}" data-wwaa-node-route="{{ row.amount_route }}" data-wwaa-node-pointer="{{ row.amount_pointer }}">{{ row.amount_display }}</span>
+        {% endif %}
+      {% else %}
+        <span class="kind">{{ row.kind }}</span>
+        {% if row.stage %}
+          <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
+        {% endif %}
       {% endif %}
       {% if row.host %}<span>Host account {{ row.host }}</span>{% endif %}
       {% if row.operation_id %}

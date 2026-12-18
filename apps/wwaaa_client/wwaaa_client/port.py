@@ -145,6 +145,12 @@ class EventView:
     sealed_id: str | None
     summary: str
     term_cid: str | None = None
+    action: str | None = None
+    hold_state: str | None = None
+    payee_display: str = ""
+    payee_pointer: str = ""
+    returned_display: str = ""
+    returned_pointer: str = ""
 
 
 @dataclass(frozen=True)

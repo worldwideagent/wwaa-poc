@@ -54,6 +54,12 @@ _KIND_WORDS = {
 
 _NOT_FINAL = "Not opened: the stay payment is not final yet"
 _NO_DELIVERY = "No delivery for you here"
+_EVENT_ROUTE = "GET /agent/v1/events"
+_STAY_BOOKED = "Booked"
+_STAY_DOOR = "Door code received"
+_STAY_CHECKOUT = "Checked out (waiting for host)"
+_STAY_PAID = "Stay paid to host"
+_STAY_RETURNED = "Refundable hold returned"
 
 
 @reads.get("/agent")
@@ -148,10 +154,15 @@ def trips(request: Request) -> Response:
             continue
         seen.add(operation_id)
         title, host = _booking_names(port, operation)
+        words, amount, pointer = _stay_progress(operation, page.events)
         rows.append(
             {
                 "kind": _kind_word(event.kind),
                 "stage": operation.stage,
+                "stage_words": words,
+                "amount_display": amount,
+                "amount_route": _EVENT_ROUTE if amount else "",
+                "amount_pointer": pointer,
                 "summary": cap_text(title),
                 "operation_id": operation_id,
                 "title": cap_text(title),
@@ -425,6 +436,63 @@ def _fragment_context(request: Request, context: dict[str, object]) -> dict[str,
     context["csrf_token"] = request.app.state.csrf_token
     context["idempotency_key"] = secrets.token_urlsafe(18)
     return context
+
+
+def _same_stay(event: EventView, operation: OperationView) -> bool:
+    """True when the event is this booking or another operation on its term."""
+    if event.operation_id and event.operation_id == operation.operation_id:
+        return True
+    term = operation.term_cid or ""
+    return term != "" and event.term_cid == term
+
+
+def _shown_amount(display: str, pointer: str) -> tuple[str, str]:
+    """The node's display string, only when the pointer into that response is known."""
+    if display and pointer:
+        return display, pointer
+    return "", ""
+
+
+def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> tuple[str, str, str]:
+    """The furthest stay stage in the feed, and the node's amount for that stage.
+
+    Booked, then the door code, then the guest's checkout, then the host's
+    settle, then the refundable hold coming back. An amount is copied only
+    from the event that reached the stage now shown.
+    """
+    best = 1 if operation.stage in {"CONFIRMED", "SETTLED"} else 0
+    payee = ("", "")
+    returned = ("", "")
+    for event in events:
+        if not _same_stay(event, operation):
+            continue
+        if event.kind == "sealed.received":
+            best = max(best, 2)
+        if event.kind == "operation.updated" and event.action == "OBSERVE" and event.stage == "CONFIRMED":
+            best = max(best, 3)
+        if event.kind == "hold.updated" and event.hold_state == "SETTLED":
+            best = max(best, 4)
+            shown = _shown_amount(event.payee_display, event.payee_pointer)
+            if shown[0]:
+                payee = shown
+        if event.kind == "hold.updated" and event.hold_state == "RELEASED":
+            best = max(best, 5)
+            shown = _shown_amount(event.returned_display, event.returned_pointer)
+            if shown[0]:
+                returned = shown
+    words = {
+        1: _STAY_BOOKED,
+        2: _STAY_DOOR,
+        3: _STAY_CHECKOUT,
+        4: _STAY_PAID,
+        5: _STAY_RETURNED,
+    }.get(best, "")
+    display, pointer = ("", "")
+    if best == 4:
+        display, pointer = payee
+    elif best == 5:
+        display, pointer = returned
+    return words, display, pointer
 
 
 def _kind_word(kind: str) -> str:

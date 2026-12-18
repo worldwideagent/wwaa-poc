@@ -10,7 +10,12 @@ from __future__ import annotations
 from html.parser import HTMLParser
 
 from conftest import client_at
+from test_round12 import _accept, _book, _Guest, _guest, _host, _links, _post
+from wwaa_app_sdk import ActionKind, AgentClient, SealedCreateRequest
 from wwaaa_client.fixture import STORY_STATES
+
+from tests.stubnode import act1
+from tests.stubnode.server import StubNode
 
 _PATHS = (
     "/search",
@@ -206,6 +211,119 @@ def test_every_form_control_on_every_page_has_an_accessible_name() -> None:
                 problems.append(f"{state} {path} {item}")
             seen.add(path)
     assert problems == []
+
+
+def test_standalone_trip_list_follows_the_scripted_beat() -> None:
+    """Each standalone beat names the stage that beat has reached."""
+    unknown, _port = client_at("unknown")
+    lost = unknown.get("/trips").text
+    assert "Booking status changed" in lost
+    assert "Door code received" not in lost
+    assert "Open booking" in _links(lost)
+
+    confirmed, _port = client_at("confirmed")
+    door = confirmed.get("/trips").text
+    assert "Door code received" in door
+    assert "Booking status changed" not in door
+    assert "Open booking" in _links(door)
+
+    checked, _port = client_at("checked_out")
+    waiting = checked.get("/trips").text
+    assert "Checked out (waiting for host)" in waiting
+    assert "Stay paid to host" not in waiting
+
+    settled, _port = client_at("settled")
+    returned = settled.get("/trips").text
+    assert "Refundable hold returned" in returned
+    assert "Booking status changed" not in returned
+    detail = settled.get("/trips/op-1").text
+    assert "Stage CONFIRMED" in detail or "Stage SETTLED" in detail
+    assert "Booked once" in detail
+
+
+def _hold_display(payer: StubNode, state: str, field: str) -> tuple[str, str]:
+    """The node's display twin and its index on the first events page."""
+    token = payer.token
+    transport = payer.transport()
+    with AgentClient("http://sam-node:7100", token, transport=transport) as client:
+        page = client.get_events(wait_ms=0, limit=50)
+    for index, event in enumerate(page.events):
+        if str(event.kind) != "hold.updated":
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        if payload.get("state") != state:
+            continue
+        shown = payload.get(field)
+        if isinstance(shown, str) and shown:
+            return shown, f"/events/{index}/payload/{field}"
+    raise AssertionError(f"no {state} {field} on the node")
+
+
+def _deliver_door_code(guest: _Guest) -> None:
+    provider = guest.provider
+    with AgentClient("http://alex-node:7100", provider.token, transport=provider.transport()) as host:
+        host.create_sealed(
+            SealedCreateRequest(
+                term_cid=act1.ACT1_TERM_CID,
+                recipient_authority_id="sam",
+                plaintext={"secret": "code-184206", "disclosure": "static_not_person_bound"},
+                valid_not_before="0",
+                valid_expires_at="168",
+            ),
+            idempotency_key="r13-seal",
+        )
+
+
+def test_trip_list_names_the_stage_the_node_events_reached() -> None:
+    """The list follows sealed, checkout, settle, and release. Amounts stay the node's."""
+    with _guest(quote=True) as guest:
+        _accept(guest)
+        booking = _book(guest)
+        booked = guest.client.get("/trips").text
+        assert "Booked" in booked
+        assert "Booking status changed" not in booked
+        assert 'data-state="CONFIRMED"' not in booked
+        assert act1.ACT1_DEFAULT_APP_TERMS["body"]["title"] in booked
+        assert _links(booked).count("Open booking") == 1
+        detail = guest.client.get("/trips/" + booking).text
+        assert "Stage CONFIRMED" in detail
+        assert "Booked once" in detail
+
+        _deliver_door_code(guest)
+        door = guest.client.get("/trips").text
+        assert "Door code received" in door
+        assert "Booked" not in door.replace("Door code received", "")
+
+        form = guest.client.get("/checkout/" + booking)
+        posted = _post(guest.client, "/checkout/" + booking, form.text, follow=True)
+        assert posted.status_code == 200, posted.text
+        waiting = guest.client.get("/trips").text
+        assert "Checked out (waiting for host)" in waiting
+        assert "Stay paid to host" not in waiting
+        assert "Booking status changed" not in waiting
+
+        _host(guest, ActionKind.OBSERVE, "action:observe", "r13-host-observe")
+        payee, payee_pointer = _hold_display(guest.payer, "SETTLED", "payee_amount_display")
+        paid = guest.client.get("/trips").text
+        assert "Stay paid to host" in paid
+        assert f'data-wwaa-amount="{payee}"' in paid
+        assert 'data-wwaa-node-route="GET /agent/v1/events"' in paid
+        assert f'data-wwaa-node-pointer="{payee_pointer}"' in paid
+        assert "Checked out (waiting for host)" not in paid
+
+        _host(guest, ActionKind.HOLD_RELEASE, "action:release", "r13-release")
+        returned, returned_pointer = _hold_display(guest.payer, "RELEASED", "returned_display")
+        done = guest.client.get("/trips").text
+        assert "Refundable hold returned" in done
+        assert f'data-wwaa-amount="{returned}"' in done
+        assert f'data-wwaa-node-pointer="{returned_pointer}"' in done
+        assert f'data-wwaa-amount="{payee}"' not in done
+        assert "Stay paid to host" not in done
+        assert "Booking status changed" not in done
+        assert _links(done).count("Open booking") == 1
+        still = guest.client.get("/trips/" + booking).text
+        assert "Booked once" in still
+        assert "Stage CONFIRMED" in still
 
 
 def _hrefs(html: str) -> list[str]:
