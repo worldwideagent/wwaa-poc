@@ -68,6 +68,21 @@ def compute_clock_delta(step: ClockStepKey, clock: ClockState) -> tuple[int, str
     raise ValueError(f"Unsupported clock step: {step!r}")
 
 
+def _plus_24h_detail(clock: ClockState) -> str:
+    """Detail for the fixed +24 h button.
+
+    At check-out that step is 24 h later, which is when the host releases the
+    refundable hold. The clock does not return anything before the hold limit
+    (ruling 23: the payee releases; there is no automatic return).
+    """
+    if clock.epoch == clock.checkout_epoch:
+        return (
+            "+24 h (24 h after check-out). Next: the host releases the refundable hold. "
+            f"Nothing is returned automatically before the {clock.hold_limit_epoch} h limit."
+        )
+    return f"Move to epoch {clock.epoch + 24}"
+
+
 def build_clock_presets(clock: ClockState, *, controls_enabled: bool) -> tuple[ClockPresetView, ...]:
     """Build the four fixed forward-only clock buttons for the current epoch."""
     checkout_delta = clock.checkout_epoch - clock.epoch
@@ -84,7 +99,7 @@ def build_clock_presets(clock: ClockState, *, controls_enabled: bool) -> tuple[C
         ClockPresetView(
             key="plus_24h",
             label="+24 hours",
-            detail=f"Move to epoch {clock.epoch + 24}",
+            detail=_plus_24h_detail(clock),
             hours_delta=24,
             disabled=not controls_enabled,
             disabled_reason="Controls are off" if not controls_enabled else "",

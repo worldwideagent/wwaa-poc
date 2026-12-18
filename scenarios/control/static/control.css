@@ -608,6 +608,20 @@ a:focus-visible {
   font-size: 0.78rem;
 }
 
+.journal-tx {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.journal-tx summary {
+  cursor: pointer;
+}
+
+.journal-tx code {
+  display: block;
+  margin-top: 4px;
+}
+
 .journal-body {
   font-size: 0.92rem;
   overflow-wrap: anywhere;
