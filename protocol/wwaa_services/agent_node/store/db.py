@@ -27,20 +27,37 @@ class IdempotencyConflictError(Exception):
     """Raised when an idempotency key is reused with a different canonical request body."""
 
 
+_NONCE_TABLES = frozenset({"border_nonces", "cosign_nonces"})
+
+
 class SQLiteNonceStore:
     """Durable ``wwaa_core.wwap.NonceStore`` backed by the node's SQLite database."""
 
-    def __init__(self, store: NodeStore, default_expires_at: int = 0) -> None:
+    def __init__(
+        self,
+        store: NodeStore,
+        default_expires_at: int = 0,
+        *,
+        table: str = "border_nonces",
+    ) -> None:
+        if table not in _NONCE_TABLES:
+            raise ValueError(f"unsupported nonce table: {table!r}")
         self._store = store
         self._default_expires_at = default_expires_at
+        self._table = table
 
     def seen(self, signer_key_id: str, nonce: str) -> bool:
         """Return True if ``(signer_key_id, nonce)`` was already admitted."""
-        return self._store.nonce_seen(signer_key_id, nonce)
+        return self._store.nonce_seen(signer_key_id, nonce, table=self._table)
 
     def remember(self, signer_key_id: str, nonce: str) -> bool:
         """Record ``(signer_key_id, nonce)``; return True if new, False if replayed."""
-        return self._store.nonce_remember(signer_key_id, nonce, self._default_expires_at)
+        return self._store.nonce_remember(
+            signer_key_id,
+            nonce,
+            self._default_expires_at,
+            table=self._table,
+        )
 
 
 class NodeStore:
@@ -308,12 +325,18 @@ class NodeStore:
         signature: Mapping[str, Any],
         epoch: int,
         active: bool = True,
+        ledger_registered: bool = False,
+        ledger_registration_status: str = "UNREGISTERED",
+        ledger_registration_op_id: str | None = None,
+        ledger_registration_reasons: Sequence[str] = (),
     ) -> None:
         with self.write_tx():
             self._conn.execute(
                 "INSERT OR REPLACE INTO mandates("
-                "mandate_digest, mandate_id, parent_digest, body_jcs, signature_jcs, active, recorded_epoch) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "mandate_digest, mandate_id, parent_digest, body_jcs, signature_jcs, active, recorded_epoch, "
+                "ledger_registered, ledger_registration_status, ledger_registration_op_id, "
+                "ledger_registration_reasons_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     mandate_digest,
                     mandate_id,
@@ -322,14 +345,68 @@ class NodeStore:
                     dumps(dict(signature)),
                     1 if active else 0,
                     epoch,
+                    1 if ledger_registered else 0,
+                    ledger_registration_status,
+                    ledger_registration_op_id,
+                    json.dumps(list(ledger_registration_reasons)),
                 ),
             )
 
-    def list_mandates(self, *, active_only: bool = True) -> list[dict[str, Any]]:
+    def update_mandate_registration(
+        self,
+        *,
+        mandate_digest: str,
+        ledger_registered: bool,
+        ledger_registration_status: str,
+        ledger_registration_op_id: str | None = None,
+        ledger_registration_reasons: Sequence[str] = (),
+    ) -> None:
+        with self.write_tx():
+            self._conn.execute(
+                "UPDATE mandates SET ledger_registered = ?, ledger_registration_status = ?, "
+                "ledger_registration_op_id = ?, ledger_registration_reasons_json = ? "
+                "WHERE mandate_digest = ?",
+                (
+                    1 if ledger_registered else 0,
+                    ledger_registration_status,
+                    ledger_registration_op_id,
+                    json.dumps(list(ledger_registration_reasons)),
+                    mandate_digest,
+                ),
+            )
+
+    def get_mandate(self, mandate_digest: str) -> dict[str, Any] | None:
         with self._lock:
-            sql = "SELECT * FROM mandates"
+            r = self._conn.execute(
+                "SELECT * FROM mandates WHERE mandate_digest = ?",
+                (mandate_digest,),
+            ).fetchone()
+            if r is None:
+                return None
+            return {
+                "mandate_digest": str(r["mandate_digest"]),
+                "mandate_id": str(r["mandate_id"]),
+                "parent_digest": r["parent_digest"],
+                "body": loads_strict(bytes(r["body_jcs"]), reject_noncanonical=True),
+                "signature": loads_strict(bytes(r["signature_jcs"]), reject_noncanonical=True),
+                "active": bool(r["active"]),
+                "recorded_epoch": int(r["recorded_epoch"]),
+                "ledger_registered": bool(r["ledger_registered"]),
+                "ledger_registration_status": str(r["ledger_registration_status"]),
+                "ledger_registration_op_id": r["ledger_registration_op_id"],
+                "ledger_registration_reasons": json.loads(str(r["ledger_registration_reasons_json"])),
+            }
+
+    def list_mandates(self, *, active_only: bool = True, registered_only: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            clauses: list[str] = []
             if active_only:
-                sql += " WHERE active = 1"
+                clauses.append("active = 1")
+            if registered_only:
+                clauses.append("ledger_registered = 1")
+            sql = "SELECT * FROM mandates"
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY rowid"
             rows = self._conn.execute(sql).fetchall()
             return [
@@ -341,6 +418,10 @@ class NodeStore:
                     "signature": loads_strict(bytes(r["signature_jcs"]), reject_noncanonical=True),
                     "active": bool(r["active"]),
                     "recorded_epoch": int(r["recorded_epoch"]),
+                    "ledger_registered": bool(r["ledger_registered"]),
+                    "ledger_registration_status": str(r["ledger_registration_status"]),
+                    "ledger_registration_op_id": r["ledger_registration_op_id"],
+                    "ledger_registration_reasons": json.loads(str(r["ledger_registration_reasons_json"])),
                 }
                 for r in rows
             ]
@@ -791,24 +872,35 @@ class NodeStore:
 
     # -- border nonces & notifications ----------------------------------------
 
-    def nonce_seen(self, signer_key_id: str, nonce: str) -> bool:
+    def nonce_seen(self, signer_key_id: str, nonce: str, *, table: str = "border_nonces") -> bool:
+        if table not in _NONCE_TABLES:
+            raise ValueError(f"unsupported nonce table: {table!r}")
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM border_nonces WHERE signer_key_id = ? AND nonce = ?",
+                f"SELECT 1 FROM {table} WHERE signer_key_id = ? AND nonce = ?",
                 (signer_key_id, nonce),
             ).fetchone()
             return row is not None
 
-    def nonce_remember(self, signer_key_id: str, nonce: str, expires_at: int = 0) -> bool:
+    def nonce_remember(
+        self,
+        signer_key_id: str,
+        nonce: str,
+        expires_at: int = 0,
+        *,
+        table: str = "border_nonces",
+    ) -> bool:
+        if table not in _NONCE_TABLES:
+            raise ValueError(f"unsupported nonce table: {table!r}")
         with self.write_tx():
             row = self._conn.execute(
-                "SELECT 1 FROM border_nonces WHERE signer_key_id = ? AND nonce = ?",
+                f"SELECT 1 FROM {table} WHERE signer_key_id = ? AND nonce = ?",
                 (signer_key_id, nonce),
             ).fetchone()
             if row is not None:
                 return False
             self._conn.execute(
-                "INSERT INTO border_nonces(signer_key_id, nonce, expires_at) VALUES (?, ?, ?)",
+                f"INSERT INTO {table}(signer_key_id, nonce, expires_at) VALUES (?, ?, ?)",
                 (signer_key_id, nonce, expires_at),
             )
             return True
@@ -870,6 +962,7 @@ class NodeStore:
             spent_rows = self._conn.execute("SELECT * FROM budget_spent").fetchall()
             spent_items: list[tuple[BudgetKey, int]] = []
             confirmed_ids: set[str] = set()
+            confirmed_term_cids: set[tuple[BudgetKey, str]] = set()
             for r in spent_rows:
                 key = BudgetKey(
                     principal_id=principal_id,
@@ -878,6 +971,8 @@ class NodeStore:
                 )
                 spent_items.append((key, int(str(r["spent_amount"]))))
                 confirmed_ids.update(json.loads(str(r["confirmed_ids_json"])))
+                for tc in json.loads(str(r["confirmed_term_cids_json"])):
+                    confirmed_term_cids.add((key, str(tc)))
 
             res_rows = self._conn.execute(
                 "SELECT * FROM budget_reservations WHERE active = 1 ORDER BY reservation_id"
@@ -897,25 +992,40 @@ class NodeStore:
                     operation_id=str(r["operation_id"]),
                     amount=int(str(r["amount"])),
                     fee_amount=int(str(r["fee_amount"])),
+                    term_cid=None if r["term_cid"] is None else str(r["term_cid"]),
                 )
                 reservations.append((res_id, res))
             return BudgetLedger(
                 spent=tuple(spent_items),
                 reservations=tuple(reservations),
                 confirmed_ids=frozenset(confirmed_ids),
+                confirmed_term_cids=frozenset(confirmed_term_cids),
             )
 
     def save_budget_ledger(self, ledger: BudgetLedger) -> None:
         with self.write_tx():
-            # Map confirmed ids onto spent keys (stored on every spent row for reload completeness).
+            # Map confirmed ids and confirmed term_cids onto spent keys for reload completeness.
             confirmed_list = sorted(ledger.confirmed_ids)
+            confirmed_by_key: dict[tuple[str, str], list[str]] = {}
+            for bkey, tc in ledger.confirmed_term_cids:
+                confirmed_by_key.setdefault((bkey.budget_authority_id, bkey.asset_id), []).append(tc)
             for key, amount in ledger.spent:
+                tc_list = sorted(confirmed_by_key.get((key.budget_authority_id, key.asset_id), []))
                 self._conn.execute(
-                    "INSERT INTO budget_spent(budget_authority_id, asset_id, spent_amount, confirmed_ids_json) "
-                    "VALUES (?, ?, ?, ?) "
+                    "INSERT INTO budget_spent("
+                    "budget_authority_id, asset_id, spent_amount, confirmed_ids_json, confirmed_term_cids_json) "
+                    "VALUES (?, ?, ?, ?, ?) "
                     "ON CONFLICT(budget_authority_id, asset_id) DO UPDATE SET "
-                    "spent_amount = excluded.spent_amount, confirmed_ids_json = excluded.confirmed_ids_json",
-                    (key.budget_authority_id, key.asset_id, str(amount), json.dumps(confirmed_list)),
+                    "spent_amount = excluded.spent_amount, "
+                    "confirmed_ids_json = excluded.confirmed_ids_json, "
+                    "confirmed_term_cids_json = excluded.confirmed_term_cids_json",
+                    (
+                        key.budget_authority_id,
+                        key.asset_id,
+                        str(amount),
+                        json.dumps(confirmed_list),
+                        json.dumps(tc_list),
+                    ),
                 )
             active_ids = {res_id for res_id, _ in ledger.reservations}
             existing_rows = self._conn.execute("SELECT reservation_id FROM budget_reservations").fetchall()
@@ -929,9 +1039,9 @@ class NodeStore:
             for res_id, res in ledger.reservations:
                 self._conn.execute(
                     "INSERT INTO budget_reservations("
-                    "reservation_id, budget_authority_id, asset_id, operation_id, amount, fee_amount, active) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 1) "
-                    "ON CONFLICT(reservation_id) DO UPDATE SET active = 1",
+                    "reservation_id, budget_authority_id, asset_id, operation_id, amount, fee_amount, term_cid, active) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 1) "
+                    "ON CONFLICT(reservation_id) DO UPDATE SET active = 1, term_cid = excluded.term_cid",
                     (
                         res_id,
                         res.key.budget_authority_id,
@@ -939,6 +1049,7 @@ class NodeStore:
                         res.operation_id,
                         str(res.amount),
                         str(res.fee_amount),
+                        res.term_cid,
                     ),
                 )
 
@@ -1582,6 +1693,82 @@ class NodeStore:
                 (allocation_digest,),
             ).fetchone()
             return None if row is None else json.loads(str(row["allocation_json"]))
+
+    # -- genesis-seeded procedures (Ruling 13) --------------------------------
+
+    def save_seeded_procedure(
+        self,
+        *,
+        revision_digest: str,
+        object_id: str,
+        procedure_id: str,
+        revision_no: str,
+        author_principal: str,
+        content: Mapping[str, Any],
+        bom_revision_digest: str,
+        epoch: int,
+    ) -> bool:
+        """Persist a genesis-seeded procedure once (idempotent on restart)."""
+        with self.write_tx():
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO seeded_procedures("
+                "revision_digest, object_id, procedure_id, revision_no, author_principal, "
+                "content_jcs, bom_revision_digest, recorded_epoch) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    revision_digest,
+                    object_id,
+                    procedure_id,
+                    revision_no,
+                    author_principal,
+                    dumps(dict(content)),
+                    bom_revision_digest,
+                    epoch,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def list_seeded_procedures(self, *, object_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if object_id is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM seeded_procedures WHERE object_id = ? ORDER BY rowid",
+                    (object_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM seeded_procedures ORDER BY rowid").fetchall()
+            return [
+                {
+                    "revision_digest": str(r["revision_digest"]),
+                    "object_id": str(r["object_id"]),
+                    "procedure_id": str(r["procedure_id"]),
+                    "revision_no": str(r["revision_no"]),
+                    "author_principal": str(r["author_principal"]),
+                    "content": loads_strict(bytes(r["content_jcs"]), reject_noncanonical=True),
+                    "bom_revision_digest": str(r["bom_revision_digest"]),
+                    "recorded_epoch": int(r["recorded_epoch"]),
+                }
+                for r in rows
+            ]
+
+    def get_seeded_procedure(self, revision_digest: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM seeded_procedures WHERE revision_digest = ?",
+                (revision_digest,),
+            ).fetchone()
+            if r is None:
+                return None
+            return {
+                "revision_digest": str(r["revision_digest"]),
+                "object_id": str(r["object_id"]),
+                "procedure_id": str(r["procedure_id"]),
+                "revision_no": str(r["revision_no"]),
+                "author_principal": str(r["author_principal"]),
+                "content": loads_strict(bytes(r["content_jcs"]), reject_noncanonical=True),
+                "bom_revision_digest": str(r["bom_revision_digest"]),
+                "recorded_epoch": int(r["recorded_epoch"]),
+            }
 
 
 __all__ = [

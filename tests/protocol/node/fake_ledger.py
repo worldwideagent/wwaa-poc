@@ -125,6 +125,8 @@ class FakeLedgerSequencer:
         conn.executescript(SCHEMA_SQL)
         self.journal = Journal(conn)
         self._nonce_store = MemoryNonceStore()
+        self._cosign_nonce_store = MemoryNonceStore()
+        self.registered_mandates: dict[str, dict[str, Any]] = {}
 
         self._validator_set = dict(genesis.validators.validator_set)
         self._validator_key_records = genesis.validator_keys_by_id()
@@ -524,7 +526,13 @@ class FakeLedgerSequencer:
             payload = dict(body.envelope["payload"])
             env_digest = digest_text(record_digest("wwap.envelope", body.envelope))
 
-            if env_type == "obs.statement" and len(body.envelope.get("att") or []) == 2:
+            if env_type == "auth.mandate":
+                resp = self._apply_mandate_registration(
+                    operation_id=body.operation_id,
+                    envelope=body.envelope,
+                    force_accepted_only=force_accepted_only,
+                )
+            elif env_type == "obs.statement" and len(body.envelope.get("att") or []) == 2:
                 # Self-authenticating co-signed observation (no third delegate signature).
                 cosigned_obj = validate(
                     "obs.cosigned",
@@ -587,6 +595,67 @@ class FakeLedgerSequencer:
                     retryable=True,
                 )
             return resp
+
+    def _apply_mandate_registration(
+        self,
+        *,
+        operation_id: str,
+        envelope: Mapping[str, Any],
+        force_accepted_only: bool = False,
+    ) -> LedgerOpResponse:
+        """Verify and register a cold-root-signed ``auth.mandate`` (Amendment 4 / Ruling 18)."""
+        atts = envelope.get("att")
+        if not isinstance(atts, list) or len(atts) != 1:
+            return self._rejected_op_response(operation_id, ReasonCode.MANDATE_ISSUER_NOT_COLD_ROOT)
+        sig_block = atts[0]
+        mandate_body = validate("auth.mandate", dict(envelope["payload"]))
+        principal_id = str(mandate_body["principal_id"])
+        if principal_id not in self._keysets:
+            return self._rejected_op_response(operation_id, ReasonCode.PRINCIPAL_MISMATCH)
+        cold_root_kid = str(self._keysets[principal_id]["cold_root_key_id"])
+        cold_root_key = self._keys[principal_id].get(cold_root_kid)
+        if cold_root_key is None:
+            return self._rejected_op_response(operation_id, ReasonCode.KEY_NOT_IN_KEYSET)
+        m_digest = digest_text(record_digest("auth.mandate", mandate_body))
+        sig_reasons = verify_signature_block(
+            sig_block,
+            expected_purpose=SignPurpose.ROOT_MANDATE,
+            expected_payload_digest=m_digest,
+            expected_suite=SUITE_SLH_DSA_128S,
+            key_record=cold_root_key,
+            expected_key_id=cold_root_kid,
+        )
+        if sig_reasons:
+            return self._rejected_op_response(operation_id, sig_reasons[0])
+        self.registered_mandates[m_digest] = mandate_body
+        cp: FinalizedCheckpoint | None = None
+        status_str = "ACCEPTED"
+        if not force_accepted_only:
+            cp = self.seal_checkpoint()
+            status_str = "FINAL"
+        cp_seq = None if cp is None else cp.body["sequence"]
+        cp_dig = None if cp is None else cp.body_digest
+        self._operations[operation_id] = {
+            "status": status_str,
+            "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
+            "reason_codes": [],
+            "tx_id": f"tx-mandate-{operation_id[:20]}",
+            "tx_digest": m_digest,
+            "receipt": None,
+            "checkpoint_seq": cp_seq,
+            "checkpoint_digest": cp_dig,
+            "inclusion_proof": None,
+        }
+        return LedgerOpResponse(
+            operation_id=operation_id,
+            status=status_str,
+            reason_codes=[],
+            tx_id=f"tx-mandate-{operation_id[:20]}",
+            tx_digest=m_digest,
+            checkpoint_seq=cp_seq,
+            checkpoint_digest=cp_dig,
+            replayed=False,
+        )
 
     def _rejected_op_response(
         self,
@@ -762,6 +831,9 @@ class FakeLedgerSequencer:
             slot=slot,
             expected_key_ids=(expected_kids[0], expected_kids[1]),
             keys=merged_keys,
+            ledger_epoch=self.journal.clock(),
+            verifier_id=self.genesis.ledger_issuer(),
+            nonce_store=self._cosign_nonce_store,
         )
         if not res_v.ok:
             if self.return_200_rejected:

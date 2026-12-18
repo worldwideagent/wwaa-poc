@@ -522,6 +522,37 @@ class BorderIntake:
             return None
         return known
 
+    def _verify_cosigned_observation(
+        self,
+        *,
+        statement: dict[str, Any],
+        sig_blocks: list[dict[str, Any]],
+        slot: str,
+        expected_key_ids: tuple[str, str],
+        keys: dict[str, dict[str, Any]],
+        ledger_epoch: int,
+        declared_slots: tuple[str, ...] | None = None,
+    ) -> Any:
+        """Verify a co-signed ``obs.statement`` with ledger epoch, audience, slots, and replay checks."""
+        cosigned_payload = validate(
+            "obs.cosigned",
+            {
+                "schema": "wwaa-poc/obs.cosigned/1",
+                "statement": statement,
+                "att": list(sig_blocks[:2]),
+            },
+        )
+        return verify_cosigned(
+            cosigned_payload,
+            slot=slot,
+            expected_key_ids=expected_key_ids,
+            keys=keys,
+            ledger_epoch=ledger_epoch,
+            verifier_id=self._engine.genesis.ledger_issuer(),
+            nonce_store=self._engine.cosign_nonce_store,
+            declared_slots=declared_slots,
+        )
+
     def _maybe_settle_cosigned_observation(
         self,
         *,
@@ -533,11 +564,11 @@ class BorderIntake:
         sigs: list[dict[str, Any]],
         epoch: int,
     ) -> None:
-        """Ruling 15: submit the self-authenticating co-signed observation to the ledger without signing.
+        """Ruling 15: verify co-signed observation; keep hold open until Round 4 ledger evidence lands.
 
-        Keeps a durable operation record for the submission, reads the ledger's
-        answer (only ``FINAL`` with the hold actually settled marks the
-        observation settled), and NEVER calls the delegate signer socket.
+        Always verifies with ``verify_cosigned`` (passing ``ledger_epoch``,
+        ``verifier_id``, ``nonce_store``, and ``declared_slots``) and NEVER calls
+        the delegate signer socket.
         """
         if self._engine.store.is_observation_consumed(statement_digest):
             return
@@ -569,19 +600,13 @@ class BorderIntake:
         payer_key_id = payer_status.keyset["delegate_key_ids"][0]
         payee_key_id = payee_status.keyset["delegate_key_ids"][0]
 
-        cosigned_payload = validate(
-            "obs.cosigned",
-            {
-                "schema": "wwaa-poc/obs.cosigned/1",
-                "statement": statement,
-                "att": sigs[:2],
-            },
-        )
-        report = verify_cosigned(
-            cosigned_payload,
+        report = self._verify_cosigned_observation(
+            statement=statement,
+            sig_blocks=sigs[:2],
             slot=slot,
             expected_key_ids=(payer_key_id, payee_key_id),
             keys=merged_keys,
+            ledger_epoch=epoch,
             declared_slots=declared_slots,
         )
         if not report.ok:
@@ -633,7 +658,7 @@ class BorderIntake:
             "budget_reservation": None,
             "dispatched_envelope": self_auth_env,
             "target_kind": "ledger",
-            "target_endpoint": self._engine.genesis.ledger.issuer,
+            "target_endpoint": self._engine.genesis.ledger_issuer(),
             "recorded_epoch": epoch,
         }
         self._engine.store.save_operation(op_record)

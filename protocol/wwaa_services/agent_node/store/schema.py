@@ -40,7 +40,11 @@ CREATE TABLE IF NOT EXISTS mandates (
     body_jcs BLOB NOT NULL,
     signature_jcs BLOB NOT NULL,
     active INTEGER NOT NULL,
-    recorded_epoch INTEGER NOT NULL
+    recorded_epoch INTEGER NOT NULL,
+    ledger_registered INTEGER NOT NULL DEFAULT 0,
+    ledger_registration_status TEXT NOT NULL DEFAULT 'UNREGISTERED',
+    ledger_registration_op_id TEXT,
+    ledger_registration_reasons_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS approvals (
@@ -125,6 +129,13 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
 
 CREATE TABLE IF NOT EXISTS border_nonces (
+    signer_key_id TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (signer_key_id, nonce)
+);
+
+CREATE TABLE IF NOT EXISTS cosign_nonces (
     signer_key_id TEXT NOT NULL,
     nonce TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
@@ -231,6 +242,7 @@ CREATE TABLE IF NOT EXISTS budget_spent (
     asset_id TEXT NOT NULL,
     spent_amount TEXT NOT NULL,
     confirmed_ids_json TEXT NOT NULL,
+    confirmed_term_cids_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (budget_authority_id, asset_id)
 );
 
@@ -241,6 +253,7 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
     operation_id TEXT NOT NULL,
     amount TEXT NOT NULL,
     fee_amount TEXT NOT NULL,
+    term_cid TEXT,
     active INTEGER NOT NULL
 );
 
@@ -303,6 +316,17 @@ CREATE TABLE IF NOT EXISTS royalty_allocations (
     recorded_epoch INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS seeded_procedures (
+    revision_digest TEXT PRIMARY KEY,
+    object_id TEXT NOT NULL,
+    procedure_id TEXT NOT NULL,
+    revision_no TEXT NOT NULL,
+    author_principal TEXT NOT NULL,
+    content_jcs BLOB NOT NULL,
+    bom_revision_digest TEXT NOT NULL,
+    recorded_epoch INTEGER NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS flow_log_no_update BEFORE UPDATE ON flow_log
 BEGIN SELECT RAISE(ABORT, 'flow_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS flow_log_no_delete BEFORE DELETE ON flow_log
@@ -335,6 +359,7 @@ ALL_TABLES: tuple[str, ...] = (
     "budget_spent",
     "bundles",
     "consumed_observations",
+    "cosign_nonces",
     "events",
     "flow_log",
     "hook_log",
@@ -353,6 +378,7 @@ ALL_TABLES: tuple[str, ...] = (
     "royalty_allocations",
     "royalty_policies",
     "sealed_deliveries",
+    "seeded_procedures",
 )
 
 __all__ = ["ALL_TABLES", "NODE_SCHEMA_SQL"]

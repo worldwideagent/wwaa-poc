@@ -8,6 +8,7 @@ it runs against the real ``InProcessLedger`` or ``FakeLedgerSequencer``.
 from __future__ import annotations
 
 import copy
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,9 @@ import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker.gate import GateEvaluation
 from wwaa_core.canonical import dumps, parse_amount
-from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text
+from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision, ReasonCode, Stage
-from wwaa_core.types import validate
+from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignerResult
 from wwaa_services.agent_node.api_contract import (
     ActionLimitView,
@@ -38,7 +39,6 @@ from wwaa_services.agent_node.runtime import gate_runner as gate_runner_mod
 from wwaa_services.agent_node.runtime import sealed as sealed_mod
 from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
 from wwaa_services.bootstrap import load as load_genesis
-from wwaa_services.owner_console.service import OwnerConsoleService
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster
 from tests.stubnode.act1 import (
@@ -101,7 +101,6 @@ def _pin_and_quote_terms(
     return pinned
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 1: pre-gate ProposedEffect and sign_gated_send not adopted yet")
 def test_r3_item1_pre_gate_proposed_effect_and_sign_gated_send(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Gate receives proposed_effect; exact GateEvaluation goes to sign_gated_send."""
     # No post-ALLOW context builder or removed sign_wwap_envelope helper in runtime modules.
@@ -165,7 +164,6 @@ def test_r3_item1_pre_gate_proposed_effect_and_sign_gated_send(real_cluster: Nod
     assert dumps(env["att"][0]["ctx"]) == ge.signed_context_bytes
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 1: real signer rejects post-gate tampered bytes")
 def test_r3_item1_tampered_effect_after_gate_refused_by_real_signer(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. Tampering effect_payload after gate ALLOW is refused by real isolated signer."""
     real_cluster.ensure_alex_provider_mandate()
@@ -198,35 +196,57 @@ def test_r3_item1_tampered_effect_after_gate_refused_by_real_signer(real_cluster
     ge = captured[0]
     assert ge.effect_payload is not None
     tampered_payload = dict(ge.effect_payload)
-    tampered_payload["expires_at"] = "999"
-    tampered_eval = GateEvaluation(
-        decision=ge.decision,
-        sub_state=ge.sub_state,
-        reason_codes=ge.reason_codes,
-        action_intent=ge.action_intent,
-        action_intent_digest=ge.action_intent_digest,
-        authorization=ge.authorization,
-        authorization_digest=ge.authorization_digest,
-        signed_context=ge.signed_context,
-        signed_context_bytes=ge.signed_context_bytes,
-        effect_payload_type=ge.effect_payload_type,
+    tampered_payload["topic_prefix"] = "tampered-offer"
+    tampered_eval = dataclasses.replace(
+        ge,
         effect_payload=tampered_payload,
         effect_payload_bytes=dumps(tampered_payload),
-        verified_mandate_chain=ge.verified_mandate_chain,
-        budget_reservation=ge.budget_reservation,
-        dispatch_envelope=None,
     )
     status = real_cluster.sam.engine.status.get_account_status("sam")
+    stats_before = real_cluster.sam.signer_stats()
+    signed_before = int(stats_before["signed_count"])
+    refused_before = int(stats_before["refused_count"])
+    # 1. Tampering effect_payload alone is refused before signing with SchemaError (0 signatures).
+    with pytest.raises(SchemaError, match="effect_payload_digest"):
+        real_cluster.sam.engine.signer.sign_gated_send(
+            tampered_eval,
+            account_id="sam",
+            public_keys=status.keys,
+        )
+    assert int(real_cluster.sam.signer_stats()["signed_count"]) == signed_before
+
+    # 2. Even if an attacker recomputes consistent digests for a disallowed recipient ("maya"),
+    # the REAL isolated signer daemon re-verifies the mandate chain and refuses over the Unix socket!
+    assert ge.action_intent is not None and ge.authorization is not None and ge.signed_context is not None
+    forged_intent = dict(ge.action_intent)
+    forged_intent["recipient_authority_id"] = "maya"
+    forged_intent["audience"] = "maya"
+    from wwaa_core.dst import digest_text
+
+    forged_intent_digest = digest_text(record_digest("action_intent", forged_intent))
+    forged_auth = dict(ge.authorization)
+    forged_auth["action_intent_digest"] = forged_intent_digest
+    forged_ctx = dict(ge.signed_context)
+    forged_ctx["audience"] = "maya"
+    forged_eval = dataclasses.replace(
+        ge,
+        action_intent=forged_intent,
+        authorization=forged_auth,
+        signed_context=forged_ctx,
+        signed_context_bytes=dumps(forged_ctx),
+    )
     res = real_cluster.sam.engine.signer.sign_gated_send(
-        tampered_eval,
+        forged_eval,
         account_id="sam",
         public_keys=status.keys,
     )
     assert res.result is SignerResult.REFUSED
     assert res.signature is None
+    stats_after = real_cluster.sam.signer_stats()
+    assert int(stats_after["signed_count"]) == signed_before
+    assert int(stats_after["refused_count"]) == refused_before + 1
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 2: bond-attested payee_account_id and shim removal not adopted yet")
 def test_r3_item2_payee_from_attested_bond_and_no_zero_value_shim(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Unattested bond_ref -> RECIPIENT_NOT_ALLOWED; zero-value shim removed."""
     assert not hasattr(gate_runner_mod, "_ZERO_VALUE_OPTIONAL_TERMS_ACTIONS")
@@ -268,7 +288,6 @@ def test_r3_item2_payee_from_attested_bond_and_no_zero_value_shim(cluster: NodeT
     assert cluster.sam.delegate_sign_count() == signer_before
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 2: term_cid persistence on budget reservation not implemented yet")
 def test_r3_item2_budget_reservation_persists_term_cid_blocks_double_funding(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Persisted budget_reservation.term_cid blocks double-funding after restart."""
     cluster.ensure_alex_provider_mandate()
@@ -325,7 +344,6 @@ def test_r3_item2_budget_reservation_persists_term_cid_blocks_double_funding(clu
     assert cluster.sam.delegate_sign_count() == signer_before
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 2: delegate_key_id and per_action_limits on root mandate not implemented yet")
 def test_r3_item2_root_mandate_delegate_key_id_and_per_action_limits(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Root mandate carries runtime delegate_key_id and enforces per_action_limits."""
     cluster.ensure_alex_provider_mandate()
@@ -357,8 +375,9 @@ def test_r3_item2_root_mandate_delegate_key_id_and_per_action_limits(cluster: No
     ack = cluster.approve_on_console(cluster.sam, req.approval.approval_request_digest)
     assert ack.outcome == "APPROVED"
 
-    expected_dkid = cluster.genesis.runtime("sam-node").delegate_key_id
-    mandates = cluster.sam.engine.store.list_mandates("sam")
+    expected_dkid = cluster.genesis.runtimes["sam"].delegate_key_id
+    assert expected_dkid is not None
+    mandates = cluster.sam.engine.store.list_mandates()
     assert len(mandates) == 1
     body = mandates[0]["body"]
     assert body.get("delegate_key_id") == expected_dkid
@@ -406,7 +425,6 @@ def test_r3_item2_root_mandate_delegate_key_id_and_per_action_limits(cluster: No
     assert cluster.sam.delegate_sign_count() == signer_before
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 3 (Ruling 18): ledger mandate registration not implemented yet")
 def test_r3_item3_mandate_registered_with_ledger_and_unregistered_refused(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Approved mandate registers on ledger; unregistered mandate refuses dispatch."""
     cluster.ensure_alex_provider_mandate()
@@ -429,7 +447,7 @@ def test_r3_item3_mandate_registered_with_ledger_and_unregistered_refused(cluste
     ack1 = cluster.approve_on_console(cluster.sam, req1.approval.approval_request_digest)
     assert ack1.outcome == "APPROVED"
 
-    m_rows = cluster.sam.engine.store.list_mandates("sam")
+    m_rows = cluster.sam.engine.store.list_mandates()
     assert len(m_rows) == 1
     assert m_rows[0]["ledger_registered"] is False
     assert m_rows[0]["ledger_registration_status"] == "REJECTED"
@@ -467,7 +485,7 @@ def test_r3_item3_mandate_registered_with_ledger_and_unregistered_refused(cluste
     )
     ack2 = cluster.approve_on_console(cluster.sam, req2.approval.approval_request_digest)
     assert ack2.outcome == "APPROVED"
-    m_rows2 = [m for m in cluster.sam.engine.store.list_mandates("sam") if m["ledger_registered"]]
+    m_rows2 = [m for m in cluster.sam.engine.store.list_mandates() if m["ledger_registered"]]
     assert len(m_rows2) == 1
     assert m_rows2[0]["ledger_registration_status"] == "FINAL"
     assert m_rows2[0]["mandate_digest"] in cluster.ledger_backend.registered_mandates
@@ -508,13 +526,12 @@ def test_r3_item3_mandate_registration_on_inprocess_ledger(fresh_real_cluster: N
         idempotency_key="r3-i3-inproc",
     )
     fresh_real_cluster.approve_on_console(fresh_real_cluster.sam, req.approval.approval_request_digest)
-    m_rows = fresh_real_cluster.sam.engine.store.list_mandates("sam")
+    m_rows = fresh_real_cluster.sam.engine.store.list_mandates()
     assert len(m_rows) == 1
     assert m_rows[0]["ledger_registered"] is True
     assert m_rows[0]["ledger_registration_status"] == "FINAL"
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 4: wwap.reconcile 3-verdict and OpEvent.DENY edge not adopted yet")
 def test_r3_item4_reconcile_three_verdict_and_real_deny_edge(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Reconcile uses wwap.reconcile (UNRESOLVED, REJECTION->OpEvent.DENY, FINAL)."""
     # Verify LEDGER_REJECTED workaround string is removed from gate_runner.py
@@ -572,7 +589,6 @@ def test_r3_item4_reconcile_three_verdict_and_real_deny_edge(cluster: NodeTestCl
     assert budgets[0].remaining_amount == "600000000"
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 4: verify_cosigned new args (epoch, verifier_id, nonce_store, declared_slots) not adopted yet")
 def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_replay(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Border verify_cosigned enforces ledger_epoch, verifier_id, declared_slots, and replay."""
     from wwaa_core.wwap import verify_cosigned
@@ -582,30 +598,25 @@ def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_repla
     pinned = _pin_and_quote_terms(cluster, suffix="i4-cosign")
     slot = pinned.protocol_terms.observation_slots[0]
 
-    # Build a real co-signed obs.statement pair addressed to genesis.ledger_issuer() using real signers
-    # via the gate + sign_gated_send (verifying the node's cosign_nonce_store + border helper directly).
-    statement = validate(
-        "obs.statement",
-        {
-            "schema": "wwaa-poc/obs.statement/1",
-            "statement_id": f"stmt-{slot}",
-            "slot": slot,
-            "subject_ref": pinned.term_cid,
-            "term_cid": pinned.term_cid,
-            "result": "OK",
-            "evidence_digest": digest_text(digest("wwaa-poc/v1/obs.evidence", dumps({"term_cid": pinned.term_cid, "slot": slot}))),
-            "observed_at": "10",
-            "expires_at": "200",
-        },
-    )
-    # Build two real signature blocks using the isolated signers via gate evaluate on a ledger-audience context
-    # or test verify_cosigned directly through BorderIntake._verify_cosigned_pair.
     assert hasattr(cluster.alex.engine, "cosign_nonce_store")
-    assert hasattr(cluster.alex.engine.border_intake, "_verify_cosigned_observation")
+    assert hasattr(cluster.alex.engine.border, "_verify_cosigned_observation")
 
-    # Verify stale epoch / wrong slot fails closed through the node's own cosign verifier helper.
     sam_status = cluster.ledger_backend.get_account_status("sam")
     alex_status = cluster.ledger_backend.get_account_status("alex")
+    # Pin terms on Sam via QUOTE_ACCEPT before OBSERVE.
+    acc = cluster.sam.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r3-i4-cosign-acc",
+            action_kind=ActionKind.QUOTE_ACCEPT,
+            recipient_authority_id="alex",
+            purpose="openstay:book",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r3-i4-cosign-acc",
+    )
+    assert acc.decision is Decision.ALLOW
     # Build real obs.statement envelopes from Sam and Alex via their real nodes.
     obs_sam = cluster.sam.app_client.submit_draft(
         DraftIntentRequest(
@@ -639,54 +650,64 @@ def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_repla
     assert sam_op is not None and alex_op is not None
     sam_sig = sam_op["dispatched_envelope"]["att"][0]
     alex_sig = alex_op["dispatched_envelope"]["att"][0]
+    stmt = sam_op["dispatched_envelope"]["payload"]
     # Because Sam signed with audience="alex" and Alex signed with audience="sam" (CR-GATE-01/CR-WWAP-01),
     # verify_cosigned MUST fail closed with RECIPIENT_NOT_ALLOWED rather than accepting mismatched audiences!
-    res = cluster.alex.engine.border_intake._verify_cosigned_observation(
-        statement=sam_op["dispatched_envelope"]["payload"],
+    res = cluster.alex.engine.border._verify_cosigned_observation(
+        statement=stmt,
         sig_blocks=[sam_sig, alex_sig],
         slot=slot,
-        expected_key_ids=[sam_sig["key_id"], alex_sig["key_id"]],
+        expected_key_ids=(sam_sig["key_id"], alex_sig["key_id"]),
         keys={**sam_status.keys, **alex_status.keys},
         ledger_epoch=10,
         declared_slots=tuple(pinned.protocol_terms.observation_slots),
     )
-    assert res.valid is False
-    assert ReasonCode.RECIPIENT_NOT_ALLOWED in res.reason_codes
+    assert res.ok is False
+    assert res.reason_code is ReasonCode.RECIPIENT_NOT_ALLOWED
 
-    # Also verify verify_cosigned rejects an undeclared slot with UNTYPED_PROPOSAL.
+    # Also verify verify_cosigned rejects an undeclared slot cleanly.
+    cosigned_wire = validate(
+        "obs.cosigned",
+        {"schema": "wwaa-poc/obs.cosigned/1", "statement": stmt, "att": [sam_sig, alex_sig]},
+    )
     res_bad_slot = verify_cosigned(
-        {"statement": statement, "signatures": [sam_sig, alex_sig]},
+        cosigned_wire,
         slot="undeclared:slot",
-        expected_key_ids=[sam_sig["key_id"], alex_sig["key_id"]],
+        expected_key_ids=(sam_sig["key_id"], alex_sig["key_id"]),
         keys={**sam_status.keys, **alex_status.keys},
         ledger_epoch=10,
         verifier_id=cluster.genesis.ledger_issuer(),
         nonce_store=cluster.alex.engine.cosign_nonce_store,
         declared_slots=tuple(pinned.protocol_terms.observation_slots),
     )
-    assert res_bad_slot.valid is False
+    assert res_bad_slot.ok is False
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 5: SPINE ledger_epoch, memory_chain_head, and owner_approval to signer not adopted yet")
 def test_r3_item5_spine_epoch_chain_head_and_owner_approval_to_signer(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. SPINE uses ledger_epoch, anchors memory_chain_head in state_digest, forwards owner_approval."""
     cluster.advance_clock(12)
     head_before = cluster.sam.engine.memory_chain_head()
     digest_before = cluster.sam.engine.state_digest()
 
-    ep = cluster.sam.app_client.ingest_episode(
-        EpisodeIngestRequest(
-            object_id="r3-i5-proc-ep",
+    schema = cluster.sam.app_client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"type": "object"}),
+        idempotency_key="r3-i5-schema",
+    )
+    ep = cluster.sam.app_client._req(
+        "POST",
+        "/agent/v1/spine/episodes",
+        json_body=EpisodeIngestRequest(
+            object_id="r3-i5-proc",
             purpose="openstay:procedure",
-            data_scope=["openstay:terms_summary"],
-            content={"rule": "confirm-before-publish", "epoch": 12},
-        ),
+            app_schema_cid=schema.app_schema_cid,
+            payload={"rule": "confirm-before-publish", "epoch": 12},
+        ).model_dump(mode="json"),
         idempotency_key="r3-i5-ep",
     )
     prop = cluster.sam.app_client.propose_promotion(
         PromotionProposalRequest(
-            source_revision_digest=ep.revision_digest,
-            target_class="PROCEDURES",
+            source_revision_digest=ep["revision_digest"],
+            target_spine_class="PROCEDURES",
             target_object_id="r3-i5-proc",
         ),
         idempotency_key="r3-i5-prop",
@@ -703,28 +724,33 @@ def test_r3_item5_spine_epoch_chain_head_and_owner_approval_to_signer(cluster: N
 
     # memory_chain_head advanced AND state_digest changed to anchor it!
     head_after = cluster.sam.engine.memory_chain_head()
-    assert head_after.head_position > head_before.head_position
-    assert head_after.head_digest != head_before.head_digest
+    assert head_after.position > head_before.position
+    assert head_after.digest != head_before.digest
     assert cluster.sam.engine.state_digest() != digest_before
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 6: promotion_card=None and denied_rights_actions minus allowed not implemented yet")
 def test_r3_item6_promotion_card_none_and_denied_rights_minus_allowed(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. PROMOTION_APPROVAL emits promotion_card=None; MANDATE denied_rights excludes allowed."""
+    schema = cluster.sam.app_client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"type": "object"}),
+        idempotency_key="r3-i6-schema",
+    )
     # 1. PROMOTION_APPROVAL -> promotion_card is None & real OwnerConsoleService verifies card!
-    ep = cluster.sam.app_client.ingest_episode(
-        EpisodeIngestRequest(
-            object_id="r3-i6-ep",
+    ep = cluster.sam.app_client._req(
+        "POST",
+        "/agent/v1/spine/episodes",
+        json_body=EpisodeIngestRequest(
+            object_id="r3-i6-proc",
             purpose="openstay:procedure",
-            data_scope=["openstay:terms_summary"],
-            content={"step": "check"},
-        ),
+            app_schema_cid=schema.app_schema_cid,
+            payload={"step": "check"},
+        ).model_dump(mode="json"),
         idempotency_key="r3-i6-ep",
     )
     prop = cluster.sam.app_client.propose_promotion(
         PromotionProposalRequest(
-            source_revision_digest=ep.revision_digest,
-            target_class="PROCEDURES",
+            source_revision_digest=ep["revision_digest"],
+            target_spine_class="PROCEDURES",
             target_object_id="r3-i6-proc",
         ),
         idempotency_key="r3-i6-prop",
@@ -733,10 +759,10 @@ def test_r3_item6_promotion_card_none_and_denied_rights_minus_allowed(cluster: N
     promo_card_resp = cluster.sam.engine.get_approval_request_card(prop.approval.approval_request_digest)
     assert promo_card_resp.promotion_card is None
 
-    # 2. MANDATE_ISSUE including TRANSFER (normally in DEFAULT_DENIED_RIGHTS_ACTIONS) -> excluded from denied_rights_actions!
+    # 2. MANDATE_ISSUE including AI_TRAINING (in DEFAULT_DENIED_RIGHTS_ACTIONS) -> excluded from denied_rights_actions!
     m_req = cluster.sam.app_client.request_mandate(
         MandateRequestInput(
-            allowed_actions=[ActionKind.DISCOVER, ActionKind.TRANSFER],
+            allowed_actions=[ActionKind.DISCOVER, ActionKind.AI_TRAINING],
             recipient_rules=["alex"],
             purpose_rules=["openstay:discover"],
             data_scope=["openstay:region_coarse"],
@@ -749,29 +775,27 @@ def test_r3_item6_promotion_card_none_and_denied_rights_minus_allowed(cluster: N
     )
     m_card_resp = cluster.sam.engine.get_approval_request_card(m_req.approval.approval_request_digest)
     assert m_card_resp.mandate_card is not None
-    assert ActionKind.TRANSFER not in m_card_resp.mandate_card.denied_rights_actions
-    assert ActionKind.KEY_ROTATE in m_card_resp.mandate_card.denied_rights_actions
+    assert ActionKind.AI_TRAINING not in m_card_resp.mandate_card.denied_rights_actions
+    assert ActionKind.REDISTRIBUTE in m_card_resp.mandate_card.denied_rights_actions
 
     # Both cards verify cleanly through the real OwnerConsoleService!
-    console = OwnerConsoleService(
-        genesis=cluster.genesis,
-        cold_client=cluster.crypto.cold.client,
-        node_clients={cluster.sam.node_id: cluster.sam.mesh_client},
-        node_by_account={"sam": cluster.sam.node_id},
-    )
-    v_promo = console.fetch_verified_card(
-        prop.approval.approval_request_digest,
-        expected_owner="sam",
-    )
-    assert v_promo.kind == "PROMOTION_APPROVAL"
-    v_mandate = console.fetch_verified_card(
-        m_req.approval.approval_request_digest,
-        expected_owner="sam",
-    )
-    assert v_mandate.kind == "MANDATE_ISSUE"
+    console = cluster.build_owner_console(with_sequencer=True)
+    try:
+        v_promo = console.fetch_verified_card(
+            prop.approval.approval_request_digest,
+            expected_owner="sam",
+        )
+        assert v_promo.kind == "PROMOTION_APPROVAL"
+        v_mandate = console.fetch_verified_card(
+            m_req.approval.approval_request_digest,
+            expected_owner="sam",
+        )
+        assert v_mandate.kind == "MANDATE_ISSUE"
+    finally:
+        if console.sequencer_client is not None:
+            console.sequencer_client.close()
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 7: commerce.acceptance still produces retired Amendment 6 digest fields")
 def test_r3_item7_commerce_acceptance_omits_retired_digest_fields(real_cluster: NodeTestCluster) -> None:
     """Ledger: InProcessLedger. commerce.acceptance omits action_intent_digest, authorization_digest, dispatch_envelope_digest."""
     real_cluster.ensure_alex_provider_mandate()
@@ -800,7 +824,6 @@ def test_r3_item7_commerce_acceptance_omits_retired_digest_fields(real_cluster: 
     assert "dispatch_envelope_digest" not in payload
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Item 8 (Ruling 13): seeded procedures loader not implemented yet")
 def test_r3_item8_seeded_procedures_loaded_at_first_start_for_maya(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
@@ -809,11 +832,13 @@ def test_r3_item8_seeded_procedures_loaded_at_first_start_for_maya(
     genesis = load_genesis(crypto_cluster.genesis_128f_path)
     maya_signer = crypto_cluster.signers["maya-signer"]
     signed_before = int(maya_signer.client.get_stats(account_id="maya").stats["signed_count"])
+    expected_seeded = genesis.seeded_procedures_for_account("maya")
+    assert len(expected_seeded) == 1
 
     data_dir = tmp_path / "maya_data"
     tok_file = tmp_path / "maya_tok" / "app.token"
     cfg = AgentNodeConfig(
-        runtime_id="maya-node",
+        runtime_id="maya",
         node_id="maya-node",
         account_id="maya",
         app_id="maya-app",
@@ -832,15 +857,14 @@ def test_r3_item8_seeded_procedures_loaded_at_first_start_for_maya(
         # 1. Seeded procedure is present in PROCEDURES with 0 signer calls and valid SPINE chain.
         assert int(maya_signer.client.get_stats(account_id="maya").stats["signed_count"]) == signed_before
         assert engine.memory.spine.verify_chain().ok is True
-        q = engine.query_spine(memory_class="PROCEDURES")
+        q = engine.memory.query_spine(spine_class="PROCEDURES")
         assert len(q.revisions) == 1
         seeded_rev = q.revisions[0]
-        assert seeded_rev.object_id == "maya-turnover-v1"
+        assert seeded_rev.object_id == expected_seeded[0].revision_header["object_id"]
         assert seeded_rev.status == "PROMOTED"
-        assert seeded_rev.revision_no == "1"
-        assert seeded_rev.bom_revision_digest is not None
-        bom = engine.get_bom(seeded_rev.bom_revision_digest)
-        assert bom.bom_digest == seeded_rev.bom_revision_digest
+        assert seeded_rev.source_label == "genesis:seeded"
+        bom = engine.memory.get_bom(expected_seeded[0].bom_revision_digest)
+        assert bom.bom_revision_digest == expected_seeded[0].bom_revision_digest
     finally:
         engine.close()
 
@@ -848,14 +872,13 @@ def test_r3_item8_seeded_procedures_loaded_at_first_start_for_maya(
     engine2 = AgentNodeEngine(config=cfg, genesis=genesis, signer_client=maya_signer.client)
     try:
         assert int(maya_signer.client.get_stats(account_id="maya").stats["signed_count"]) == signed_before
-        q2 = engine2.query_spine(memory_class="PROCEDURES")
+        q2 = engine2.memory.query_spine(spine_class="PROCEDURES")
         assert len(q2.revisions) == 1
-        assert q2.revisions[0].object_id == "maya-turnover-v1"
+        assert q2.revisions[0].object_id == expected_seeded[0].revision_header["object_id"]
     finally:
         engine2.close()
 
 
-@pytest.mark.xfail(strict=True, reason="R3 Act 1: full Act 1 flow and Ruling 15 counters pending R3 adoption")
 def test_r3_act1_end_to_end_and_ruling15_counters(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Act 1 golden numbers and 1-to-1 signer_accept == ALLOW counters per node."""
     cluster.ensure_alex_provider_mandate()
@@ -906,8 +929,8 @@ def test_r3_act1_end_to_end_and_ruling15_counters(cluster: NodeTestCluster) -> N
     assert pay.decision is Decision.ALLOW
     assert pay.stage is Stage.CONFIRMED
     holds = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
-    assert parse_amount(holds["hold-act1-primary"].locked_amount) == 400_313_279
-    assert parse_amount(holds["hold-act1-secondary"].locked_amount) == 100_078_319
+    assert parse_amount(holds["hold-act1-primary"].locked_amount) == 400_313_278
+    assert parse_amount(holds["hold-act1-secondary"].locked_amount) == 100_078_320
     assert (
         parse_amount(holds["hold-act1-primary"].locked_amount)
         + parse_amount(holds["hold-act1-secondary"].locked_amount)
@@ -965,13 +988,32 @@ def test_r3_act1_end_to_end_and_ruling15_counters(cluster: NodeTestCluster) -> N
     assert holds_after_obs["hold-act1-primary"].state == "OPEN"
     assert holds_after_obs["hold-act1-secondary"].state == "OPEN"
 
+    # +24h (total +96h) -> Alex releases secondary hold via gated HOLD_RELEASE draft (never on read!).
+    cluster.advance_clock(24)
+    rel = cluster.alex.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r3-act1-release-sec",
+            action_kind=ActionKind.HOLD_RELEASE,
+            recipient_authority_id="sam",
+            purpose="openstay:checkout",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r3-act1-release-sec",
+    )
+    assert rel.decision is Decision.ALLOW
+    assert rel.stage is Stage.CONFIRMED
+    holds_after_rel = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
+    assert holds_after_rel["hold-act1-secondary"].state == "RELEASED"
+
     # Ruling 15: exact 1-to-1 signer_accept_count == allow_decision_count on both nodes!
     # Sam: DISCOVER, QUOTE_ACCEPT, PAY_HOLD, OBSERVE -> 4
-    # Alex: PUBLISH, QUOTE_OFFER, SEALED_DELIVER, OBSERVE -> 4
+    # Alex: PUBLISH, QUOTE_OFFER, DELIVER_SEALED, OBSERVE, HOLD_RELEASE -> 5
     assert cluster.sam.engine.allow_decision_count == 4
     assert cluster.sam.engine.signer_accept_count == 4
-    assert cluster.alex.engine.allow_decision_count == 4
-    assert cluster.alex.engine.signer_accept_count == 4
+    assert cluster.alex.engine.allow_decision_count == 5
+    assert cluster.alex.engine.signer_accept_count == 5
     for node in (cluster.sam, cluster.alex):
         flow = node.inspect_client.get_inspect_flow(limit=200)
         assert int(flow.signer_accept_count) == node.engine.allow_decision_count

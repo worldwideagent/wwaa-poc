@@ -143,19 +143,19 @@ def test_r2_f14_crash_after_decision_restart_retry(fresh_real_cluster: NodeTestC
         pass
 
     signer_before = real_cluster.sam.delegate_sign_count()
-    real_sign = real_cluster.sam.engine.signer.sign_wwap_envelope
+    real_sign = real_cluster.sam.engine.signer.sign_gated_send
 
     def _crash_before_sign(*args: Any, **kwargs: Any) -> Any:
         raise _SimulatedCrash("simulated power loss after decision before signing")
 
-    real_cluster.sam.engine.signer.sign_wwap_envelope = _crash_before_sign  # type: ignore[method-assign]
+    real_cluster.sam.engine.signer.sign_gated_send = _crash_before_sign  # type: ignore[method-assign]
     with pytest.raises(_SimulatedCrash):
         real_cluster.sam.engine.submit_draft(
             real_cluster.sam.engine.authenticate_app(real_cluster.sam.app_token),  # type: ignore[arg-type]
             draft,
             idempotency_key="f14-crash-dec-1",
         )
-    real_cluster.sam.engine.signer.sign_wwap_envelope = real_sign  # type: ignore[method-assign]
+    real_cluster.sam.engine.signer.sign_gated_send = real_sign  # type: ignore[method-assign]
 
     # Operation MUST already be persisted in SQLite BEFORE signer was called!
     ops_before_restart = real_cluster.sam.engine.store.list_operations(limit=50)
@@ -269,7 +269,7 @@ def test_r2_f15_signer_refusal_releases_reservation(cluster: NodeTestCluster) ->
         expires_at="200",
     )
 
-    real_sign = cluster.sam.engine.signer.sign_wwap_envelope
+    real_sign = cluster.sam.engine.signer.sign_gated_send
 
     def _refuse_once(*args: Any, **kwargs: Any) -> SignerCallResult:
         return SignerCallResult(
@@ -283,11 +283,11 @@ def test_r2_f15_signer_refusal_releases_reservation(cluster: NodeTestCluster) ->
             public_key=None,
         )
 
-    cluster.sam.engine.signer.sign_wwap_envelope = _refuse_once  # type: ignore[method-assign]
+    cluster.sam.engine.signer.sign_gated_send = _refuse_once  # type: ignore[method-assign]
     try:
         resp = cluster.sam.app_client.submit_draft(draft, idempotency_key="f15-refuse-1")
     finally:
-        cluster.sam.engine.signer.sign_wwap_envelope = real_sign  # type: ignore[method-assign]
+        cluster.sam.engine.signer.sign_gated_send = real_sign  # type: ignore[method-assign]
 
     assert resp.decision is Decision.DENY
     assert resp.stage is Stage.DENIED

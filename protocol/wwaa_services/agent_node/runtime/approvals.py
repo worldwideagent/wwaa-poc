@@ -46,10 +46,13 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     PolicyUpdateApprovalCard,
-    PromotionApprovalCard,
 )
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
-from wwaa_services.ledger_node.contract import LedgerClientError, PolicyUpdateRequest
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerOpRequest,
+    PolicyUpdateRequest,
+)
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
@@ -92,10 +95,21 @@ class ApprovalManager:
         epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
         cold_root_key_id = status.keyset["cold_root_key_id"]
         policy_digest = status.policy_state["active_policy_root"]
-        delegate_id = f"delegate-{self._engine.config.runtime_id}"
+        runtime_entry = self._engine.genesis.runtimes.get(self._engine.config.runtime_id)
+        if runtime_entry is not None and runtime_entry.delegate_key_id is not None:
+            delegate_key_id = runtime_entry.delegate_key_id
+        elif status.keyset["delegate_key_ids"]:
+            delegate_key_id = status.keyset["delegate_key_ids"][0]
+        else:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.VERIFICATION_UNAVAILABLE,
+                "cannot build mandate request without an enrolled runtime delegate key",
+            )
+        delegate_id = delegate_key_id.removeprefix("s512:")
         audience = body.recipient_rules[0] if len(body.recipient_rules) == 1 else "mesh"
         mandate_id = f"mandate-{secrets.token_hex(6)}"
         budget_authority_id = body.budget_authority_id or f"budget-{mandate_id}"
+        per_action_limits_payload = [lim.model_dump(mode="json") for lim in body.per_action_limits]
 
         try:
             mandate_body = build_root_mandate(
@@ -110,23 +124,36 @@ class ApprovalManager:
                 data_scope=body.data_scope,
                 per_asset_limits=[lim.model_dump(mode="json") for lim in body.per_asset_limits],
                 fee_limits=[lim.model_dump(mode="json") for lim in body.fee_limits],
+                per_action_limits=per_action_limits_payload,
                 budget_authority_id=budget_authority_id,
                 expires_at=body.expires_at,
                 issuer_key_id=cold_root_key_id,
                 depth_remaining=1,
                 window_epochs=body.window_epochs,
+                allow_ai_training=ActionKind.AI_TRAINING in body.allowed_actions,
+                allow_redistribution=ActionKind.REDISTRIBUTE in body.allowed_actions,
             )
+            # Contract Amendment 6 / Ruling 16: bind mandate to this runtime's delegate_key_id.
+            # (build_root_mandate does not yet accept delegate_key_id; see CR-MANDATES-01.)
+            mandate_body["delegate_key_id"] = delegate_key_id
+            mandate_body = validate("auth.mandate", mandate_body)
         except ValueError as exc:
             raise ApiProblemError.from_api_error(ApiErrorCode.SCHEMA_INVALID, str(exc)) from exc
 
         canonical_bytes = canonical_mandate_bytes(mandate_body)
         req_digest = mandate_digest(mandate_body)
+        allowed_names = set(mandate_body["allowed_actions"])
+        denied_rights = [
+            ActionKind(a)
+            for a in sorted(DEFAULT_DENIED_RIGHTS_ACTIONS)
+            if a not in allowed_names
+        ]
         card = MandateApprovalCard(
             mandate_id=mandate_id,
             delegate_id=delegate_id,
             policy_digest=policy_digest,
             allowed_actions=[ActionKind(a) for a in mandate_body["allowed_actions"]],
-            denied_rights_actions=[ActionKind(a) for a in sorted(DEFAULT_DENIED_RIGHTS_ACTIONS)],
+            denied_rights_actions=denied_rights,
             recipient_rules=list(mandate_body["recipient_rules"]),
             purpose_rules=list(mandate_body["purpose_rules"]),
             data_scope=list(mandate_body["data_scope"]),
@@ -284,9 +311,7 @@ class ApprovalManager:
             canonical_payload_b64=row["canonical_payload_b64"],
             canonical_payload_digest=row["canonical_payload_digest"],
             mandate_card=MandateApprovalCard.model_validate(card) if kind == "MANDATE_ISSUE" else None,
-            promotion_card=(
-                PromotionApprovalCard.model_validate(card) if kind == "PROMOTION_APPROVAL" else None
-            ),
+            promotion_card=None,
             policy_card=(
                 PolicyUpdateApprovalCard.model_validate(card)
                 if kind in {"EPOCH_BUMP", "CLIENT_REBIND"}
@@ -441,6 +466,7 @@ class ApprovalManager:
                 approval_request_digest=body.approval_request_digest,
                 owner_approval=body.signed_record,
                 owner_signature=body.signature,
+                ledger_epoch=epoch,
             )
 
         updated = self._engine.store.resolve_approval(
@@ -486,7 +512,55 @@ class ApprovalManager:
             signature=sig_block,
             epoch=epoch,
             active=True,
+            ledger_registered=False,
+            ledger_registration_status="UNREGISTERED",
         )
+        # Ruling 18 / Amendment 4: register the cold-root-signed mandate with the ledger
+        # (zero-posting registration envelope) BEFORE any dispatch under it.
+        reg_op_id = f"reg-mandate-{m_digest[5:21]}"
+        reg_envelope = validate(
+            "wwap.envelope",
+            {
+                "schema": "wwaa-poc/wwap.envelope/1",
+                "v": 1,
+                "type": "auth.mandate",
+                "payload": mandate_body,
+                "att": [sig_block],
+            },
+        )
+        registered = False
+        reg_status = "UNREGISTERED"
+        reg_reasons: list[str] = []
+        try:
+            resp = self._engine.ledger.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id=reg_op_id,
+                    envelope=reg_envelope,
+                    await_finality=True,
+                ),
+                idempotency_key=f"idem-{reg_op_id}",
+            )
+        except LedgerClientError as exc:
+            reg_status = "REJECTED" if exc.status_code < 500 else "UNKNOWN"
+            reg_reasons = [r.value for r in exc.reason_codes] or [
+                ReasonCode.VERIFICATION_UNAVAILABLE.value
+            ]
+        except Exception:
+            reg_status = "UNKNOWN"
+            reg_reasons = [ReasonCode.VERIFICATION_UNAVAILABLE.value]
+        else:
+            reg_status = resp.status
+            reg_reasons = [r.value for r in resp.reason_codes]
+            if resp.status == "FINAL":
+                registered = True
+        self._engine.store.update_mandate_registration(
+            mandate_digest=m_digest,
+            ledger_registered=registered,
+            ledger_registration_status=reg_status,
+            ledger_registration_op_id=reg_op_id,
+            ledger_registration_reasons=reg_reasons,
+        )
+
         # Record a SPINE revision for the approved mandate (object_id = mandate_id) so BOMs can cite it.
         rev = self._engine.memory.spine.capture(
             mandate_body["mandate_id"],
@@ -573,7 +647,7 @@ class ApprovalManager:
                 "policy_epoch": format_index(new_epoch),
                 "authority_id": f"delegate-{self._engine.config.runtime_id}",
                 "purpose": SignPurpose.POLICY_ACK.value,
-                "audience": self._engine.genesis.ledger.issuer,
+                "audience": self._engine.genesis.ledger_issuer(),
                 "operation_id": f"polupd-{new_epoch}-{secrets.token_hex(4)}",
                 "nonce": secrets.token_bytes(32).hex(),
                 "validity_and_fence": {
@@ -607,7 +681,7 @@ class ApprovalManager:
             kind="policy.epoch_changed",
             verification={
                 "verified": True,
-                "sender_authority_id": self._engine.genesis.ledger.issuer,
+                "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": new_epoch_str,
                 "checkpoint_seq": checkpoint_seq,
             },

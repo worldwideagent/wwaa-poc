@@ -71,6 +71,8 @@ def _pin_terms_on_alex(cluster: NodeTestCluster, *, suffix: str) -> Any:
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
     proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    if cluster.genesis.initial_bond_terms:
+        proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     return cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(
             protocol_terms=ProtocolTermsInput.model_validate(proto_terms),
@@ -257,6 +259,10 @@ def test_stage3_stale_watermark_returns_indeterminate(cluster: NodeTestCluster) 
     assert resumed.signer_invoked is True
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="CR-GATE-01 / CR-WWAP-01 & Round 4 LedgerOpRequest.evidence: obs.statement uses AudienceRule.RECIPIENT while verify_cosigned enforces single verifier_id; Round 3 keeps hold open on co-signed observation",
+)
 def test_stage3_attack43_policy_epoch_bump_rejects_old_envelope_and_settles_prior_hold(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,

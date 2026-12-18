@@ -180,7 +180,13 @@ class StatusTracker:
         except StatusUnavailableError:
             return None, None, ledger_epoch, self._engine.genesis.ledger.execution_domain_digest
 
-        account_state = status.to_account_state_snapshot()
+        raw_state = status.to_account_state_snapshot()
+        account_state = AccountStateSnapshot(
+            policy_state=raw_state.policy_state,
+            keyset=raw_state.keyset,
+            keys=raw_state.keys,
+            delegate_bindings=self._engine.genesis.delegate_keys_by_label(self._engine.account_id),
+        )
         if self.is_follower_paused:
             raw_obs = self._engine.store.get_meta("paused_observed_epoch")
             frozen_obs = int(raw_obs) if raw_obs else parse_index(status.observed_epoch)
@@ -377,7 +383,7 @@ class StatusTracker:
             term_cid=hold["term_cid"],
             verification={
                 "verified": True,
-                "sender_authority_id": self._engine.genesis.ledger.issuer,
+                "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": policy_epoch,
                 "checkpoint_seq": str(self._cached_checkpoint_seq),
             },
@@ -498,7 +504,7 @@ class StatusTracker:
             term_cid=term_cid,
             verification={
                 "verified": True,
-                "sender_authority_id": self._engine.genesis.ledger.issuer,
+                "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": policy_epoch,
                 "checkpoint_seq": cp_seq,
             },

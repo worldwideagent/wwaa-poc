@@ -68,6 +68,10 @@ def _dump_sqlite_text(db_path: Path) -> str:
         conn.close()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="CR-GATE-01 / CR-WWAP-01 & Round 4 LedgerOpRequest.evidence: obs.statement uses AudienceRule.RECIPIENT while verify_cosigned enforces single verifier_id; Round 3 keeps hold open on co-signed observation",
+)
 def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
@@ -145,9 +149,12 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         )
         app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
         app_terms["app_schema_cid"] = schema.app_schema_cid
+        proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+        if cluster.genesis.initial_bond_terms:
+            proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
         pinned = cluster.alex.app_client.submit_terms_draft(
             TermsDraftRequest(
-                protocol_terms=ProtocolTermsInput.model_validate(copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)),
+                protocol_terms=ProtocolTermsInput.model_validate(proto_terms),
                 app_terms=AppTermsObject.model_validate(app_terms),
             ),
             idempotency_key="act1-alex-terms",

@@ -22,11 +22,13 @@ from wwaa_core.canonical import dumps, format_index, parse_amount
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
+from wwaa_core.spine import ChainHead
 from wwaa_core.spine import Store as SpineStore
 from wwaa_core.types import validate
 
 from wwaa_services.agent_node.api_contract import (
     API_VERSION,
+    ActionLimitView,
     AgentEvent,
     AllocationResponse,
     ApiProblemError,
@@ -168,6 +170,7 @@ class AgentNodeEngine:
         config.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = NodeStore(config.db_path)
         self.nonce_store = SQLiteNonceStore(self.store)
+        self.cosign_nonce_store = SQLiteNonceStore(self.store, table="cosign_nonces")
         spine_store = SpineStore(config.spine_db_path, tenant=self.account_id)
 
         self._app_token = ensure_app_token(config)
@@ -205,6 +208,9 @@ class AgentNodeEngine:
         self.border = BorderIntake(self)
         self.gate_runner = GateRunner(self)
         self.sealed = SealedManager(self)
+
+        # Ruling 13: load genesis-seeded procedures at first start (idempotent, 0 blocks, 0 signatures).
+        self.memory.load_seeded_procedures()
 
         # Crash recovery on startup (Finding #14): any op left in DISPATCHED becomes UNKNOWN
         # with its signed envelope and reservation preserved so reconcile/retry never re-signs.
@@ -303,14 +309,19 @@ class AgentNodeEngine:
         self.memory.spine.close()
         self.store.close()
 
+    def memory_chain_head(self) -> ChainHead:
+        """Return the externally publishable SPINE memory chain head ``(digest, position)``."""
+        return self.memory.spine.memory_chain_head()
+
     def state_digest(self) -> str:
         """Deterministic digest over all durable node + SPINE state (for read-only invariance tests)."""
+        head = self.memory_chain_head()
         h = hashlib.shake_256()
         h.update(self.store.state_digest().encode("ascii"))
         h.update(b"|")
-        h.update(str(self.memory.spine.position).encode("ascii"))
+        h.update(str(head.position).encode("ascii"))
         h.update(b"|")
-        h.update((self.memory.spine.chain_head() or "").encode("ascii"))
+        h.update((head.digest or "").encode("ascii"))
         return "s512:" + h.hexdigest(64)
 
     # -- authentication & idempotency helpers ---------------------------------
@@ -468,6 +479,10 @@ class AgentNodeEngine:
                     expires_at=b["expires_at"],
                     depth_remaining=b["attenuation"]["depth_remaining"],
                     parent_mandate_digest=b["attenuation"]["parent_mandate_digest"],
+                    mandate_digest=row["mandate_digest"],
+                    per_action_limits=[
+                        ActionLimitView.model_validate(x) for x in b.get("per_action_limits") or ()
+                    ],
                 )
             )
             for lim in b["per_asset_limits"]:

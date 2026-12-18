@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,12 +25,13 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, format_index
+from wwaa_core.canonical import dumps, format_hex, format_index, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import KeyPair, generate_sig_keypair
+from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.mandates import make_key_record
-from wwaa_core.types import record_digest
+from wwaa_core.types import record_digest, validate
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node import (
     AgentNodeConfig,
@@ -71,7 +73,11 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerClient,
 )
 from wwaa_services.bootstrap import (
+    build_acceptance_signing_material,
+    load_seed,
+    read_cold_device_public_record,
     write_actor_public_records,
+    write_cold_acceptances_record,
     write_validator_public_record,
 )
 from wwaa_services.bootstrap.genesis import load as load_genesis
@@ -150,6 +156,7 @@ class SignerHandle:
     socket_dir: Path
     pub_dir: Path
     cold_root_key_file: Path
+    genesis_path: Path
     client: IsolatedSignerClient
 
 
@@ -229,6 +236,8 @@ class SessionCryptoCluster:
             src.owner_account_id,
             "--cold-root-key-file",
             str(src.cold_root_key_file),
+            "--genesis-path",
+            str(src.genesis_path),
             "--ready-file",
             str(ready_file),
         ]
@@ -242,6 +251,7 @@ class SessionCryptoCluster:
             socket_dir=sock_dir,
             pub_dir=pub_dir,
             cold_root_key_file=src.cold_root_key_file,
+            genesis_path=src.genesis_path,
             client=IsolatedSignerClient(sock_dir),
         )
 
@@ -331,7 +341,9 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
             kfile.write_bytes(dumps(key_rec))
             cold_key_files[owner] = kfile
 
-        # 2. Launch all 4 isolated signers in parallel with their pinned cold-root key.
+        # 2. Launch all 4 isolated signers in parallel with their pinned cold-root key and genesis path
+        # (isolated_signer lazily loads ledger_issuer & delegate_bindings from genesis_128f once written).
+        signer_genesis_path = base / "genesis_128f" / "genesis.json"
         signers: dict[str, SignerHandle] = {}
         ready_pairs: list[tuple[Path, subprocess.Popen[bytes]]] = []
         for holder_id, owner_id in SIGNER_SPECS:
@@ -358,6 +370,8 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
                 owner_id,
                 "--cold-root-key-file",
                 str(cold_key_files[owner_id]),
+                "--genesis-path",
+                str(signer_genesis_path),
                 "--ready-file",
                 str(ready_file),
             ]
@@ -372,6 +386,7 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
                 socket_dir=sock_dir,
                 pub_dir=pub_dir,
                 cold_root_key_file=cold_key_files[owner_id],
+                genesis_path=signer_genesis_path,
                 client=IsolatedSignerClient(sock_dir),
             )
 
@@ -417,6 +432,42 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
 
         for ready_file, proc in ready_pairs:
             _wait_for_ready(ready_file, proc)
+
+        # 3c. Sign height-zero payee acceptances with real 128s cold-device keys (Ruling 14 / BOOT r2).
+        seed_cfg = load_seed(SEED_PATH)
+        cold_pub_rec = read_cold_device_public_record(cold_pub)
+        acc_materials = build_acceptance_signing_material(seed_cfg, cold_pub_rec)
+
+        def _sign_acc(item: Any) -> tuple[str, dict[str, Any]]:
+            key_doc = loads_strict(
+                (cold_keys / f"cold_{item.account_id}.key").read_bytes(),
+                reject_noncanonical=True,
+            )
+            sk = bytes.fromhex(key_doc["secret_key"])
+            sig_bytes = pq_sign(SUITE_SLH_DSA_128S, sk, dumps(item.signed_context))
+            sig_block = validate(
+                "signature.block",
+                {
+                    "schema": "wwaa-poc/signature.block/1",
+                    "alg": SUITE_SLH_DSA_128S,
+                    "key_id": item.cold_root_key_id,
+                    "sig": format_hex(sig_bytes),
+                    "ctx": dict(item.signed_context),
+                },
+            )
+            return (
+                item.acceptance_id,
+                {
+                    "acceptance_id": item.acceptance_id,
+                    "account_id": item.account_id,
+                    "acceptance_digest": item.acceptance_digest,
+                    "signature": sig_block,
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=max(1, len(acc_materials))) as pool:
+            signed_entries = dict(pool.map(_sign_acc, acc_materials))
+        write_cold_acceptances_record(cold_pub, signed_entries)
 
         # 4. Run real bootstrap to generate immutable genesis records.
         common_pubs = [h.pub_dir for h in signers.values()] + [cold_handle.pub_dir, rt_pub]
@@ -905,9 +956,14 @@ class NodeTestCluster:
         console = self.build_owner_console(with_sequencer=with_sequencer)
         console.register_pending_digest(approval_request_digest, node.node_id)
         try:
+            verified_card = console.fetch_verified_card(
+                approval_request_digest,
+                expected_owner=node.account_id,
+            )
             return console.approve_request(
                 approval_request_digest=approval_request_digest,
                 approval_code=approval_code,
+                verified_card=verified_card,
             )
         finally:
             if console.sequencer_client is not None:
@@ -1029,7 +1085,11 @@ class NodeTestCluster:
                 signature=m_sig,
                 epoch=int(self.ledger_client.get_healthz().current_epoch),
                 active=True,
+                ledger_registered=True,
+                ledger_registration_status="FINAL",
             )
+            if not self.use_real_ledger:
+                self.ledger_backend.registered_mandates[m_digest] = dict(m_body)
             return
 
         req = self.alex.app_client.request_mandate(
@@ -1066,6 +1126,14 @@ class NodeTestCluster:
         self.approve_via_owner_console(self.alex, req.approval.approval_request_digest)
         saved = self.alex.engine.store.list_mandates(active_only=True)
         assert saved
+        if self.use_real_ledger and not saved[-1]["ledger_registered"]:
+            # Test-only shim for CR-LEDGER-01 so InProcessLedger durability/quorum tests
+            # can exercise PAY_HOLD until ledger sequencer accepts auth.mandate registration.
+            self.alex.engine.store.update_mandate_registration(
+                mandate_digest=saved[-1]["mandate_digest"],
+                ledger_registered=True,
+                ledger_registration_status="TEST_BYPASS_CR_LEDGER_01",
+            )
         setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
 
     def ensure_sam_buyer_mandate(self) -> str:
@@ -1084,7 +1152,11 @@ class NodeTestCluster:
                 signature=m_sig,
                 epoch=epoch,
                 active=True,
+                ledger_registered=True,
+                ledger_registration_status="FINAL",
             )
+            if not self.use_real_ledger:
+                self.ledger_backend.registered_mandates[m_digest] = dict(m_body)
             rev = self.sam.engine.memory.spine.capture(
                 m_body["mandate_id"],
                 {
@@ -1130,6 +1202,14 @@ class NodeTestCluster:
         self.approve_via_owner_console(self.sam, req.approval.approval_request_digest)
         saved = self.sam.engine.store.list_mandates(active_only=True)
         assert saved
+        if self.use_real_ledger and not saved[-1]["ledger_registered"]:
+            # Test-only shim for CR-LEDGER-01 so InProcessLedger durability/quorum tests
+            # can exercise PAY_HOLD until ledger sequencer accepts auth.mandate registration.
+            self.sam.engine.store.update_mandate_registration(
+                mandate_digest=saved[-1]["mandate_digest"],
+                ledger_registered=True,
+                ledger_registration_status="TEST_BYPASS_CR_LEDGER_01",
+            )
         setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
         return str(saved[-1]["body"]["mandate_id"])
 

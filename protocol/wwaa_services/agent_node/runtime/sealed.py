@@ -20,14 +20,15 @@ from typing import TYPE_CHECKING
 
 import httpx
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import CanonicalError, dumps, format_index, loads_strict, parse_hex, parse_index
+from wwaa_core.broker.effects import ProposedEffect
+from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_hex
 from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
+from wwaa_core.types import validate
 from wwaa_core.wwap import (
     DeliveryError,
     MemoryNonceStore,
-    attach_signature,
-    prepare_signed_context,
+    operation_id_for_draft,
     seal_to_recipient,
 )
 from wwaa_core.wwap import open_sealed as wwap_open_sealed
@@ -105,7 +106,7 @@ class SealedManager:
                 signer_invoked=False,
             )
 
-        # Gate check via the deterministic broker before touching the signer.
+        # Gate check via the deterministic broker on the pre-built FrodoKEM-sealed ProposedEffect (Ruling 14).
         purpose = self._resolve_sealed_purpose()
         data_scope = self._resolve_sealed_data_scope()
         # Deterministic proposal_id derived from (idempotency_key, body_digest) for crash-safe retries (Finding #21).
@@ -120,14 +121,11 @@ class SealedManager:
             expires_at=body.valid_expires_at,
             source_manifest_digest=None,
         )
-        gate_eval, op_id, ledger_epoch, mandate_chain = self._engine.gate_runner.evaluate_only(
-            draft_req,
-            zero_amount=True,
-            app_id=caller.app_id,
-        )
+        wire_draft = self._engine.gate_runner._to_wire_draft(draft_req, app_id=caller.app_id)
+        op_id = operation_id_for_draft(wire_draft)
         sealed_id = f"sealed-{op_id[:24]}"
 
-        # Check existing operation row before signing (crash recovery / dedup).
+        # Check existing operation row before sealing/gating/signing (crash recovery / dedup).
         existing_op = self._engine.store.get_operation(op_id)
         if existing_op is not None and existing_op["stage"] in {
             Stage.CONFIRMED.value,
@@ -149,78 +147,49 @@ class SealedManager:
             )
             return resp
 
-        if gate_eval.decision is not Decision.ALLOW:
-            self._engine.store.append_flow_log(
-                operation_id=op_id,
-                proposal_id=draft_req.proposal_id,
-                action_kind=ActionKind.DELIVER_SEALED.value,
-                decision=gate_eval.decision.value,
-                sub_state=None if gate_eval.sub_state is None else gate_eval.sub_state.value,
-                reason_codes=[r.value for r in gate_eval.reason_codes],
-                stage=Stage.DENIED.value if gate_eval.decision is Decision.DENY else Stage.DRAFT.value,
-                action_intent_digest=gate_eval.decision_record["action_intent_digest"],
-                term_cid=body.term_cid,
-                signer_invoked=False,
-                epoch=ledger_epoch,
-            )
-            resp = SealedCreateResponse(
-                sealed_id=None,
-                operation_id=op_id,
-                decision=gate_eval.decision,
-                sub_state=gate_eval.sub_state,
-                reason_codes=list(gate_eval.reason_codes),
-                stage=Stage.DENIED if gate_eval.decision is Decision.DENY else Stage.DRAFT,
-                signer_invoked=False,
-            )
-            self._engine.store.save_idempotency(
-                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
-            )
-            return resp
-
-        # Verify peer border route exists BEFORE sealing or signing (Finding #18).
-        peer_client = self._engine.peer_client_for(body.recipient_authority_id)
-        if peer_client is None:
-            resp = SealedCreateResponse(
-                sealed_id=None,
-                operation_id=op_id,
-                decision=Decision.INDETERMINATE,
-                sub_state=SubState.PENDING,
-                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
-                stage=Stage.DRAFT,
-                signer_invoked=False,
-            )
-            self._engine.store.save_idempotency(
-                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
-            )
-            return resp
-
-        # Look up the recipient's block-attested FrodoKEM public key from the ledger.
-        try:
-            recip_status = self._engine.status.get_account_status(
-                body.recipient_authority_id, respect_pause=False
-            )
-            my_status = self._engine.status.get_account_status(self._engine.account_id, respect_pause=False)
-        except StatusUnavailableError as exc:
-            raise ApiProblemError.from_api_error(
-                ApiErrorCode.VERIFICATION_UNAVAILABLE,
-                f"attested recipient status unavailable: {exc}",
-            ) from exc
-
-        kem_key_id = recip_status.keyset.get("kem_key_id")
-        if not kem_key_id or kem_key_id not in recip_status.keys:
-            raise ApiProblemError.from_api_error(
-                ApiErrorCode.VERIFICATION_UNAVAILABLE,
-                f"recipient {body.recipient_authority_id} has no attested KEM key",
-            )
-        kem_pk_bytes = parse_hex(recip_status.keys[kem_key_id]["public_key"])
-
-        assert gate_eval.signed_context is not None
-        intent_digest = gate_eval.decision_record["action_intent_digest"]
-
-        if existing_op is not None and existing_op["stage"] == Stage.DISPATCHED.value and existing_op.get("dispatched_envelope") is not None:
+        if (
+            existing_op is not None
+            and existing_op["stage"] == Stage.DISPATCHED.value
+            and existing_op.get("dispatched_envelope") is not None
+        ):
+            peer_client = self._engine.peer_client_for(body.recipient_authority_id)
+            if peer_client is None:
+                resp = SealedCreateResponse(
+                    sealed_id=None,
+                    operation_id=op_id,
+                    decision=Decision.INDETERMINATE,
+                    sub_state=SubState.PENDING,
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    stage=Stage.UNKNOWN,
+                    signer_invoked=True,
+                )
+                self._engine.store.save_idempotency(
+                    "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+                )
+                return resp
             op_record = dict(existing_op)
             signed_env = existing_op["dispatched_envelope"]
+            intent_digest = str(existing_op["action_intent_digest"])
+            ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
         else:
+            # Look up recipient's attested FrodoKEM key and build ProposedEffect BEFORE gate evaluation.
+            try:
+                recip_status = self._engine.status.get_account_status(
+                    body.recipient_authority_id, respect_pause=False
+                )
+            except StatusUnavailableError as exc:
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.VERIFICATION_UNAVAILABLE,
+                    f"attested recipient status unavailable: {exc}",
+                ) from exc
+
+            kem_key_id = recip_status.keyset.get("kem_key_id")
+            if not kem_key_id or kem_key_id not in recip_status.keys:
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.VERIFICATION_UNAVAILABLE,
+                    f"recipient {body.recipient_authority_id} has no attested KEM key",
+                )
+            kem_pk_bytes = parse_hex(recip_status.keys[kem_key_id]["public_key"])
             plaintext_bytes = dumps(dict(body.plaintext))
             box = seal_to_recipient(
                 recipient_kem_public_key=kem_pk_bytes,
@@ -239,29 +208,69 @@ class SealedManager:
                 revocation_rule_digest=body.term_cid,
                 box=box,
             )
-            # Separate envelope transport validity (active NOW at ledger_epoch) from delivery valid_interval (Finding #21).
-            mandate_exp = (
-                parse_index(mandate_chain[-1].body["expires_at"])
-                if mandate_chain
-                else parse_index(body.valid_expires_at)
-            )
-            env_expires = max(ledger_epoch + 1, min(parse_index(body.valid_expires_at), mandate_exp))
-            material = prepare_signed_context(
-                suite_id=gate_eval.signed_context["suite_id"],
-                execution_domain_digest=my_status.execution_domain_digest,
-                account_id=self._engine.account_id,
-                policy_epoch=my_status.policy_state["policy_epoch"],
-                authority_id=gate_eval.signed_context["authority_id"],
-                audience=body.recipient_authority_id,
-                operation_id=op_id,
-                nonce=parse_hex(gate_eval.signed_context["nonce"]),
-                not_before=format_index(ledger_epoch),
-                expires_at=format_index(env_expires),
-                keyset_commitment=my_status.policy_state["keyset_commitment"],
+            proposed = ProposedEffect(
                 payload_type="access.release",
                 payload=unsigned_env["payload"],
-                writer_fence=my_status.active_writer_fence,
+                audience=body.recipient_authority_id,
             )
+            gate_eval, eval_op_id, ledger_epoch, _mandate_chain, _target_kind, account_state = (
+                self._engine.gate_runner.evaluate_only(
+                    draft_req,
+                    proposed_effect=proposed,
+                    app_id=caller.app_id,
+                )
+            )
+            assert eval_op_id == op_id
+
+            if gate_eval.decision is not Decision.ALLOW:
+                self._engine.store.append_flow_log(
+                    operation_id=op_id,
+                    proposal_id=draft_req.proposal_id,
+                    action_kind=ActionKind.DELIVER_SEALED.value,
+                    decision=gate_eval.decision.value,
+                    sub_state=None if gate_eval.sub_state is None else gate_eval.sub_state.value,
+                    reason_codes=[r.value for r in gate_eval.reason_codes],
+                    stage=Stage.DENIED.value if gate_eval.decision is Decision.DENY else Stage.DRAFT.value,
+                    action_intent_digest=gate_eval.decision_record["action_intent_digest"],
+                    term_cid=body.term_cid,
+                    signer_invoked=False,
+                    epoch=ledger_epoch,
+                )
+                resp = SealedCreateResponse(
+                    sealed_id=None,
+                    operation_id=op_id,
+                    decision=gate_eval.decision,
+                    sub_state=gate_eval.sub_state,
+                    reason_codes=list(gate_eval.reason_codes),
+                    stage=Stage.DENIED if gate_eval.decision is Decision.DENY else Stage.DRAFT,
+                    signer_invoked=False,
+                )
+                self._engine.store.save_idempotency(
+                    "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+                )
+                return resp
+
+            # Verify peer border route exists BEFORE signing (Finding #18).
+            peer_client = self._engine.peer_client_for(body.recipient_authority_id)
+            if peer_client is None:
+                resp = SealedCreateResponse(
+                    sealed_id=None,
+                    operation_id=op_id,
+                    decision=Decision.INDETERMINATE,
+                    sub_state=SubState.PENDING,
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    stage=Stage.DRAFT,
+                    signer_invoked=False,
+                )
+                self._engine.store.save_idempotency(
+                    "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+                )
+                return resp
+
+            assert gate_eval.signed_context is not None
+            assert gate_eval.effect_payload_type == "access.release"
+            assert gate_eval.effect_payload is not None
+            intent_digest = gate_eval.decision_record["action_intent_digest"]
 
             # Persist RESERVED operation row BEFORE signing (plaintext is NEVER stored).
             op_record = {
@@ -290,11 +299,11 @@ class SealedManager:
             if existing_op is None:
                 self._engine.store.save_operation(op_record)
 
-            sign_res = self._engine.signer.sign_wwap_envelope(
+            # Hand the exact unchanged GateEvaluation to sign_gated_send (Ruling 14).
+            sign_res = self._engine.signer.sign_gated_send(
+                gate_eval,
                 account_id=self._engine.account_id,
-                m=material.canonical_bytes,
-                payload_type="access.release",
-                payload=unsigned_env["payload"],
+                public_keys=account_state.keys if account_state is not None else None,
             )
             if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
                 self._engine.store.increment_counter("signer_refuse_count")
@@ -318,11 +327,23 @@ class SealedManager:
                 )
                 return resp
 
-            signed_env = attach_signature(
-                unsigned_env,
-                material,
-                key_id=sign_res.key_id,
-                signature=sign_res.signature,
+            signed_env = validate(
+                "wwap.envelope",
+                {
+                    "schema": "wwaa-poc/wwap.envelope/1",
+                    "v": 1,
+                    "type": gate_eval.effect_payload_type,
+                    "payload": dict(gate_eval.effect_payload),
+                    "att": [
+                        {
+                            "schema": "wwaa-poc/signature.block/1",
+                            "alg": gate_eval.signed_context["suite_id"],
+                            "key_id": sign_res.key_id,
+                            "sig": sign_res.signature.hex(),
+                            "ctx": dict(gate_eval.signed_context),
+                        }
+                    ],
+                },
             )
             # Persist DISPATCHED + ciphertext-only signed_env BEFORE network dispatch.
             with self._engine.store.write_tx():
@@ -484,7 +505,9 @@ class SealedManager:
         )
 
     def _resolve_sealed_purpose(self) -> str:
-        mandates = self._engine.store.list_mandates(active_only=True)
+        mandates = self._engine.store.list_mandates(active_only=True, registered_only=True)
+        if not mandates:
+            mandates = self._engine.store.list_mandates(active_only=True)
         for m in mandates:
             if ActionKind.DELIVER_SEALED.value in m["body"]["allowed_actions"]:
                 rules = m["body"]["purpose_rules"]
@@ -493,7 +516,9 @@ class SealedManager:
         return "protocol:sealed_delivery"
 
     def _resolve_sealed_data_scope(self) -> list[str]:
-        mandates = self._engine.store.list_mandates(active_only=True)
+        mandates = self._engine.store.list_mandates(active_only=True, registered_only=True)
+        if not mandates:
+            mandates = self._engine.store.list_mandates(active_only=True)
         for m in mandates:
             if ActionKind.DELIVER_SEALED.value in m["body"]["allowed_actions"]:
                 scopes = m["body"]["data_scope"]
