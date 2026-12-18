@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,31 @@ FORBIDDEN_MODULES = frozenset(
 )
 FORBIDDEN_NAMES = frozenset({"uuid5", "crc32", "AF_UNIX", "__import__", "Markup"})
 URL_PATTERN = re.compile(r"""(?:https?:)?//[A-Za-z0-9._:-]+(?:/[^\s"'<>)]*)?""", re.IGNORECASE)
+
+
+class _HtmxConfigMetaParser(HTMLParser):
+    """Read the JSON object from a `<meta name="htmx-config">` tag."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.content: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "meta":
+            return
+        attr_map = {name: value for name, value in attrs}
+        if attr_map.get("name") == "htmx-config":
+            self.content = attr_map.get("content")
+
+
+def _htmx_config_from_template(source: str) -> dict[str, object]:
+    """Parse the htmx-config meta in a template source into a JSON object."""
+    parser = _HtmxConfigMetaParser()
+    parser.feed(source)
+    assert parser.content is not None, "template has no htmx-config meta"
+    parsed = json.loads(parser.content)
+    assert isinstance(parsed, dict)
+    return parsed
 
 
 def test_hostile_text_and_injection_sentence_render_escaped_and_inert() -> None:
@@ -142,6 +169,21 @@ def test_viewport_meta_tag_htmx_sri_and_44px_touch_rule() -> None:
     assert served.status_code == 200
     assert served.content == vendored
     assert served.headers["referrer-policy"] == "same-origin"
+
+
+def test_base_template_htmx_config_disables_indicator_styles() -> None:
+    """The base template's htmx-config sets includeIndicatorStyles false.
+
+    htmx 2.0.11 inserts a style block for .htmx-indicator on DOMContentLoaded
+    unless that flag is false. The page CSP stays style-src 'self' (Appendix G.6),
+    so the injected block would be a violation. allowEval stays false and
+    selfRequestsOnly stays true.
+    """
+    source = (TEMPLATES_DIR / "base.html").read_text(encoding="utf-8")
+    config = _htmx_config_from_template(source)
+    assert config.get("includeIndicatorStyles") is False
+    assert config.get("allowEval") is False
+    assert config.get("selfRequestsOnly") is True
 
 
 def test_templates_have_autoescape_no_safe_filter_and_no_arithmetic() -> None:
