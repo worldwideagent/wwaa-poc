@@ -5,23 +5,23 @@
   <h2>Amounts</h2>
   <div class="figures">
     {% for line in receipt.amounts %}
-      <p>{{ line.label }} {{ show_money(line.amount) }}</p>
+      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
     {% endfor %}
   </div>
   <h2>Fee lines</h2>
   <div class="figures">
     {% for line in receipt.fee_lines %}
-      <p>{{ line.label }} {{ show_money(line.amount) }}</p>
+      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
     {% endfor %}
   </div>
   <h2>Held</h2>
   <div class="figures">
     {% for line in receipt.held %}
-      <p>{{ line.label }} {{ show_money(line.amount) }}</p>
+      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
     {% endfor %}
   </div>
-  {% if receipt.net_cost %}
-    <p class="total">Net cost {{ show_money(receipt.net_cost) }}</p>
+  {% if receipt.net_cost and receipt.net_cost.display %}
+    <p class="total">Net cost <span data-wwaa-amount="{{ receipt.net_cost.display }}" data-wwaa-node-route="{{ receipt.net_cost.route }}" data-wwaa-node-pointer="{{ receipt.net_cost.pointer }}">{{ receipt.net_cost.display }}</span></p>
   {% endif %}
 </article>
 <article class="card">

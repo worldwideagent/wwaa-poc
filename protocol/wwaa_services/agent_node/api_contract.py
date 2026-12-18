@@ -53,11 +53,20 @@ API_VERSION = "v1"
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 
 AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,19})$"
+DISPLAY_AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$"
+DISPLAY_AMOUNT_DESCRIPTION = (
+    "Node-formatted exact decimal display value with all six decimal places, a single "
+    "space, and the asset's display label from the registry (for the fixture asset, "
+    "KNC), with no rounding and no thousands separator (for example '500.391598 KNC' "
+    "or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) "
+    "(ruling 17); applications render this string verbatim."
+)
 BASIS_POINTS_PATTERN = r"^(0|[1-9][0-9]{0,3}|10000)$"
 DIGEST_PATTERN = r"^s512:[0-9a-f]{128}$"
 IDEMPOTENCY_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,128}$"
 
 AmountStr = Annotated[str, StringConstraints(pattern=AMOUNT_PATTERN)]
+DisplayAmountStr = Annotated[str, StringConstraints(pattern=DISPLAY_AMOUNT_PATTERN)]
 BasisPointsStr = Annotated[str, StringConstraints(pattern=BASIS_POINTS_PATTERN)]
 IndexStr = Annotated[str, StringConstraints(pattern=AMOUNT_PATTERN)]
 DigestStr = Annotated[str, StringConstraints(pattern=DIGEST_PATTERN)]
@@ -209,11 +218,12 @@ class CallerAuth(_StrictModel):
 
 
 class MoneyAmount(_StrictModel):
-    """Typed value with base-10 integer amount string (spec p.463, rule 15)."""
+    """Typed value with base-10 integer amount string and node display string (spec p.463, rule 15, ruling 17)."""
 
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     amount: AmountStr
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
 
 
 class ApprovalHandoff(_StrictModel):
@@ -284,13 +294,50 @@ class TermsDraftRequest(_StrictModel):
     app_terms: AppTermsObject
 
 
+class TermsFeeLineView(TermsFeeLine):
+    """Response view of one protocol-terms fee line with node-formatted display string."""
+
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
+class TermsHoldLineView(TermsHoldLine):
+    """Response view of one protocol-terms hold line with node-formatted display string."""
+
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
+class TermsRightsDependencyView(TermsRightsDependency):
+    """Response view of one rights/royalty dependency with node-formatted display string."""
+
+    fee_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
+class PinnedProtocolTermsView(_StrictModel):
+    """Response view of pinned protocol terms carrying node-formatted display strings (ruling 17)."""
+
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    price: AmountStr
+    price_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+    fees: list[TermsFeeLineView] = Field(default_factory=list)
+    holds: list[TermsHoldLineView] = Field(default_factory=list)
+    completion_predicate_digest: DigestStr
+    dispute_policy_digest: DigestStr
+    rights_dependencies: list[TermsRightsDependencyView] = Field(default_factory=list)
+    observation_slots: list[LabelStr] = Field(default_factory=list)
+    bond_ref: DigestStr | None = None
+
+
 class TermsHoldPreview(_StrictModel):
-    """Node-computed hold lock preview including carry buffer (rule 15)."""
+    """Node-computed hold lock preview including carry buffer (rule 15, ruling 17)."""
 
     hold_id: IdentStr
     principal_amount: AmountStr
+    principal_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     carry_amount: AmountStr
+    carry_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     locked_amount: AmountStr
+    locked_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     max_hold_epochs: IndexStr
 
 
@@ -299,7 +346,7 @@ class PinnedTermsResponse(_StrictModel):
 
     term_cid: DigestStr
     hash_suite: Literal["shake256-512"] = HASH_SUITE
-    protocol_terms: ProtocolTermsInput
+    protocol_terms: PinnedProtocolTermsView
     app_terms: AppTermsObject
     all_in_total: MoneyAmount
     hold_previews: list[TermsHoldPreview] = Field(default_factory=list)
@@ -352,6 +399,18 @@ class ActionLimitView(_StrictModel):
     max_amount: AmountStr
 
 
+class MandateAssetLimitView(AssetLimitView):
+    """Response view of a mandate per-asset spending or fee cap with node-formatted display string."""
+
+    max_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
+class MandateActionLimitView(ActionLimitView):
+    """Response view of a mandate per-action spending cap with node-formatted display string."""
+
+    max_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
 class MandateSummary(_StrictModel):
     """Read view of an active mandate as seen by the owner's node."""
 
@@ -363,27 +422,32 @@ class MandateSummary(_StrictModel):
     recipient_rules: list[IdentStr]
     purpose_rules: list[LabelStr]
     data_scope: list[LabelStr]
-    per_asset_limits: list[AssetLimitView]
-    fee_limits: list[AssetLimitView]
+    per_asset_limits: list[MandateAssetLimitView]
+    fee_limits: list[MandateAssetLimitView]
     budget_authority_id: IdentStr
     expires_at: IndexStr
     depth_remaining: IndexStr
     parent_mandate_digest: DigestStr | None = None
     mandate_digest: DigestStr | None = None
-    per_action_limits: list[ActionLimitView] = Field(default_factory=list)
+    per_action_limits: list[MandateActionLimitView] = Field(default_factory=list)
 
 
 class BudgetBreakdown(_StrictModel):
-    """Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367)."""
+    """Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367, ruling 17)."""
 
     budget_authority_id: IdentStr
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     limit_amount: AmountStr
+    limit_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     spent_amount: AmountStr
+    spent_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     held_amount: AmountStr
+    held_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     unknown_amount: AmountStr
+    unknown_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     remaining_amount: AmountStr
+    remaining_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
 
 
 class PrincipalResponse(_StrictModel):
@@ -398,15 +462,17 @@ class PrincipalResponse(_StrictModel):
 
 
 class BalanceEntry(_StrictModel):
-    """One balance row as reported by the node (rule 15)."""
+    """One balance row as reported by the node (rule 15, ruling 17)."""
 
     account_ref: AccountRefStr
     kind: AccountKindName
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     booked: AmountStr
+    booked_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     ref_epoch: IndexStr
     live: AmountStr
+    live_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
 
 
 class BalancesResponse(_StrictModel):
@@ -424,19 +490,24 @@ class FrozenSliceView(_StrictModel):
     hold_id: IdentStr
     asset_id: AssetIdStr
     amount: AmountStr
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
 
 
 class HoldEntry(_StrictModel):
-    """One hold row as seen by the owner's node (rule 15)."""
+    """One hold row as seen by the owner's node (rule 15, ruling 17)."""
 
     hold_id: IdentStr
     term_cid: DigestStr
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     principal_amount: AmountStr
+    principal_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     carry_amount: AmountStr
+    carry_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     locked_amount: AmountStr
+    locked_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     live_amount: AmountStr
+    live_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     state: HoldStateName
     max_hold_epochs: IndexStr
     frozen_slices: list[FrozenSliceView] = Field(default_factory=list)
@@ -575,6 +646,7 @@ class DisputeNoticeProjection(_StrictModel):
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     disputed_amount: AmountStr
+    disputed_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     state: DisputeStateName
     deadline_epoch: IndexStr
     alleged_rule: LabelStr | None = None
@@ -890,6 +962,7 @@ class AllocationLeg(_StrictModel):
 
     payee_account_id: IdentStr
     amount: AmountStr
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     basis_points: BasisPointsStr | None = None
     role_label: LabelStr | None = None
 
@@ -907,6 +980,7 @@ class AllocationResponse(_StrictModel):
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     gross_amount: AmountStr
+    gross_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     legs: list[AllocationLeg] = Field(min_length=1)
     finalized: Literal[True] = True
 

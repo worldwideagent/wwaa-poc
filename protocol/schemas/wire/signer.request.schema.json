@@ -11,6 +11,52 @@
     "activate_pending_key": {
       "type": "boolean"
     },
+    "approval_binding": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "binding_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "MANDATE_ISSUE",
+                "PROMOTION_APPROVAL",
+                "CLIENT_REBIND",
+                "EPOCH_BUMP",
+                "ACTION_APPROVAL"
+              ],
+              "type": "string"
+            },
+            "node_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "payload_digest": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "account_id",
+            "node_id",
+            "kind",
+            "payload_digest",
+            "binding_digest"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "approval_code": {
       "anyOf": [
         {

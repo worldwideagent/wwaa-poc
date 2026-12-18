@@ -15,7 +15,6 @@ import pytest
 from fastapi.testclient import TestClient
 from nomad_client import InMemoryNomadPort, SdkNomadPort, create_app
 from nomad_client.app import DEFAULT_PUBLIC_ORIGIN
-from nomad_client.formatting import format_micro_knc
 from nomad_client.port import DraftIntentInput, TermsDraftInput
 
 from tests.apps.nomad_client.conftest import extract_csrf_and_op_key, make_client
@@ -84,7 +83,7 @@ def _submit(
 
 
 def _amounts(page: httpx.Response) -> list[str]:
-    return re.findall(r'class="nm-amount">([^<]+)</', page.text)
+    return re.findall(r'data-wwaa-amount="([^"]+)"', page.text)
 
 
 def _draft_requests(recorder: RecordingTransport) -> list[dict[str, Any]]:
@@ -150,18 +149,18 @@ def test_act1_guest_flow_through_pages_and_lost_ack_reconcile() -> None:
         assert "Sunlit Canal Flat — Central District" in search.text
         assert "ALLOW" in search.text
         assert _amounts(search) == [
-            format_micro_knc(act1.ACT1_PRIMARY_PRINCIPAL, short_unit=True),
-            format_micro_knc(act1.ACT1_SECONDARY_PRINCIPAL, short_unit=True),
-            format_micro_knc(act1.ACT1_TOTAL_LOCKED, short_unit=True),
+            "400.000000 KNC",
+            "100.000000 KNC",
+            "500.391598 KNC",
         ]
 
         quote = client.get("/quote/offer-alex-flat-1")
         assert quote.status_code == 200
         assert act1.ACT1_TERM_CID[:16] in quote.text
         assert _amounts(quote) == [
-            format_micro_knc(act1.ACT1_PRIMARY_PRINCIPAL),
-            format_micro_knc(act1.ACT1_SECONDARY_PRINCIPAL, short_unit=True),
-            format_micro_knc(act1.ACT1_TOTAL_LOCKED, short_unit=True),
+            "400.000000 KNC",
+            "100.000000 KNC",
+            "500.391598 KNC",
         ]
 
         booking = _submit(
@@ -211,15 +210,8 @@ def test_act1_guest_flow_through_pages_and_lost_ack_reconcile() -> None:
         assert act1.ACT1_RECEIPT_DIGEST[:16] in receipt.text
         assert "COMPLETE_FOR_DECLARED_CLOSURE" in receipt.text
         assert _amounts(receipt) == [
-            format_micro_knc(act1.ACT1_TOTAL_LOCKED),
-            format_micro_knc(act1.ACT1_PRIMARY_PRINCIPAL, short_unit=True),
-            format_micro_knc(act1.ACT1_SECONDARY_RETURNED, short_unit=True),
-            format_micro_knc(act1.ACT1_PAYER_NET_COST, short_unit=True),
-            format_micro_knc(act1.ACT1_PRIMARY_PRINCIPAL, short_unit=True),
-            format_micro_knc(act1.ACT1_PRIMARY_DEMURRAGE, short_unit=True),
-            format_micro_knc(act1.ACT1_PRIMARY_REBATE, short_unit=True),
-            format_micro_knc(act1.ACT1_SECONDARY_DEMURRAGE, short_unit=True),
-            format_micro_knc(act1.ACT1_SECONDARY_RETURNED, short_unit=True),
+            "500.391598 KNC",
+            "400.179054 KNC",
         ]
 
         drafts = _draft_requests(recorder)
@@ -460,6 +452,12 @@ def test_sdk_bundle_import_screen_uses_only_node_report() -> None:
         assert "Manifest digest" in response.text
         assert "Writer fence" in response.text
         assert "nomad-verify2 (stdlib verify-only)" not in response.text
+        assert _amounts(response) == [
+            "600.000000 KNC",
+            "0.000000 KNC",
+            "0.000000 KNC",
+            "600.000000 KNC",
+        ]
 
         resumed = client.get("/import")
         assert resumed.status_code == 200
@@ -467,29 +465,36 @@ def test_sdk_bundle_import_screen_uses_only_node_report() -> None:
         assert "Items verified" in resumed.text
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="A3-CR2: Local Agent API v1 notice.dispute has no structured fields for Nomad's dispute view",
-)
 def test_node_dispute_projection_is_available() -> None:
-    """Document the missing structured dispute read model in API v1."""
+    """Structured dispute events carry the disputed display amount and provenance."""
     stub = build_act1_stub_node()
     recorder = RecordingTransport(stub)
     port = _port(stub, recorder)
-    stub._append_event(
+    stub.push_event(
         "notice.dispute",
         operation_id="op-act1-dispute",
         term_cid=act1.ACT1_TERM_CID,
-        payload={"dispute_id": "dispute-act1"},
+        dispute={
+            "case_id": "dispute-act1",
+            "hold_id": act1.ACT1_HOLD_PRIMARY_ID,
+            "state": "OPEN",
+            "asset_id": act1.FIXTURE_ASSET_ID,
+            "exponent": act1.FIXTURE_ASSET_EXPONENT,
+            "deadline_epoch": "168",
+            "disputed_amount": "50000000",
+            "disputed_amount_display": "50.000000 KNC",
+            "alleged_rule": "openstay:heating",
+            "disposition_digest": None,
+        },
     )
-    assert port.get_active_dispute() is not None
+    dispute = port.get_active_dispute()
+    assert dispute is not None
+    assert dispute.dispute_id == "dispute-act1"
+    assert dispute.frozen_slice_micro.display == "50.000000 KNC"
+    assert dispute.frozen_slice_micro.node_pointer == "/events/0/dispute/disputed_amount_display"
     asyncio.run(port.stop())
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="A3-CR1: Local Agent API v1 has no bundle-list/latest-import endpoint for resume after restart",
-)
 def test_latest_bundle_import_resumes_after_adapter_restart() -> None:
     """Document the frozen API's missing latest-bundle lookup for process resume."""
     stub = build_act1_stub_node()

@@ -49,7 +49,11 @@ from wwaa_services.bootstrap import (
     read_validator_public_record,
     write_validator_public_record,
 )
-from wwaa_services.cold_device.client import ColdCallResult, ColdDeviceClient
+from wwaa_services.cold_device.client import (
+    ColdCallResult,
+    ColdDeviceClient,
+    build_approval_binding,
+)
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 
 OWNER_A = "acct-alpha"
@@ -534,6 +538,13 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             m=pu_ctx,
             payload=policy_update,
             approval_code="CODE-POLICY-0001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-POLICY-0001",
+                account_id=OWNER_A,
+                node_id=NODE_A,
+                kind="EPOCH_BUMP",
+                payload_digest=pu_digest,
+            ),
         )
         assert policy_update_res.ok and policy_update_res.signature is not None
         policy_update_sig_block = {
@@ -563,6 +574,13 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             m=approval_ctx,
             payload=approval,
             approval_code="CODE-APPROVAL-0001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-APPROVAL-0001",
+                account_id=OWNER_A,
+                node_id=approval["node_id"],
+                kind=approval["kind"],
+                payload_digest=approval_digest,
+            ),
         )
         assert approval_res.ok and approval_res.signature is not None
         approval_sig_block = {
@@ -589,6 +607,13 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             m=mandate_b_ctx,
             payload=mandate_b,
             approval_code="CODE-MANDATE-B001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-MANDATE-B001",
+                account_id=OWNER_B,
+                node_id="node-beta",
+                kind="MANDATE_ISSUE",
+                payload_digest=mandate_b_digest,
+            ),
         )
         assert owner_b_mandate_res.ok and owner_b_mandate_res.signature is not None
 
@@ -646,11 +671,19 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             expires_at=200,
             keyset_commitment_digest=ks_commit,
         )
+        root_a_digest = digest_text(record_digest("auth.mandate", root_a_body))
         root_a_res = cold_client.sign_root_mandate(
             account_id=OWNER_A,
             m=root_a_ctx,
             payload=root_a_body,
             approval_code="CODE-MANDATE-A001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-MANDATE-A001",
+                account_id=OWNER_A,
+                node_id=NODE_A,
+                kind="MANDATE_ISSUE",
+                payload_digest=root_a_digest,
+            ),
         )
         assert root_a_res.ok and root_a_res.signature is not None
         root_a_sig_block = validate(

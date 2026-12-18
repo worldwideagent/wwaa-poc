@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/amount.html" import show as amount %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Move your live stay, keep your guarantees</h1>
@@ -37,18 +38,18 @@
     </div>
     <div class="nm-kv-row">
       <dt>Total locked</dt>
-      <dd class="nm-amount">{{ stay.total_locked_micro | knc_short }}</dd>
+      <dd>{{ amount(stay.total_locked_micro) }}</dd>
     </div>
     {% if stay.undisputed_micro is not none %}
     <div class="nm-kv-row">
       <dt>Undisputed part</dt>
-      <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}</dd>
+      <dd>{{ amount(stay.undisputed_micro) }}</dd>
     </div>
     {% endif %}
     {% if stay.frozen_slice_micro is not none %}
     <div class="nm-kv-row">
       <dt>Frozen dispute slice</dt>
-      <dd class="nm-amount">{{ stay.frozen_slice_micro | knc_short }}</dd>
+      <dd>{{ amount(stay.frozen_slice_micro) }}</dd>
     </div>
     {% endif %}
   </dl>
@@ -75,14 +76,16 @@
       <dt>Previous client fenced</dt>
       <dd>{% if principal.previous_client_fenced is none %}Not reported by API{% else %}{{ "Yes (writer fence active)" if principal.previous_client_fenced else "No active transfer" }}{% endif %}</dd>
     </div>
+    {% if principal.budget %}
     <div class="nm-kv-row">
       <dt>Mandate budget remaining</dt>
-      <dd class="nm-amount">{{ principal.budget.remaining_micro | knc_short }}</dd>
+      <dd>{{ amount(principal.budget.remaining_micro) }}</dd>
     </div>
+    {% endif %}
     {% for bal in balances %}
     <div class="nm-kv-row">
       <dt>Balance ({{ bal.kind }})</dt>
-      <dd class="nm-amount">{{ bal.live_micro | knc_short }}</dd>
+      <dd>{{ amount(bal.live_micro) }}</dd>
     </div>
     {% endfor %}
   </dl>

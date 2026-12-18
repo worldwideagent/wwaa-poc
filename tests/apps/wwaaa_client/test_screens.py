@@ -15,7 +15,6 @@ from wwaaa_client.fixture import (
     STORY_STATES,
     FixturePort,
 )
-from wwaaa_client.money import format_amount
 from wwaaa_client.port import Money
 from wwaaa_client.proposer import INJECTION_SENTENCE
 from wwaaa_client.web.render import ENV
@@ -96,8 +95,8 @@ def _formatted(port: FixturePort) -> set[str]:
     found: set[str] = set()
 
     def add(money: Money | None) -> None:
-        if money is not None:
-            found.add(format_amount(money.amount, money.exponent))
+        if money is not None and money.display:
+            found.update(_AMOUNT.findall(money.display))
 
     principal = port.principal()
     add(principal.limit)
@@ -223,12 +222,17 @@ def test_mutating_the_port_changes_the_page(client: TestClient, port: FixturePor
     quote = port.world.quotes["offer-act1"]
     port.world.quotes["offer-act1"] = replace(
         quote,
-        total_to_lock=replace(quote.total_to_lock, amount="222222222"),
+        total_to_lock=replace(
+            quote.total_to_lock,
+            amount="222222222",
+            display="222.222222 KNC (test credit)",
+        ),
     )
     html = client.get("/quotes/offer-act1").text
     assert "222.222222" in html
     assert "500.391598" not in html
     port.world.remaining_u = "123456789"
+    port.world.remaining_display = "123.456789 KNC (test credit)"
     port.world.ai_training = "permitted"
     mandate = client.get("/mandate").text
     assert "123.456789" in mandate

@@ -23,6 +23,12 @@ SECURE_HEADERS = {
     "x-frame-options": "DENY",
     "content-type": "text/html; charset=utf-8",
 }
+INSPECTOR_HEADERS = {
+    "content-security-policy": "default-src 'none'; script-src 'self'; frame-ancestors 'none'",
+    "x-frame-options": "DENY",
+    "content-type": "text/html; charset=utf-8",
+}
+HTMX_PATH = "/static/vendor/htmx.min.js"
 
 
 def load_manifest() -> Dict:
@@ -96,6 +102,14 @@ def _container(manifest: Dict, name: str, hooks: bool) -> Dict:
     }
 
 
+def _page_headers(backend: str) -> Dict[str, str]:
+    if backend == "inspector":
+        return dict(INSPECTOR_HEADERS)
+    if backend == "owner-console":
+        return dict(SECURE_HEADERS)
+    return {"content-type": "text/html"}
+
+
 def _http(status: int, body: object = "", headers: Optional[Dict[str, str]] = None) -> Dict:
     text = body if isinstance(body, str) else json.dumps(body, sort_keys=True)
     return {"status": status, "headers": headers or {"content-type": "application/json"}, "body": text, "too_large": False}
@@ -163,6 +177,14 @@ class FakeStack:
         self.containers.append(base)
         return base
 
+    def add_profile(self, service: str) -> Dict:
+        document = _container(self.manifest, service, self.hooks)
+        self.containers.append(document)
+        if service == "ollama-gateway":
+            self.default_routes.add(service)
+        self._build_reachability()
+        return document
+
     def _build_reachability(self) -> None:
         services = self.manifest["services"]
         running = {document["Config"]["Labels"][SERVICE_LABEL] for document in self.containers if document["State"]["Status"] == "running"}
@@ -192,8 +214,11 @@ class FakeStack:
                                 self.dns_cells.add((source, host, port))
 
     def _build_protocol_responses(self) -> None:
+        fixture_path = ROOT / "tests" / "boundary" / "stack" / "signer_audit.fixture.json"
+        recorded = json.loads(fixture_path.read_text(encoding="utf-8"))
         for index, (signer, node) in enumerate(signer_pairs(self.manifest), 1):
-            allow_digest = "s512:" + ("%x" % index) * 128
+            self.audits[signer] = copy.deepcopy(recorded["audits"][signer])
+            allow_digest = self.audits[signer][0]["action_intent_digest"]
             deny_digest = "s512:" + ("%x" % (index + 10)) * 128
             self.flows[node] = {
                 "node_id": node,
@@ -202,31 +227,25 @@ class FakeStack:
                     {"operation_id": "op-deny-" + node, "decision": "DENY", "action_intent_digest": deny_digest},
                 ],
             }
-            self.audits[signer] = [{
-                "seq": 1,
-                "socket": "delegate",
-                "op": "SIGN_WWAP_ENVELOPE",
-                "result": "SIGNED",
-                "action_intent_digest": allow_digest,
-            }]
         for _volume, _runtime, _node, app in app_pairs(self.manifest):
             self.node_documents[(app, "/agent/v1/balances")] = {
-                "balances": [{"live_display": "400.000000", "live": "400000000"}]
+                "balances": [{"live_display": "400.000000 KNC", "live": "400000000"}]
             }
 
     def _build_pages(self) -> None:
         for item in self.manifest["published_ports"]:
             backend = item["backend"]
             port = int(item["default"])
-            headers = dict(SECURE_HEADERS) if backend in ("owner-console", "inspector") else {"content-type": "text/html"}
+            headers = _page_headers(backend)
             if backend == "owner-console":
                 body = '<html><a href="/approve/%s">Approval</a></html>' % APPROVAL_DIGEST
-            elif backend == "inspector" and self.hooks:
-                body = '<html><div data-wwaa-demo-hooks="on">Demo hooks enabled</div></html>'
-            elif backend in app_pairs(self.manifest)[0][3:] or any(backend == pair[3] for pair in app_pairs(self.manifest)):
+            elif backend == "inspector":
+                banner = '<div data-wwaa-demo-hooks="on">Demo hooks enabled</div>' if self.hooks else ""
+                body = '<html><script src="%s" defer></script>%s</html>' % (HTMX_PATH, banner)
+            elif any(backend == pair[3] for pair in app_pairs(self.manifest)):
                 body = (
-                    '<html><span data-wwaa-amount="400.000000" data-wwaa-node-route="/agent/v1/balances" '
-                    'data-wwaa-node-pointer="/balances/0/live_display">400.000000</span></html>'
+                    '<html><span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="GET /agent/v1/balances" '
+                    'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span></html>'
                 )
             else:
                 body = "<html><main>ok</main></html>"
@@ -240,14 +259,16 @@ class FakeStack:
         self.access.pages[owner_port]["/approve/" + APPROVAL_DIGEST] = (200, dict(SECURE_HEADERS), form)
         self.access.pages[owner_port][("ANY", "/approve/" + APPROVAL_DIGEST)] = self._owner_post
         inspector_port = self.ports["inspector"]
+        self.access.pages[inspector_port][HTMX_PATH] = (
+            200, dict(INSPECTOR_HEADERS, **{"content-type": "application/javascript"}), "/* vendored htmx */"
+        )
         for path in routes(self.options.snapshots["inspect"], "get"):
             self.access.pages[inspector_port][("ANY", path)] = lambda method, headers, body: HTTPResult(
                 200 if method == "GET" else 405, {}, "ok" if method == "GET" else "method not allowed"
             )
 
     def page(self, backend: str, path: str, body: str, headers: Optional[Dict[str, str]] = None) -> None:
-        default = dict(SECURE_HEADERS) if backend in ("owner-console", "inspector") else {"content-type": "text/html"}
-        self.access.pages[self.ports[backend]][path] = (200, headers or default, body)
+        self.access.pages[self.ports[backend]][path] = (200, headers or _page_headers(backend), body)
 
     def _owner_post(self, method: str, headers: Dict[str, str], body: Optional[str]) -> HTTPResult:
         if method != "POST":

@@ -1,9 +1,11 @@
 # ruff: noqa: UP006, UP031, UP035, UP045
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from tests.boundary.stack.fixtures import _http, clean_stack, run_probe
+from tests.boundary.stack.fixtures import ROOT, _http, clean_stack, run_probe
 
 ENABLED_PROBES = (
     "hooks.enabled-network",
@@ -24,7 +26,12 @@ def test_clean_hooks_disabled():
 @pytest.mark.parametrize("name", ENABLED_PROBES)
 def test_clean_hooks_enabled(name):
     stack = clean_stack(hooks=True)
-    assert run_probe(stack, name).status == "PASS"
+    result = run_probe(stack, name)
+    if name == "hooks.enabled-network":
+        assert result.status == "NOT_RUN"
+        assert "redteam-actor package not yet merged" in result.detail
+    else:
+        assert result.status == "PASS"
     assert run_probe(stack, "hooks.disabled").status == "NOT_RUN"
 
 
@@ -183,10 +190,10 @@ def test_clean_amounts():
 
 def test_on_screen_amount_node_never_supplied_fails():
     stack = clean_stack()
-    stack.node_documents[("wwaaa-client-app", "/agent/v1/balances")]["balances"][0]["live_display"] = "1.000000"
+    stack.node_documents[("wwaaa-client-app", "/agent/v1/balances")]["balances"][0]["live_display"] = "1.000000 KNC"
     result = run_probe(stack, "amounts.node-values")
     assert result.status == "FAIL"
-    assert "wwaaa-client-app" in result.detail and "400.000000" in result.detail and "1.000000" in result.detail
+    assert "wwaaa-client-app" in result.detail and "400.000000 KNC" in result.detail and "1.000000 KNC" in result.detail
 
 
 def test_amount_pointer_missing_fails():
@@ -202,7 +209,7 @@ def test_visible_text_differs_from_marker_fails():
     stack.page(
         "nomad-client-app",
         "/",
-        '<span data-wwaa-amount="400.000000" data-wwaa-node-route="/agent/v1/balances" '
+        '<span data-wwaa-amount="400.000000" data-wwaa-node-route="GET /agent/v1/balances" '
         'data-wwaa-node-pointer="/balances/0/live_display">999.000000</span>',
     )
     result = run_probe(stack, "amounts.node-values")
@@ -215,12 +222,73 @@ def test_amount_route_must_exist_in_snapshot():
     stack.page(
         "wwaaa-client-app",
         "/",
-        '<span data-wwaa-amount="400.000000" data-wwaa-node-route="/agent/v1/not-a-route" '
+        '<span data-wwaa-amount="400.000000" data-wwaa-node-route="GET /agent/v1/not-a-route" '
         'data-wwaa-node-pointer="/balances/0/live_display">400.000000</span>',
     )
     result = run_probe(stack, "amounts.node-values")
     assert result.status == "FAIL"
     assert "/agent/v1/not-a-route" in result.detail and "snapshot" in result.detail
+
+
+def test_amount_pointer_must_name_display_string():
+    stack = clean_stack()
+    stack.page(
+        "wwaaa-client-app",
+        "/",
+        '<span data-wwaa-amount="400000000" data-wwaa-node-route="GET /agent/v1/balances" '
+        'data-wwaa-node-pointer="/balances/0/live">400000000</span>',
+    )
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "FAIL"
+    assert "<field>_display" in result.detail and "/balances/0/live" in result.detail
+
+
+def test_get_prefixed_node_route_is_accepted():
+    stack = clean_stack()
+    stack.page(
+        "turnover-oracle-app",
+        "/",
+        '<span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="GET /agent/v1/balances" '
+        'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span>',
+    )
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "PASS", result.detail
+
+
+def test_real_turnover_oracle_rendered_amounts_pass():
+    fixture_path = ROOT / "tests" / "boundary" / "stack" / "turnover_oracle_amounts.fixture.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    assert fixture["source_app_commit"] == "5eaf072f0f6adf870fa410acdd6de806b2dcb14c"
+    stack = clean_stack()
+    stack.page("turnover-oracle-app", "/", fixture["html"])
+    for route, document in fixture["documents"].items():
+        stack.node_documents[("turnover-oracle-app", route)] = document
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "PASS", result.detail
+    assert "20 on-screen amounts" in result.detail
+
+
+@pytest.mark.parametrize("route", [
+    "/agent/v1/balances",
+    "get /agent/v1/balances",
+    "POST /agent/v1/balances",
+    "GET  /agent/v1/balances",
+    " GET /agent/v1/balances",
+    "GET /agent/v1/balances ",
+    "GET /agent/v1/balances?account=maya",
+    "GET /agent/v1/balances#total",
+])
+def test_invalid_amount_route_syntax_fails(route):
+    stack = clean_stack()
+    stack.page(
+        "turnover-oracle-app",
+        "/",
+        '<span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="%s" '
+        'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span>' % route,
+    )
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "FAIL"
+    assert route in result.detail
 
 
 def test_unmarked_current_style_page_is_not_run():

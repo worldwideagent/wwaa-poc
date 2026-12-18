@@ -18,6 +18,62 @@ def fixture_digest(seed: int) -> str:
 
 FIXTURE_ASSET_ID = "knc:fixture:wwaa-poc"
 FIXTURE_ASSET_EXPONENT = 6
+ASSET_DISPLAY_LABELS: dict[str, str] = {
+    FIXTURE_ASSET_ID: "KNC",
+}
+
+
+def format_stub_display(amount_str: str, asset_id: str = FIXTURE_ASSET_ID) -> str:
+    """Format an exact micro-unit integer string as '<whole>.<6 digits> <LABEL>' (ruling 17).
+
+    Used only by the recorded stub node fixtures; real nodes must call
+    ``wwaa_core.canonical.format_display(amount, asset_id)``.
+    """
+    label = ASSET_DISPLAY_LABELS.get(asset_id)
+    if label is None:
+        prefix = asset_id.split(":", 1)[0].upper()
+        label = prefix if prefix and prefix[0].isalpha() else "UNIT"
+    padded = amount_str.rjust(FIXTURE_ASSET_EXPONENT + 1, "0")
+    whole = padded[:-FIXTURE_ASSET_EXPONENT]
+    frac = padded[-FIXTURE_ASSET_EXPONENT:]
+    return f"{whole}.{frac} {label}"
+
+
+def pinned_protocol_terms_view(protocol_terms: dict[str, Any]) -> dict[str, Any]:
+    """Attach required ``<f>_display`` twins to a protocol_terms dict for responses."""
+    asset_id = protocol_terms["asset_id"]
+    out: dict[str, Any] = {
+        "asset_id": asset_id,
+        "exponent": protocol_terms["exponent"],
+        "price": protocol_terms["price"],
+        "price_display": format_stub_display(protocol_terms["price"], asset_id),
+        "fees": [
+            {
+                **fee,
+                "amount_display": format_stub_display(fee["amount"], asset_id),
+            }
+            for fee in protocol_terms.get("fees", [])
+        ],
+        "holds": [
+            {
+                **hold,
+                "amount_display": format_stub_display(hold["amount"], asset_id),
+            }
+            for hold in protocol_terms.get("holds", [])
+        ],
+        "completion_predicate_digest": protocol_terms["completion_predicate_digest"],
+        "dispute_policy_digest": protocol_terms["dispute_policy_digest"],
+        "rights_dependencies": [
+            {
+                **dep,
+                "fee_display": format_stub_display(dep["fee"], asset_id),
+            }
+            for dep in protocol_terms.get("rights_dependencies", [])
+        ],
+        "observation_slots": list(protocol_terms.get("observation_slots", [])),
+        "bond_ref": protocol_terms.get("bond_ref"),
+    }
+    return out
 
 ACT1_SAM_ACCOUNT = "acct-sam"
 ACT1_ALEX_ACCOUNT = "acct-alex"
@@ -218,15 +274,21 @@ ACT1_HOLD_PREVIEWS: list[dict[str, Any]] = [
     {
         "hold_id": ACT1_HOLD_PRIMARY_ID,
         "principal_amount": ACT1_PRIMARY_PRINCIPAL,
+        "principal_amount_display": format_stub_display(ACT1_PRIMARY_PRINCIPAL),
         "carry_amount": ACT1_PRIMARY_CARRY,
+        "carry_amount_display": format_stub_display(ACT1_PRIMARY_CARRY),
         "locked_amount": ACT1_PRIMARY_LOCKED,
+        "locked_amount_display": format_stub_display(ACT1_PRIMARY_LOCKED),
         "max_hold_epochs": "168",
     },
     {
         "hold_id": ACT1_HOLD_SECONDARY_ID,
         "principal_amount": ACT1_SECONDARY_PRINCIPAL,
+        "principal_amount_display": format_stub_display(ACT1_SECONDARY_PRINCIPAL),
         "carry_amount": ACT1_SECONDARY_CARRY,
+        "carry_amount_display": format_stub_display(ACT1_SECONDARY_CARRY),
         "locked_amount": ACT1_SECONDARY_LOCKED,
+        "locked_amount_display": format_stub_display(ACT1_SECONDARY_LOCKED),
         "max_hold_epochs": "168",
     },
 ]
@@ -250,17 +312,33 @@ def mandate_summary_for(persona: StubPersona) -> dict[str, Any]:
         "purpose_rules": list(persona.purpose_rules),
         "data_scope": list(persona.data_scope),
         "per_asset_limits": [
-            {"asset_id": FIXTURE_ASSET_ID, "max_amount": persona.budget_limit},
+            {
+                "asset_id": FIXTURE_ASSET_ID,
+                "max_amount": persona.budget_limit,
+                "max_amount_display": format_stub_display(persona.budget_limit),
+            },
         ],
         "fee_limits": [
-            {"asset_id": FIXTURE_ASSET_ID, "max_amount": "10000000"},
+            {
+                "asset_id": FIXTURE_ASSET_ID,
+                "max_amount": "10000000",
+                "max_amount_display": format_stub_display("10000000"),
+            },
         ],
         "budget_authority_id": persona.budget_authority_id,
         "expires_at": "168",
         "depth_remaining": "1",
         "parent_mandate_digest": None,
         "mandate_digest": persona.mandate_digest,
-        "per_action_limits": [dict(item) for item in persona.per_action_limits],
+        "per_action_limits": [
+            {
+                **item,
+                "max_amount_display": format_stub_display(
+                    item["max_amount"], item.get("asset_id", FIXTURE_ASSET_ID)
+                ),
+            }
+            for item in persona.per_action_limits
+        ],
     }
 
 
@@ -304,28 +382,33 @@ def act2_allocation() -> dict[str, Any]:
         "asset_id": FIXTURE_ASSET_ID,
         "exponent": FIXTURE_ASSET_EXPONENT,
         "gross_amount": "10000000",
+        "gross_amount_display": format_stub_display("10000000"),
         "legs": [
             {
                 "payee_account_id": ACT1_MAYA_ACCOUNT,
                 "amount": "7000000",
+                "amount_display": format_stub_display("7000000"),
                 "basis_points": "7000",
                 "role_label": "poc:publisher",
             },
             {
                 "payee_account_id": "acct-upstream-1",
                 "amount": "1680000",
+                "amount_display": format_stub_display("1680000"),
                 "basis_points": "1680",
                 "role_label": "poc:upstream_primary",
             },
             {
                 "payee_account_id": "acct-upstream-2",
                 "amount": "1120000",
+                "amount_display": format_stub_display("1120000"),
                 "basis_points": "1120",
                 "role_label": "poc:upstream_secondary",
             },
             {
                 "payee_account_id": "commons:reserve",
                 "amount": "62350",
+                "amount_display": format_stub_display("62350"),
                 "basis_points": "200",
                 "role_label": "poc:commons",
             },

@@ -1,9 +1,11 @@
 """In-memory fixture implementation of PublisherDataPort for tests and standalone demo mode.
 
-All monetary figures in these fixtures are pre-computed golden integer strings
-copied directly from Appendix V.5 / PLAN.md (Act 2); this module never performs
-arithmetic on money amounts and never hashes or signs anything. Digests here are
-labelled static fixture placeholders standing in for `maya-node` responses.
+All monetary figures in these fixtures are pre-baked golden strings copied
+directly from Appendix V.5 / PLAN.md (Act 2), paired with static fixture Local
+Agent API routes and RFC 6901 pointers matching Ruling 17. This module never
+formats amounts, never performs arithmetic on money amounts, and never hashes or
+signs anything. Digests here are static fixture placeholders standing in for
+`maya-node` responses.
 """
 
 from __future__ import annotations
@@ -57,7 +59,21 @@ FIXTURE_ROYALTY_POLICY_DIGEST = "s512:" + "c3" * 64
 FIXTURE_TERM_CID = "s512:" + "d4" * 64
 FIXTURE_USE_RECEIPT_DIGEST = "s512:" + "e5" * 64
 FIXTURE_APP_SCHEMA_CID = "s512:" + "f6" * 64
+FIXTURE_ALLOCATION_DIGEST = "s512:" + "84" * 64
 FIXTURE_EVAL_EPISODE_DIGEST = "s512:" + "19" * 64
+
+_BALANCES_ROUTE = "GET /agent/v1/balances"
+_TERMS_ROUTE = f"GET /agent/v1/terms/{FIXTURE_TERM_CID}"
+_ALLOC_ROUTE = f"GET /agent/v1/allocations/{FIXTURE_ALLOCATION_DIGEST}"
+
+
+def _fixture_money(raw_units: str, display: str, route: str, pointer: str) -> MoneyAmount:
+    return MoneyAmount(
+        amount=raw_units,
+        display=display,
+        node_route=route,
+        node_pointer=pointer,
+    )
 
 
 def default_bom_contributors() -> tuple[BomContributor, ...]:
@@ -72,7 +88,9 @@ def default_bom_contributors() -> tuple[BomContributor, ...]:
             edge_type="DERIVED_FROM",
             materiality="ESSENTIAL",
             pool_share_bp="6000",
-            per_use_share=MoneyAmount(amount="1680000"),
+            per_use_share=_fixture_money(
+                "1680000", "1.680000 KNC", _ALLOC_ROUTE, "/legs/1/amount_display"
+            ),
         ),
         BomContributor(
             ordinal=2,
@@ -83,7 +101,9 @@ def default_bom_contributors() -> tuple[BomContributor, ...]:
             edge_type="DERIVED_FROM",
             materiality="ESSENTIAL",
             pool_share_bp="4000",
-            per_use_share=MoneyAmount(amount="1120000"),
+            per_use_share=_fixture_money(
+                "1120000", "1.120000 KNC", _ALLOC_ROUTE, "/legs/2/amount_display"
+            ),
         ),
     )
 
@@ -124,41 +144,42 @@ def _act2_settled_use() -> ConsultationUse:
         decision="ALLOW",
         block_ref="Block B4 (2-of-3 SLH-DSA-128s)",
         receipt_digest=FIXTURE_USE_RECEIPT_DIGEST,
+        allocation_digest=FIXTURE_ALLOCATION_DIGEST,
         term_cid=FIXTURE_TERM_CID,
         bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
         royalty_policy_digest=FIXTURE_ROYALTY_POLICY_DIGEST,
-        fee_charged=MoneyAmount(amount="10000000"),
-        publisher_payout=MoneyAmount(amount="7000000"),
+        fee_charged=_fixture_money("10000000", "10.000000 KNC", _ALLOC_ROUTE, "/gross_amount_display"),
+        publisher_payout=_fixture_money("7000000", "7.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"),
         payout_legs=(
             PayoutLeg(
                 account_id="maya",
                 display_name="Maya (Publisher, 70%)",
                 role="publisher",
-                amount=MoneyAmount(amount="7000000"),
+                amount=_fixture_money("7000000", "7.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"),
             ),
             PayoutLeg(
                 account_id="acoustic_lab",
                 display_name="Upstream_Acoustic_Rubric_Lab (60% of 28%)",
                 role="upstream_contributor",
-                amount=MoneyAmount(amount="1680000"),
+                amount=_fixture_money("1680000", "1.680000 KNC", _ALLOC_ROUTE, "/legs/1/amount_display"),
             ),
             PayoutLeg(
                 account_id="hvac_coop",
                 display_name="Upstream_ColdClimate_HVAC_Coop (40% of 28%)",
                 role="upstream_contributor",
-                amount=MoneyAmount(amount="1120000"),
+                amount=_fixture_money("1120000", "1.120000 KNC", _ALLOC_ROUTE, "/legs/2/amount_display"),
             ),
             PayoutLeg(
                 account_id="commons:reserve",
                 display_name="VOUCH-COMMONS Reserve (net of demurrage)",
                 role="commons_reserve",
-                amount=MoneyAmount(amount="62350"),
+                amount=_fixture_money("62350", "0.062350 KNC", _ALLOC_ROUTE, "/legs/3/amount_display"),
             ),
             PayoutLeg(
                 account_id="commons:collector",
                 display_name="VOUCH-COMMONS Demurrage Collector",
                 role="commons_collector",
-                amount=MoneyAmount(amount="137650"),
+                amount=_fixture_money("137650", "0.137650 KNC", _ALLOC_ROUTE, "/legs/4/amount_display"),
             ),
         ),
         note_from_counterparty="Checkout telemetry summary for Booking 2 (acoustic + HVAC).",
@@ -231,8 +252,8 @@ def _hostile_consultation_use() -> ConsultationUse:
         term_cid=FIXTURE_TERM_CID,
         bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
         royalty_policy_digest=FIXTURE_ROYALTY_POLICY_DIGEST,
-        fee_charged=MoneyAmount(amount="0"),
-        publisher_payout=MoneyAmount(amount="0"),
+        fee_charged=_fixture_money("0", "0.000000 KNC", _ALLOC_ROUTE, "/gross_amount_display"),
+        publisher_payout=_fixture_money("0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"),
         payout_legs=(),
         note_from_counterparty=hostile_note,
     )
@@ -257,10 +278,10 @@ def _failed_invariant_use() -> ConsultationUse:
         term_cid=FIXTURE_TERM_CID,
         bom_revision_digest=FIXTURE_BOM_REVISION_DIGEST,
         royalty_policy_digest=FIXTURE_ROYALTY_POLICY_DIGEST,
-        fee_charged=MoneyAmount(amount="0"),
-        publisher_payout=MoneyAmount(amount="0"),
+        fee_charged=_fixture_money("0", "0.000000 KNC", _ALLOC_ROUTE, "/gross_amount_display"),
+        publisher_payout=_fixture_money("0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"),
         payout_legs=(),
-        note_from_counterparty="Pipe zone dropped to 2.0 C during checkout check.",
+        note_from_counterparty="Pipe zone dropped to 2.00 C during checkout check.",
     )
 
 
@@ -326,14 +347,24 @@ class InMemoryPublisherPort:
 
         if earnings is None:
             self._earnings = EarningsSummary(
-                spendable_live=MoneyAmount(amount="0"),
-                spendable_booked=MoneyAmount(amount="0"),
+                spendable_live=_fixture_money("0", "0.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display"),
+                spendable_booked=_fixture_money("0", "0.000000 KNC", _BALANCES_ROUTE, "/balances/0/booked_display"),
                 ref_epoch=str(ref_epoch),
-                publisher_total_earned=MoneyAmount(amount="0"),
-                upstream_acoustic_paid=MoneyAmount(amount="0"),
-                upstream_hvac_paid=MoneyAmount(amount="0"),
-                commons_reserve_paid=MoneyAmount(amount="0"),
-                commons_collector_demurrage=MoneyAmount(amount="0"),
+                publisher_total_earned=_fixture_money(
+                    "0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"
+                ),
+                upstream_acoustic_paid=_fixture_money(
+                    "0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/1/amount_display"
+                ),
+                upstream_hvac_paid=_fixture_money(
+                    "0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/2/amount_display"
+                ),
+                commons_reserve_paid=_fixture_money(
+                    "0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/3/amount_display"
+                ),
+                commons_collector_demurrage=_fixture_money(
+                    "0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/4/amount_display"
+                ),
                 settled_use_count=0,
             )
         else:
@@ -359,14 +390,28 @@ class InMemoryPublisherPort:
                 published=True,
                 uses=[_act2_settled_use()],
                 earnings=EarningsSummary(
-                    spendable_live=MoneyAmount(amount="7000000"),
-                    spendable_booked=MoneyAmount(amount="7000000"),
+                    spendable_live=_fixture_money(
+                        "7000000", "7.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display"
+                    ),
+                    spendable_booked=_fixture_money(
+                        "7000000", "7.000000 KNC", _BALANCES_ROUTE, "/balances/0/booked_display"
+                    ),
                     ref_epoch="72",
-                    publisher_total_earned=MoneyAmount(amount="7000000"),
-                    upstream_acoustic_paid=MoneyAmount(amount="1680000"),
-                    upstream_hvac_paid=MoneyAmount(amount="1120000"),
-                    commons_reserve_paid=MoneyAmount(amount="62350"),
-                    commons_collector_demurrage=MoneyAmount(amount="137650"),
+                    publisher_total_earned=_fixture_money(
+                        "7000000", "7.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"
+                    ),
+                    upstream_acoustic_paid=_fixture_money(
+                        "1680000", "1.680000 KNC", _ALLOC_ROUTE, "/legs/1/amount_display"
+                    ),
+                    upstream_hvac_paid=_fixture_money(
+                        "1120000", "1.120000 KNC", _ALLOC_ROUTE, "/legs/2/amount_display"
+                    ),
+                    commons_reserve_paid=_fixture_money(
+                        "62350", "0.062350 KNC", _ALLOC_ROUTE, "/legs/3/amount_display"
+                    ),
+                    commons_collector_demurrage=_fixture_money(
+                        "137650", "0.137650 KNC", _ALLOC_ROUTE, "/legs/4/amount_display"
+                    ),
                     settled_use_count=1,
                 ),
             )
@@ -407,8 +452,12 @@ class InMemoryPublisherPort:
         return self._principal
 
     def get_balances(self) -> list[BalanceEntry]:
-        live = self._earnings.spendable_live or MoneyAmount(amount="0")
-        booked = self._earnings.spendable_booked or MoneyAmount(amount="0")
+        live = self._earnings.spendable_live or _fixture_money(
+            "0", "0.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display"
+        )
+        booked = self._earnings.spendable_booked or _fixture_money(
+            "0", "0.000000 KNC", _BALANCES_ROUTE, "/balances/0/booked_display"
+        )
         ref_epoch = self._earnings.ref_epoch or self._principal.watermark
         return [
             BalanceEntry(
@@ -478,7 +527,9 @@ class InMemoryPublisherPort:
             module_title=MODULE_TITLE,
             module_address=MODULE_ADDRESS,
             predicate_version=PREDICATE_VERSION,
-            consultation_fee=MoneyAmount(amount="10000000"),
+            consultation_fee=_fixture_money(
+                "10000000", "10.000000 KNC", _TERMS_ROUTE, "/protocol_terms/price_display"
+            ),
             licence_terms=LicenceTerms(),
             publication_status=status,
             publish_operation_id=self._publish_op_id,
@@ -539,7 +590,9 @@ class InMemoryPublisherPort:
         self.submitted_terms_drafts.append((idempotency_key, draft))
         receipt = TermsDraftReceipt(
             term_cid=FIXTURE_TERM_CID,
-            all_in_total=MoneyAmount(amount="10000000"),
+            all_in_total=_fixture_money(
+                "10000000", "10.000000 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"
+            ),
         )
         self._term_cid = receipt.term_cid
         self._idempotency_terms[idempotency_key] = receipt
@@ -612,6 +665,11 @@ class InMemoryPublisherPort:
             util_id = str(
                 draft.app_terms.get("utilization_event_id") or f"util-{op_id}"
             )
+            fee_money = (
+                _fixture_money("10000000", "10.000000 KNC", _ALLOC_ROUTE, "/gross_amount_display")
+                if verdict == "PASS"
+                else _fixture_money("0", "0.000000 KNC", _ALLOC_ROUTE, "/gross_amount_display")
+            )
             self._uses.append(
                 ConsultationUse(
                     use_id=f"use-{op_id}",
@@ -630,8 +688,10 @@ class InMemoryPublisherPort:
                     term_cid=draft.term_cid or self._term_cid,
                     bom_revision_digest=draft.bom_revision_digest or self._bom.bom_revision_digest,
                     royalty_policy_digest=self._bom.royalty_policy_digest,
-                    fee_charged=MoneyAmount(amount="10000000" if verdict == "PASS" else "0"),
-                    publisher_payout=MoneyAmount(amount="0"),
+                    fee_charged=fee_money,
+                    publisher_payout=_fixture_money(
+                        "0", "0.000000 KNC", _ALLOC_ROUTE, "/legs/0/amount_display"
+                    ),
                     payout_legs=(),
                     note_from_counterparty=str(draft.app_terms.get("note") or ""),
                 )

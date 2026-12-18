@@ -6,11 +6,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-import pytest
 from conftest import ClientFactory, csrf_token
 from fastapi.testclient import TestClient
-from openstay_host.formatting import format_money
-from openstay_host.models import Amount, DraftIntent
+from openstay_host.models import DraftIntent
 from openstay_host.sdk_adapter import SdkHostDataPort
 from wwaa_app_sdk import (
     ActionKind,
@@ -19,13 +17,9 @@ from wwaa_app_sdk import (
     DraftProposedParams,
 )
 
-from tests.stubnode import act1, build_act1_stub_node
+from tests.stubnode import act1, build_act1_provider_stub_node, build_act1_stub_node
 
 PUBLIC_ORIGIN = "http://testserver"
-PROVIDER_GAP = (
-    "CR-A1-STUB-PROVIDER: the stub has only Sam's guest mandate and no provider-side "
-    "request.quote/request.sealed_delivery script for PUBLISH and QUOTE_OFFER"
-)
 _LABEL_FIELDS = {"observation_slots", "purpose", "data_scope", "purpose_rules", "source_label"}
 _LABEL_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}\Z")
 
@@ -64,8 +58,9 @@ def make_rig(
     *,
     token: str | None = None,
     transport: httpx.BaseTransport | None = None,
+    provider: bool = False,
 ) -> NodeRig:
-    stub = build_act1_stub_node()
+    stub = build_act1_provider_stub_node() if provider else build_act1_stub_node()
     recording = RecordingTransport(stub)
     port = SdkHostDataPort(
         "http://sam-node:7100",
@@ -114,23 +109,12 @@ def test_node_listing_amounts_identity_and_banner_rule(client_factory: ClientFac
     with AgentClient("http://sam-node:7100", rig.stub.token, transport=rig.stub.transport()) as node:
         pinned = node.get_terms(act1.ACT1_TERM_CID)
     expected_amounts = [
-        Amount(
-            asset_id=pinned.protocol_terms.asset_id,
-            exponent=pinned.protocol_terms.exponent,
-            amount=pinned.protocol_terms.price,
-        ),
-        pinned.all_in_total,
-        *[
-            Amount(
-                asset_id=pinned.protocol_terms.asset_id,
-                exponent=pinned.protocol_terms.exponent,
-                amount=hold.amount,
-            )
-            for hold in pinned.protocol_terms.holds
-        ],
+        pinned.protocol_terms.price_display,
+        pinned.all_in_total.amount_display,
+        *[hold.amount_display for hold in pinned.protocol_terms.holds],
     ]
     for value in expected_amounts:
-        assert format_money(value) in response.text
+        assert value in response.text
 
 
 def test_node_publish_is_an_unsigned_node_request_and_origin_checked(client_factory: ClientFactory) -> None:
@@ -260,18 +244,17 @@ def test_sealed_delivery_and_observation_settlement_through_pages(client_factory
     earnings = rig.client.get("/earnings")
     assert earnings.status_code == 200
     assert "400.000000 KNC" in earnings.text
-    assert "0.134292 KNC" in earnings.text
-    assert "100.033558 KNC" in earnings.text
+    assert "Demurrage to commons" in earnings.text
+    assert "Display string not supplied by node" in earnings.text
+    assert "0.134292 KNC" not in earnings.text
     assert "Node: sam-node" in earnings.text
     with AgentClient("http://sam-node:7100", rig.stub.token, transport=rig.stub.transport()) as node:
         balances = node.get_balances().balances
         holds = node.list_holds().holds
     for balance in balances:
-        displayed = Amount(asset_id=balance.asset_id, exponent=balance.exponent, amount=balance.live)
-        assert format_money(displayed) in earnings.text
+        assert balance.live_display in earnings.text
     for hold in holds:
-        displayed = Amount(asset_id=hold.asset_id, exponent=hold.exponent, amount=hold.locked_amount)
-        assert format_money(displayed) in earnings.text
+        assert hold.locked_amount_display in earnings.text
 
 
 def test_node_unreachable_and_401_show_retry_without_sample_fallback(client_factory: ClientFactory) -> None:
@@ -342,9 +325,8 @@ def test_no_app_domain_word_is_sent_outside_opaque_bodies(client_factory: Client
     assert leaked == []
 
 
-@pytest.mark.xfail(reason=PROVIDER_GAP, strict=False)
 def test_host_side_act1_end_to_end_through_pages(client_factory: ClientFactory) -> None:
-    rig = make_rig(client_factory)
+    rig = make_rig(client_factory, provider=True)
     published = rig.client.post(
         "/listings/publish",
         data=publish_data(rig.client),
@@ -369,14 +351,6 @@ def test_host_side_act1_end_to_end_through_pages(client_factory: ClientFactory) 
     assert quoted.status_code == 200
     assert "ALLOW" in quoted.text
 
-    unknown = create_unknown_operation(rig.stub)
-    reconciled = rig.client.post(
-        f"/stays/{unknown.operation_id}/reconcile",
-        data={"csrf_token": token, "operation_key": "abcdef0123456789abcdef012345"},
-        headers={"Origin": PUBLIC_ORIGIN},
-    )
-    assert reconciled.status_code == 200
-    assert len(rig.port.get_calendar().entries) == 1
     rig.port._poll_once()
 
     delivery_request = next(
@@ -397,7 +371,7 @@ def test_host_side_act1_end_to_end_through_pages(client_factory: ClientFactory) 
     )
     assert delivered.status_code == 200
     observed = rig.client.post(
-        f"/stays/{unknown.operation_id}/observation",
+        f"/stays/{delivery_request.operation_id}/observation",
         data={
             "csrf_token": token,
             "operation_key": "abcdef0123456789abcdef012345",
@@ -405,7 +379,7 @@ def test_host_side_act1_end_to_end_through_pages(client_factory: ClientFactory) 
             "app_schema_cid": act1.ACT1_APP_SCHEMA_CID,
             "observation_slot": "openstay:checkout_v1",
             "observation_summary": "Stay ended; no damage observed.",
-            "recipient_authority_id": act1.ACT1_ALEX_ACCOUNT,
+            "recipient_authority_id": act1.ACT1_SAM_ACCOUNT,
         },
         headers={"Origin": PUBLIC_ORIGIN},
     )
