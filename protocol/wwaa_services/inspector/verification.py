@@ -24,6 +24,11 @@ class CheckResult:
     detail: str
 
 
+_BODY_PLAIN_RESULT = (
+    "The altered copy does not match what the validators signed, so it is rejected."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class VerificationReport:
     """Complete local verification outcome for an original or altered copy."""
@@ -34,6 +39,7 @@ class VerificationReport:
     checks: tuple[CheckResult, ...]
     tamper_kind: str = "none"
     rejected_votes: tuple[str, ...] = ()
+    plain_result: str | None = None
 
 
 def tampered_checkpoint(block: Mapping[str, Any]) -> dict[str, Any]:
@@ -80,6 +86,28 @@ def _rejected_vote_details(candidate: Mapping[str, Any], result: Any) -> tuple[s
     return tuple(details)
 
 
+def _report(
+    valid: bool,
+    mode: str,
+    profile: str,
+    checks: tuple[CheckResult, ...],
+    *,
+    rejected_votes: tuple[str, ...] = (),
+    plain_result: str | None = None,
+) -> VerificationReport:
+    if mode == "body":
+        plain_result = _BODY_PLAIN_RESULT
+    return VerificationReport(
+        valid,
+        mode != "none",
+        profile,
+        checks,
+        tamper_kind=mode,
+        rejected_votes=rejected_votes,
+        plain_result=plain_result,
+    )
+
+
 def verify_block(
     block: Mapping[str, Any],
     *,
@@ -104,18 +132,17 @@ def verify_block(
         candidate = copy.deepcopy(dict(block))
     profile = str(candidate.get("signing_profile", "unknown"))
     if anchors is None:
-        return VerificationReport(
-            valid=False,
-            tampered=mode != "none",
-            profile=profile,
-            checks=(
+        return _report(
+            False,
+            mode,
+            profile,
+            (
                 CheckResult(
                     "public verification anchors",
                     False,
                     "INDETERMINATE: public genesis anchors are unavailable",
                 ),
             ),
-            tamper_kind=mode,
         )
 
     checks: list[CheckResult] = []
@@ -123,7 +150,7 @@ def verify_block(
         expected_profile = SigningProfile.parse(profile)
     except ValueError:
         checks.append(CheckResult("finalized checkpoint profile", False, "unknown signing profile"))
-        return VerificationReport(False, mode != "none", profile, tuple(checks), tamper_kind=mode)
+        return _report(False, mode, profile, tuple(checks))
 
     result = verify_checkpoint(
         candidate,
@@ -181,12 +208,11 @@ def verify_block(
         pass
     checks.append(CheckResult("previous checkpoint chain link", link_passed, link_detail))
     valid = all(check.passed for check in checks)
-    return VerificationReport(
+    return _report(
         valid,
-        mode != "none",
+        mode,
         profile,
         tuple(checks),
-        tamper_kind=mode,
         rejected_votes=rejected_votes,
     )
 

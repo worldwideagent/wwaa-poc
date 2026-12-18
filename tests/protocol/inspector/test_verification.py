@@ -38,6 +38,25 @@ def test_tampered_copy_fails_with_two_signatures_and_names_body_digest(client: T
     assert "previous checkpoint chain link" in response.text
 
 
+def _verify_result(html: str) -> str:
+    return html.split('id="verify-result"', 1)[1].split("</section>", 1)[0]
+
+
+def test_body_tamper_says_the_altered_copy_is_rejected(client: TestClient) -> None:
+    """A reviewer sees why the altered body fails before reading the check table."""
+    response = client.get("/blocks/1/verify?tampered=true&mode=body")
+    assert response.status_code == 200
+    sentence = "The altered copy does not match what the validators signed, so it is rejected."
+    text = response.text
+    assert "FAIL · at least one named check failed" in text
+    assert "checkpoint body digest" in text
+    assert "<table>" in text
+    result = _verify_result(text)
+    assert sentence in result
+    assert result.index(sentence) < result.index("FAIL · at least one named check failed")
+    assert sentence not in client.get("/blocks/1/verify").text
+
+
 @pytest.mark.slow
 def test_vote_profile_markers_for_production_and_test_blocks(
     client: TestClient,
