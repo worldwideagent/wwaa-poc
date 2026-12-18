@@ -481,6 +481,19 @@
             "title": "Asset Id",
             "type": "string"
           },
+          "bond_lien_released": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The amount of the payee's bond lien released when this hold reached a terminal state (HOLD_SETTLE, HOLD_RELEASE or the time-limit default), as the ledger journal computed it (wwaa_ledger HoldResult.bond_release); null while the hold is open or when the hold carried no lien.",
+            "title": "Bond Lien Released"
+          },
           "booked": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Booked",
