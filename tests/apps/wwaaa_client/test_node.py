@@ -341,14 +341,6 @@ def test_token_file_selects_the_node_and_a_gap_does_not_fall_back(monkeypatch: p
     assert "http://" not in page.text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "The inbox answers request.observation with OBSERVE and checkout submits another, "
-        "so two receipt.final events share the booking term and the receipt view is empty. "
-        "The page also still omits the event display twins and the allocation legs."
-    ),
-)
 def test_guest_act1_through_the_pages() -> None:
     """Mandate, discovery, pinned quote, draft, lost ack, access, checkout, receipt."""
     stub = build_act1_stub_node(simulate_lost_ack=True)

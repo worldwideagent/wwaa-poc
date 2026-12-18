@@ -13,7 +13,6 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 from test_forms import _post
 from test_node import _LISTING, _bind, _op_id, _settings
@@ -246,13 +245,6 @@ def _settlement_markers(html: str) -> tuple[list[str], list[str]]:
     return event_fields, allocation_pointers
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "The receipt still omits hold.updated and receipt.final display twins "
-        "and the allocation the stub now serves."
-    ),
-)
 def test_act1_pages_show_only_marked_node_display_strings() -> None:
     """Every Act 1 amount on screen is the stub's display string, at its pointer."""
     stub = build_act1_stub_node(simulate_lost_ack=True)

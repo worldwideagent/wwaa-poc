@@ -132,6 +132,114 @@ def _payload_text(payload: dict[str, Any], key: str) -> str | None:
     return None
 
 
+_EVENT_ROUTE = "GET /agent/v1/events"
+_HOLD_EVENT_FIELDS = (
+    "principal_amount",
+    "locked_amount",
+    "payee_amount",
+    "demurrage",
+    "rebate",
+    "returned",
+)
+
+
+def _event_digits(payload: dict[str, Any], field: str) -> tuple[str, str] | None:
+    """The integer string and its display twin, when the payload has both."""
+    digits = payload.get(field)
+    shown = payload.get(field + "_display")
+    if isinstance(digits, str) and isinstance(shown, str) and shown != "":
+        return digits, shown
+    return None
+
+
+def _asset_of(payload: dict[str, Any], holds: list[Any], operation: OperationResponse) -> tuple[str, int] | None:
+    """Asset id and exponent copied from the hold row, or from this operation."""
+    hold_id = payload.get("hold_id")
+    if isinstance(hold_id, str):
+        for row in holds:
+            if row.hold_id == hold_id:
+                return row.asset_id, row.exponent
+    if holds:
+        return holds[0].asset_id, holds[0].exponent
+    if operation.exposure:
+        first = operation.exposure[0]
+        return first.asset_id, first.exponent
+    return None
+
+
+def _event_money(
+    payload: dict[str, Any],
+    field: str,
+    index: int,
+    holds: list[Any],
+    operation: OperationResponse,
+) -> Money | None:
+    """One event-payload figure, pointed at its place in ``GET /agent/v1/events``."""
+    pair = _event_digits(payload, field)
+    if pair is None:
+        return None
+    asset = _asset_of(payload, holds, operation)
+    if asset is None:
+        return None
+    digits, shown = pair
+    asset_id, exponent = asset
+    return _copied(
+        asset_id,
+        exponent,
+        digits,
+        shown,
+        _EVENT_ROUTE,
+        f"/events/{index}/payload/{field}_display",
+    )
+
+
+def _allocation_lines(client: AgentClient, operation_id: str | None) -> list[LabelledMoney]:
+    """Gross and leg display strings from the receipt's allocation, when the node has it."""
+    if not operation_id:
+        return []
+    try:
+        settled = client.get_operation(operation_id)
+    except NotFoundError:
+        return []
+    if not settled.receipts:
+        return []
+    allocation_digest = settled.receipts[0].allocation_digest
+    try:
+        allocation = client.get_allocation(allocation_digest)
+    except NotFoundError:
+        return []
+    route = "GET /agent/v1/allocations/" + allocation_digest
+    lines = [
+        LabelledMoney(
+            "gross_amount",
+            _copied(
+                allocation.asset_id,
+                allocation.exponent,
+                allocation.gross_amount,
+                allocation.gross_amount_display,
+                route,
+                "/gross_amount_display",
+            ),
+        )
+    ]
+    for index, leg in enumerate(allocation.legs):
+        role = leg.role_label if isinstance(leg.role_label, str) and leg.role_label else leg.payee_account_id
+        lines.append(
+            LabelledMoney(
+                role,
+                _copied(
+                    allocation.asset_id,
+                    allocation.exponent,
+                    leg.amount,
+                    leg.amount_display,
+                    route,
+                    f"/legs/{index}/amount_display",
+                ),
+            )
+        )
+    return lines
+
+
 def _offer_fields(payload: dict[str, Any]) -> dict[str, Any] | None:
     """Listing fields the node stored, either at the top or under ``app_terms``."""
     if _looks_like_offer(payload):
@@ -882,10 +990,11 @@ class SdkLocalAgentPort:
             operation = client.get_operation(operation_id)
         except NotFoundError:
             return None
-        events = self._raw_events(None)
+        # Pointers name an index in the default events page. Act 1 fits in one page.
+        events = list(client.get_events(wait_ms=0, limit=50).events)
         finals = [
-            event
-            for event in events
+            (index, event)
+            for index, event in enumerate(events)
             if str(event.kind) == "receipt.final"
             and (
                 event.operation_id == operation_id
@@ -895,28 +1004,21 @@ class SdkLocalAgentPort:
         # A bom digest on the booking, before receipt.final, is not the settlement.
         if not finals:
             return None
-        named = [event for event in finals if event.operation_id == operation_id]
-        if named:
-            final = named[-1]
-        elif len(finals) == 1:
-            # Settlement's receipt.final names the observation. Both carry the
-            # term_cid the node assigned. More than one match is not guessed.
-            final = finals[0]
-        else:
-            return None
+        # The inbox answers request.observation with one OBSERVE, and checkout
+        # submits another. Each appends receipt.final for the same term. The
+        # page shows the latest final and the hold.updated rows of that operation.
+        named = [item for item in finals if item[1].operation_id == operation_id]
+        final_index, final = named[-1] if named else finals[-1]
         source_id = final.operation_id or operation_id
-        digest = _payload_text(final.payload, "bom_revision_digest") or operation.bom_revision_digest
+        payload = final.payload if isinstance(final.payload, dict) else {}
+        digest = _payload_text(payload, "bom_revision_digest") or operation.bom_revision_digest
         if not digest:
             return None
         try:
             bom = client.get_bom(digest)
         except NotFoundError:
             return None
-        # receipt.final and hold.updated name bare integers (payer_net_cost,
-        # payee_amount, demurrage, rebate, returned) and no display twin.
-        # Those figures are not shown. The lines are the hold-row display
-        # strings and this operation's exposure display.
-        listed = client.list_holds().holds
+        listed = list(client.list_holds().holds)
         amounts: list[LabelledMoney] = []
         hold_route = "GET /agent/v1/holds"
         for index, row in enumerate(listed):
@@ -941,6 +1043,33 @@ class SdkLocalAgentPort:
                         ),
                     )
                 )
+        net_cost: Money | None = None
+        settlement_id = final.operation_id
+        for index, event in enumerate(events):
+            body = event.payload if isinstance(event.payload, dict) else {}
+            kind = str(event.kind)
+            if kind == "hold.updated" and settlement_id is not None and event.operation_id == settlement_id:
+                for field in _HOLD_EVENT_FIELDS:
+                    money = _event_money(body, field, index, listed, operation)
+                    if money is None:
+                        continue
+                    hold_id = body.get("hold_id")
+                    label = f"{field} {hold_id}" if isinstance(hold_id, str) else field
+                    amounts.append(LabelledMoney(label, money))
+            elif kind == "receipt.final" and index == final_index:
+                payee = _event_money(body, "payee_amount", index, listed, operation)
+                if payee is not None:
+                    amounts.append(LabelledMoney("payee_amount", payee))
+                net_cost = _event_money(body, "payer_net_cost", index, listed, operation)
+            elif (
+                kind == "notice.acceptance"
+                and operation.term_cid is not None
+                and event.term_cid == operation.term_cid
+            ):
+                cap = _event_money(body, "max_total", index, listed, operation)
+                if cap is not None:
+                    amounts.append(LabelledMoney("max_total", cap))
+        fee_lines = _allocation_lines(client, settlement_id)
         held: list[LabelledMoney] = []
         if operation.exposure:
             first = operation.exposure[0]
@@ -960,9 +1089,9 @@ class SdkLocalAgentPort:
         return ReceiptView(
             operation_id=source_id,
             amounts=tuple(amounts),
-            fee_lines=(),
+            fee_lines=tuple(fee_lines),
             held=tuple(held),
-            net_cost=None,
+            net_cost=net_cost,
             bom=self._bom_view(bom, operation),
         )
 
