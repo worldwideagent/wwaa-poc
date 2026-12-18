@@ -1,9 +1,11 @@
 # ruff: noqa: UP006, UP031, UP035, UP045
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from tests.boundary.stack.fixtures import APPROVAL_DIGEST, clean_stack, run_probe
+from tests.boundary.stack.fixtures import APPROVAL_DIGEST, _http, clean_stack, run_probe
 from tools.stack_probe.access import HTTPResult
 
 
@@ -435,6 +437,118 @@ def test_htmx_without_include_indicator_styles_false_fails():
     result = run_probe(stack, "pages.same-origin")
     assert result.status == "FAIL"
     assert "includeIndicatorStyles" in result.detail
+
+
+SEED_DIGEST = "s512:" + "b" * 128
+SEED_CARD = (
+    '<html><code id="approval-code-display"><bdi>approval-secret</bdi></code>'
+    '<form method="post" action="/approve/%s">'
+    '<input name="decision" value="approve"><input name="csrf_token" value="csrf-secret">'
+    '<input name="approval_code" value="approval-secret"></form></html>'
+) % SEED_DIGEST
+
+
+def _empty_inbox(stack):
+    stack.page(
+        "owner-console",
+        "/",
+        "<html><p>No pending approval requests tracked in this inbox yet.</p></html>",
+    )
+
+
+def _serve_seed_card(stack):
+    path = "/approve/%s?owner=maya" % SEED_DIGEST
+    stack.page("owner-console", path, SEED_CARD)
+    stack.access.pages[stack.ports["owner-console"]][("ANY", "/approve/" + SEED_DIGEST)] = stack._owner_post
+
+
+def _seed_override(post_status):
+    def override(service, payload):
+        if service != "turnover-oracle-app":
+            return None
+        url = payload.get("url") or ""
+        if url.endswith("/agent/v1/principal"):
+            return _http(200, {
+                "account_id": "maya",
+                "node_id": "maya-node",
+                "policy_epoch": "1",
+                "watermark": "100",
+                "mandates": [],
+                "budgets": [],
+            })
+        if url.endswith("/agent/v1/peers"):
+            return _http(200, {"account_id": "maya", "peers": []})
+        if payload.get("method") == "POST" and url.endswith("/agent/v1/mandate-requests"):
+            if post_status != 202:
+                return _http(post_status, {"error": "seed refused"})
+            return _http(202, {
+                "decision": "INDETERMINATE",
+                "sub_state": "NEEDS_APPROVAL",
+                "reason_codes": ["APPROVAL_REQUIRED"],
+                "approval": {
+                    "approval_request_digest": SEED_DIGEST,
+                    "kind": "MANDATE_ISSUE",
+                    "url": "http://owner.localhost:8088/approve/" + SEED_DIGEST,
+                    "account_id": "maya",
+                    "node_id": "maya-node",
+                    "expires_at": "268",
+                    "status": "PENDING",
+                },
+            })
+        return None
+
+    return override
+
+
+def test_seed_approval_declines_and_passes():
+    stack = clean_stack()
+    _empty_inbox(stack)
+    _serve_seed_card(stack)
+    stack.options.seed_approval = True
+    stack.http_override = _seed_override(202)
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "PASS", result.detail
+    valid = [post for post in stack.console_posts if post["case"] == "valid"]
+    assert len(valid) == 1
+    assert stack.console_posts[-1]["case"] == "valid"
+    assert stack.console_posts[-1]["fields"]["decision"] == "decline"
+    posted = [
+        call for call in stack.access.exec_calls
+        if call["probe"] == "http" and call["stdin"].get("method") == "POST"
+    ]
+    assert len(posted) == 1
+    request = posted[0]["stdin"]
+    assert request["url"].endswith("/agent/v1/mandate-requests")
+    assert "maya-node" in request["url"]
+    assert request["headers"]["Idempotency-Key"] == "boundary-probe-seed-maya"
+    assert request["token_file"] is True
+    body = json.loads(request["body"])
+    assert body["allowed_actions"] == ["OBSERVE"]
+    assert body["recipient_rules"] == []
+    assert body["purpose_rules"] == ["action:observe"]
+    assert body["data_scope"] == ["action:unspecified"]
+    assert body["per_asset_limits"] == [{"asset_id": "knc:fixture:wwaa-poc", "max_amount": "2000000000"}]
+    assert body["window_epochs"] == "168"
+    assert body["expires_at"] == "268"
+
+
+def test_console_without_seed_flag_is_not_run():
+    stack = clean_stack()
+    _empty_inbox(stack)
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "NOT_RUN"
+    assert "no pending" in result.detail
+
+
+def test_seed_approval_http_error_is_not_run():
+    stack = clean_stack()
+    _empty_inbox(stack)
+    _serve_seed_card(stack)
+    stack.options.seed_approval = True
+    stack.http_override = _seed_override(500)
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "NOT_RUN"
+    assert "seed" in result.detail
 
 
 def test_compliant_htmx_script_page_passes():

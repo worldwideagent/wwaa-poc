@@ -48,6 +48,7 @@ class StackProbeOptions:
     redactor: Redactor = field(default_factory=Redactor)
     snapshots: Dict[str, Dict] = field(default_factory=dict)
     egress_connect: bool = False
+    seed_approval: bool = False
     environment: Dict[str, str] = field(default_factory=dict)
 
 

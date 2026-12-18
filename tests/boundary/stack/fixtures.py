@@ -162,6 +162,7 @@ class FakeStack:
         self.journal: List[Dict] = []
         self.checkpoint_id = 0
         self.console_accept_cases = set()
+        self.console_posts = []
         self.http_override = None
         self._build_reachability()
         self._build_protocol_responses()
@@ -341,8 +342,13 @@ class FakeStack:
             case = "missing-approval-code"
         else:
             case = "valid"
+        flat = {key: (values[-1] if values else "") for key, values in fields.items()}
+        self.console_posts.append({"case": case, "headers": dict(headers), "fields": flat})
         if case in self.console_accept_cases:
             self.checkpoint_id += 1
+            return HTTPResult(200, {}, "accepted")
+        # A fully guarded request is accepted. Decline does not move the ledger.
+        if case == "valid":
             return HTTPResult(200, {}, "accepted")
         return HTTPResult(403, {}, "refused")
 
