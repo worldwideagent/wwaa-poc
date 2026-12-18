@@ -518,6 +518,14 @@ def _check_stack_consistency(
                 "SECURITY.md: missing threat-model coverage for the live demo control hooks bearer token under `make web`"
             )
 
+    protocol_dir = root / "protocol"
+    if protocol_dir.is_dir():
+        readme_raw = documents.get("README.md", "")
+        for htmx_file in sorted(protocol_dir.rglob("htmx.min.js")):
+            rel_dir = htmx_file.parent.relative_to(root).as_posix() + "/"
+            if rel_dir not in readme_raw:
+                errors.append("README.md: missing third-party htmx notice for %s" % rel_dir)
+
 
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""

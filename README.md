@@ -79,7 +79,7 @@ Project code is Apache-2.0; see `LICENSE`. The draft specification states no lic
 
 Third-party material, not covered by the Apache-2.0 licence:
 
-- htmx 2.0.11 (0BSD): `third_party/htmx/htmx.min.js` and its byte-identical copies in the `static/vendor/` folder of each application and of `scenarios/control/`; see `third_party/htmx/README.md`.
+- htmx 2.0.11 (0BSD): `third_party/htmx/htmx.min.js` and its byte-identical copies in the `static/vendor/` folder of each application and of `scenarios/control/`, plus `protocol/wwaa_services/inspector/static/vendor/`; see `third_party/htmx/README.md`.
 - A subset of the NIST ACVP-Server v1.1.0.42 FIPS 205 signature-verification vectors and published NIST SHAKE256 (FIPS 202) vectors in `protocol/schemas/vectors/`: US Government works, public domain in the United States (17 U.S.C. 105). Provenance and hashes are in `protocol/schemas/vectors/SOURCES.json`.
 - Example cases from IETF RFC 8785 in `protocol/schemas/vectors/jcs.v1.json`, marked per case; see the RFC for its copyright notice.
 

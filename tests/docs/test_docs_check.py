@@ -489,3 +489,22 @@ def test_security_requires_live_control_threat_and_app_images(document_repo: Pat
         encoding="utf-8",
     )
     assert docs_check.check_repository(document_repo).ok
+
+
+def test_readme_must_list_protocol_htmx_copy(document_repo: Path) -> None:
+    vendor_dir = document_repo / "protocol/wwaa_services/inspector/static/vendor"
+    vendor_dir.mkdir(parents=True)
+    (vendor_dir / "htmx.min.js").write_text("// htmx\n", encoding="utf-8")
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any(
+        "protocol/wwaa_services/inspector/static/vendor/" in error
+        for error in missing_report.errors
+    )
+
+    append(
+        document_repo / "README.md",
+        "- htmx: `protocol/wwaa_services/inspector/static/vendor/`\n",
+    )
+    assert docs_check.check_repository(document_repo).ok
