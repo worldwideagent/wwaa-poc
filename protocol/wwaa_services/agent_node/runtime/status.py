@@ -18,6 +18,7 @@ from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
 from wwaa_core.spine.model import KeySnapshot
 from wwaa_core.types import record_digest
+from wwaa_core.vouch.holds import open_hold, settle
 from wwaa_core.wwap import AccountSnapshot
 from wwaa_ledger.checkpoint import FinalizedCheckpoint
 from wwaa_ledger.quorum import SigningProfile, verify_quorum
@@ -433,15 +434,43 @@ class StatusTracker:
         hold_decay = locked - live_at_term
         if ledger_hold.state == "SETTLED":
             rebate = carry - hold_decay
-            return {
+            figures = {
                 "payee_amount": str(principal),
                 "demurrage": str(hold_decay),
                 "rebate": str(max(0, rebate)),
             }
+            # RELEASED omits this pair. Prefer the ledger's figure; while that
+            # field is still null, recompute the same HoldResult.bond_release.
+            lien_released = self._bond_lien_released_figure(hold, ledger_hold)
+            if lien_released is not None:
+                figures["bond_lien_released"] = lien_released
+            return figures
         return {
             "demurrage": str(hold_decay),
             "returned": str(live_at_term),
         }
+
+    def _bond_lien_released_figure(
+        self,
+        hold: dict[str, Any],
+        ledger_hold: LedgerHoldResponse,
+    ) -> str | None:
+        """Lien live at settlement (``HoldResult.bond_release``), SETTLED only."""
+        if ledger_hold.state != "SETTLED":
+            return None
+        if ledger_hold.bond_lien_released is not None:
+            return str(ledger_hold.bond_lien_released)
+        try:
+            opened = open_hold(
+                parse_amount(hold["principal_amount"]),
+                int(hold["opened_epoch"]),
+                parse_index(str(hold["max_hold_epochs"])),
+                default="settle",
+            )
+            result = settle(opened.hold, parse_index(ledger_hold.ref_epoch))
+        except (ValueError, ArithmeticError):
+            return None
+        return str(result.bond_release)
 
     def _emit_hold_open_event(self, hold: dict[str, Any]) -> None:
         asset_id = str(hold["asset_id"])

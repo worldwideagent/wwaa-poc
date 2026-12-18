@@ -46,7 +46,11 @@ from wwaa_services.ledger_node.contract import (
 )
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster, SignerHandle
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import (
+    ACT1_DEFAULT_APP_TERMS,
+    ACT1_DEFAULT_PROTOCOL_TERMS,
+    ACT1_PRIMARY_BOND_LIEN_RELEASED,
+)
 
 
 def _sign_real_envelope_with_delegate(
@@ -218,6 +222,10 @@ def test_r5_item1_event_feed_display_twins_on_act1(cluster: NodeTestCluster) -> 
         raw = parse_amount(settled_ev.payload[field])
         assert disp == format_display(raw, FIXTURE_ASSET_ID)
         assert parse_display(disp, FIXTURE_ASSET_ID) == raw
+    assert settled_ev.payload["bond_lien_released"] == ACT1_PRIMARY_BOND_LIEN_RELEASED
+    assert settled_ev.payload["bond_lien_released_display"] == format_display(
+        parse_amount(ACT1_PRIMARY_BOND_LIEN_RELEASED), FIXTURE_ASSET_ID
+    )
 
     released_ev = next(
         ev for ev in sam_events if ev.kind == "hold.updated" and ev.payload.get("state") == "RELEASED"
@@ -227,6 +235,8 @@ def test_r5_item1_event_feed_display_twins_on_act1(cluster: NodeTestCluster) -> 
         raw = parse_amount(released_ev.payload[field])
         assert disp == format_display(raw, FIXTURE_ASSET_ID)
         assert parse_display(disp, FIXTURE_ASSET_ID) == raw
+    assert "bond_lien_released" not in released_ev.payload
+    assert "bond_lien_released_display" not in released_ev.payload
 
     receipt_ev = next(ev for ev in sam_events if ev.kind == "receipt.final")
     for field in ("payer_net_cost", "payee_amount"):
