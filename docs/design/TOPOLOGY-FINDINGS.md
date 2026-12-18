@@ -14,6 +14,35 @@ the compose split and the token hand-off volumes come from the PoC brief
 
 ---
 
+## Round 8: Inspector origin for the guest app (`RELEASE-14`, Ruling 23)
+
+Round 8 exposes the inspector's public origin to `wwaaa-client-app` so the guest final
+receipt can render a plain navigation link (`{WWAA_INSPECTOR_ORIGIN}/blocks/M`) to the
+signed ledger block (`RELEASE-14`):
+
+- **Manifest and compose (`deploy/services.manifest.json`, `deploy/compose.apps.yml`)**:
+  - Added `"WWAA_INSPECTOR_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}"`
+    to `wwaaa-client-app.environment` and regenerated `deploy/compose.apps.yml`.
+  - No network change for `wwaaa-client-app` (stays on `app-sam`, `ui-wwaaa`, `llm`):
+    the receipt link is browser navigation only, never an app-to-inspector fetch.
+  - No change needed for `scenario-runner`: `edge-proxy` already advertises
+    `inspector.localhost` as a `harness`-network alias.
+- **Manifest enforcement and tests (`tools/manifest_check.py`, `tests/boundary/topology/`)**:
+  - `validate_manifest` requires `wwaaa-client-app` to declare
+    `WWAA_INSPECTOR_ORIGIN=http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}`.
+  - Unit tests verify both the manifest/rendered compose env and the `edge-proxy`
+    `harness` alias, and confirm `wwaaa-client-app` remains off `ui-inspector` and `mesh`.
+- **Note for `PROBE` (`tools/stack_probe/html.py:228-230`)**:
+  - `crawl_issues` checks every `href` (including `<a href>`) against the crawled page's
+    single origin; if `boundaries-stack RULE=11` (`pages.same-origin`) crawls
+    `wwaaa-client-app` after Act 1 when `/receipt` is reachable and carries `<a href="http://inspector.localhost:8080/blocks/M">`,
+    it will flag the plain navigation link as a cross-origin reference unless `html.py`
+    exempts `<a href>` navigation links to manifest-declared local page origins.
+- **Stack verification**: Not run in this round per brief (the integrator builds images,
+  starts the stack, and runs Act 1 and the stack boundary probes).
+
+---
+
 ## Round 7: Interpolated demo hooks, `make web`, and `/demo/v1/log` smoke probe (Ruling 22)
 
 Round 7 wires governed demo hooks through Compose so one host invocation (`make web`)
