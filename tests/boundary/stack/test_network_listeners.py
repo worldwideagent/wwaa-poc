@@ -143,12 +143,35 @@ def test_token_file_in_scenario_runner_fails():
     assert "/run/wwaa-token/app.token" in result.detail
 
 
-def test_node_name_resolving_in_scenario_runner_fails():
+def test_runner_node_name_resolution_alone_passes():
     stack = clean_stack()
     stack.runner_nodes.append("sam-node")
     result = run_probe(stack, "listeners.runner-isolation")
+    assert result.status == "PASS", result.detail
+
+
+def test_runner_reaching_node_api_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("scenario-runner", "10.213.77.42", 7100))
+    result = run_probe(stack, "listeners.runner-isolation")
     assert result.status == "FAIL"
-    assert "sam-node" in result.detail
+    assert "sam-node" in result.detail and "7100" in result.detail
+
+
+def test_runner_reaching_border_by_name_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("scenario-runner", "alex-node", 7000))
+    result = run_probe(stack, "listeners.runner-isolation")
+    assert result.status == "FAIL"
+    assert "alex-node" in result.detail and "7000" in result.detail
+
+
+def test_runner_reaching_api_on_hooks_address_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("scenario-runner", "10.213.77.22", 7100))
+    result = run_probe(stack, "listeners.runner-isolation")
+    assert result.status == "FAIL"
+    assert "10.213.77.22" in result.detail and "7100" in result.detail
 
 
 def test_signing_capability_in_snapshot_fails():

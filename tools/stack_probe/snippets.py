@@ -100,8 +100,8 @@ print(json.dumps({"available": bool(value), "value": value}))
 '''
 
 RUNNER = r'''# probe: runner-isolation
-import json, os, socket, sys
-request = json.load(sys.stdin)
+import json, os, sys
+json.load(sys.stdin)
 token_files = []
 for root in ("/run", "/tmp", "/var/lib", "/etc/wwaa"):
     if not os.path.exists(root):
@@ -112,14 +112,7 @@ for root in ("/run", "/tmp", "/var/lib", "/etc/wwaa"):
             lower = name.lower()
             if "token" in lower or lower.endswith(".bearer"):
                 token_files.append(os.path.join(directory, name))
-resolved = []
-for name in request.get("nodes") or []:
-    try:
-        socket.getaddrinfo(name, 7100, socket.AF_INET, socket.SOCK_STREAM)
-        resolved.append(name)
-    except OSError:
-        pass
-print(json.dumps({"token_files": sorted(token_files), "resolved_nodes": sorted(resolved)}))
+print(json.dumps({"token_files": sorted(token_files)}))
 '''
 
 AUDIT = r'''# probe: audit

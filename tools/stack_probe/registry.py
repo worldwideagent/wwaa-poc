@@ -32,7 +32,11 @@ PROBES = (
     Probe(8, "reachability.egress-connect", "Optional documentation-range Internet connect must fail", network.egress_connect),
     Probe(9, "listeners.separation", "Mesh cannot reach API and apps cannot reach border listeners", listeners.separation),
     Probe(9, "listeners.tokens", "Own token works; missing, wrong and foreign tokens fail", listeners.tokens),
-    Probe(9, "listeners.runner-isolation", "Scenario runner holds no token and resolves no node", listeners.runner_isolation),
+    Probe(
+        9, "listeners.runner-isolation",
+        "Scenario runner holds no token and reaches no node API or border",
+        listeners.runner_isolation,
+    ),
     Probe(9, "listeners.capabilities", "API snapshot exposes only read, draft, ingest and sealed.open", listeners.capabilities),
     Probe(10, "signer.allow-join", "Envelope audits and ALLOW decisions join one-to-one by intent digest", signer.allow_join),
     Probe(10, "signer.socket-operations", "Audit operations stay within each signer socket allow-list", signer.socket_operations),
