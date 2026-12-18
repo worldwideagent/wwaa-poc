@@ -16,6 +16,7 @@ help:
 	@echo "             up down (start and stop the stack from built images; down VOLUMES=1 also removes volumes)"
 	@echo "             web (the stack with demo controls on and a per-run hooks token; switching needs down VOLUMES=1)"
 	@echo "             boundaries-stack (runtime boundary probes against the running stack)"
+	@echo "             act1 (the scripted Act 1 story through the real pages; needs a fresh make web stack)"
 	@echo "Planned:     setup demo test-stack audit (milestone M1)"
 
 ## lock: resolve and hash-pin Python dependencies (network; part of setup)

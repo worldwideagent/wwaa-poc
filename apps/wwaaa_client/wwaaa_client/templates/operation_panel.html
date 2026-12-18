@@ -14,6 +14,9 @@
           <p>The gate allowed this draft and the signer signed it once. The ledger's answer was lost; the node is checking, not retrying.</p>
         {% endif %}
         <p>Action {{ operation.action }}</p>
+        {% if show_booked_once %}
+          <p>Booked once</p>
+        {% endif %}
         <h3>Reason codes</h3>
         {% if operation.reason_codes %}
           <ul class="reasons">
@@ -32,6 +35,9 @@
       </section>
       <section class="next-step">
         <h2>What happens next</h2>
+        {% if next_line %}
+          <p>{{ next_line }}</p>
+        {% endif %}
         {% if operation.stage == "UNKNOWN" %}
           <p>Status unknown: checking, not retrying</p>
           <form method="post" action="/trips/{{ operation.operation_id }}/reconcile">
@@ -40,9 +46,6 @@
             <button class="btn primary" type="submit">Check the operation again</button>
           </form>
         {% endif %}
-        {% if operation.action == "PAY_HOLD" and (operation.stage == "CONFIRMED" or operation.stage == "SETTLED") %}
-          <p>Booked once</p>
-        {% endif %}
         {% if operation.approval_url %}
           <p>The node asked the owner to decide. This app does not show or collect that approval.</p>
           <a class="btn secondary touch" href="{{ operation.approval_url }}">Hand off to the owner's approval console</a>
@@ -50,14 +53,16 @@
         {% if show_trip_link %}
           <a class="btn secondary touch" href="/trips/{{ operation.operation_id }}">Trip timeline</a>
         {% endif %}
-        {% for link in sealed_links %}
-          <a class="btn secondary touch" href="/access/{{ link.sealed_id }}">Access code</a>
-        {% endfor %}
       </section>
+      {% for link in sealed_links %}
+        <a class="btn secondary touch" href="/access/{{ link.sealed_id }}">Access code</a>
+      {% endfor %}
+      {% if show_unsigned_draft %}
       <details class="pane draft-pane">
         <summary>Unsigned draft · UNSIGNED</summary>
         <pre>{{ draft_text }}</pre>
       </details>
+      {% endif %}
     </div>
   {% endif %}
 </div>
