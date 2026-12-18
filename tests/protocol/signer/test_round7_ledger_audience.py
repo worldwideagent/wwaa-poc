@@ -64,7 +64,7 @@ def _evaluate_observe(
             "proposed_params": {
                 "term_cid": None,
                 "in_reply_to": None,
-                "app_terms": {},
+                "app_terms": example_for("app_terms"),
             },
             "expires_at": "180",
             "source_manifest_digest": "s512:" + ("66" * 64),
@@ -108,10 +108,6 @@ def _public_keys_for_owner_a(
     return del_pub.key_id, keys
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 7 item 1: run_gated_send_recheck and server.py do not pass pinned ledger_issuer yet",
-)
 def test_round7_recheck_refuses_non_pinned_ledger_issuer_directly(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
@@ -189,10 +185,6 @@ def test_round7_recheck_refuses_non_pinned_ledger_issuer_directly(
     assert code_ok is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 7 item 2 / Ruling 19: OBSERVE obs.statement audience check via run_gated_send_recheck + daemon",
-)
 def test_round7_ruling19_observe_statement_audience_ledger_vs_counterparty(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
