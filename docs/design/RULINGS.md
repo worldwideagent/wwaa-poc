@@ -179,7 +179,8 @@ These were decided by the integrator when a merged package or a cross-check rais
      `HOLD_RELEASE`, drafted by the payee's application). Once the claim window pinned in the
      terms has passed with no claim, the payer's node may instruct the release itself: this is a
      node-side rule, not an application draft, and it spends no mandate budget because it only
-     returns the payer's own locked value. At a hold's time limit the default pinned in the terms
+     returns the payer's own locked value. *(Superseded by ruling 23: only the payee releases
+     before the time limit.)* At a hold's time limit the default pinned in the terms
      executes.
    - *Identifiers.* Wire calls use lowercase identifiers; the story's display names for holds are
      fixture labels only.
@@ -233,8 +234,9 @@ These were decided by the integrator when a merged package or a cross-check rais
     - **Time limits [9, 13].** When the clock would reach a hold's limit, the ledger itself
       executes the default pinned in the terms, as a ledger-principal transaction in the same
       block, before the clock advances; validators derive the same transaction. A hold never
-      blocks the clock. The payer's side may release after the line's claim window; a signed
-      disposition closes a frozen slice.
+      blocks the clock. The payer's side may release after the line's claim window *(superseded by
+      ruling 23: only the payee releases before the time limit)*; a signed disposition closes a
+      frozen slice.
     - **Breach refund [8, 10].** Only on the payee's own signature, or on a decision record that
       names the hold. A decision about anything else authorises nothing.
     - **Everything a replica decides from is in a block [7, 12, 14].** A registration (royalty
@@ -676,16 +678,18 @@ These were decided by the integrator when a merged package or a cross-check rais
       provider mandate lists that purpose. The gate is unchanged: a co-signature must carry the
       first statement's role.
     - **Who releases the refundable hold:** the payee only, by a gated `HOLD_RELEASE` drafted from
-      the host app and addressed to the payer. Ruling 9's clause that the payer's node may
-      instruct the release after the claim window is superseded by ruling 15 (one place asks the
-      signer; no node-side release path).
+      the host app and addressed to the payer. Before the hold's time limit the ledger refuses a
+      release signed by anyone but the payee, whatever the claim window; at the limit the default
+      pinned in the terms executes (ruling 12). This supersedes ruling 9's clause that the payer's
+      node may instruct the release after the claim window, and ruling 12's sentence that the
+      payer's side may release after it (ruling 15: one place asks the signer; no node-side release).
     - **Signer calls.** The node reports `signer_invoked` as a boolean; the guest app shows it as
       `Signer calls 1` or `Signer calls 0`, which is exact because an operation is signed at most
       once. No contract field is added.
     - **Term-bound drafts carry no app terms of their own.** A draft that names a `term_cid`
       sends `app_terms` null (or the pinned terms verbatim); the gate refuses any other body
-      with `TERM_CID_MISMATCH`, and the recorded stub refuses it too.
-    - **The stub follows the node.** The fresh-mode stub reproduces the real node's order and
-      refusals (128-hex operation ids, sealed delivery to the recipient only, settlement only on a
-      co-signed pair, release only from the payee), so app tests cannot pass on behaviour the node
-      refuses.
+      with `TERM_CID_MISMATCH`, and the recorded stub must refuse it too.
+    - **The stub follows the node.** The fresh-mode stub must reproduce the real node's order
+      and refusals (128-hex operation ids, sealed delivery to the recipient only, settlement only on
+      a co-signed pair, release only from the payee), so app tests cannot pass on behaviour the node
+      refuses. Package 0S is bringing the stub into line (round 10).

@@ -14,7 +14,9 @@ help:
 	@echo "             boundaries-static manifest-check render-compose topo-smoke"
 	@echo "             images images-check (final per-plane images and their content lock)"
 	@echo "             up down (start and stop the stack from built images; down VOLUMES=1 also removes volumes)"
-	@echo "Planned:     setup web demo test-stack boundaries-stack audit (milestone M1)"
+	@echo "             web (the stack with demo controls on and a per-run hooks token; switching needs down VOLUMES=1)"
+	@echo "             boundaries-stack (runtime boundary probes against the running stack)"
+	@echo "Planned:     setup demo test-stack audit (milestone M1)"
 
 ## lock: resolve and hash-pin Python dependencies (network; part of setup)
 lock:
