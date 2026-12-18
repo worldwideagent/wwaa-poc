@@ -360,7 +360,9 @@ def test_quote_shows_the_node_refundable_hold() -> None:
     with _guest(quote=True) as guest:
         page = guest.client.get("/quotes/" + _OFFER)
     assert page.status_code == 200
-    assert "Refundable hold 100.000000" in page.text
+    assert "Refundable hold" in page.text
+    assert 'data-wwaa-amount="100.000000 KNC"' in page.text
+    assert ">100.000000 KNC</span>" in page.text
     assert 'data-wwaa-node-pointer="/refundable_hold_principal_display"' in page.text
 
 
@@ -480,7 +482,9 @@ def test_payee_release_shows_the_returned_hold_and_episodes() -> None:
         _post(guest.client, "/checkout/" + booking, form.text, follow=True)
         _host(guest, ActionKind.HOLD_RELEASE, "action:release", "r12-release")
         receipt = guest.client.get("/receipts/" + booking)
-    assert "refundable hold returned 100.033558" in receipt.text
+    assert "refundable hold returned" in receipt.text
+    assert 'data-wwaa-amount="100.033558 KNC"' in receipt.text
+    assert ">100.033558 KNC</span>" in receipt.text
     assert "Episodes" in receipt.text
     assert "counterparty proceeds" in receipt.text
     assert receipt.text.count("counterparty proceeds") == 1
