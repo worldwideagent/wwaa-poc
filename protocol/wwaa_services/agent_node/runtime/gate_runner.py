@@ -411,6 +411,7 @@ class GateRunner:
 
         An unregistered mandate is never eligible for dispatch.
         """
+        self._engine.status.sync_pending_registrations()
         rows = self._engine.store.list_mandates(active_only=True, registered_only=True)
         if not rows:
             return ()
