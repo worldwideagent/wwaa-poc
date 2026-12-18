@@ -27,24 +27,40 @@ from typing import Any
 import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import dumps, loads_strict
-from wwaa_core.crypto_pq import SUITE_FRODOKEM_640_SHAKE, SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq.secret import generate_sig_keypair
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.mandates import (
     AccountStateSnapshot,
     SignedMandate,
     build_mandate_signed_context,
     build_root_mandate,
-    keyset_commitment,
     make_key_record,
 )
 from wwaa_core.types import example_for, record_digest, validate
 from wwaa_core.types.signing import SignPurpose
-from wwaa_services.cold_device.client import ColdCallResult, ColdDeviceClient
+from wwaa_ledger.quorum import SigningProfile
+from wwaa_services.bootstrap import (
+    Genesis,
+    PublicKeyBundle,
+    build_genesis,
+    read_cold_device_public_record,
+    read_signer_public_record,
+    read_validator_public_record,
+    write_validator_public_record,
+)
+from wwaa_services.cold_device.client import (
+    ColdCallResult,
+    ColdDeviceClient,
+    build_approval_binding,
+)
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 
 OWNER_A = "acct-alpha"
 OWNER_B = "acct-beta"
 DELEGATE_A_ID = "delegate-alpha"
+NODE_A = "node-alpha"
+LEDGER_ISSUER = "ledger-sequencer"
 EXECUTION_DOMAIN_DIGEST = "s512:" + ("11" * 64)
 ACTIVE_POLICY_ROOT = "s512:" + ("22" * 64)
 CHECKPOINT_DIGEST = "s512:" + ("33" * 64)
@@ -190,7 +206,7 @@ class ColdDeviceHandle:
 
 @dataclass
 class IsolatedSignerHandle:
-    """Running isolated-signer subprocess (using real ``wwaa_core.broker:recheck_stateless``)."""
+    """Running isolated-signer subprocess (using real ``recheck_stateless`` & ``recheck_gated_send``)."""
 
     proc: subprocess.Popen[bytes]
     socket_dir: Path
@@ -199,6 +215,8 @@ class IsolatedSignerHandle:
     audit_log: Path
     hook_log: Path
     ready_file: Path
+    genesis_path: Path
+    genesis: Genesis
     client: IsolatedSignerClient
 
 
@@ -315,11 +333,155 @@ def launch_isolated_signer(
     return proc, socket_dir, keys_dir, pub_dir, audit_log, hook_log, ready_file
 
 
+def build_test_genesis(
+    tmp_dir: Path,
+    *,
+    alpha_pub_dir: Path,
+    cold_pub_dir: Path,
+    standby_pub_dir: Path | None = None,
+) -> Genesis:
+    """Build a real canonical genesis via ``wwaa_services.bootstrap.build_genesis``."""
+    val_dir = tmp_dir / f"val_pub_{secrets.token_hex(4)}"
+    val_recs = {}
+    for vid in ("validator-1", "validator-2", "validator-3"):
+        kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
+        vdir = val_dir / vid
+        write_validator_public_record(
+            vdir,
+            vid,
+            make_key_record(SUITE_SLH_DSA_128F, kp.public_key),
+        )
+        val_recs[vid] = read_validator_public_record(
+            vdir,
+            expected_validator_id=vid,
+            signing_profile=SigningProfile.TEST_128F,
+        )
+
+    signers = {
+        "alpha-signer": read_signer_public_record(alpha_pub_dir, holder_id="alpha-signer"),
+    }
+    runtimes: list[dict[str, Any]] = [
+        {
+            "runtime_id": "alpha",
+            "node_id": NODE_A,
+            "signer_id": "alpha-signer",
+            "label": "Alpha Runtime",
+        }
+    ]
+    nodes_peers: dict[str, dict[str, Any]] = {
+        NODE_A: {"address": "127.0.0.1", "port": 7000},
+    }
+    if standby_pub_dir is not None:
+        signers["standby-signer"] = read_signer_public_record(
+            standby_pub_dir, holder_id="standby-signer"
+        )
+        runtimes.append(
+            {
+                "runtime_id": "standby",
+                "node_id": "node-standby",
+                "signer_id": "standby-signer",
+                "label": "Standby Runtime",
+            }
+        )
+        nodes_peers["node-standby"] = {"address": "127.0.0.1", "port": 7001}
+
+    cold_rec = read_cold_device_public_record(cold_pub_dir, holder_id="cold-device")
+    bundle = PublicKeyBundle(
+        signers=signers,
+        cold_device=cold_rec,
+        validators=val_recs,
+        actors={},
+    )
+    seed: dict[str, Any] = {
+        "schema": "wwaa-poc/seed/1",
+        "version": 1,
+        "protocol_id": "wwaa-poc",
+        "demo_only": True,
+        "ledger": {
+            "asset_id": FIXTURE_ASSET_ID,
+            "exponent": 6,
+            "log_namespace": "ledger",
+            "branch_id": "main",
+            "issuer": LEDGER_ISSUER,
+            "initial_epoch": "0",
+            "initial_policy_epoch": "1",
+        },
+        "validators": {
+            "threshold": 2,
+            "ids": ["validator-1", "validator-2", "validator-3"],
+        },
+        "runtimes": runtimes,
+        "accounts": [
+            {
+                "account_id": OWNER_A,
+                "label": "Owner Alpha",
+                "role": "owner",
+                "runtime_id": "alpha",
+                "opening_balance": "1000000000",
+            },
+            {
+                "account_id": OWNER_B,
+                "label": "Owner Beta",
+                "role": "payee",
+                "runtime_id": None,
+                "opening_balance": "0",
+            },
+            {
+                "account_id": "issuer",
+                "label": "Fixture Issuer",
+                "role": "system",
+                "runtime_id": None,
+                "opening_balance": "0",
+            },
+            {
+                "account_id": "commons:collector",
+                "label": "Commons Collector",
+                "role": "system",
+                "runtime_id": None,
+                "opening_balance": "0",
+            },
+            {
+                "account_id": "commons:reserve",
+                "label": "Commons Reserve",
+                "role": "system",
+                "runtime_id": None,
+                "opening_balance": "0",
+            },
+            {
+                "account_id": "suspense",
+                "label": "Suspense",
+                "role": "system",
+                "runtime_id": None,
+                "opening_balance": "0",
+            },
+        ],
+        "bonds": [],
+        "royalty_acceptances": [],
+        "extra_delegates": [],
+    }
+    peers: dict[str, Any] = {
+        "schema": "wwaa-poc/peers/1",
+        "nodes": nodes_peers,
+        "sequencer": {
+            "node_id": LEDGER_ISSUER,
+            "address": "127.0.0.1",
+            "port": 7200,
+        },
+        "validators": {
+            "validator-1": {"address": "127.0.0.1", "port": 7301},
+            "validator-2": {"address": "127.0.0.1", "port": 7302},
+            "validator-3": {"address": "127.0.0.1", "port": 7303},
+        },
+    }
+    return build_genesis(seed, bundle, peers, signing_profile=SigningProfile.TEST_128F)
+
+
 @pytest.fixture(scope="session")
 def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SessionDaemons]:
-    """Start cold-device and isolated-signer (real ``recheck_stateless``) with overlapped startup."""
+    """Start cold-device and isolated-signer (real genesis + real recheck) with overlapped startup."""
     cold_base = tmp_path_factory.mktemp("cold_device_session")
     signer_base = tmp_path_factory.mktemp("isolated_signer_session")
+    genesis_path = signer_base / "genesis" / "genesis.json"
 
     cold_proc, cold_sock, cold_keys, cold_pub, cold_audit, cold_ready = launch_cold_device(
         cold_base
@@ -338,7 +500,7 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
         cold_root_a_file = cold_base / "cold_root_a.json"
         cold_root_a_file.write_bytes(dumps(cold_root_a_record))
 
-        # Launch isolated_signer with its real default hook (wwaa_core.broker:recheck_stateless)
+        # Launch isolated_signer with --genesis-path (lazy pinning once genesis is written)
         # in parallel while cold_device signs the first three 128s fixtures.
         (
             signer_proc,
@@ -350,8 +512,9 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             signer_ready,
         ) = launch_isolated_signer(
             signer_base,
-            recheck_hook=None,  # real wwaa_core.broker:recheck_stateless
-            cold_root_key_file=cold_root_a_file,
+            recheck_hook=None,
+            cold_root_key_file=None,
+            genesis_path=genesis_path,
             account_id=OWNER_A,
             wait_ready=False,
         )
@@ -375,6 +538,13 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             m=pu_ctx,
             payload=policy_update,
             approval_code="CODE-POLICY-0001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-POLICY-0001",
+                account_id=OWNER_A,
+                node_id=NODE_A,
+                kind="EPOCH_BUMP",
+                payload_digest=pu_digest,
+            ),
         )
         assert policy_update_res.ok and policy_update_res.signature is not None
         policy_update_sig_block = {
@@ -404,6 +574,13 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             m=approval_ctx,
             payload=approval,
             approval_code="CODE-APPROVAL-0001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-APPROVAL-0001",
+                account_id=OWNER_A,
+                node_id=approval["node_id"],
+                kind=approval["kind"],
+                payload_digest=approval_digest,
+            ),
         )
         assert approval_res.ok and approval_res.signature is not None
         approval_sig_block = {
@@ -430,72 +607,46 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             m=mandate_b_ctx,
             payload=mandate_b,
             approval_code="CODE-MANDATE-B001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-MANDATE-B001",
+                account_id=OWNER_B,
+                node_id="node-beta",
+                kind="MANDATE_ISSUE",
+                payload_digest=mandate_b_digest,
+            ),
         )
         assert owner_b_mandate_res.ok and owner_b_mandate_res.signature is not None
 
-        # Wait for isolated_signer to finish startup so we can bind its real delegate key into OWNER_A's keyset.
+        # Wait for isolated_signer to finish startup, then write real genesis naming its delegate key.
         wait_for_file(signer_ready, signer_proc)
         signer_client = IsolatedSignerClient(signer_sock)
-        del_pub = signer_client.get_public("delegate", account_id=OWNER_A)
-        adj_pub = signer_client.get_public("adjudicator", account_id=OWNER_A)
-        kem_pub = signer_client.get_public("kem", account_id=OWNER_A)
-        assert del_pub.ok and del_pub.public_key is not None and del_pub.key_id is not None
-        assert adj_pub.ok and adj_pub.public_key is not None and adj_pub.key_id is not None
-        assert kem_pub.ok and kem_pub.public_key is not None and kem_pub.key_id is not None
+        genesis = build_test_genesis(
+            signer_base,
+            alpha_pub_dir=signer_pub,
+            cold_pub_dir=cold_pub,
+        )
+        genesis_path.parent.mkdir(parents=True, exist_ok=True)
+        genesis_path.write_bytes(genesis.canonical_bytes)
 
-        del_key_rec = make_key_record(SUITE_SLH_DSA_128F, del_pub.public_key)
-        adj_key_rec = make_key_record(SUITE_SLH_DSA_128F, adj_pub.public_key)
-        kem_key_rec = make_key_record(SUITE_FRODOKEM_640_SHAKE, kem_pub.public_key)
-
-        keyset = validate(
-            "keyset",
-            {
-                "schema": "wwaa-poc/keyset/1",
-                "account_id": OWNER_A,
-                "policy_epoch": "1",
-                "delegate_key_ids": [del_pub.key_id],
-                "adjudicator_key_ids": [adj_pub.key_id],
-                "kem_key_id": kem_pub.key_id,
-                "cold_root_key_id": pub_a.key_id,
-            },
-        )
-        ks_commit = keyset_commitment(keyset)
-        policy_state = validate(
-            "account.policy_state",
-            {
-                "schema": "wwaa-poc/account.policy_state/1",
-                "account_id": OWNER_A,
-                "policy_epoch": "1",
-                "keyset_commitment": ks_commit,
-                "active_policy_root": ACTIVE_POLICY_ROOT,
-                "predecessor_update_digest": None,
-                "checkpoint_digest": CHECKPOINT_DIGEST,
-            },
-        )
-        account_state = AccountStateSnapshot(
-            policy_state=policy_state,
-            keyset=keyset,
-            keys={
-                pub_a.key_id: cold_root_a_record,
-                del_pub.key_id: del_key_rec,
-                adj_pub.key_id: adj_key_rec,
-                kem_pub.key_id: kem_key_rec,
-            },
-            delegate_bindings={DELEGATE_A_ID: del_pub.key_id},
-        )
+        acct_entry = genesis.accounts[OWNER_A]
+        assert acct_entry.keyset_commitment is not None
+        assert acct_entry.active_policy_root is not None
+        ks_commit = acct_entry.keyset_commitment
+        account_state = genesis.gate_snapshot(OWNER_A)
 
         # 4. Root mandate for OWNER_A built with wwaa_core.mandates.build_root_mandate and signed by cold_device (128s)
         root_a_body = build_root_mandate(
             mandate_id="mandate-root-alpha-1",
             principal_id=OWNER_A,
             delegate_id=DELEGATE_A_ID,
-            audience="aud-alpha",
-            policy_digest=ACTIVE_POLICY_ROOT,
+            audience="acct-counterparty",
+            policy_digest=acct_entry.active_policy_root,
             allowed_actions=(
                 ActionKind.DISCOVER,
                 ActionKind.QUOTE_ACCEPT,
                 ActionKind.PAY_HOLD,
                 ActionKind.OBSERVE,
+                ActionKind.TRANSFER,
                 ActionKind.DELEGATE,
             ),
             recipient_rules=("acct-counterparty",),
@@ -511,7 +662,7 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
         )
         root_a_ctx = build_mandate_signed_context(
             root_a_body,
-            execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+            execution_domain_digest=genesis.ledger.execution_domain_digest,
             policy_epoch=1,
             authority_id=OWNER_A,
             operation_id="op-mandate-alpha-1",
@@ -520,11 +671,19 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             expires_at=200,
             keyset_commitment_digest=ks_commit,
         )
+        root_a_digest = digest_text(record_digest("auth.mandate", root_a_body))
         root_a_res = cold_client.sign_root_mandate(
             account_id=OWNER_A,
             m=root_a_ctx,
             payload=root_a_body,
             approval_code="CODE-MANDATE-A001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-MANDATE-A001",
+                account_id=OWNER_A,
+                node_id=NODE_A,
+                kind="MANDATE_ISSUE",
+                payload_digest=root_a_digest,
+            ),
         )
         assert root_a_res.ok and root_a_res.signature is not None
         root_a_sig_block = validate(
@@ -577,6 +736,8 @@ def session_daemons(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Sessio
             audit_log=signer_audit,
             hook_log=signer_hook,
             ready_file=signer_ready,
+            genesis_path=genesis_path,
+            genesis=genesis,
             client=signer_client,
         )
         yield SessionDaemons(cold=cold_handle, signer=signer_handle)

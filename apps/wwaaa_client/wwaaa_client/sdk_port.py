@@ -73,8 +73,19 @@ MISSING_CONFIG = "This app is pointed at a node, and the node URL or the app tok
 _DIGEST = re.compile(r"^s512:[0-9a-f]{128}$")
 _RECIPIENT = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
 _PROPOSAL = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
-_INT = re.compile(r"^(0|[1-9][0-9]{0,19})$")
 _PATH_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def _copied(asset_id: str, exponent: int, amount: str, display: str, route: str, pointer: str) -> Money:
+    """Copy one integer and the display string the node wrote beside it."""
+    return Money(
+        asset_id=asset_id,
+        exponent=exponent,
+        amount=amount,
+        display=display,
+        route=route,
+        pointer=pointer,
+    )
 _PURPOSE_SUFFIX = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 # Answers to inbound work. A hold is never the answer to a deadline.
@@ -230,7 +241,7 @@ class NodeInbox:
 
 
 class SdkLocalAgentPort:
-    """Screen port backed by ``AgentClient``. Amounts stay integer strings."""
+    """Screen port backed by ``AgentClient``. Display strings are copied verbatim."""
 
     def __init__(
         self,
@@ -368,8 +379,23 @@ class SdkLocalAgentPort:
             raise NodeAccessError(503, "The node returned no budget.")
         # The page has one limit line. It is the first budget object, not a sum.
         budget = response.budgets[0]
-        limit = Money(budget.asset_id, budget.exponent, budget.limit_amount)
-        remaining = Money(budget.asset_id, budget.exponent, budget.remaining_amount)
+        route = "GET /agent/v1/principal"
+        limit = _copied(
+            budget.asset_id,
+            budget.exponent,
+            budget.limit_amount,
+            budget.limit_amount_display,
+            route,
+            "/budgets/0/limit_amount_display",
+        )
+        remaining = _copied(
+            budget.asset_id,
+            budget.exponent,
+            budget.remaining_amount,
+            budget.remaining_amount_display,
+            route,
+            "/budgets/0/remaining_amount_display",
+        )
         if not response.mandates:
             return PrincipalView(
                 account_id=response.account_id,
@@ -401,26 +427,49 @@ class SdkLocalAgentPort:
 
     def _balances(self) -> tuple[BalanceView, ...]:
         response = self._api().get_balances()
+        route = "GET /agent/v1/balances"
         return tuple(
             BalanceView(
                 kind=row.kind,
-                booked=Money(row.asset_id, row.exponent, row.booked),
+                booked=_copied(
+                    row.asset_id,
+                    row.exponent,
+                    row.booked,
+                    row.booked_display,
+                    route,
+                    f"/balances/{index}/booked_display",
+                ),
                 ref_epoch=row.ref_epoch,
-                live=Money(row.asset_id, row.exponent, row.live),
+                live=_copied(
+                    row.asset_id,
+                    row.exponent,
+                    row.live,
+                    row.live_display,
+                    route,
+                    f"/balances/{index}/live_display",
+                ),
             )
-            for row in response.balances
+            for index, row in enumerate(response.balances)
         )
 
     def _holds(self) -> tuple[HoldView, ...]:
         response = self._api().list_holds()
+        route = "GET /agent/v1/holds"
         rows: list[HoldView] = []
-        for row in response.holds:
-            # ``live_amount`` is one field. Principal and carry are not added to it.
+        for index, row in enumerate(response.holds):
+            # The wallet shows live_amount_display. Principal and carry stay on the row.
             rows.append(
                 HoldView(
                     hold_id=row.hold_id,
                     term_cid=row.term_cid,
-                    amount=Money(row.asset_id, row.exponent, row.live_amount),
+                    amount=_copied(
+                        row.asset_id,
+                        row.exponent,
+                        row.live_amount,
+                        row.live_amount_display,
+                        route,
+                        f"/holds/{index}/live_amount_display",
+                    ),
                     state=row.state,
                     window_label=row.max_hold_epochs,
                     note=row.hold_id,
@@ -536,27 +585,49 @@ class SdkLocalAgentPort:
     def _quote_view(self, offer: OfferView, pinned: PinnedTermsResponse, revision: Any) -> QuoteView:
         protocol = pinned.protocol_terms
         # Hold previews omit asset_id. Both fields below are on this same
-        # pinned-terms object. The amount strings are copied, not added.
+        # pinned-terms object. Display strings are copied, not added.
         asset = protocol.asset_id
         exponent = protocol.exponent
+        route = f"GET /agent/v1/terms/{pinned.term_cid}"
         lines: list[LabelledMoney] = []
-        for preview in pinned.hold_previews:
+        for index, preview in enumerate(pinned.hold_previews):
             lines.append(
                 LabelledMoney(
                     f"{preview.hold_id} principal",
-                    Money(asset, exponent, preview.principal_amount),
+                    _copied(
+                        asset,
+                        exponent,
+                        preview.principal_amount,
+                        preview.principal_amount_display,
+                        route,
+                        f"/hold_previews/{index}/principal_amount_display",
+                    ),
                 )
             )
             lines.append(
                 LabelledMoney(
                     f"{preview.hold_id} carry",
-                    Money(asset, exponent, preview.carry_amount),
+                    _copied(
+                        asset,
+                        exponent,
+                        preview.carry_amount,
+                        preview.carry_amount_display,
+                        route,
+                        f"/hold_previews/{index}/carry_amount_display",
+                    ),
                 )
             )
             lines.append(
                 LabelledMoney(
                     f"{preview.hold_id} locked",
-                    Money(asset, exponent, preview.locked_amount),
+                    _copied(
+                        asset,
+                        exponent,
+                        preview.locked_amount,
+                        preview.locked_amount_display,
+                        route,
+                        f"/hold_previews/{index}/locked_amount_display",
+                    ),
                 )
             )
         author = _txt(getattr(revision, "author_principal", "")) or offer.counterparty_id
@@ -572,10 +643,24 @@ class SdkLocalAgentPort:
             offer_id=offer.offer_id,
             episode_id=fingerprint,
             term_cid=pinned.term_cid,
-            price=Money(asset, exponent, protocol.price),
+            price=_copied(
+                asset,
+                exponent,
+                protocol.price,
+                protocol.price_display,
+                route,
+                "/protocol_terms/price_display",
+            ),
             refundable_hold=None,
             carry_buffer=None,
-            total_to_lock=Money(total.asset_id, total.exponent, total.amount),
+            total_to_lock=_copied(
+                total.asset_id,
+                total.exponent,
+                total.amount,
+                total.amount_display,
+                route,
+                "/all_in_total/amount_display",
+            ),
             lock_lines=tuple(lines),
             counterparty_fingerprint=fingerprint,
             expiry_label=expiry,
@@ -720,7 +805,14 @@ class SdkLocalAgentPort:
         amount = None
         if operation.exposure:
             first = operation.exposure[0]
-            amount = Money(first.asset_id, first.exponent, first.amount)
+            amount = _copied(
+                first.asset_id,
+                first.exponent,
+                first.amount,
+                first.amount_display,
+                f"GET /agent/v1/operations/{operation.operation_id}",
+                "/exposure/0/amount_display",
+            )
         approval = operation.approval.url if operation.approval is not None else None
         # signer_invoked is a bool. The operation object has no call count.
         invoked = "true" if operation.signer_invoked else "false"
@@ -820,61 +912,59 @@ class SdkLocalAgentPort:
             bom = client.get_bom(digest)
         except NotFoundError:
             return None
-        holds = {row.hold_id: row for row in client.list_holds().holds}
+        # receipt.final and hold.updated name bare integers (payer_net_cost,
+        # payee_amount, demurrage, rebate, returned) and no display twin.
+        # Those figures are not shown. The lines are the hold-row display
+        # strings and this operation's exposure display.
+        listed = client.list_holds().holds
         amounts: list[LabelledMoney] = []
-        fees: list[LabelledMoney] = []
-        for event in events:
-            if event.operation_id != source_id or str(event.kind) != "hold.updated":
+        hold_route = "GET /agent/v1/holds"
+        for index, row in enumerate(listed):
+            if operation.term_cid is None or row.term_cid != operation.term_cid:
                 continue
-            hold_id = _payload_text(event.payload, "hold_id") or ""
-            row = holds.get(hold_id)
-            if row is None:
-                continue
-            # The event names the digits and the hold_id. The asset comes from
-            # that hold row. The digit string is copied.
-            for key, bucket in (
-                ("payee_amount", amounts),
-                ("rebate", amounts),
-                ("returned", amounts),
-                ("demurrage", fees),
+            for name, digits, shown in (
+                ("principal_amount", row.principal_amount, row.principal_amount_display),
+                ("carry_amount", row.carry_amount, row.carry_amount_display),
+                ("locked_amount", row.locked_amount, row.locked_amount_display),
+                ("live_amount", row.live_amount, row.live_amount_display),
             ):
-                digits = _payload_text(event.payload, key)
-                if digits is None or _INT.fullmatch(digits) is None:
-                    continue
-                bucket.append(
+                amounts.append(
                     LabelledMoney(
-                        f"{key} {hold_id}",
-                        Money(row.asset_id, row.exponent, digits),
+                        f"{name} {row.hold_id}",
+                        _copied(
+                            row.asset_id,
+                            row.exponent,
+                            digits,
+                            shown,
+                            hold_route,
+                            f"/holds/{index}/{name}_display",
+                        ),
                     )
                 )
-        net = None
-        net_digits = _payload_text(final.payload, "payer_net_cost")
-        asset, exponent = self._asset_for_term(operation.term_cid)
-        if net_digits and _INT.fullmatch(net_digits) and asset is not None and exponent is not None:
-            # payer_net_cost has no asset of its own. The asset is the pinned
-            # terms of the term_cid on this operation. The digits are copied.
-            net = Money(asset, exponent, net_digits)
         held: list[LabelledMoney] = []
-        for row in holds.values():
-            if row.term_cid == operation.term_cid and row.state == "OPEN":
-                held.append(LabelledMoney(row.hold_id, Money(row.asset_id, row.exponent, row.live_amount)))
+        if operation.exposure:
+            first = operation.exposure[0]
+            held.append(
+                LabelledMoney(
+                    "exposure",
+                    _copied(
+                        first.asset_id,
+                        first.exponent,
+                        first.amount,
+                        first.amount_display,
+                        f"GET /agent/v1/operations/{operation.operation_id}",
+                        "/exposure/0/amount_display",
+                    ),
+                )
+            )
         return ReceiptView(
             operation_id=source_id,
             amounts=tuple(amounts),
-            fee_lines=tuple(fees),
+            fee_lines=(),
             held=tuple(held),
-            net_cost=net,
+            net_cost=None,
             bom=self._bom_view(bom, operation),
         )
-
-    def _asset_for_term(self, term_cid: str | None) -> tuple[str | None, int | None]:
-        if term_cid is None:
-            return None, None
-        try:
-            pinned = self._api().get_terms(term_cid)
-        except NotFoundError:
-            return None, None
-        return pinned.protocol_terms.asset_id, pinned.protocol_terms.exponent
 
     def _bom_view(self, bom: BomResponse, operation: OperationResponse) -> BillOfMaterials:
         entries = tuple(

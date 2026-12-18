@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
 
 _IDEM_RE = re.compile(IDEMPOTENCY_KEY_PATTERN)
+_MAX_UNTYPED_DRAFT_BYTES = 65_536
 
 
 def _emit_request_log(
@@ -137,6 +138,18 @@ def _install_draft_deny_shim(app: FastAPI, engine: AgentNodeEngine) -> None:
                 caller = engine.authenticate_app(parts[1].strip())
                 if caller is not None and "draft" in caller.capabilities:
                     raw = await request.body()
+                    if len(raw) > _MAX_UNTYPED_DRAFT_BYTES:
+                        err_large = ApiProblemError.from_api_error(
+                            ApiErrorCode.PROPOSAL_TOO_LARGE,
+                            f"draft body exceeds {_MAX_UNTYPED_DRAFT_BYTES} byte cap",
+                            instance=drafts_path,
+                        )
+                        prob = err_large.to_problem(instance=drafts_path)
+                        return JSONResponse(
+                            status_code=prob.status,
+                            content=prob.model_dump(mode="json"),
+                            media_type=PROBLEM_MEDIA_TYPE,
+                        )
                     try:
                         parsed = loads_strict(raw, reject_noncanonical=False)
                     except CanonicalError:

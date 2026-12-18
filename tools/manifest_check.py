@@ -168,10 +168,27 @@ def validate_manifest(manifest):
             bad("%s has a bad plane" % name)
         if not str(service.get("image", "")).startswith("wwaa-poc/"):
             bad("%s image is not wwaa-poc" % name)
+        if service.get("image") == "wwaa-poc/stub:local":
+            if service.get("milestone") in ("M0", "M1"):
+                bad("%s (milestone %s) must not use the stub image" % (name, service.get("milestone")))
+            if not str(service.get("stub_reason") or "").strip():
+                bad("%s uses the stub image without a stub_reason" % name)
         if service.get("uid") == 0 and name != "vol-init":
             bad("%s is root" % name)
         if service.get("cap_add") and name != "vol-init":
             bad("%s adds capabilities" % name)
+        senv = service.get("environment") or {}
+        for secret_env in ("WWAA_APP_TOKEN", "WWAA_HOOKS_TOKEN", "WWAA_CONTROL_TOKEN"):
+            if secret_env in senv:
+                bad("%s must not set secret env %s" % (name, secret_env))
+        if service.get("milestone") == "M1":
+            for dep in service.get("depends_on") or []:
+                dep_svc = services.get(dep.get("service")) or {}
+                if dep_svc.get("milestone") in ("M4", "M5"):
+                    bad(
+                        "%s (M1) must not depend on later-milestone service %s (%s)"
+                        % (name, dep.get("service"), dep_svc.get("milestone"))
+                    )
         if "module" not in service:
             bad("%s is missing the module field" % name)
         else:
@@ -181,6 +198,28 @@ def validate_manifest(manifest):
                     bad("%s deployment service must have module null" % name)
             elif not isinstance(mod, str) or not _MODULE_RE.fullmatch(mod):
                 bad("%s has invalid module %r" % (name, mod))
+        if service.get("image") != "wwaa-poc/stub:local" and service.get("module") == "wwaa_services.agent_node":
+            for req_key in (
+                "WWAA_RUNTIME",
+                "WWAA_ACCOUNT_ID",
+                "WWAA_APP_ID",
+                "WWAA_GENESIS_PATH",
+                "WWAA_DATA_DIR",
+                "WWAA_SIGNER_SOCK_DIR",
+                "WWAA_LEDGER_URL",
+                "WWAA_CONSOLE_ORIGIN",
+                "WWAA_APP_TOKEN_FILE",
+                "WWAA_MAX_STATUS_AGE",
+                "WWAA_DEMO_HOOKS",
+            ):
+                if req_key not in senv or not str(senv.get(req_key)).strip():
+                    bad("%s missing required agent_node env %s" % (name, req_key))
+            if str(senv.get("WWAA_DEMO_HOOKS")) != "0":
+                bad("%s must keep WWAA_DEMO_HOOKS=0 in this round" % name)
+        if service.get("image") != "wwaa-poc/stub:local" and service.get("plane") == "application":
+            for req_key in ("WWAA_NODE_URL", "WWAA_APP_TOKEN_FILE", "WWAA_PUBLIC_ORIGIN"):
+                if not str(senv.get(req_key) or "").strip():
+                    bad("%s missing required application env %s" % (name, req_key))
     if services.get("vol-init", {}).get("cap_add") != ["CHOWN", "FOWNER", "FSETID"]:
         bad("vol-init capabilities are not CHOWN, FOWNER and FSETID only")
     if by_milestone != MILESTONES:
@@ -356,9 +395,20 @@ def validate_manifest(manifest):
             bad("socket path or peer uid on %s" % name)
         if described.get("image") != "wwaa-poc/stub:local":
             senv = described.get("environment") or {}
-            for req_key in ("WWAA_SOCKET_DIR", "WWAA_AUDIT_LOG", "WWAA_ALLOWED_UIDS", "WWAA_ACCOUNT_ID", "WWAA_READY_FILE"):
+            for req_key in (
+                "WWAA_SOCKET_DIR",
+                "WWAA_AUDIT_LOG",
+                "WWAA_ALLOWED_UIDS",
+                "WWAA_GENESIS_PATH",
+                "WWAA_READY_FILE",
+            ):
                 if not senv.get(req_key):
                     bad("%s missing required signer env %s" % (name, req_key))
+            if name == "nomad-signer":
+                if senv.get("WWAA_ACCOUNT_ID"):
+                    bad("standby nomad-signer must not set WWAA_ACCOUNT_ID (ruling 16)")
+            elif not senv.get("WWAA_ACCOUNT_ID"):
+                bad("%s missing required signer env WWAA_ACCOUNT_ID" % name)
     cold_svc = services.get("cold-device") or {}
     cold = [sock["path"] for sock in cold_svc.get("sockets") or []]
     if cold != ["/run/wwaa/cold.sock"]:
@@ -372,6 +422,7 @@ def validate_manifest(manifest):
             "WWAA_COLD_ALLOWED_UIDS",
             "WWAA_COLD_OWNERS",
             "WWAA_READY_FILE",
+            "WWAA_SEED_FILE",
         ):
             if not cenv.get(req_key):
                 bad("cold-device missing required env %s" % req_key)
@@ -389,6 +440,8 @@ def validate_manifest(manifest):
                 bad("bootstrap missing required env %s" % req_key)
         if benv.get("WWAA_SIGNING_PROFILE") != "production-128s":
             bad("bootstrap must use WWAA_SIGNING_PROFILE=production-128s in the stack")
+        if "WWAA_ALLOW_UNSIGNED_ACCEPTANCES" in benv:
+            bad("bootstrap must not set WWAA_ALLOW_UNSIGNED_ACCEPTANCES in the manifest")
     verify = [sock["path"] for sock in services.get("nomad-verify2", {}).get("sockets") or []]
     if verify != ["/run/wwaa-verify2/verify2.sock"]:
         bad("socket path on nomad-verify2")
@@ -643,6 +696,11 @@ def compare_config(manifest, files, config, env):
                     bad("healthcheck %s %r != %r" % (key, got.get(key), source["healthcheck"].get(key)))
         elif live.get("healthcheck"):
             bad("unexpected healthcheck")
+        m_svc = manifest["services"].get(name) or {}
+        if m_svc.get("module") == "wwaa_services.agent_node" and m_svc.get("image") != "wwaa-poc/stub:local":
+            hc_urls = [u for u in str(live_env.get("WWAA_HEALTH", "")).split(",") if u]
+            if len(hc_urls) != 1 or not hc_urls[0].endswith(":7000/healthz"):
+                bad("agent_node WWAA_HEALTH must probe only mesh :7000/healthz (CR-NODE-05), got %r" % (hc_urls,))
         if live.get("ports") and name != "edge-proxy":
             bad("published ports exist only on edge-proxy")
         for host_ip, _published, _target in _live_ports(live):

@@ -108,6 +108,10 @@ LedgerAccountKindName = Literal[
 ]
 LedgerHoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED"]
 PolicyUpdateRecordType = Literal["auth.policy_update", "client.rebind"]
+LedgerEvidenceRecordType = Literal["wwap.envelope", "obs.cosigned", "equivocation.evidence"]
+LEDGER_EVIDENCE_ENVELOPE_TYPES: frozenset[str] = frozenset(
+    {"obs.cosigned", "obs.statement", "equivocation.evidence"}
+)
 
 LedgerProblemCodeName = Literal[
     "SCHEMA_INVALID",
@@ -451,11 +455,73 @@ class SequencerHealthResponse(_StrictLedgerModel):
     threshold: int = Field(ge=1, le=64)
 
 
+class LedgerEvidenceItem(_StrictLedgerModel):
+    """Typed, strictly validated self-authenticating evidence record on ``LedgerOpRequest``.
+
+    Accepts only frozen core records (no new record types invented):
+    - ``wwap.envelope`` carrying ``obs.cosigned``, co-signed ``obs.statement``
+      (at least two ``signature.block`` entries in ``att``), or
+      ``equivocation.evidence`` (amendments 2 and 4).
+    - ``obs.cosigned`` (co-signed observation statement with >=2 signatures).
+    - ``equivocation.evidence`` (amendment 4 equivocation body, carrying
+      ``first_checkpoint``/``second_checkpoint`` or
+      ``first_statement``/``second_statement`` when bodies are attached).
+    """
+
+    record_type: LedgerEvidenceRecordType
+    body: dict[str, Any] = Field(
+        description=(
+            "Frozen core record validated strictly via wwaa_core.types.validate "
+            "(co-signed observation statement envelope or amendment-4 equivocation body)."
+        )
+    )
+
+    @model_validator(mode="after")
+    def _validate_evidence_body(self) -> LedgerEvidenceItem:
+        if not isinstance(self.body, dict):
+            raise ValueError(f"{self.record_type} must be a JSON object")
+        try:
+            dumps(self.body)
+            validated = validate(self.record_type, self.body)
+        except (SchemaError, CanonicalError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid ledger evidence {self.record_type}: {exc}") from exc
+        if self.record_type == "wwap.envelope":
+            env_type = validated.get("type")
+            if env_type not in LEDGER_EVIDENCE_ENVELOPE_TYPES:
+                raise ValueError(
+                    f"wwap.envelope evidence type must be one of "
+                    f"{sorted(LEDGER_EVIDENCE_ENVELOPE_TYPES)}, got {env_type!r}"
+                )
+            if env_type == "obs.statement" and len(validated.get("att", ())) < 2:
+                raise ValueError(
+                    "obs.statement evidence envelope must carry at least two co-signatures in att"
+                )
+        self.body = validated
+        return self
+
+
 class LedgerOpRequest(_StrictLedgerModel):
-    """Submit one signed ``wwap.envelope`` to ``POST /ledger/v1/ops``."""
+    """Submit one ``wwap.envelope`` (with optional self-authenticating evidence) to ``POST /ledger/v1/ops``.
+
+    An operation submitted with self-authenticating ``evidence`` (such as a
+    co-signed observation envelope) and no new delegate signature (an unsigned
+    ``vouch.instruction`` envelope with ``att: []``) is how a co-signed
+    observation settles a hold without invoking the delegate signer again
+    (ruling 15, "One place asks the delegate signer").
+    """
 
     operation_id: IdentStr
     envelope: WireEnvelope
+    evidence: list[LedgerEvidenceItem] = Field(
+        default_factory=list,
+        max_length=32,
+        description=(
+            "Optional self-authenticating evidence records (co-signed observation "
+            "statement envelopes or amendment-4 equivocation bodies). Submitting a "
+            "hold settlement with co-signed observation evidence and no new delegate "
+            "signature is how a co-signed observation settles a hold (ruling 15)."
+        ),
+    )
     await_finality: bool = True
     wait_ms: int = Field(default=5000, ge=0, le=30000)
 
@@ -1392,6 +1458,7 @@ class ValidatorClient(_BaseLedgerClient):
 
 
 __all__ = [
+    "LEDGER_EVIDENCE_ENVELOPE_TYPES",
     "SEQUENCER_NETWORK",
     "SEQUENCER_PORT",
     "VALIDATOR_NETWORK",
@@ -1405,6 +1472,8 @@ __all__ = [
     "LedgerAccountResponse",
     "LedgerAccountRow",
     "LedgerClientError",
+    "LedgerEvidenceItem",
+    "LedgerEvidenceRecordType",
     "LedgerFrozenSlice",
     "LedgerHoldResponse",
     "LedgerOpRequest",

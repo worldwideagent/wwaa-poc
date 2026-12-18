@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.broker import BudgetLedger, GateSnapshot, PinnedTermsEntry, evaluate
+from wwaa_core.broker import BudgetLedger, GateSnapshot, PinnedTermsEntry, ProposedEffect, evaluate
 from wwaa_core.canonical import dumps, format_hex, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import sign as pq_sign
@@ -161,12 +161,14 @@ def test_load_genesis_is_immutable_canonical_and_matches_quorum_digest(
     assert genesis.account_for_runtime("alex") is not None
     assert genesis.account_for_runtime("alex").account_id == "alex"  # type: ignore[union-attr]
 
-    # Initial royalty acceptances bound to enrolled cold roots
+    # Initial royalty acceptances signed by enrolled cold roots
     assert len(genesis.initial_acceptances) == 2
     for acc in genesis.initial_acceptances:
         payee = genesis.account(acc.account_id)
         assert payee.cold_root_key is not None
         assert acc.cold_root_key_id == payee.cold_root_key.key_id
+        assert acc.signed is True
+        assert acc.signature_block is not None
 
 
 @pytest.mark.crypto
@@ -178,9 +180,10 @@ def test_quorum_verification_with_loaded_genesis_128f_profile(
     genesis = load(bootstrapped_genesis_128f)
     assert genesis.validators.signing_profile is SigningProfile.TEST_128F
     assert genesis.demo_flags.redteam_enabled is True
-    # Optional redteam k_old was enrolled as second delegate on sam
+    # Optional redteam k-old was enrolled as second delegate on sam
     sam_acct = genesis.account("sam")
     assert len(sam_acct.delegate_keys) == 2
+    assert "k-old" in genesis.delegate_keys_by_label("sam")
 
     proposed = build_checkpoint(
         height=0,
@@ -367,6 +370,16 @@ def test_gate_snapshot_builds_for_every_owner_and_payee(
         assert owner.runtime_id in snap.delegate_bindings
         assert owner.node_id in snap.delegate_bindings
         # Evaluate with empty mandate chain -> fails closed cleanly (VERIFICATION_UNAVAILABLE, no crash)
+        counterparty = "alex" if owner.account_id != "alex" else "sam"
+        interest = validate(
+            "route.interest",
+            {
+                "schema": "wwaa-poc/route.interest/1",
+                "topic_prefix": "poc",
+                "coarse_scope": "poc:discover",
+                "max_results": "10",
+            },
+        )
         draft = validate(
             "draft_intent",
             {
@@ -375,7 +388,7 @@ def test_gate_snapshot_builds_for_every_owner_and_payee(
                 "action_kind": ActionKind.DISCOVER.value,
                 "purpose": "poc:discover",
                 "data_scope": ["poc:summary"],
-                "recipient_authority_id": "alex" if owner.account_id != "alex" else "sam",
+                "recipient_authority_id": counterparty,
                 "proposed_params": {"term_cid": None, "in_reply_to": None, "app_terms": None},
                 "expires_at": "100",
                 "source_manifest_digest": "s512:" + ("55" * 64),
@@ -394,6 +407,12 @@ def test_gate_snapshot_builds_for_every_owner_and_payee(
                 mandate_chain=(),
                 budget_ledger=BudgetLedger(),
                 execution_domain_digest=genesis.ledger.execution_domain_digest,
+                proposed_effect=ProposedEffect(
+                    payload_type="route.interest",
+                    payload=interest,
+                    audience=counterparty,
+                ),
+                ledger_issuer=genesis.ledger_issuer(),
             ),
         )
         assert ev.decision is Decision.INDETERMINATE
@@ -501,9 +520,21 @@ def test_gate_allows_real_cold_signed_mandate_for_every_owner(
                 mandate_chain=(SignedMandate(body=mandate, signature=sig_block),),
                 budget_ledger=BudgetLedger(),
                 execution_domain_digest=genesis.ledger.execution_domain_digest,
-                pinned_terms={term_cid: PinnedTermsEntry(terms=terms, carry_amount=10_000)},
+                pinned_terms={
+                    term_cid: PinnedTermsEntry(
+                        terms=terms,
+                        carry_amount=10_000,
+                        payee_account_id=counterparty,
+                    )
+                },
                 audience=mandate["audience"],
                 operation_id=f"op-gate-{owner.account_id}",
+                proposed_effect=ProposedEffect(
+                    payload_type="terms",
+                    payload=terms,
+                    audience=genesis.ledger_issuer(),
+                ),
+                ledger_issuer=genesis.ledger_issuer(),
             ),
         )
         assert evaluation.decision is Decision.ALLOW, (

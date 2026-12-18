@@ -1,29 +1,14 @@
-"""Fail-closed loader and invoker for the stateless signer re-check hook.
+"""Fail-closed loader and invoker for stateless signer re-checks.
 
-Before ``SIGN_DISPATCH`` and ``SIGN_CHILD_MANDATE`` the isolated signer loads a
-stateless re-check callable by dotted ``module:attr`` name (default
-``wwaa_core.broker:recheck_stateless``) and invokes it with the exact signature
-of ``wwaa_core.broker.stateless.recheck_stateless``:
-
-    recheck_stateless(
-        sign_request,
-        key_record,
-        *,
-        key_role=...,
-        allowed_ops=...,
-        current_epoch=...,
-        policy_epoch=...,
-        payload_type=...,
-        payload_body=...,
-        mandate_chain=...,
-        public_keys=...,
-        cold_root_key_id=...,
-        amount=...,
-        fee_amount=...,
-        asset_id=...,
-        action_kind=...,
-        per_action_limits=...,
-    ) -> list[ReasonCode]
+Provides two entry points:
+1. ``run_gated_send_recheck(...)`` (Ruling 14 / Finding 2): calls frozen
+   ``wwaa_core.broker.stateless.recheck_gated_send(...)`` for EVERY
+   ``SIGN_WWAP_ENVELOPE`` request using only the signer's pinned cold root, its
+   own delegate key id, its own applied policy epoch, and genesis label-to-key
+   bindings (zero caller-asserted amounts, action kinds, or clocks).
+2. ``run_recheck_hook(...)``: calls the configured dotted-name stateless hook
+   (default ``wwaa_core.broker:recheck_stateless``) before
+   ``SIGN_CHILD_MANDATE``.
 
 Return value interpretation is strict and fail-closed:
 - An empty ``list`` or ``tuple`` means every stateless check passed (proceed).
@@ -39,6 +24,7 @@ import importlib
 from collections.abc import Callable, Mapping, Sequence, Set
 from typing import Any
 
+from wwaa_core.broker.stateless import recheck_gated_send
 from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates.models import SignedMandate
@@ -78,19 +64,38 @@ def deserialize_mandate_chain(
     return tuple(out)
 
 
-def deserialize_per_action_limits(
-    raw_limits: Mapping[str, Sequence[Mapping[str, Any]]] | None,
-) -> dict[str, dict[tuple[str, str], int | str]] | None:
-    """Convert wire per-action limit rows into the tuple-keyed mapping expected by ``recheck_stateless``."""
-    if raw_limits is None:
-        return None
-    out: dict[str, dict[tuple[str, str], int | str]] = {}
-    for mandate_digest, rows in raw_limits.items():
-        inner: dict[tuple[str, str], int | str] = {}
-        for row in rows:
-            inner[(row["action_kind"], row["asset_id"])] = row["max_amount"]
-        out[mandate_digest] = inner
-    return out
+def run_gated_send_recheck(
+    *,
+    signed_context: Mapping[str, Any],
+    payload_type: str,
+    payload: Mapping[str, Any],
+    action_intent: Mapping[str, Any],
+    authorization: Mapping[str, Any],
+    mandate_chain: Sequence[SignedMandate],
+    public_keys: Mapping[str, Mapping[str, Any]],
+    cold_root_key_id: str,
+    signer_delegate_key_id: str,
+    signer_policy_epoch: int,
+    delegate_bindings: Mapping[str, str | frozenset[str]] | None = None,
+) -> tuple[SignerResult, ReasonCode | None]:
+    """Run ``wwaa_core.broker.stateless.recheck_gated_send`` fail-closed for every request."""
+    try:
+        outcome = recheck_gated_send(
+            signed_context=signed_context,
+            payload_type=payload_type,
+            payload=payload,
+            action_intent=action_intent,
+            authorization=authorization,
+            mandate_chain=mandate_chain,
+            public_keys=public_keys,
+            cold_root_key_id=cold_root_key_id,
+            signer_delegate_key_id=signer_delegate_key_id,
+            signer_policy_epoch=signer_policy_epoch,
+            delegate_bindings=delegate_bindings,
+        )
+    except Exception:
+        return SignerResult.REFUSED, ReasonCode.VERIFICATION_UNAVAILABLE
+    return _interpret_reason_sequence(outcome)
 
 
 def run_recheck_hook(
@@ -163,7 +168,7 @@ def _interpret_reason_sequence(outcome: Any) -> tuple[SignerResult, ReasonCode |
 __all__ = [
     "DEFAULT_RECHECK_HOOK",
     "deserialize_mandate_chain",
-    "deserialize_per_action_limits",
     "load_recheck_callable",
+    "run_gated_send_recheck",
     "run_recheck_hook",
 ]

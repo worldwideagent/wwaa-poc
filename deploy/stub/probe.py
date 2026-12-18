@@ -3,10 +3,12 @@
 The edge image and the stub image both carry this file. It uses only the
 standard library so a read-only, capability-dropped container can run it.
 """
+import hashlib
 import json
 import os
 import socket
 import sys
+import urllib.error
 import urllib.request
 
 
@@ -90,12 +92,39 @@ def cmd_http(url, host_header=None):
     headers = {"Host": host_header} if host_header else {}
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=5) as response:
+        with urllib.request.urlopen(req, timeout=20) as response:
             body = response.read(262144)
     except OSError as exc:
         print("http-fail", type(exc).__name__, getattr(exc, "code", ""))
         return
     sys.stdout.buffer.write(b"http-ok " + body + b"\n")
+
+
+def cmd_http_status(url, bearer_file=None):
+    """Send GET to url with optional bearer token read locally from bearer_file; print JSON status."""
+    headers = {}
+    if bearer_file:
+        with open(bearer_file, "r", encoding="utf-8") as handle:
+            token = handle.read().strip()
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            body = response.read(4096).decode("utf-8", "replace")
+            print(json.dumps({"status": response.status, "body": body}, sort_keys=True))
+    except urllib.error.HTTPError as exc:
+        body = exc.read(4096).decode("utf-8", "replace")
+        print(json.dumps({"status": exc.code, "body": body}, sort_keys=True))
+    except OSError as exc:
+        print(json.dumps({"error": type(exc).__name__, "errno": exc.errno}, sort_keys=True))
+
+
+def cmd_token_digest(path):
+    """Print length and SHA-256 hex digest of a token file without ever printing its contents."""
+    with open(path, "r", encoding="utf-8") as handle:
+        token = handle.read().strip()
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    print(json.dumps({"len": len(token), "sha256": digest}, sort_keys=True))
 
 
 def cmd_peer(path):
@@ -248,6 +277,10 @@ def main(argv):
         cmd_tcp(argv[2], argv[3])
     elif command == "http":
         cmd_http(argv[2], argv[3] if len(argv) > 3 else None)
+    elif command == "http-status":
+        cmd_http_status(argv[2], argv[3] if len(argv) > 3 else None)
+    elif command == "token-digest":
+        cmd_token_digest(argv[2])
     elif command == "peer":
         cmd_peer(argv[2])
     elif command == "write":

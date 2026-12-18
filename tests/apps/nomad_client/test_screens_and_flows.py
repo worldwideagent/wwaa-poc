@@ -210,7 +210,7 @@ def test_full_act3_exit_drill_walkthrough_via_forms() -> None:
             "operation_key": op_key,
             "dispute_id": "disp-heating-3",
             "term_cid": TERM_CID_ACT3,
-            "hold_id": "H4-booking-3",
+            "hold_id": "h4-booking-3",
         },
     )
     assert acc_resp.status_code == 200
@@ -288,7 +288,7 @@ def test_mandate_request_returns_link_only_handoff_to_owner_console() -> None:
     client, port = make_client("imported")
     page = client.get("/mandate")
     assert page.status_code == 200
-    assert "M3-sam-nomad" in page.text
+    assert "m3-sam-nomad" in page.text
     csrf, op_key = extract_csrf_and_op_key(page.text)
 
     resp = client.post(
@@ -361,7 +361,7 @@ def test_csrf_token_required() -> None:
             {
                 "dispute_id": "disp-heating-3",
                 "term_cid": TERM_CID_ACT3,
-                "hold_id": "H4-booking-3",
+                "hold_id": "h4-booking-3",
             },
             id="dispute-accept",
         ),

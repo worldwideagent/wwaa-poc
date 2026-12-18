@@ -552,10 +552,13 @@ def test_hooks_auth_501_strictness_and_roundtrips() -> None:
                 call()
             assert exc_info.value.status_code == 501
 
-    # Strictness: unknown fault, non-forward clock, float hours, missing Idempotency-Key -> 400.
+    # Ruling 17: unknown fault identifier -> 404 NOT_FOUND; malformed identifier & missing Idempotency-Key -> 400.
     hdrs = {"Authorization": f"Bearer {HOOKS_TOKEN}", "Idempotency-Key": "k-bad"}
     with httpx.Client(base_url="http://node-a:7900", transport=SyncASGITransport(node_unimpl)) as raw:
-        assert raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "arbitrary_fault"}).status_code == 400
+        r_unknown = raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "arbitrary_fault"})
+        assert r_unknown.status_code == 404
+        assert r_unknown.json()["code"] == "NOT_FOUND"
+        assert raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "bad fault!"}).status_code == 400
         assert raw.post("/demo/v1/faults", headers={"Authorization": f"Bearer {HOOKS_TOKEN}"}, json={"fault": "drop_ack_once"}).status_code == 400
 
     with httpx.Client(base_url="http://seq:7900", transport=SyncASGITransport(seq_unimpl)) as raw:
@@ -576,3 +579,33 @@ def test_hooks_auth_501_strictness_and_roundtrips() -> None:
         assert adv.new_epoch == "72"
         assert adv.tx_id == "tx-clock-1"
         assert sc.get_hooks_log().entries[0].hours == 72
+
+
+@pytest.mark.unit
+def test_unknown_demo_hook_name_answers_404_not_found() -> None:
+    """Ruling 17: unknown fault identifier is accepted by the request schema and answered 404 NOT_FOUND."""
+    from wwaa_services.agent_node.hooks_contract import export_node_hooks_openapi
+
+    # Request model accepts a plain identifier (not rejected as 400 by a closed Literal).
+    req = NodeFaultRequest(fault="arbitrary_unknown_hook", active=True)
+    assert req.fault == "arbitrary_unknown_hook"
+
+    node_unimpl = create_node_hooks_app(UnimplementedNodeHooksBackend({HOOKS_TOKEN}), enabled=True)
+    hdrs = {"Authorization": f"Bearer {HOOKS_TOKEN}", "Idempotency-Key": "k-unknown-hook"}
+    with httpx.Client(base_url="http://node-a:7900", transport=SyncASGITransport(node_unimpl)) as raw:
+        resp = raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "arbitrary_unknown_hook"})
+        assert resp.status_code == 404
+        assert resp.headers["content-type"].startswith(PROBLEM_MEDIA_TYPE)
+        body = resp.json()
+        assert body["code"] == "NOT_FOUND"
+        assert body["status"] == 404
+
+        # Malformed non-identifier fault name still returns 400 SCHEMA_INVALID.
+        bad = raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "not a valid id!"})
+        assert bad.status_code == 400
+        assert bad.json()["code"] == "SCHEMA_INVALID"
+
+    # OpenAPI snapshot documents 404 on POST /demo/v1/faults.
+    doc = export_node_hooks_openapi()
+    post_responses = doc["paths"]["/demo/v1/faults"]["post"]["responses"]
+    assert "404" in post_responses

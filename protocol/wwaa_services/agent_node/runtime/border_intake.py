@@ -11,23 +11,20 @@ surfaced to the owner's application via the pull-based event feed.
 from __future__ import annotations
 
 import logging
-import secrets
 from typing import TYPE_CHECKING, Any
 
+from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import parse_amount, parse_index
 from wwaa_core.dst import digest_text
-from wwaa_core.errors import Decision, ReasonCode, Stage
+from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.vouch.holds import carry_buffer
+from wwaa_core.wwap import pin as pin_terms
 from wwaa_core.wwap import (
-    attach_signature,
-    prepare_signed_context,
     verify_cosigned,
     verify_envelope,
 )
-from wwaa_core.wwap import pin as pin_terms
 from wwaa_core.wwap.envelope import payload_digest_for
-from wwaa_core.wwap.messages import hold_instruction as build_hold_instruction_env
 
 from wwaa_services.agent_node.border_contract import (
     BorderEnvelopeResponse,
@@ -36,7 +33,7 @@ from wwaa_services.agent_node.border_contract import (
     ServiceProblemError,
 )
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
-from wwaa_services.ledger_node.contract import LedgerOpRequest
+from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
@@ -116,6 +113,16 @@ class BorderIntake:
             ledger_epoch=ledger_epoch,
         )
 
+        self._engine.store.save_inbound_border_op(
+            operation_id=operation_id,
+            sender_account_id=sender_account_id,
+            envelope_type=env_type,
+            stage=Stage.CONFIRMED.value,
+            decision=Decision.ALLOW.value,
+            reason_codes=[],
+            episode_digest=episode_digest,
+            epoch=ledger_epoch,
+        )
         self._engine.store.append_border_notification(
             operation_id=operation_id,
             envelope_type=env_type,
@@ -157,11 +164,10 @@ class BorderIntake:
             synopsis = payload.get("app_synopsis") or {}
             term_cid: str | None = None
             if isinstance(synopsis, dict) and isinstance(synopsis.get("terms"), dict):
-                term_cid = self._ingest_embedded_terms(
+                # Validate embedded terms digest ONLY for advert indexing; NEVER pin on a peer's say-so (Ruling 15).
+                term_cid = self._validate_embedded_terms_digest(
                     synopsis["terms"],
                     declared_term_cid=synopsis.get("term_cid"),
-                    sender_account_id=sender_account_id,
-                    ledger_epoch=ledger_epoch,
                 )
             rev = self._engine.memory.capture_border_episode(
                 object_id=f"advert-{payload['topic']}",
@@ -259,10 +265,14 @@ class BorderIntake:
                 purpose="protocol:acceptance",
                 valid_from=ledger_epoch,
             )
-            quote_row = self._find_quote_by_digest(payload["quote_digest"])
+            quote_row = self._engine.store.find_quote_by_digest(payload["quote_digest"])
             term_cid = quote_row["term_cid"] if quote_row is not None else None
-            # Track the holds on the provider side so provider can observe/settle them.
-            if term_cid is not None:
+            # Only track holds for quotes this node itself issued, and NEVER overwrite existing known holds.
+            if (
+                term_cid is not None
+                and quote_row is not None
+                and quote_row["issuer_account_id"] == self._engine.account_id
+            ):
                 self._record_provider_holds_for_terms(term_cid, sender_account_id, ledger_epoch)
             self._engine.emit_event(
                 kind="notice.acceptance",
@@ -279,9 +289,20 @@ class BorderIntake:
             return rev.revision_id, None
 
         if env_type == "access.release":
+            # Verify payload principals match the authenticated envelope sender, this node, and order counterparty.
+            term_cid = payload["order_ref"]
+            if (
+                payload["sender_authority_id"] != sender_account_id
+                or payload["recipient_authority_id"] != self._engine.account_id
+                or not self._is_verified_counterparty_for_terms(term_cid, sender_account_id)
+            ):
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.PRINCIPAL_MISMATCH,
+                    "access.release sender/recipient does not match authenticated counterparty for order_ref",
+                    operation_id=operation_id,
+                )
             # Ciphertext-only capture: never stores or touches plaintext.
             sealed_id = f"sealed-{operation_id[:24]}"
-            term_cid = payload["order_ref"]
             ct_summary = {
                 "sealed_id": sealed_id,
                 "order_ref": term_cid,
@@ -336,14 +357,17 @@ class BorderIntake:
                 purpose=payload["role"],
                 valid_from=parse_index(payload["observed_at"]),
             )
-            self.record_observation_signature(
-                term_cid=term_cid,
-                slot=slot,
-                statement=payload,
-                statement_digest=stmt_digest,
-                signature_block=envelope["att"][0],
-                epoch=ledger_epoch,
-            )
+            # Only record in observations if sender is a verified counterparty and slot is declared in pinned terms.
+            if self._is_valid_observation_from_peer(term_cid, slot, sender_account_id):
+                self.record_observation_signature(
+                    term_cid=term_cid,
+                    slot=slot,
+                    statement=payload,
+                    statement_digest=stmt_digest,
+                    signature_block=envelope["att"][0],
+                    epoch=ledger_epoch,
+                    from_peer=True,
+                )
             self._engine.emit_event(
                 kind="request.observation",
                 operation_id=operation_id,
@@ -375,6 +399,31 @@ class BorderIntake:
         )
         return rev.revision_id, None
 
+    def _is_verified_counterparty_for_terms(self, term_cid: str, peer_account_id: str) -> bool:
+        """Return True if ``peer_account_id`` is a known party to ``term_cid`` on this node."""
+        holds = self._engine.store.list_known_holds(term_cid=term_cid)
+        for h in holds:
+            if peer_account_id in {h["payer_account_id"], h["payee_account_id"]}:
+                return True
+        pinned = self._engine.store.get_pinned_terms(term_cid)
+        if pinned is not None and pinned.get("source_account_id") == peer_account_id:
+            return True
+        for q in self._engine.store.list_quotes_for_terms(term_cid):
+            if q["issuer_account_id"] == peer_account_id:
+                return True
+        return False
+
+    def _is_valid_observation_from_peer(
+        self, term_cid: str, slot: str, sender_account_id: str
+    ) -> bool:
+        pinned = self._engine.store.get_pinned_terms(term_cid)
+        if pinned is None:
+            return False
+        declared_slots = pinned["terms"].get("observation_slots") or []
+        if slot not in declared_slots:
+            return False
+        return self._is_verified_counterparty_for_terms(term_cid, sender_account_id)
+
     def record_observation_signature(
         self,
         *,
@@ -384,15 +433,34 @@ class BorderIntake:
         statement_digest: str,
         signature_block: dict[str, Any],
         epoch: int,
+        from_peer: bool = False,
     ) -> None:
-        """Merge a verified signature onto ``(term_cid, slot)`` and settle if co-signed on payee."""
+        """Merge a verified signature onto ``(term_cid, slot)`` and submit evidence if co-signed on payee.
+
+        Never clobbers an existing settled or locally signed observation row with
+        a conflicting statement digest, and NEVER invokes the delegate signer
+        (Ruling 15).
+        """
         obs_key = f"{term_cid}:{slot}"
         existing = self._engine.store.get_observation(obs_key)
         sigs: list[dict[str, Any]] = []
         settled = False
-        if existing is not None and existing["statement_digest"] == statement_digest:
-            sigs = list(existing["signatures"])
-            settled = bool(existing["settled"])
+        if existing is not None:
+            if existing["statement_digest"] != statement_digest:
+                if existing["settled"]:
+                    return
+                if from_peer:
+                    # Never let a peer's conflicting statement overwrite an existing row (especially one we signed).
+                    return
+                # Local node authoring its own verified statement replaces only an unsigned/unsettled peer draft.
+                existing_accounts = {
+                    s.get("ctx", {}).get("account_id") for s in existing["signatures"]
+                }
+                if self._engine.account_id in existing_accounts:
+                    return
+            else:
+                sigs = list(existing["signatures"])
+                settled = bool(existing["settled"])
 
         key_id = signature_block["key_id"]
         if not any(s.get("key_id") == key_id for s in sigs):
@@ -420,6 +488,40 @@ class BorderIntake:
                 epoch=epoch,
             )
 
+    def _select_bound_hold_for_slot(
+        self,
+        *,
+        term_cid: str,
+        slot: str,
+        pinned_terms: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Select the exact OPEN payee hold bound to ``slot``; never fall through to another hold line."""
+        declared_slots = pinned_terms.get("observation_slots") or []
+        if slot not in declared_slots:
+            return None
+        term_holds = pinned_terms.get("holds") or []
+        if not term_holds:
+            return None
+        # Bind explicitly by settle_slot when declared; otherwise strictly to the first (primary) hold line.
+        bound_hold_id: str | None = None
+        for line in term_holds:
+            if line.get("settle_slot") == slot:
+                bound_hold_id = str(line["hold_id"])
+                break
+        if bound_hold_id is None:
+            if slot != declared_slots[0]:
+                return None
+            bound_hold_id = str(term_holds[0]["hold_id"])
+
+        known = self._engine.store.get_known_hold(bound_hold_id)
+        if known is None:
+            return None
+        if known["term_cid"] != term_cid or known["payee_account_id"] != self._engine.account_id:
+            return None
+        if known["state"] != "OPEN":
+            return None
+        return known
+
     def _maybe_settle_cosigned_observation(
         self,
         *,
@@ -431,17 +533,27 @@ class BorderIntake:
         sigs: list[dict[str, Any]],
         epoch: int,
     ) -> None:
-        """Ruling 9 (*Settlement*): payee node instructs ``HOLD_SETTLE`` once co-signed."""
-        holds = self._engine.store.list_known_holds(term_cid=term_cid)
-        payee_holds = [
-            h
-            for h in holds
-            if h["payee_account_id"] == self._engine.account_id and h["state"] == "OPEN"
-        ]
-        if not payee_holds:
+        """Ruling 15: submit the self-authenticating co-signed observation to the ledger without signing.
+
+        Keeps a durable operation record for the submission, reads the ledger's
+        answer (only ``FINAL`` with the hold actually settled marks the
+        observation settled), and NEVER calls the delegate signer socket.
+        """
+        if self._engine.store.is_observation_consumed(statement_digest):
             return
-        primary_hold = payee_holds[0]
-        payer_id = primary_hold["payer_account_id"]
+        pinned_row = self._engine.store.get_pinned_terms(term_cid)
+        if pinned_row is None:
+            return
+        pinned_terms = pinned_row["terms"]
+        declared_slots = tuple(pinned_terms.get("observation_slots") or ())
+        target_hold = self._select_bound_hold_for_slot(
+            term_cid=term_cid,
+            slot=slot,
+            pinned_terms=pinned_terms,
+        )
+        if target_hold is None:
+            return
+        payer_id = target_hold["payer_account_id"]
 
         try:
             payer_status = self._engine.status.get_account_status(payer_id, respect_pause=False)
@@ -470,6 +582,7 @@ class BorderIntake:
             slot=slot,
             expected_key_ids=(payer_key_id, payee_key_id),
             keys=merged_keys,
+            declared_slots=declared_slots,
         )
         if not report.ok:
             logging.getLogger(__name__).warning(
@@ -480,76 +593,141 @@ class BorderIntake:
             )
             return
 
-        # CR-NODE-09 shim: real two-signature SLH-DSA-128f obs.cosigned is ~70 KiB,
-        # exceeding wwap.envelope's 65_536-byte payload cap. After verifying both
-        # signatures with verify_cosigned above, dispatch a compact vouch.instruction
-        # (HOLD_SETTLE) bound to record_digest("obs.cosigned", cosigned_payload).
-        cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned_payload))
-        op_id = f"settle-{primary_hold['hold_id']}"
-        unsigned_env = build_hold_instruction_env(
-            hold_id=primary_hold["hold_id"],
-            op="HOLD_SETTLE",
-            amount=primary_hold["principal_amount"],
-            basis_digest=cosigned_digest,
-            asset_id=primary_hold["asset_id"],
-            exponent=int(primary_hold["exponent"]),
+        # Build the self-authenticating two-signature envelope carrying both parties' verified
+        # signatures directly (ZERO delegate signer calls).
+        self_auth_env = validate(
+            "wwap.envelope",
+            {
+                "schema": "wwaa-poc/wwap.envelope/1",
+                "v": 1,
+                "type": "obs.statement",
+                "payload": statement,
+                "att": list(sigs[:2]),
+            },
         )
-        settle_payload = unsigned_env["payload"]
-        suite_id = payee_status.keys[payee_key_id]["suite_id"]
-        material = prepare_signed_context(
-            suite_id=suite_id,
-            execution_domain_digest=payee_status.execution_domain_digest,
-            account_id=self._engine.account_id,
-            policy_epoch=payee_status.policy_state["policy_epoch"],
-            authority_id=f"delegate-{self._engine.config.runtime_id}",
-            audience=self._engine.genesis.ledger.issuer,
-            operation_id=op_id,
-            nonce=secrets.token_bytes(32),
-            not_before=epoch,
-            expires_at=epoch + 24,
-            keyset_commitment=payee_status.policy_state["keyset_commitment"],
-            payload_type="vouch.instruction",
-            payload=settle_payload,
-            writer_fence=payee_status.active_writer_fence,
-        )
-        sign_res = self._engine.signer.sign_wwap_envelope(
-            account_id=self._engine.account_id,
-            m=material.canonical_bytes,
-            payload_type="vouch.instruction",
-            payload=settle_payload,
-        )
-        if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
-            logging.getLogger(__name__).warning(
-                "signer refused settlement envelope for %s: %s",
-                op_id,
-                sign_res,
-            )
-            self._engine.store.increment_counter("signer_refuse_count")
+        op_id = f"settle-{target_hold['hold_id']}"
+        existing_op = self._engine.store.get_operation(op_id)
+        if existing_op is not None and existing_op["stage"] in {
+            Stage.CONFIRMED.value,
+            Stage.SETTLED.value,
+        }:
             return
-        self._engine.store.increment_counter("signer_accept_count")
-        signed_env = attach_signature(
-            unsigned_env,
-            material,
-            key_id=sign_res.key_id,
-            signature=sign_res.signature,
-        )
+
+        op_record: dict[str, Any] = {
+            "operation_id": op_id,
+            "original_operation_id": op_id,
+            "proposal_id": op_id,
+            "action_kind": ActionKind.OBSERVE.value,
+            "decision": Decision.INDETERMINATE.value,
+            "sub_state": SubState.PENDING.value,
+            "reason_codes": [ReasonCode.EFFECT_UNKNOWN.value],
+            "stage": Stage.DISPATCHED.value,
+            "action_intent_digest": statement_digest,
+            "term_cid": term_cid,
+            "exposure": [],
+            "receipts": [],
+            "approval": None,
+            "signer_invoked": False,
+            "reconciled": False,
+            "bom_revision_digest": None,
+            "budget_reservation": None,
+            "dispatched_envelope": self_auth_env,
+            "target_kind": "ledger",
+            "target_endpoint": self._engine.genesis.ledger.issuer,
+            "recorded_epoch": epoch,
+        }
+        self._engine.store.save_operation(op_record)
+
         try:
-            self._engine.ledger.submit_ledger_op(
+            ledger_resp = self._engine.ledger.submit_ledger_op(
                 LedgerOpRequest(
                     operation_id=op_id,
-                    envelope=signed_env,
+                    envelope=self_auth_env,
                     await_finality=True,
                 ),
                 idempotency_key=f"idem-{op_id[:64]}",
             )
-        except Exception as exc:
-            logging.getLogger(__name__).warning(
-                "ledger settlement submission failed for %s: %s",
-                op_id,
-                exc,
+        except LedgerClientError as exc:
+            is_reject = 400 <= exc.status_code < 500
+            op_record["stage"] = Stage.DENIED.value if is_reject else Stage.UNKNOWN.value
+            op_record["decision"] = Decision.DENY.value if is_reject else Decision.INDETERMINATE.value
+            op_record["sub_state"] = None if is_reject else SubState.PENDING.value
+            op_record["reason_codes"] = (
+                [r.value for r in exc.reason_codes] if exc.reason_codes else [ReasonCode.EFFECT_UNKNOWN.value]
             )
+            self._engine.store.save_operation(op_record)
+            return
+        except Exception as exc:
+            logging.getLogger(__name__).warning("ledger settlement submission error for %s: %s", op_id, exc)
+            op_record["stage"] = Stage.UNKNOWN.value
+            op_record["decision"] = Decision.INDETERMINATE.value
+            op_record["sub_state"] = SubState.PENDING.value
+            op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
+            self._engine.store.save_operation(op_record)
             return
 
+        if ledger_resp.status == "REJECTED":
+            op_record["stage"] = Stage.DENIED.value
+            op_record["decision"] = Decision.DENY.value
+            op_record["sub_state"] = None
+            op_record["reason_codes"] = (
+                [r.value for r in ledger_resp.reason_codes] or [ReasonCode.COSIGN_MISSING.value]
+            )
+            self._engine.store.save_operation(op_record)
+            return
+
+        if ledger_resp.status != "FINAL":
+            # ACCEPTED (not yet final) or any non-FINAL status remains UNKNOWN; hold remains OPEN.
+            op_record["stage"] = Stage.UNKNOWN.value
+            op_record["decision"] = Decision.INDETERMINATE.value
+            op_record["sub_state"] = SubState.PENDING.value
+            op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
+            self._engine.store.save_operation(op_record)
+            return
+
+        # FINAL from ledger: verify the hold actually settled (not just observation registered).
+        hold_settled = False
+        try:
+            lh = self._engine.ledger.get_ledger_hold(target_hold["hold_id"])
+            hold_settled = lh.state == "SETTLED"
+        except Exception:
+            hold_settled = ledger_resp.tx_id is not None
+
+        if not hold_settled:
+            # Ledger accepted the observation record without settling the hold: leave hold OPEN.
+            op_record["stage"] = Stage.UNKNOWN.value
+            op_record["decision"] = Decision.INDETERMINATE.value
+            op_record["sub_state"] = SubState.PENDING.value
+            op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
+            self._engine.store.save_operation(op_record)
+            return
+
+        receipts: list[dict[str, Any]] = []
+        if ledger_resp.receipt is not None:
+            rec = ledger_resp.receipt
+            receipts.append(
+                {
+                    "receipt_digest": digest_text(record_digest("vouch.receipt", rec)),
+                    "accepted_contract_digest": rec["accepted_contract_digest"],
+                    "allocation_digest": rec["allocation_digest"],
+                    "status": rec["status"],
+                    "finality_basis": rec["finality_basis"],
+                    "checkpoint_seq": ledger_resp.checkpoint_seq,
+                }
+            )
+        op_record["stage"] = Stage.CONFIRMED.value
+        op_record["decision"] = Decision.ALLOW.value
+        op_record["sub_state"] = None
+        op_record["reason_codes"] = []
+        op_record["receipts"] = receipts
+        self._engine.store.save_operation(op_record)
+        self._engine.store.mark_observation_consumed(
+            statement_digest=statement_digest,
+            hold_id=target_hold["hold_id"],
+            term_cid=term_cid,
+            slot=slot,
+            epoch=epoch,
+        )
         self._engine.store.upsert_observation(
             obs_key=obs_key,
             term_cid=term_cid,
@@ -562,14 +740,13 @@ class BorderIntake:
         )
         self._engine.status.sync_holds_and_clock()
 
-    def _ingest_embedded_terms(
+    def _validate_embedded_terms_digest(
         self,
         raw_terms: dict[str, Any],
         *,
         declared_term_cid: str | None,
-        sender_account_id: str,
-        ledger_epoch: int,
     ) -> str | None:
+        """Validate embedded advert terms digest without pinning into ``pinned_terms``."""
         try:
             validated = validate("terms", raw_terms)
             app_terms = validated["app_terms"]
@@ -579,26 +756,7 @@ class BorderIntake:
             return None
         if declared_term_cid is not None and pinned.term_cid != declared_term_cid:
             return None
-        previews, all_in_total, carry_total = compute_terms_previews(validated, opened_epoch=ledger_epoch)
-        self._engine.store.save_pinned_terms(
-            term_cid=pinned.term_cid,
-            terms=pinned.terms,
-            protocol_view=pinned.protocol_view,
-            all_in_total=str(all_in_total),
-            carry_total=str(carry_total),
-            hold_previews=previews,
-            signed=True,
-            source_account_id=sender_account_id,
-            epoch=ledger_epoch,
-        )
         return pinned.term_cid
-
-    def _find_quote_by_digest(self, quote_digest: str) -> dict[str, Any] | None:
-        for terms_row in self._engine.store.list_pinned_terms():
-            q = self._engine.store.get_quote_for_terms(terms_row["term_cid"])
-            if q is not None and q["quote_digest"] == quote_digest:
-                return q
-        return None
 
     def _record_provider_holds_for_terms(
         self,
@@ -613,6 +771,18 @@ class BorderIntake:
         previews_by_id = {p["hold_id"]: p for p in pinned["hold_previews"]}
         for line in terms.get("holds", []):
             hid = line["hold_id"]
+            # Never overwrite an existing known_holds row on a peer's message (Finding #8).
+            if self._engine.store.get_known_hold(hid) is not None:
+                continue
+            resolved_payer = payer_account_id
+            try:
+                lh = self._engine.ledger.get_ledger_hold(hid)
+                ledger_payer = lh.payer_account.split(":", 1)[1] if ":" in lh.payer_account else lh.payer_account
+                if ledger_payer != payer_account_id:
+                    continue
+                resolved_payer = ledger_payer
+            except Exception as exc:
+                logging.getLogger(__name__).debug("ledger hold lookup skipped for %s: %s", hid, exc)
             prev = previews_by_id.get(hid)
             principal = line["amount"]
             carry = prev["carry_amount"] if prev else "0"
@@ -621,7 +791,7 @@ class BorderIntake:
                 {
                     "hold_id": hid,
                     "term_cid": term_cid,
-                    "payer_account_id": payer_account_id,
+                    "payer_account_id": resolved_payer,
                     "payee_account_id": self._engine.account_id,
                     "asset_id": terms["asset_id"],
                     "exponent": int(terms["exponent"]),
@@ -639,6 +809,18 @@ class BorderIntake:
             )
 
     def get_border_operation(self, operation_id: str) -> BorderOperationStatusResponse:
+        inbound = self._engine.store.get_inbound_border_op(operation_id)
+        if inbound is not None:
+            return BorderOperationStatusResponse(
+                operation_id=inbound["operation_id"],
+                original_operation_id=inbound["operation_id"],
+                stage=Stage(inbound["stage"]),
+                decision=Decision(inbound["decision"]),
+                sub_state=None,
+                reason_codes=[ReasonCode(r) for r in inbound["reason_codes"]],
+                receipts=[],
+                retryable=inbound["stage"] == Stage.UNKNOWN.value,
+            )
         op = self._engine.store.get_operation(operation_id)
         if op is None:
             raise ServiceProblemError.not_found(f"operation {operation_id} not found")

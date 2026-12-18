@@ -194,3 +194,69 @@ def test_stack_refuses_test_signing_profile_on_validators_and_bootstrap():
     assert any("production-128s" in e for e in checker.validate_manifest(doc2))
 
 
+def test_no_m0_or_m1_service_uses_stub_and_later_stubs_have_reason():
+    checker = load_checker()
+    doc = manifest()
+    doc["services"]["sam-node"]["image"] = "wwaa-poc/stub:local"
+    doc["services"]["sam-node"]["stub_reason"] = "test"
+    assert any("must not use the stub image" in e for e in checker.validate_manifest(doc))
+
+    doc2 = manifest()
+    del doc2["services"]["watchtower"]["stub_reason"]
+    assert any("without a stub_reason" in e for e in checker.validate_manifest(doc2))
+
+
+def test_no_secret_tokens_in_manifest_environment():
+    checker = load_checker()
+    for svc, var in (
+        ("wwaaa-client-app", "WWAA_APP_TOKEN"),
+        ("sam-node", "WWAA_HOOKS_TOKEN"),
+        ("scenario-runner", "WWAA_CONTROL_TOKEN"),
+    ):
+        doc = manifest()
+        doc["services"][svc]["environment"][var] = "not-allowed"
+        assert any("secret env" in e for e in checker.validate_manifest(doc))
+
+
+def test_m1_cannot_depend_on_later_milestone_service():
+    checker = load_checker()
+    doc = manifest()
+    doc["services"]["scenario-runner"]["depends_on"].append(
+        {"service": "redteam-actor", "condition": "service_healthy"}
+    )
+    assert any("must not depend on later-milestone" in e for e in checker.validate_manifest(doc))
+
+
+def test_real_agent_node_requires_explicit_config_and_hooks_off():
+    checker = load_checker()
+    doc = manifest()
+    del doc["services"]["sam-node"]["environment"]["WWAA_ACCOUNT_ID"]
+    assert any("missing required agent_node env WWAA_ACCOUNT_ID" in e for e in checker.validate_manifest(doc))
+
+    doc2 = manifest()
+    doc2["services"]["sam-node"]["environment"]["WWAA_DEMO_HOOKS"] = "1"
+    assert any("WWAA_DEMO_HOOKS=0" in e for e in checker.validate_manifest(doc2))
+
+
+def test_signers_require_genesis_path_and_standby_nomad_omits_account_id():
+    checker = load_checker()
+
+    doc = manifest()
+    del doc["services"]["sam-signer"]["environment"]["WWAA_GENESIS_PATH"]
+    assert any("WWAA_GENESIS_PATH" in e for e in checker.validate_manifest(doc))
+
+    doc2 = manifest()
+    doc2["services"]["nomad-signer"]["environment"]["WWAA_ACCOUNT_ID"] = "sam"
+    assert any("standby nomad-signer must not set WWAA_ACCOUNT_ID" in e for e in checker.validate_manifest(doc2))
+
+    doc3 = manifest()
+    del doc3["services"]["cold-device"]["environment"]["WWAA_SEED_FILE"]
+    assert any("WWAA_SEED_FILE" in e for e in checker.validate_manifest(doc3))
+
+    doc4 = manifest()
+    doc4["services"]["bootstrap"]["environment"]["WWAA_ALLOW_UNSIGNED_ACCEPTANCES"] = "1"
+    assert any("WWAA_ALLOW_UNSIGNED_ACCEPTANCES" in e for e in checker.validate_manifest(doc4))
+
+
+
+

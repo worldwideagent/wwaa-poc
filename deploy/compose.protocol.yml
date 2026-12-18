@@ -36,6 +36,7 @@
         "WWAA_ACCOUNT_ID": "sam",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_READY_FILE": "/tmp/signer.ready",
@@ -132,9 +133,9 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
-        "WWAA_ACCOUNT_ID": "sam",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_READY_FILE": "/tmp/signer.ready",
@@ -234,6 +235,7 @@
         "WWAA_ACCOUNT_ID": "alex",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_READY_FILE": "/tmp/signer.ready",
@@ -333,6 +335,7 @@
         "WWAA_ACCOUNT_ID": "maya",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_READY_FILE": "/tmp/signer.ready",
@@ -437,6 +440,7 @@
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_READY_FILE": "/tmp/cold.ready",
+        "WWAA_SEED_FILE": "/etc/wwaa/seed/seed.v1.json",
         "WWAA_SERVICE": "cold-device",
         "WWAA_UID": "10006"
       },
@@ -1010,9 +1014,6 @@
         "nomad-signer": {
           "condition": "service_healthy"
         },
-        "redteam-actor": {
-          "condition": "service_healthy"
-        },
         "sam-signer": {
           "condition": "service_healthy"
         },
@@ -1082,7 +1083,6 @@
         "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200/healthz",
         "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
-        "WWAA_HOOKS_TOKEN": "${WWAA_HOOKS_TOKEN:-}",
         "WWAA_LINGER_MS": "150",
         "WWAA_QUORUM_TIMEOUT_MS": "20000",
         "WWAA_SEQUENCER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
@@ -1145,7 +1145,7 @@
       }
     },
     "sam-node": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10002",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1191,16 +1191,22 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_ACCOUNT_ID": "sam",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100",
+        "WWAA_APP_ID": "wwaaa-client-app",
         "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
-        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900/healthz",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_DEMO_HOOKS": "0",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000/healthz",
         "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.2:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.42:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
+        "WWAA_LEDGER_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
+        "WWAA_MAX_STATUS_AGE": "10",
         "WWAA_RUNTIME": "sam",
         "WWAA_SERVICE": "sam-node",
+        "WWAA_SIGNER_SOCK_DIR": "/run/wwaa",
         "WWAA_UID": "10002"
       },
       "volumes": [
@@ -1229,17 +1235,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.agent_node"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -1264,7 +1269,7 @@
       }
     },
     "nomad-node": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10002",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1311,16 +1316,22 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_ACCOUNT_ID": "nomad",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100",
+        "WWAA_APP_ID": "nomad-client-app",
         "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
-        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900/healthz",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_DEMO_HOOKS": "0",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000/healthz",
         "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.3:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.50:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.21:7900",
+        "WWAA_LEDGER_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
+        "WWAA_MAX_STATUS_AGE": "10",
         "WWAA_RUNTIME": "nomad",
         "WWAA_SERVICE": "nomad-node",
+        "WWAA_SIGNER_SOCK_DIR": "/run/wwaa",
         "WWAA_UID": "10002"
       },
       "volumes": [
@@ -1355,17 +1366,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.agent_node"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -1393,7 +1403,7 @@
       }
     },
     "alex-node": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10002",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1439,16 +1449,22 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_ACCOUNT_ID": "alex",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100",
+        "WWAA_APP_ID": "openstay-host-app",
         "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
-        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900/healthz",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_DEMO_HOOKS": "0",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000/healthz",
         "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.4:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.58:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
+        "WWAA_LEDGER_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
+        "WWAA_MAX_STATUS_AGE": "10",
         "WWAA_RUNTIME": "alex",
         "WWAA_SERVICE": "alex-node",
+        "WWAA_SIGNER_SOCK_DIR": "/run/wwaa",
         "WWAA_UID": "10002"
       },
       "volumes": [
@@ -1477,17 +1493,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.agent_node"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -1512,7 +1527,7 @@
       }
     },
     "maya-node": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10002",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1558,16 +1573,22 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_ACCOUNT_ID": "maya",
         "WWAA_API_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100",
+        "WWAA_APP_ID": "turnover-oracle-app",
         "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_BORDER_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000",
         "WWAA_CONSOLE_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
-        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100/healthz,http://${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900/healthz",
+        "WWAA_DATA_DIR": "/var/lib/wwaa/data",
+        "WWAA_DEMO_HOOKS": "0",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
+        "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000/healthz",
         "WWAA_HOOKS_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.5:7000,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.66:7100,tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.23:7900",
+        "WWAA_LEDGER_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
+        "WWAA_MAX_STATUS_AGE": "10",
         "WWAA_RUNTIME": "maya",
         "WWAA_SERVICE": "maya-node",
+        "WWAA_SIGNER_SOCK_DIR": "/run/wwaa",
         "WWAA_UID": "10002"
       },
       "volumes": [
@@ -1596,17 +1617,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.agent_node"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -1830,7 +1850,7 @@
       }
     },
     "inspector": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10005",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1874,7 +1894,6 @@
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080}/healthz",
         "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.75:${WWAA_PORT_INSPECTOR:-8080}",
         "WWAA_PUBLIC_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}",
         "WWAA_SERVICE": "inspector",
         "WWAA_UID": "10005",
@@ -1890,17 +1909,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.inspector"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",

@@ -3,18 +3,20 @@
 Honesty note:
 - The genesis record is a PoC deployment artifact (PLAN.md "Key custody" and
   "Architecture", reference C2.3, C2.6), not a WWAA v5.3 wire record. It
-  contains ONLY public keys, parameters, peer endpoints, and height-zero
-  initial ledger operations; it never contains secret-key material.
+  contains ONLY public keys, parameters, peer endpoints, seeded procedure
+  revisions, and height-zero initial ledger operations; it never contains
+  secret-key material.
 - Wire sub-records embedded inside genesis (``key``, ``keyset``,
-  ``account.policy_state``, ``validator_set``, ``bond.terms``, and
-  ``ledger.payload.*``) are validated strictly through ``wwaa_core.types`` and
-  ``wwaa_ledger.quorum``.
-- Domain tags not yet registered in ``wwaa_core.dst`` live in
-  ``_pending_contract.py`` (CR-BOOT-01..CR-BOOT-05) and hash through
-  ``wwaa_core.dst.digest``.
-- Height-zero payee royalty-policy acceptances are unsigned genesis commitments
-  bound to each payee's enrolled cold-root ``key_id`` (because ``bootstrap``
-  holds no key and ``cold-device`` has no network).
+  ``account.policy_state``, ``validator_set``, ``bond.terms``,
+  ``module.procedure``, ``spine.bom``, ``spine.revision``, ``signature.block``,
+  and ``ledger.payload.*``) are validated strictly through ``wwaa_core.types``
+  and ``wwaa_ledger.quorum``.
+- All five genesis domain tags are obtained directly from ``wwaa_core.dst.tag_for``
+  (frozen in Amendment 2).
+- Per Ruling 14 (Finding 25), height-zero payee royalty-policy acceptances
+  require valid SLH-DSA-128s cold-root signatures verified via
+  ``wwaa_core.crypto_pq.public.verify``; unsigned commitments are refused by
+  default unless explicitly opted in via ``allow_unsigned_acceptances=True``.
 """
 
 from __future__ import annotations
@@ -52,13 +54,17 @@ from wwaa_core.dst import (
     digest,
     digest_text,
     parse_digest_text,
+    tag_for,
 )
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.model import ID_PATTERN
+from wwaa_core.types.signing import SignPurpose
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, PAYLOAD_TYPE, LedgerOp, account_ref
 
 with contextlib.redirect_stdout(sys.stderr):
+    from wwaa_core.crypto_pq.public import verify as pq_verify  # noqa: E402
     from wwaa_core.mandates.models import AccountStateSnapshot  # noqa: E402
+    from wwaa_core.spine._pending_contract import PAYLOAD_TAG as SPINE_PAYLOAD_TAG  # noqa: E402
     from wwaa_core.wwap import AccountSnapshot  # noqa: E402
     from wwaa_ledger.quorum import (  # noqa: E402
         QuorumError,
@@ -68,15 +74,11 @@ with contextlib.redirect_stdout(sys.stderr):
     )
 
 from wwaa_services.bootstrap._pending_contract import (
-    GENESIS_ACCEPTANCE_TAG,
-    GENESIS_CHECKPOINT_ANCHOR_TAG,
-    GENESIS_DIGEST_TAG,
-    GENESIS_EXECUTION_DOMAIN_TAG,
-    GENESIS_POLICY_ROOT_TAG,
     GENESIS_SCHEMA,
     GENESIS_VERSION,
 )
 from wwaa_services.bootstrap.pub_reader import (
+    ColdDevicePublicRecord,
     PublicKeyBundle,
     PublicKeyRecord,
     PublicRecordError,
@@ -91,6 +93,14 @@ from wwaa_services.bootstrap.seed import (
     validate_peers,
     validate_seed,
 )
+
+# Frozen domain tags registered in wwaa_core.dst (Amendment 2).
+GENESIS_DIGEST_TAG: str = tag_for("genesis")
+GENESIS_EXECUTION_DOMAIN_TAG: str = tag_for("execution_domain")
+GENESIS_POLICY_ROOT_TAG: str = tag_for("genesis.policy_root")
+GENESIS_CHECKPOINT_ANCHOR_TAG: str = tag_for("genesis.checkpoint_anchor")
+GENESIS_ACCEPTANCE_TAG: str = tag_for("genesis.acceptance")
+_APP_SCHEMA_TAG: str = tag_for("app_schema")
 
 _ID_RE = re.compile(ID_PATTERN)
 _MAX_GENESIS_BYTES: int = 4 * 1024 * 1024
@@ -280,7 +290,34 @@ def _derive_policy_root(
     return digest_text(digest(GENESIS_POLICY_ROOT_TAG, preimage))
 
 
-def _derive_acceptance_digest(
+def genesis_acceptance_domain_digest(
+    *,
+    protocol_id: str,
+    log_namespace: str,
+    branch_id: str,
+    asset_id: str,
+    exponent: int,
+) -> str:
+    """Return the deterministic pre-genesis execution-domain anchor for cold-root acceptances.
+
+    Because the cold device produces genesis acceptance signatures at first start
+    (before validator keys exist), this anchor binds only seed ledger parameters
+    and ``stage='genesis-acceptance'`` under ``wwaa_core.dst.tag_for('execution_domain')``.
+    """
+    preimage = dumps(
+        {
+            "asset_id": asset_id,
+            "branch_id": branch_id,
+            "exponent": exponent,
+            "log_namespace": log_namespace,
+            "protocol_id": protocol_id,
+            "stage": "genesis-acceptance",
+        }
+    )
+    return digest_text(digest(GENESIS_EXECUTION_DOMAIN_TAG, preimage))
+
+
+def derive_acceptance_digest(
     *,
     acceptance_id: str,
     account_id: str,
@@ -288,6 +325,7 @@ def _derive_acceptance_digest(
     role: str,
     royalty_policy_ref: Mapping[str, Any],
 ) -> str:
+    """Compute the canonical ``s512:...`` digest of one height-zero royalty acceptance."""
     preimage = dumps(
         {
             "acceptance_id": acceptance_id,
@@ -298,6 +336,230 @@ def _derive_acceptance_digest(
         }
     )
     return digest_text(digest(GENESIS_ACCEPTANCE_TAG, preimage))
+
+
+def _derive_acceptance_digest(
+    *,
+    acceptance_id: str,
+    account_id: str,
+    cold_root_key_id: str,
+    role: str,
+    royalty_policy_ref: Mapping[str, Any],
+) -> str:
+    return derive_acceptance_digest(
+        acceptance_id=acceptance_id,
+        account_id=account_id,
+        cold_root_key_id=cold_root_key_id,
+        role=role,
+        royalty_policy_ref=royalty_policy_ref,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AcceptanceSigningMaterial:
+    """Key-free preimage and ``signed.context`` a cold device signs at first start."""
+
+    acceptance_id: str
+    account_id: str
+    cold_root_key_id: str
+    acceptance_digest: str
+    _signed_context: Mapping[str, Any]
+
+    @property
+    def signed_context(self) -> dict[str, Any]:
+        """Return a fresh mutable copy of the validated ``signed.context`` to sign."""
+        return _unfreeze(self._signed_context)
+
+
+def build_acceptance_signing_material(
+    seed: SeedConfig | Mapping[str, Any],
+    cold_record: ColdDevicePublicRecord,
+    *,
+    nonces: Mapping[str, str] | None = None,
+) -> tuple[AcceptanceSigningMaterial, ...]:
+    """Build deterministic ``signed.context`` records for every seed royalty acceptance.
+
+    Key-free helper shared by cold-device startup signing and tests so both
+    sides construct the exact ``signed.context`` that ``build_genesis`` and
+    ``validate_genesis`` verify.
+    """
+    seed_cfg = validate_seed(seed) if isinstance(seed, Mapping) else seed
+    acct_map = seed_cfg.account_map()
+    init_epoch_str = format_index(seed_cfg.ledger.initial_epoch)
+    init_policy_epoch_str = format_index(seed_cfg.ledger.initial_policy_epoch)
+    acc_domain = genesis_acceptance_domain_digest(
+        protocol_id=seed_cfg.protocol_id,
+        log_namespace=seed_cfg.ledger.log_namespace,
+        branch_id=seed_cfg.ledger.branch_id,
+        asset_id=seed_cfg.ledger.asset_id,
+        exponent=seed_cfg.ledger.exponent,
+    )
+
+    out: list[AcceptanceSigningMaterial] = []
+    for acc in sorted(seed_cfg.royalty_acceptances, key=lambda a: a.acceptance_id):
+        policy_ref = {
+            "policy_id": acc.policy_id,
+            "publisher_account_id": acc.publisher_account_id,
+            "fee_amount": acc.fee_amount,
+            "granted_actions": list(acc.granted_actions),
+            "denied_rights": list(acc.denied_rights),
+            "fee_split": [
+                {"payee_account_id": row.payee_account_id, "basis_points": row.basis_points}
+                for row in acc.fee_split
+            ],
+            "pool_account_id": acc.pool_account_id,
+            "pool_split": [
+                {"payee_account_id": row.payee_account_id, "basis_points": row.basis_points}
+                for row in acc.pool_split
+            ],
+            "cascade": acc.cascade,
+        }
+        for accepting_acct in sorted(acc.accepting_accounts):
+            seed_acct = acct_map[accepting_acct]
+            if seed_acct.runtime_id is not None:
+                raise GenesisError(
+                    f"acceptance signing helper supports payee-only accounts; {accepting_acct!r} binds a runtime"
+                )
+            cold_key = cold_record.owners.get(accepting_acct)
+            if cold_key is None:
+                raise GenesisError(
+                    f"missing cold-root public key for accepting account {accepting_acct!r}"
+                )
+            keyset = validate(
+                "keyset",
+                {
+                    "schema": "wwaa-poc/keyset/1",
+                    "account_id": accepting_acct,
+                    "policy_epoch": init_policy_epoch_str,
+                    "delegate_key_ids": [],
+                    "adjudicator_key_ids": [],
+                    "kem_key_id": None,
+                    "cold_root_key_id": cold_key.key_id,
+                },
+            )
+            kset_commit = digest_text(record_digest("keyset", keyset))
+            acc_item_id = f"{acc.acceptance_id}:{accepting_acct}"
+            acc_digest = derive_acceptance_digest(
+                acceptance_id=acc_item_id,
+                account_id=accepting_acct,
+                cold_root_key_id=cold_key.key_id,
+                role=seed_acct.role,
+                royalty_policy_ref=policy_ref,
+            )
+            nonce_hex = (
+                nonces[acc_item_id]
+                if nonces is not None and acc_item_id in nonces
+                else digest(GENESIS_ACCEPTANCE_TAG, acc_digest.encode("ascii"))[:16].hex()
+            )
+            ctx = validate(
+                "signed.context",
+                {
+                    "schema": "wwaa-poc/signed.context/1",
+                    "protocol_id": seed_cfg.protocol_id,
+                    "profile_version": "1",
+                    "suite_id": SUITE_SLH_DSA_128S,
+                    "execution_domain_digest": acc_domain,
+                    "account_id": accepting_acct,
+                    "policy_epoch": init_policy_epoch_str,
+                    "authority_id": accepting_acct,
+                    "purpose": SignPurpose.APPROVAL.value,
+                    "audience": acc.publisher_account_id,
+                    "operation_id": f"genesis-acceptance:{acc_item_id}",
+                    "nonce": nonce_hex,
+                    "validity_and_fence": {
+                        "not_before": init_epoch_str,
+                        "expires_at": init_epoch_str,
+                        "writer_fence": None,
+                    },
+                    "keyset_commitment": kset_commit,
+                    "payload_digest": acc_digest,
+                },
+            )
+            out.append(
+                AcceptanceSigningMaterial(
+                    acceptance_id=acc_item_id,
+                    account_id=accepting_acct,
+                    cold_root_key_id=cold_key.key_id,
+                    acceptance_digest=acc_digest,
+                    _signed_context=_freeze(ctx),
+                )
+            )
+    return tuple(out)
+
+
+def _verify_acceptance_signature(
+    raw_sig: Any,
+    *,
+    path: str,
+    acceptance_id: str,
+    account_id: str,
+    publisher_account_id: str,
+    cold_key: KeyEntry | PublicKeyRecord,
+    policy_epoch: str,
+    keyset_commitment: str,
+    acceptance_digest: str,
+    expected_domain_digest: str,
+) -> dict[str, Any]:
+    """Validate and cryptographically verify a cold-root 128s genesis acceptance signature."""
+    try:
+        sig_block = validate("signature.block", dict(raw_sig))
+    except (SchemaError, CanonicalError, TypeError, ValueError) as exc:
+        raise GenesisError(f"{path}.signature: {exc}") from exc
+
+    sig_ctx = sig_block["ctx"]
+    expected_op_id = f"genesis-acceptance:{acceptance_id}"
+    if (
+        sig_block["alg"] != SUITE_SLH_DSA_128S
+        or sig_block["key_id"] != cold_key.key_id
+        or sig_ctx["suite_id"] != SUITE_SLH_DSA_128S
+        or sig_ctx["purpose"] != SignPurpose.APPROVAL.value
+        or sig_ctx["account_id"] != account_id
+        or sig_ctx["authority_id"] != account_id
+        or sig_ctx["audience"] != publisher_account_id
+        or sig_ctx["policy_epoch"] != policy_epoch
+        or sig_ctx["operation_id"] != expected_op_id
+        or sig_ctx["keyset_commitment"] != keyset_commitment
+        or sig_ctx["execution_domain_digest"] != expected_domain_digest
+        or sig_ctx["payload_digest"] != acceptance_digest
+    ):
+        raise GenesisError(
+            f"{path}.signature: signed context does not match genesis acceptance bindings"
+        )
+
+    ok = pq_verify(
+        SUITE_SLH_DSA_128S,
+        bytes.fromhex(cold_key.public_key_hex),
+        dumps(sig_ctx),
+        bytes.fromhex(sig_block["sig"]),
+    )
+    if not ok:
+        raise GenesisError(
+            f"{path}.signature: cold-root SLH-DSA-128s signature verification failed"
+        )
+    return sig_block
+
+
+def _derive_procedure_code_digest(content: Mapping[str, Any]) -> str:
+    return digest_text(digest(_APP_SCHEMA_TAG, dumps(_unfreeze(content))))
+
+
+def _derive_spine_payload_digest(payload: Mapping[str, Any]) -> str:
+    return digest_text(digest(SPINE_PAYLOAD_TAG, dumps(_unfreeze(payload))))
+
+
+def _build_procedure_revision_payload(
+    *,
+    procedure: Mapping[str, Any],
+    procedure_digest: str,
+    bom: Mapping[str, Any],
+    content: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "bom": _unfreeze(bom),
+        "content": _unfreeze(content),
+        "procedure": _unfreeze(procedure),
+        "procedure_digest": procedure_digest,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +635,63 @@ class RuntimeEntry:
     adjudicator_key: KeyEntry
     kem_key: KeyEntry
 
+    @property
+    def delegate_key_id(self) -> str:
+        """Return the ``s512:...`` key id of this runtime signer's delegate key."""
+        return self.delegate_key.key_id
+
+    @property
+    def is_standby(self) -> bool:
+        """True when this runtime has no owner account binding at genesis."""
+        return self.owner_account_id is None
+
+
+@dataclass(frozen=True, slots=True)
+class SeededProcedure:
+    """One genesis-seeded ``PROCEDURES`` revision for a publisher account (Ruling 13)."""
+
+    procedure_id: str
+    revision: int
+    publisher_authority_id: str
+    procedure_digest: str
+    bom_revision_digest: str
+    code_digest: str
+    revision_id: str
+    _procedure: Mapping[str, Any]
+    _bom: Mapping[str, Any]
+    _content: Mapping[str, Any]
+    _revision_header: Mapping[str, Any]
+
+    @property
+    def procedure(self) -> dict[str, Any]:
+        """Return a fresh mutable copy of the validated ``module.procedure`` record."""
+        return _unfreeze(self._procedure)
+
+    @property
+    def bom(self) -> dict[str, Any]:
+        """Return a fresh mutable copy of the validated ``spine.bom`` record."""
+        return _unfreeze(self._bom)
+
+    @property
+    def content(self) -> dict[str, Any]:
+        """Return a fresh mutable copy of the canonical procedure content object."""
+        return _unfreeze(self._content)
+
+    @property
+    def revision_header(self) -> dict[str, Any]:
+        """Return a fresh mutable copy of the validated ``spine.revision`` header (``PROCEDURES``)."""
+        return _unfreeze(self._revision_header)
+
+    @property
+    def revision_payload(self) -> dict[str, Any]:
+        """Return the canonical SPINE revision payload whose digest matches ``revision_header['payload_digest']``."""
+        return _build_procedure_revision_payload(
+            procedure=self.procedure,
+            procedure_digest=self.procedure_digest,
+            bom=self.bom,
+            content=self.content,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class AccountEntry:
@@ -393,6 +712,8 @@ class AccountEntry:
     keyset_commitment: str | None
     active_policy_root: str | None
     _policy_state: Mapping[str, Any] | None
+    delegate_labels: Mapping[str, str] = MappingProxyType({})
+    seeded_procedures: tuple[SeededProcedure, ...] = ()
 
     @property
     def keyset(self) -> dict[str, Any] | None:
@@ -424,7 +745,7 @@ class InitialLedgerOp:
 
 @dataclass(frozen=True, slots=True)
 class InitialAcceptance:
-    """One height-zero royalty-policy acceptance commitment bound to a payee cold root."""
+    """One height-zero royalty-policy acceptance bound to (and signed by) a payee cold root."""
 
     acceptance_id: str
     account_id: str
@@ -432,6 +753,17 @@ class InitialAcceptance:
     role: str
     royalty_policy_ref: Mapping[str, Any]
     acceptance_digest: str
+    _signature: Mapping[str, Any] | None = None
+
+    @property
+    def signature_block(self) -> dict[str, Any] | None:
+        """Return a fresh mutable copy of the verified cold-root ``signature.block``, or ``None``."""
+        return None if self._signature is None else _unfreeze(self._signature)
+
+    @property
+    def signed(self) -> bool:
+        """True when this acceptance carries a verified SLH-DSA-128s cold-root signature."""
+        return self._signature is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,6 +773,7 @@ class DemoFlags:
     hooks_enabled: bool
     redteam_enabled: bool
     signing_profile: str
+    unsigned_acceptances_allowed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,6 +851,39 @@ class Genesis:
         """Return the configured ledger-network endpoint for ``validator_id``."""
         return self.peers.validators[validator_id]
 
+    def ledger_issuer(self) -> str:
+        """Return the ledger issuer identifier declared in genesis (Ruling 16)."""
+        return self.ledger.issuer
+
+    def delegate_keys_by_label(self, account_id: str) -> Mapping[str, str]:
+        """Return an immutable ``{delegate_label: key_id}`` mapping for ``account_id`` (Ruling 16)."""
+        return self.accounts[account_id].delegate_labels
+
+    def delegate_key_id(self, account_id: str, label: str) -> str:
+        """Return the ``s512:...`` delegate ``key_id`` bound to ``label`` on ``account_id``."""
+        return self.accounts[account_id].delegate_labels[label]
+
+    def cold_roots_for_account(self, account_id: str) -> tuple[KeyEntry, ...]:
+        """Return the enrolled cold-root ``KeyEntry`` tuple for ``account_id`` (empty if none/unknown)."""
+        acct = self.accounts.get(account_id)
+        if acct is None or acct.cold_root_key is None:
+            return ()
+        return (acct.cold_root_key,)
+
+    def is_runtime_delegate_key(self, runtime_id: str, key_id: str) -> bool:
+        """Return ``True`` iff ``key_id`` is the delegate key of ``runtime_id`` (active or standby)."""
+        rt = self.runtimes.get(runtime_id)
+        if rt is None:
+            return False
+        return rt.delegate_key.key_id == key_id
+
+    def seeded_procedures_for_account(self, account_id: str) -> tuple[SeededProcedure, ...]:
+        """Return genesis-seeded ``PROCEDURES`` revisions for ``account_id`` (empty if none/unknown)."""
+        acct = self.accounts.get(account_id)
+        if acct is None:
+            return ()
+        return acct.seeded_procedures
+
     def all_keys_for_account(self, account_id: str) -> dict[str, dict[str, Any]]:
         """Return ``{key_id: validated_key_dict}`` for every key enrolled on ``account_id``."""
         acct = self.accounts[account_id]
@@ -537,24 +903,11 @@ class Genesis:
         acct = self.accounts[account_id]
         if acct.policy_state is None or acct.keyset is None:
             raise GenesisError(f"account {account_id!r} has no keyset or policy state")
-        bindings: dict[str, str] = {}
-        primary_delegate = next(
-            (entry for entry in acct.delegate_keys if entry.source == "runtime"), None
-        )
-        if primary_delegate is not None:
-            if acct.runtime_id is not None:
-                bindings[acct.runtime_id] = primary_delegate.key_id
-                bindings[f"delegate-{acct.runtime_id}"] = primary_delegate.key_id
-            if acct.node_id is not None:
-                bindings[acct.node_id] = primary_delegate.key_id
-        for entry in acct.delegate_keys:
-            if entry.source == "extra_delegate" and entry.label is not None:
-                bindings[entry.label] = entry.key_id
         return AccountStateSnapshot(
             policy_state=dict(acct.policy_state),
             keyset=dict(acct.keyset),
             keys=self.all_keys_for_account(account_id),
-            delegate_bindings=bindings,
+            delegate_bindings=dict(self.delegate_keys_by_label(account_id)),
             active_writer_fence=None,
         )
 
@@ -592,6 +945,258 @@ def _public_key_entry_dict(
     return out
 
 
+def _build_delegate_labels_from_entries(
+    *,
+    runtime_id: str | None,
+    node_id: str | None,
+    delegate_entries: list[dict[str, Any]] | tuple[KeyEntry, ...],
+    path: str,
+) -> dict[str, str]:
+    """Build ``{delegate_label: key_id}`` and fail closed if any label maps to two keys."""
+    labels: dict[str, str] = {}
+
+    def _bind(lbl: str, kid: str) -> None:
+        existing = labels.get(lbl)
+        if existing is not None and existing != kid:
+            raise GenesisError(
+                f"{path}: delegate label {lbl!r} maps to multiple keys ({existing} vs {kid})"
+            )
+        labels[lbl] = kid
+
+    seen_declared_labels: set[str] = set()
+    for entry in delegate_entries:
+        if isinstance(entry, KeyEntry):
+            source = entry.source
+            label = entry.label
+            kid = entry.key_id
+        else:
+            source = entry.get("source")
+            label = entry.get("label")
+            kid = entry["key_id"]
+        if source == "runtime":
+            if runtime_id is not None:
+                _bind(runtime_id, kid)
+                _bind(f"delegate-{runtime_id}", kid)
+            if node_id is not None:
+                _bind(node_id, kid)
+            if label is not None:
+                if label in seen_declared_labels:
+                    raise GenesisError(f"{path}: duplicate delegate label {label!r}")
+                seen_declared_labels.add(label)
+                _bind(label, kid)
+        elif source == "extra_delegate":
+            if not label:
+                raise GenesisError(f"{path}: extra_delegate entry requires a non-empty label")
+            if label in seen_declared_labels or (label in labels and labels[label] != kid):
+                raise GenesisError(
+                    f"{path}: delegate label {label!r} collides with an existing delegate label"
+                )
+            seen_declared_labels.add(label)
+            _bind(label, kid)
+        else:
+            raise GenesisError(f"{path}: unsupported delegate source {source!r}")
+    return dict(sorted(labels.items()))
+
+
+def _build_seeded_procedure_entry(
+    *,
+    procedure_id: str,
+    revision: str,
+    publisher_account_id: str,
+    compartment: str,
+    purpose: str,
+    bom_id: str,
+    bom_revision: str,
+    contributors: list[dict[str, Any]],
+    content: Mapping[str, Any],
+    observer_policy_digest: str,
+    initial_epoch_str: str,
+) -> dict[str, Any]:
+    """Build one canonical genesis-seeded ``PROCEDURES`` entry using frozen core validators."""
+    canon_content = loads_strict(dumps(_unfreeze(content)), reject_noncanonical=True)
+    code_digest = _derive_procedure_code_digest(canon_content)
+    bom = validate(
+        "spine.bom",
+        {
+            "schema": "wwaa-poc/spine.bom/1",
+            "tenant": publisher_account_id,
+            "bom_id": bom_id,
+            "bom_revision": bom_revision,
+            "supersedes_manifest_digest": None,
+            "artifact": {
+                "kind": "PROCEDURE",
+                "object_id": procedure_id,
+                "revision_id": f"rev-{revision}",
+                "digest": code_digest,
+            },
+            "observer_policy_digest": observer_policy_digest,
+            "evidence_graph_root": code_digest,
+            "evidence_as_of_position": "0",
+            "evidence_at": initial_epoch_str,
+            "limits": {
+                "max_depth": "1",
+                "max_nodes": str(len(contributors)),
+                "max_edges": str(len(contributors)),
+                "cycle_rule": "REJECT",
+            },
+            "dependencies": [],
+            "unknown_dependencies": [],
+            "revoked_dependencies": [],
+            "completeness_label": "COMPLETE_FOR_DECLARED_CLOSURE",
+            "contributors": contributors,
+        },
+    )
+    bom_digest = digest_text(record_digest("spine.bom", bom))
+    procedure = validate(
+        "module.procedure",
+        {
+            "schema": "wwaa-poc/module.procedure/1",
+            "procedure_id": procedure_id,
+            "revision": revision,
+            "publisher_authority_id": publisher_account_id,
+            "bom_revision_digest": bom_digest,
+            "code_digest": code_digest,
+        },
+    )
+    proc_digest = digest_text(record_digest("module.procedure", procedure))
+    rev_payload = _build_procedure_revision_payload(
+        procedure=procedure,
+        procedure_digest=proc_digest,
+        bom=bom,
+        content=canon_content,
+    )
+    rev_payload_digest = _derive_spine_payload_digest(rev_payload)
+    revision_header = validate(
+        "spine.revision",
+        {
+            "schema": "wwaa-poc/spine.revision/1",
+            "object_id": procedure_id,
+            "spine_class": "PROCEDURES",
+            "compartment": compartment,
+            "purpose": purpose,
+            "author_principal": publisher_account_id,
+            "license_digest": None,
+            "policy_revision": None,
+            "supersedes": None,
+            "valid_from": initial_epoch_str,
+            "valid_to": None,
+            "payload_digest": rev_payload_digest,
+            "source_episode_digest": None,
+        },
+    )
+    revision_id = digest_text(record_digest("spine.revision", revision_header))
+    return {
+        "procedure": procedure,
+        "procedure_digest": proc_digest,
+        "bom": bom,
+        "bom_revision_digest": bom_digest,
+        "content": canon_content,
+        "revision_header": revision_header,
+        "revision_id": revision_id,
+    }
+
+
+def _validate_seeded_procedure_entry(
+    raw_entry: Any,
+    *,
+    path: str,
+    account_id: str,
+    expected_policy_root: str,
+    initial_epoch_str: str,
+) -> SeededProcedure:
+    obj = _require_exact_keys(
+        raw_entry,
+        frozenset(
+            {
+                "procedure",
+                "procedure_digest",
+                "bom",
+                "bom_revision_digest",
+                "content",
+                "revision_header",
+                "revision_id",
+            }
+        ),
+        path,
+    )
+    raw_content = obj["content"]
+    if not isinstance(raw_content, Mapping) or not raw_content:
+        raise GenesisError(f"{path}.content: expected non-empty JSON object")
+    canon_content = loads_strict(dumps(_unfreeze(raw_content)), reject_noncanonical=True)
+    expected_code_digest = _derive_procedure_code_digest(canon_content)
+
+    try:
+        validated_bom = validate("spine.bom", dict(obj["bom"]))
+    except (SchemaError, CanonicalError, TypeError, ValueError) as exc:
+        raise GenesisError(f"{path}.bom: {exc}") from exc
+    if validated_bom["tenant"] != account_id:
+        raise GenesisError(f"{path}.bom.tenant must equal {account_id!r}")
+    if validated_bom["artifact"]["kind"] != "PROCEDURE":
+        raise GenesisError(f"{path}.bom.artifact.kind must be 'PROCEDURE'")
+    if validated_bom["artifact"]["digest"] != expected_code_digest:
+        raise GenesisError(f"{path}.bom.artifact.digest mismatch")
+    if validated_bom["observer_policy_digest"] != expected_policy_root:
+        raise GenesisError(f"{path}.bom.observer_policy_digest mismatch")
+    computed_bom_digest = digest_text(record_digest("spine.bom", validated_bom))
+    if obj["bom_revision_digest"] != computed_bom_digest:
+        raise GenesisError(f"{path}.bom_revision_digest mismatch")
+
+    try:
+        validated_proc = validate("module.procedure", dict(obj["procedure"]))
+    except (SchemaError, CanonicalError, TypeError, ValueError) as exc:
+        raise GenesisError(f"{path}.procedure: {exc}") from exc
+    if validated_proc["publisher_authority_id"] != account_id:
+        raise GenesisError(f"{path}.procedure.publisher_authority_id must equal {account_id!r}")
+    if validated_proc["bom_revision_digest"] != computed_bom_digest:
+        raise GenesisError(f"{path}.procedure.bom_revision_digest mismatch")
+    if validated_proc["code_digest"] != expected_code_digest:
+        raise GenesisError(f"{path}.procedure.code_digest mismatch")
+    if validated_bom["artifact"]["object_id"] != validated_proc["procedure_id"]:
+        raise GenesisError(f"{path}.bom.artifact.object_id must match procedure_id")
+    computed_proc_digest = digest_text(record_digest("module.procedure", validated_proc))
+    if obj["procedure_digest"] != computed_proc_digest:
+        raise GenesisError(f"{path}.procedure_digest mismatch")
+
+    try:
+        validated_hdr = validate("spine.revision", dict(obj["revision_header"]))
+    except (SchemaError, CanonicalError, TypeError, ValueError) as exc:
+        raise GenesisError(f"{path}.revision_header: {exc}") from exc
+    if validated_hdr["spine_class"] != "PROCEDURES":
+        raise GenesisError(f"{path}.revision_header.spine_class must be 'PROCEDURES'")
+    if validated_hdr["object_id"] != validated_proc["procedure_id"]:
+        raise GenesisError(f"{path}.revision_header.object_id must match procedure_id")
+    if validated_hdr["author_principal"] != account_id:
+        raise GenesisError(f"{path}.revision_header.author_principal must equal {account_id!r}")
+    if validated_hdr["valid_from"] != initial_epoch_str:
+        raise GenesisError(f"{path}.revision_header.valid_from must equal ledger.initial_epoch")
+    expected_rev_payload = _build_procedure_revision_payload(
+        procedure=validated_proc,
+        procedure_digest=computed_proc_digest,
+        bom=validated_bom,
+        content=canon_content,
+    )
+    expected_rev_payload_digest = _derive_spine_payload_digest(expected_rev_payload)
+    if validated_hdr["payload_digest"] != expected_rev_payload_digest:
+        raise GenesisError(f"{path}.revision_header.payload_digest mismatch")
+    computed_rev_id = digest_text(record_digest("spine.revision", validated_hdr))
+    if obj["revision_id"] != computed_rev_id:
+        raise GenesisError(f"{path}.revision_id mismatch")
+
+    return SeededProcedure(
+        procedure_id=validated_proc["procedure_id"],
+        revision=parse_index(validated_proc["revision"]),
+        publisher_authority_id=account_id,
+        procedure_digest=computed_proc_digest,
+        bom_revision_digest=computed_bom_digest,
+        code_digest=expected_code_digest,
+        revision_id=computed_rev_id,
+        _procedure=_freeze(validated_proc),
+        _bom=_freeze(validated_bom),
+        _content=_freeze(canon_content),
+        _revision_header=_freeze(validated_hdr),
+    )
+
+
 def build_genesis(
     seed: SeedConfig | Mapping[str, Any],
     public_bundle: PublicKeyBundle,
@@ -599,11 +1204,14 @@ def build_genesis(
     *,
     demo_hooks: bool = False,
     signing_profile: SigningProfile | str = SigningProfile.PRODUCTION_128S,
+    allow_unsigned_acceptances: bool = False,
 ) -> Genesis:
     """Deterministically build and strictly validate a height-zero ``Genesis`` record.
 
     All cryptographic keys are read strictly from ``public_bundle`` (never
     generated or touched as secrets). Peer addresses come solely from ``peers``.
+    Per Ruling 14 (Finding 25), height-zero acceptances require valid cold-root
+    128s signatures unless ``allow_unsigned_acceptances=True`` is explicitly set.
     """
     if isinstance(seed, Mapping):
         try:
@@ -632,6 +1240,8 @@ def build_genesis(
 
     if type(demo_hooks) is not bool:
         raise GenesisError("demo_hooks must be a boolean")
+    if type(allow_unsigned_acceptances) is not bool:
+        raise GenesisError("allow_unsigned_acceptances must be a boolean")
 
     # 1. Validators (sorted deterministically by validator_id).
     sorted_val_ids = sorted(seed_cfg.validators.ids)
@@ -729,6 +1339,10 @@ def build_genesis(
         redteam_enrolled = True
 
     # 5. Accounts (owners, payees, system accounts).
+    seeded_procs_by_pub: dict[str, list[Any]] = {}
+    for sproc in seed_cfg.seeded_procedures:
+        seeded_procs_by_pub.setdefault(sproc.publisher_account_id, []).append(sproc)
+
     accounts_raw: dict[str, dict[str, Any]] = {}
     cold_owners = public_bundle.cold_device.owners
     for acct in sorted(seed_cfg.accounts, key=lambda a: a.account_id):
@@ -743,12 +1357,14 @@ def build_genesis(
                 "node_id": None,
                 "cold_root_key": None,
                 "delegate_keys": [],
+                "delegate_labels": {},
                 "adjudicator_keys": [],
                 "kem_key": None,
                 "keyset": None,
                 "keyset_commitment": None,
                 "active_policy_root": None,
                 "policy_state": None,
+                "seeded_procedures": [],
             }
             continue
 
@@ -782,6 +1398,13 @@ def build_genesis(
                 _public_key_entry_dict(extra_key, source="extra_delegate", label=extra_name)
             )
 
+        delegate_labels = _build_delegate_labels_from_entries(
+            runtime_id=acct.runtime_id,
+            node_id=node_id,
+            delegate_entries=delegate_entries,
+            path=f"genesis.accounts.{acct.account_id}",
+        )
+
         keyset = validate(
             "keyset",
             {
@@ -814,6 +1437,28 @@ def build_genesis(
                 "checkpoint_digest": genesis_cp_digest,
             },
         )
+        acct_seeded_procs: list[dict[str, Any]] = [
+            _build_seeded_procedure_entry(
+                procedure_id=sproc.procedure_id,
+                revision=sproc.revision,
+                publisher_account_id=acct.account_id,
+                compartment=sproc.compartment,
+                purpose=sproc.purpose,
+                bom_id=sproc.bom_id,
+                bom_revision=sproc.bom_revision,
+                contributors=[
+                    {"contributor_id": c.contributor_id, "weight": c.weight}
+                    for c in sproc.contributors
+                ],
+                content=sproc.payload,
+                observer_policy_digest=active_root,
+                initial_epoch_str=init_epoch_str,
+            )
+            for sproc in sorted(
+                seeded_procs_by_pub.get(acct.account_id, []),
+                key=lambda item: (item.procedure_id, item.revision_num),
+            )
+        ]
         accounts_raw[acct.account_id] = {
             "account_id": acct.account_id,
             "label": acct.label,
@@ -824,12 +1469,14 @@ def build_genesis(
             "node_id": node_id,
             "cold_root_key": _public_key_entry_dict(cold_key),
             "delegate_keys": delegate_entries,
+            "delegate_labels": delegate_labels,
             "adjudicator_keys": adjudicator_entries,
             "kem_key": kem_entry,
             "keyset": keyset,
             "keyset_commitment": kset_commit,
             "active_policy_root": active_root,
             "policy_state": policy_state,
+            "seeded_procedures": acct_seeded_procs,
         }
 
     # 6. Initial height-zero ledger operations (ISSUE_FIXTURE then BOND_POST).
@@ -891,8 +1538,17 @@ def build_genesis(
             }
         )
 
-    # 7. Initial royalty-policy acceptances bound to each accepting payee's cold root.
+    # 7. Initial royalty-policy acceptances signed by each accepting payee's cold root.
+    acc_domain_digest = genesis_acceptance_domain_digest(
+        protocol_id=seed_cfg.protocol_id,
+        log_namespace=seed_cfg.ledger.log_namespace,
+        branch_id=seed_cfg.ledger.branch_id,
+        asset_id=seed_cfg.ledger.asset_id,
+        exponent=seed_cfg.ledger.exponent,
+    )
+    cold_acceptances = public_bundle.cold_device.acceptances
     initial_acceptances_raw: list[dict[str, Any]] = []
+    any_unsigned_acceptance = False
     for acc in sorted(seed_cfg.royalty_acceptances, key=lambda a: a.acceptance_id):
         policy_ref = {
             "policy_id": acc.policy_id,
@@ -913,6 +1569,7 @@ def build_genesis(
         }
         for accepting_acct in sorted(acc.accepting_accounts):
             acct_entry = accounts_raw[accepting_acct]
+            cold_key_rec = cold_owners[accepting_acct]
             cold_kid = acct_entry["cold_root_key"]["key_id"]
             acc_item_id = f"{acc.acceptance_id}:{accepting_acct}"
             acc_digest = _derive_acceptance_digest(
@@ -922,6 +1579,35 @@ def build_genesis(
                 role=acct_entry["role"],
                 royalty_policy_ref=policy_ref,
             )
+            cold_sig_entry = cold_acceptances.get(acc_item_id)
+            sig_dict: dict[str, Any] | None = None
+            if cold_sig_entry is not None:
+                if (
+                    cold_sig_entry.account_id != accepting_acct
+                    or cold_sig_entry.acceptance_digest != acc_digest
+                ):
+                    raise GenesisError(
+                        f"genesis.initial_acceptances.{acc_item_id}: cold acceptance record does not match seed"
+                    )
+                sig_dict = _verify_acceptance_signature(
+                    cold_sig_entry.signature,
+                    path=f"genesis.initial_acceptances.{acc_item_id}",
+                    acceptance_id=acc_item_id,
+                    account_id=accepting_acct,
+                    publisher_account_id=acc.publisher_account_id,
+                    cold_key=cold_key_rec,
+                    policy_epoch=init_policy_epoch_str,
+                    keyset_commitment=acct_entry["keyset_commitment"],
+                    acceptance_digest=acc_digest,
+                    expected_domain_digest=acc_domain_digest,
+                )
+            else:
+                if not allow_unsigned_acceptances:
+                    raise GenesisError(
+                        f"genesis.initial_acceptances.{acc_item_id}: missing cold-root signature for "
+                        f"account {accepting_acct!r} (refusing unsigned acceptance by default)"
+                    )
+                any_unsigned_acceptance = True
             initial_acceptances_raw.append(
                 {
                     "acceptance_id": acc_item_id,
@@ -930,6 +1616,7 @@ def build_genesis(
                     "role": acct_entry["role"],
                     "royalty_policy_ref": policy_ref,
                     "acceptance_digest": acc_digest,
+                    "signature": sig_dict,
                 }
             )
 
@@ -969,13 +1656,20 @@ def build_genesis(
             "hooks_enabled": demo_hooks,
             "redteam_enabled": redteam_enrolled,
             "signing_profile": profile.value,
+            "unsigned_acceptances_allowed": any_unsigned_acceptance,
         },
     }
-    return validate_genesis(raw_doc)
+    return validate_genesis(raw_doc, allow_unsigned_acceptances=allow_unsigned_acceptances)
 
 
-def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
+def validate_genesis(
+    raw: Mapping[str, Any] | bytes,
+    *,
+    allow_unsigned_acceptances: bool = False,
+) -> Genesis:
     """Strictly validate a genesis document (canonical JSON bytes or mapping) and return ``Genesis``."""
+    if type(allow_unsigned_acceptances) is not bool:
+        raise GenesisError("allow_unsigned_acceptances must be a boolean")
     if isinstance(raw, bytes):
         try:
             parsed = loads_strict(raw, reject_noncanonical=True, max_bytes=_MAX_GENESIS_BYTES)
@@ -1254,6 +1948,40 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
     if not isinstance(raw_accounts, Mapping) or not raw_accounts:
         raise GenesisError("genesis.accounts: expected non-empty mapping")
     accounts: dict[str, AccountEntry] = {}
+    enrolled_key_owners: dict[str, str] = {
+        member.key_id: f"validator:{member.validator_id}" for member in validators_cfg.members
+    }
+    runtime_key_owners: dict[str, str] = {}
+    for rt in runtimes.values():
+        for role_name, kentry in (
+            ("delegate", rt.delegate_key),
+            ("adjudicator", rt.adjudicator_key),
+            ("kem", rt.kem_key),
+        ):
+            if kentry.key_id in enrolled_key_owners:
+                raise GenesisError(
+                    f"genesis.runtimes.{rt.runtime_id}.{role_name}_key: key_id {kentry.key_id} "
+                    f"already enrolled under {enrolled_key_owners[kentry.key_id]}"
+                )
+            prev_rt = runtime_key_owners.get(kentry.key_id)
+            if prev_rt is not None:
+                raise GenesisError(
+                    f"genesis.runtimes.{rt.runtime_id}.{role_name}_key: key_id {kentry.key_id} "
+                    f"already enrolled under {prev_rt}"
+                )
+            runtime_key_owners[kentry.key_id] = f"runtime:{rt.runtime_id}:{role_name}"
+            if rt.owner_account_id is None:
+                # Standby runtime keys cannot appear under any account.
+                enrolled_key_owners[kentry.key_id] = f"standby_runtime:{rt.runtime_id}:{role_name}"
+
+    def _claim_account_key(kid: str, desc: str, path: str) -> None:
+        prev = enrolled_key_owners.get(kid)
+        if prev is not None:
+            raise GenesisError(
+                f"{path}: key_id {kid} already enrolled under {prev} (cannot also enroll under {desc})"
+            )
+        enrolled_key_owners[kid] = desc
+
     for acct_id in sorted(raw_accounts):
         a_path = f"genesis.accounts.{acct_id}"
         a_obj = _require_exact_keys(
@@ -1269,12 +1997,14 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
                     "node_id",
                     "cold_root_key",
                     "delegate_keys",
+                    "delegate_labels",
                     "adjudicator_keys",
                     "kem_key",
                     "keyset",
                     "keyset_commitment",
                     "active_policy_root",
                     "policy_state",
+                    "seeded_procedures",
                 }
             ),
             a_path,
@@ -1306,8 +2036,15 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
             ):
                 if a_obj[null_field] is not None:
                     raise GenesisError(f"{a_path}.{null_field}: system account field must be null")
-            if a_obj["delegate_keys"] != [] or a_obj["adjudicator_keys"] != []:
-                raise GenesisError(f"{a_path}: system account cannot have delegate/adjudicator keys")
+            if (
+                a_obj["delegate_keys"] != []
+                or a_obj["adjudicator_keys"] != []
+                or a_obj["delegate_labels"] != {}
+                or a_obj["seeded_procedures"] != []
+            ):
+                raise GenesisError(
+                    f"{a_path}: system account cannot have delegate/adjudicator keys, labels, or seeded procedures"
+                )
             accounts[acct_id] = AccountEntry(
                 account_id=acct_id,
                 label=a_label,
@@ -1324,6 +2061,8 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
                 keyset_commitment=None,
                 active_policy_root=None,
                 _policy_state=None,
+                delegate_labels=MappingProxyType({}),
+                seeded_procedures=(),
             )
             continue
 
@@ -1337,6 +2076,7 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
             path=f"{a_path}.cold_root_key",
             allowed_suites=frozenset({SUITE_SLH_DSA_128S}),
         )
+        _claim_account_key(cold_key.key_id, f"account:{acct_id}:cold_root", f"{a_path}.cold_root_key")
 
         if not isinstance(a_obj["delegate_keys"], list):
             raise GenesisError(f"{a_path}.delegate_keys: expected list")
@@ -1352,6 +2092,10 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
             )
             for i, item in enumerate(a_obj["delegate_keys"])
         )
+        for i, dk in enumerate(del_keys):
+            _claim_account_key(
+                dk.key_id, f"account:{acct_id}:delegate[{i}]", f"{a_path}.delegate_keys[{i}]"
+            )
         adj_keys = tuple(
             _validate_embedded_key_entry(
                 item,
@@ -1361,6 +2105,10 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
             )
             for i, item in enumerate(a_obj["adjudicator_keys"])
         )
+        for i, ak in enumerate(adj_keys):
+            _claim_account_key(
+                ak.key_id, f"account:{acct_id}:adjudicator[{i}]", f"{a_path}.adjudicator_keys[{i}]"
+            )
         kem_entry: KeyEntry | None = None
         if a_obj["kem_key"] is not None:
             kem_entry = _validate_embedded_key_entry(
@@ -1369,6 +2117,7 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
                 allowed_suites=frozenset({SUITE_FRODOKEM_640_SHAKE}),
                 extra_fields=frozenset({"source", "label"}),
             )
+            _claim_account_key(kem_entry.key_id, f"account:{acct_id}:kem", f"{a_path}.kem_key")
 
         rt_id_ref = a_obj["runtime_id"]
         node_id_ref = a_obj["node_id"]
@@ -1392,6 +2141,16 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
         else:
             if node_id_ref is not None:
                 raise GenesisError(f"{a_path}.node_id must be null when runtime_id is null")
+
+        expected_del_labels = _build_delegate_labels_from_entries(
+            runtime_id=rt_id_ref,
+            node_id=node_id_ref,
+            delegate_entries=del_keys,
+            path=a_path,
+        )
+        raw_del_labels = a_obj["delegate_labels"]
+        if not isinstance(raw_del_labels, Mapping) or dict(raw_del_labels) != expected_del_labels:
+            raise GenesisError(f"{a_path}.delegate_labels does not match account delegate keys")
 
         try:
             validated_keyset = validate("keyset", dict(a_obj["keyset"]))
@@ -1435,6 +2194,33 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
         ):
             raise GenesisError(f"{a_path}.policy_state does not match account policy anchors")
 
+        raw_seeded_procs = a_obj["seeded_procedures"]
+        if not isinstance(raw_seeded_procs, list):
+            raise GenesisError(f"{a_path}.seeded_procedures: expected list")
+        if role == "payee" and raw_seeded_procs:
+            raise GenesisError(f"{a_path}.seeded_procedures: payee account cannot carry seeded procedures")
+        seeded_procs: list[SeededProcedure] = []
+        seen_proc_keys: set[tuple[str, int]] = set()
+        for pidx, pitem in enumerate(raw_seeded_procs):
+            sp = _validate_seeded_procedure_entry(
+                pitem,
+                path=f"{a_path}.seeded_procedures[{pidx}]",
+                account_id=acct_id,
+                expected_policy_root=expected_policy_root,
+                initial_epoch_str=raw_ledger["initial_epoch"],
+            )
+            pkey = (sp.procedure_id, sp.revision)
+            if pkey in seen_proc_keys:
+                raise GenesisError(f"{a_path}.seeded_procedures[{pidx}]: duplicate procedure {pkey!r}")
+            seen_proc_keys.add(pkey)
+            seeded_procs.append(sp)
+        if [(sp.procedure_id, sp.revision) for sp in seeded_procs] != sorted(
+            (sp.procedure_id, sp.revision) for sp in seeded_procs
+        ):
+            raise GenesisError(
+                f"{a_path}.seeded_procedures: must be sorted by (procedure_id, revision)"
+            )
+
         accounts[acct_id] = AccountEntry(
             account_id=acct_id,
             label=a_label,
@@ -1451,6 +2237,8 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
             keyset_commitment=expected_kset_commit,
             active_policy_root=expected_policy_root,
             _policy_state=_freeze(validated_pstate),
+            delegate_labels=MappingProxyType(expected_del_labels),
+            seeded_procedures=tuple(seeded_procs),
         )
 
     for rt in runtimes.values():
@@ -1460,6 +2248,12 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
                 raise GenesisError(
                     f"genesis.runtimes.{rt.runtime_id}: owner {rt.owner_account_id!r} binding mismatch"
                 )
+        else:
+            for acct_entry in accounts.values():
+                if acct_entry.runtime_id == rt.runtime_id or acct_entry.node_id == rt.node_id:
+                    raise GenesisError(
+                        f"genesis.runtimes.{rt.runtime_id}: standby runtime bound on account {acct_entry.account_id!r}"
+                    )
 
     # 6. Initial bond terms
     raw_bond_terms = top["initial_bond_terms"]
@@ -1527,12 +2321,20 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
             )
         )
 
-    # 8. Initial royalty-policy acceptances
+    # 8. Initial royalty-policy acceptances (Ruling 14 / Finding 25: verified cold-root signatures)
     raw_acceptances = top["initial_acceptances"]
     if not isinstance(raw_acceptances, list):
         raise GenesisError("genesis.initial_acceptances: expected list")
+    expected_acc_domain = genesis_acceptance_domain_digest(
+        protocol_id="wwaa-poc",
+        log_namespace=log_ns,
+        branch_id=branch_id,
+        asset_id=FIXTURE_ASSET_ID,
+        exponent=FIXTURE_ASSET_EXPONENT,
+    )
     acceptances: list[InitialAcceptance] = []
     seen_acc: set[str] = set()
+    any_unsigned = False
     for idx, item in enumerate(raw_acceptances):
         ac_path = f"genesis.initial_acceptances[{idx}]"
         ac_obj = _require_exact_keys(
@@ -1545,6 +2347,7 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
                     "role",
                     "royalty_policy_ref",
                     "acceptance_digest",
+                    "signature",
                 }
             ),
             ac_path,
@@ -1555,7 +2358,11 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
         seen_acc.add(ac_id)
         ac_acct_id = _require_ident(ac_obj["account_id"], f"{ac_path}.account_id")
         acct_entry = accounts.get(ac_acct_id)
-        if acct_entry is None or acct_entry.cold_root_key is None:
+        if (
+            acct_entry is None
+            or acct_entry.cold_root_key is None
+            or acct_entry.keyset_commitment is None
+        ):
             raise GenesisError(f"{ac_path}.account_id: unknown keyed account {ac_acct_id!r}")
         if ac_obj["cold_root_key_id"] != acct_entry.cold_root_key.key_id:
             raise GenesisError(f"{ac_path}.cold_root_key_id does not match account cold root")
@@ -1571,6 +2378,29 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
         )
         if ac_obj["acceptance_digest"] != expected_ac_digest:
             raise GenesisError(f"{ac_path}.acceptance_digest mismatch")
+        raw_sig = ac_obj["signature"]
+        frozen_sig: Mapping[str, Any] | None = None
+        if raw_sig is not None:
+            verified_sig = _verify_acceptance_signature(
+                raw_sig,
+                path=ac_path,
+                acceptance_id=ac_id,
+                account_id=ac_acct_id,
+                publisher_account_id=pol_ref["publisher_account_id"],
+                cold_key=acct_entry.cold_root_key,
+                policy_epoch=raw_ledger["initial_policy_epoch"],
+                keyset_commitment=acct_entry.keyset_commitment,
+                acceptance_digest=expected_ac_digest,
+                expected_domain_digest=expected_acc_domain,
+            )
+            frozen_sig = _freeze(verified_sig)
+        else:
+            if not allow_unsigned_acceptances:
+                raise GenesisError(
+                    f"{ac_path}.signature: unsigned genesis acceptance refused "
+                    f"(allow_unsigned_acceptances=False)"
+                )
+            any_unsigned = True
         acceptances.append(
             InitialAcceptance(
                 acceptance_id=ac_id,
@@ -1579,25 +2409,46 @@ def validate_genesis(raw: Mapping[str, Any] | bytes) -> Genesis:
                 role=acct_entry.role,
                 royalty_policy_ref=_freeze(pol_ref),
                 acceptance_digest=expected_ac_digest,
+                _signature=frozen_sig,
             )
         )
 
     # 9. Demo flags
     raw_flags = _require_exact_keys(
         top["demo_flags"],
-        frozenset({"hooks_enabled", "redteam_enabled", "signing_profile"}),
+        frozenset(
+            {
+                "hooks_enabled",
+                "redteam_enabled",
+                "signing_profile",
+                "unsigned_acceptances_allowed",
+            }
+        ),
         "genesis.demo_flags",
     )
     hooks_enabled = _require_bool(raw_flags["hooks_enabled"], "genesis.demo_flags.hooks_enabled")
     redteam_enabled = _require_bool(
         raw_flags["redteam_enabled"], "genesis.demo_flags.redteam_enabled"
     )
+    unsigned_allowed_flag = _require_bool(
+        raw_flags["unsigned_acceptances_allowed"],
+        "genesis.demo_flags.unsigned_acceptances_allowed",
+    )
+    if any_unsigned and not unsigned_allowed_flag:
+        raise GenesisError(
+            "genesis.demo_flags.unsigned_acceptances_allowed must be true when unsigned acceptances exist"
+        )
+    if not any_unsigned and unsigned_allowed_flag:
+        raise GenesisError(
+            "genesis.demo_flags.unsigned_acceptances_allowed must be false when all acceptances are signed"
+        )
     if raw_flags["signing_profile"] != profile.value:
         raise GenesisError("genesis.demo_flags.signing_profile must match validators.signing_profile")
     flags = DemoFlags(
         hooks_enabled=hooks_enabled,
         redteam_enabled=redteam_enabled,
         signing_profile=profile.value,
+        unsigned_acceptances_allowed=unsigned_allowed_flag,
     )
 
     canon = dumps(parsed)
@@ -1723,34 +2574,55 @@ def _check_bp_rows(rows: Any, path: str) -> None:
         raise GenesisError(f"{path}: basis points must sum to 10000, got {total}")
 
 
-def canonical_bytes(record: Genesis | Mapping[str, Any]) -> bytes:
+def canonical_bytes(
+    record: Genesis | Mapping[str, Any],
+    *,
+    allow_unsigned_acceptances: bool = False,
+) -> bytes:
     """Return RFC 8785 canonical JSON bytes of a validated genesis record."""
     if isinstance(record, Genesis):
         return record.canonical_bytes
-    return validate_genesis(record).canonical_bytes
+    return validate_genesis(
+        record, allow_unsigned_acceptances=allow_unsigned_acceptances
+    ).canonical_bytes
 
 
-def genesis_digest(record: Genesis | Mapping[str, Any]) -> str:
+def genesis_digest(
+    record: Genesis | Mapping[str, Any],
+    *,
+    allow_unsigned_acceptances: bool = False,
+) -> str:
     """Return ``s512:...`` digest of a validated genesis record under ``GENESIS_DIGEST_TAG``."""
     if isinstance(record, Genesis):
         return record.digest_text
-    return validate_genesis(record).digest_text
+    return validate_genesis(
+        record, allow_unsigned_acceptances=allow_unsigned_acceptances
+    ).digest_text
 
 
-def load(path: Path | str) -> Genesis:
+def load(
+    path: Path | str,
+    *,
+    allow_unsigned_acceptances: bool = False,
+) -> Genesis:
     """Load, strictly parse, and validate ``genesis.json`` into an immutable ``Genesis``."""
     genesis_path = Path(path)
     try:
         raw = genesis_path.read_bytes()
     except OSError as exc:
         raise GenesisError(f"cannot read genesis file {genesis_path}: {exc}") from exc
-    return validate_genesis(raw)
+    return validate_genesis(raw, allow_unsigned_acceptances=allow_unsigned_acceptances)
 
 
 __all__ = [
+    "GENESIS_ACCEPTANCE_TAG",
+    "GENESIS_CHECKPOINT_ANCHOR_TAG",
     "GENESIS_DIGEST_TAG",
+    "GENESIS_EXECUTION_DOMAIN_TAG",
+    "GENESIS_POLICY_ROOT_TAG",
     "GENESIS_SCHEMA",
     "GENESIS_VERSION",
+    "AcceptanceSigningMaterial",
     "AccountEntry",
     "DemoFlags",
     "Genesis",
@@ -1760,10 +2632,14 @@ __all__ = [
     "KeyEntry",
     "LedgerConfig",
     "RuntimeEntry",
+    "SeededProcedure",
     "ValidatorConfig",
     "ValidatorMember",
+    "build_acceptance_signing_material",
     "build_genesis",
     "canonical_bytes",
+    "derive_acceptance_digest",
+    "genesis_acceptance_domain_digest",
     "genesis_digest",
     "load",
     "validate_genesis",

@@ -9,7 +9,9 @@ through untouched.
 Amounts and indices are base-10 integer strings with no sign and no leading
 zeros, capped at 20 digits (enough for a Q64.64 index of 2**64 and for
 micro-unit amounts). They are strings because RFC 8785 cannot carry integers
-outside ±(2**53−1).
+outside ±(2**53−1). A display string is separate. ``format_display`` writes
+the same integer with every decimal place of the asset's exponent, one space,
+and that asset's display label. ``parse_display`` accepts only that rendering.
 
 ``reject_noncanonical`` compares the raw bytes with ``dumps`` of the parsed
 value. A lenient parse accepts ``-0`` and yields the integer 0, so ``dumps``
@@ -35,6 +37,7 @@ DEFAULT_MAX_DEPTH = 32
 MAX_FRAME_BODY = 256 * 1024
 
 _AMOUNT_RE = re.compile(r"^(0|[1-9][0-9]{0,19})$")
+_DISPLAY_LABEL_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")
 _HEX_RE = re.compile(r"^(?:[0-9a-f]{2})+$")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
@@ -113,6 +116,33 @@ def format_amount(value: int) -> str:
     return _format_decimal(value, "amount")
 
 
+def format_display(amount: int, asset_id: str) -> str:
+    """Format ``amount`` as the exact display string for ``asset_id``.
+
+    Every decimal place of the asset's exponent is written, then one space,
+    then the asset's display label. There is no rounding and no thousands
+    separator. A negative, a non-integer, more than 20 digits, or an unknown
+    asset id is refused.
+    """
+    exponent, label = _asset_display(asset_id)
+    return _render_decimal(format_amount(amount), exponent) + " " + label
+
+
+def parse_display(text: str, asset_id: str) -> int:
+    """Parse the exact string ``format_display`` emits for ``asset_id``.
+
+    Any other text is refused, including a different label, a sign, a
+    thousands separator, or a different number of decimal places.
+    """
+    if not isinstance(text, str):
+        raise CanonicalError("display amount must be a string")
+    exponent, label = _asset_display(asset_id)
+    amount = _split_display(text, exponent, label)
+    if format_display(amount, asset_id) != text:
+        raise CanonicalError("display amount is not canonical")
+    return amount
+
+
 def parse_index(text: str) -> int:
     """Parse an index or epoch string. Same grammar as an amount."""
     return _parse_decimal(text, "index")
@@ -184,6 +214,59 @@ def _format_decimal(value: int, kind: str) -> str:
     if len(text) > MAX_DECIMAL_DIGITS:
         raise CanonicalError(f"{kind} exceeds {MAX_DECIMAL_DIGITS} digits")
     return text
+
+
+def _asset_display(asset_id: str) -> tuple[int, str]:
+    """Return the exponent and display label of a registered asset.
+
+    The import is local because ``wwaa_core.dst`` imports this module at load.
+    """
+    if not isinstance(asset_id, str):
+        raise CanonicalError("unknown asset id")
+    from wwaa_core.dst import ASSETS
+
+    entry = ASSETS.get(asset_id)
+    if not isinstance(entry, dict):
+        raise CanonicalError("unknown asset id")
+    exponent = entry.get("exponent")
+    label = entry.get("display_label")
+    if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 0:
+        raise CanonicalError("asset exponent must be a non-negative integer")
+    if exponent > MAX_DECIMAL_DIGITS:
+        raise CanonicalError(f"asset exponent exceeds {MAX_DECIMAL_DIGITS} digits")
+    if not isinstance(label, str) or _DISPLAY_LABEL_RE.fullmatch(label) is None:
+        raise CanonicalError("asset display label is not canonical")
+    return exponent, label
+
+
+def _render_decimal(digits: str, exponent: int) -> str:
+    if exponent == 0:
+        return digits
+    if len(digits) <= exponent:
+        return "0." + digits.zfill(exponent)
+    return digits[:-exponent] + "." + digits[-exponent:]
+
+
+def _split_display(text: str, exponent: int, label: str) -> int:
+    suffix = " " + label
+    if len(text) <= len(suffix) or not text.endswith(suffix) or text.count(" ") != 1:
+        raise CanonicalError("display amount is not canonical")
+    body = text[:-len(suffix)]
+    if exponent == 0:
+        if _AMOUNT_RE.fullmatch(body) is None:
+            raise CanonicalError("display amount is not canonical")
+        return int(body)
+    whole, separator, frac = body.partition(".")
+    if (
+        separator != "."
+        or _AMOUNT_RE.fullmatch(whole) is None
+        or len(frac) != exponent
+        or not frac.isdigit()
+    ):
+        raise CanonicalError("display amount is not canonical")
+    if whole == "0":
+        return int(frac)
+    return int(whole + frac)
 
 
 def _reject_float(_value: str) -> Any:

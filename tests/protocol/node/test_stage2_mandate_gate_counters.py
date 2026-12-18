@@ -104,10 +104,10 @@ def test_stage2_mandate_approval_and_forged_signature_refusal(cluster: NodeTestC
     assert ReasonCode.MANDATE_ISSUER_NOT_COLD_ROOT in exc_info.value.reason_codes
     assert cluster.sam.app_client.get_principal().mandates == []
 
-    # Now approve with the real cold-device daemon and confirm mandate is installed.
+    # Now approve with the real cold-device daemon via OwnerConsoleService and confirm mandate is installed.
     ack = cluster.approve_on_console(cluster.sam, approval_digest)
-    assert ack.accepted is True
-    assert ack.status == "APPROVED"
+    assert ack.outcome == "APPROVED"
+    assert ack.node_ack_status == "APPROVED"
     principal = cluster.sam.app_client.get_principal()
     assert len(principal.mandates) == 1
     assert ActionKind.PAY_HOLD in principal.mandates[0].allowed_actions

@@ -1,0 +1,28 @@
+7	topology.running-set	Running project containers are declared
+7	topology.memberships	Container networks equal service declarations
+7	topology.networks	Attached networks are declared and internal except edge
+7	topology.volumes	Volume holders and access match; bind and socket mounts absent
+7	topology.publication	Only edge-proxy publishes the declared loopback ports
+7	topology.hardening	Users, rootfs, capabilities, privileges and limits match
+8	reachability.matrix	DNS and TCP succeed exactly on shared listener networks
+8	reachability.no-default-routes	Only edge-proxy may have a default route
+8	reachability.egress-connect	Optional documentation-range Internet connect must fail
+9	listeners.separation	Mesh cannot reach API and apps cannot reach border listeners
+9	listeners.tokens	Own token works; missing, wrong and foreign tokens fail
+9	listeners.runner-isolation	Scenario runner holds no token and resolves no node
+9	listeners.capabilities	API snapshot exposes only read, draft, ingest and sealed.open
+10	signer.allow-join	Envelope audits and ALLOW decisions join one-to-one by intent digest
+10	signer.socket-operations	Audit operations stay within each signer socket allow-list
+11	pages.trusted-content	Trusted crawl has no scripts, handlers or javascript URLs
+11	pages.same-origin	All seven pages reference only their own origin
+11	pages.security-headers	Trusted responses forbid script and framing
+11	pages.inspector-get-only	Every non-GET method on inspector snapshot routes returns 405
+11	pages.inspector-read-only	Inspector GET crawl leaves the latest checkpoint identical
+11	pages.console-write-guards	Console refuses bad Origin, missing CSRF and missing approval code
+14	hooks.disabled	Hooks listeners are closed and inspector has no banner when off
+14	hooks.enabled-network	Enabled hooks listeners are reachable only on the harness network
+14	hooks.enabled-auth	Enabled hooks require their token and unknown names return 404
+14	hooks.clock-backward	Backwards clock move is refused without a journal event
+14	hooks.clock-journal	One forward clock move appends exactly one journal event
+14	hooks.banner-enabled	Inspector shows the demo banner when hooks are enabled
+15	amounts.node-values	Marked on-screen amounts equal node display strings exactly

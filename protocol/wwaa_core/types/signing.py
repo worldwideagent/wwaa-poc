@@ -18,6 +18,7 @@ being exceeded.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Set
 from enum import Enum
 from typing import Any
@@ -26,7 +27,7 @@ from wwaa_core.actions import is_namespaced_label
 from wwaa_core.canonical import CanonicalError, parse_amount
 from wwaa_core.dst import RECORD_TYPES, DigestError, digest_text, object_digest, parse_digest_text
 from wwaa_core.errors import Decision, DecisionError, ReasonCode
-from wwaa_core.types.examples import H, ex
+from wwaa_core.types.examples import D, H, ex
 from wwaa_core.types.model import (
     Field,
     Record,
@@ -159,12 +160,13 @@ _EXTENSION_NAMES = (
     "cold_root_signature",
     "activate_pending_key",
     "approval_code",
+    "approval_binding",
     "owner_approval",
     "owner_approval_signature",
 )
 _ALLOWED_EXTENSIONS: dict[str, frozenset[str]] = {
     "SIGN_DISPATCH": frozenset({"payload_type", "payload", "recheck_context"}),
-    "SIGN_WWAP_ENVELOPE": frozenset({"payload_type", "payload"}),
+    "SIGN_WWAP_ENVELOPE": frozenset({"payload_type", "payload", "recheck_context"}),
     "SIGN_CHILD_MANDATE": frozenset({"payload_type", "payload", "recheck_context"}),
     "SIGN_SPINE_DECISION": frozenset(
         {"payload_type", "payload", "owner_approval", "owner_approval_signature"}
@@ -174,9 +176,15 @@ _ALLOWED_EXTENSIONS: dict[str, frozenset[str]] = {
     "PREPARE_ROTATION": frozenset(),
     "GET_PUBLIC": frozenset(),
     "GET_STATS": frozenset(),
-    "SIGN_ROOT_MANDATE": frozenset({"approval_code", "payload_type", "payload"}),
-    "SIGN_POLICY_UPDATE": frozenset({"approval_code", "payload_type", "payload"}),
-    "SIGN_APPROVAL": frozenset({"approval_code", "payload_type", "payload"}),
+    "SIGN_ROOT_MANDATE": frozenset(
+        {"approval_code", "approval_binding", "payload_type", "payload"}
+    ),
+    "SIGN_POLICY_UPDATE": frozenset(
+        {"approval_code", "approval_binding", "payload_type", "payload"}
+    ),
+    "SIGN_APPROVAL": frozenset(
+        {"approval_code", "approval_binding", "payload_type", "payload"}
+    ),
 }
 _PAYLOAD_TYPES: dict[str, frozenset[str]] = {
     "SIGN_DISPATCH": frozenset({"dispatch.envelope"}),
@@ -208,9 +216,26 @@ _RECHECK_KEYS = frozenset(
     }
 )
 _HISTORY_MAX = 64
+_ENVELOPE_CHAIN_MAX = 64
+_ENVELOPE_RECHECK_KEYS = frozenset({"mandate_chain", "public_keys"})
 _HISTORY_KEYS = frozenset({"key_id", "term_cid", "observation_slot", "body_digest"})
 _HISTORY_REQUIRED = ("key_id", "observation_slot", "body_digest")
 _APPROVAL_CODE = r"^[A-Za-z0-9._-]{6,64}$"
+# Same closed set as spine.owner_approval.kind. The console calls these approval kinds.
+_APPROVAL_KINDS = (
+    "MANDATE_ISSUE",
+    "PROMOTION_APPROVAL",
+    "CLIENT_REBIND",
+    "EPOCH_BUMP",
+    "ACTION_APPROVAL",
+)
+_APPROVAL_BINDING = (
+    ident("account_id"),
+    ident("node_id"),
+    enum("kind", _APPROVAL_KINDS),
+    digest("payload_digest"),
+    digest("binding_digest"),
+)
 
 
 class SignerRequest(Record):
@@ -239,9 +264,42 @@ class SignerRequest(Record):
     ``effect_payload_digest``, it equals ``m.payload_digest`` and the object
     digest of the payload. The example omits the evidence records.
 
+    On ``SIGN_WWAP_ENVELOPE``, ``recheck_context`` carries the signed mandate
+    chain and optional ``public_keys``. No other member is accepted.
+    ``mandate_chain`` is a list of at most 64 records, the same list cap as
+    ``observation_history``. Each record is ``body`` plus ``signature``. The
+    body is an ``auth.mandate`` or an ``auth.child_mandate``. The signature
+    is a ``signature.block``. ``public_keys`` maps a key id to a ``key``
+    record for an intermediate delegate key that is not the cold root. The
+    object is capped at 262144 canonical bytes, the same cap as every
+    ``recheck_context``. ``evidence.mandate_chain`` remains a list of
+    digests. The signer re-derives each of those digests from these bodies
+    and refuses on any mismatch. This record does not compare them. The
+    published example omits ``recheck_context``.
+
     On ``SIGN_SPINE_DECISION``, optional ``owner_approval`` is a
     ``spine.owner_approval`` record. It is validated when present, and null
     is allowed. Other operations refuse the field. The example omits it.
+
+    On ``SIGN_ROOT_MANDATE``, ``SIGN_POLICY_UPDATE`` and ``SIGN_APPROVAL``,
+    optional ``approval_binding`` has exactly ``account_id``, ``node_id``,
+    ``kind``, ``payload_digest`` and ``binding_digest``. ``kind`` is an
+    owner-console approval kind, the same closed set as
+    ``spine.owner_approval.kind``. Null is allowed. Every other operation
+    refuses the field. The published example omits it.
+
+    The cold device recomputes ``binding_digest`` under the domain tag
+    ``cold.approval_binding``. The preimage is canonical JSON of
+    ``account_id``, ``approval_code``, ``kind``, ``node_id`` and
+    ``payload_digest``. ``approval_code`` is the request field, not a member
+    of this object. The device requires the binding account to equal the
+    request account, the binding payload digest to equal the payload object
+    digest and ``m.payload_digest``, and the kind to select this operation.
+    On ``SIGN_APPROVAL`` the payload kind, the payload node and the context
+    audience must equal the binding. The approval-code digest under
+    ``cold.approval_code`` is single-use, and so is the binding digest.
+    This record does not recompute or compare them.
+    ``approval_binding_example`` carries one binding.
     """
 
     type_id = "signer.request"
@@ -272,6 +330,7 @@ class SignerRequest(Record):
             optional=True,
             null=True,
         ),
+        obj("approval_binding", _APPROVAL_BINDING, optional=True, null=True),
         ref("owner_approval_signature", "signature.block", optional=True, null=True),
         ref("owner_approval", "spine.owner_approval", optional=True, null=True),
     )
@@ -289,6 +348,51 @@ class SignerRequest(Record):
     @staticmethod
     def check(obj: dict[str, Any]) -> None:
         _check_request_extensions(obj)
+
+
+def envelope_recheck_example() -> dict[str, Any]:
+    """One ``SIGN_WWAP_ENVELOPE`` request with a signed mandate and its digest.
+
+    ``evidence.mandate_chain`` holds the object digest of the mandate body.
+    The signer re-derives that digest and refuses a mismatch. This record
+    accepts the request either way.
+    """
+    from wwaa_core.types.auth import KeyRecord, Mandate, SignatureBlock, SignedContext
+
+    body = copy.deepcopy(Mandate.example)
+    signature = copy.deepcopy(SignatureBlock.example)
+    key = copy.deepcopy(KeyRecord.example)
+    request = copy.deepcopy(SignerRequest.example)
+    request["type"] = SignerOp.SIGN_WWAP_ENVELOPE.value
+    request["m"] = copy.deepcopy(SignedContext.example)
+    request["m"]["purpose"] = SignPurpose.WWAP_ENVELOPE.value
+    request["evidence"] = dict(request["evidence"])
+    request["evidence"]["mandate_chain"] = [_record_digest_text("auth.mandate", body)]
+    request["recheck_context"] = {
+        "mandate_chain": [{"body": body, "signature": signature}],
+        "public_keys": {_record_digest_text("key", key): key},
+    }
+    return request
+
+
+def approval_binding_example() -> dict[str, Any]:
+    """One ``SIGN_ROOT_MANDATE`` request carrying an approval binding.
+
+    ``binding_digest`` is well-formed and is not the digest of the approval
+    code. The cold device recomputes that digest. This record accepts either
+    value. The published ``signer.request`` example omits the field.
+    """
+    request = copy.deepcopy(SignerRequest.example)
+    request["type"] = SignerOp.SIGN_ROOT_MANDATE.value
+    request["approval_code"] = "approve-1"
+    request["approval_binding"] = {
+        "account_id": "acct-a",
+        "node_id": "node-1",
+        "kind": "MANDATE_ISSUE",
+        "payload_digest": D(94),
+        "binding_digest": D(95),
+    }
+    return request
 
 
 class SignerStats(Record):
@@ -529,7 +633,10 @@ def _check_request_extensions(obj: dict[str, Any]) -> None:
         raise SchemaError("signer.request", "unknown fields: " + ", ".join(illegal))
     _check_payload_pair(obj, op)
     if _given(obj, "recheck_context"):
-        obj["recheck_context"] = _check_recheck(obj["recheck_context"])
+        if op == SignerOp.SIGN_WWAP_ENVELOPE.value:
+            obj["recheck_context"] = _check_envelope_recheck(obj["recheck_context"])
+        else:
+            obj["recheck_context"] = _check_recheck(obj["recheck_context"])
     _check_policy_pair(obj)
     _check_envelope_pair(obj)
     _check_gated_evidence(obj)
@@ -624,6 +731,49 @@ def _check_envelope_pair(obj: dict[str, Any]) -> None:
         raise SchemaError("signer.request", "envelope and sender_key are supplied together")
     if _given(obj, "envelope") and obj["envelope"]["type"] != "access.release":
         raise SchemaError("signer.request.envelope.type", "decapsulation requires an access.release envelope")
+
+
+def _check_envelope_recheck(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Signed mandate bodies and intermediate delegate keys, and nothing else."""
+    from wwaa_core.types.model import validate
+
+    unknown = sorted(set(ctx) - _ENVELOPE_RECHECK_KEYS)
+    if unknown:
+        raise SchemaError("signer.request.recheck_context", "unknown fields: " + ", ".join(unknown))
+    out: dict[str, Any] = {}
+    if "mandate_chain" in ctx and ctx["mandate_chain"] is not None:
+        raw_chain = ctx["mandate_chain"]
+        if type(raw_chain) is not list or len(raw_chain) > _ENVELOPE_CHAIN_MAX:
+            raise SchemaError(
+                "signer.request.recheck_context.mandate_chain",
+                "expected a list of at most 64 signed mandates",
+            )
+        validated_chain: list[dict[str, Any]] = []
+        for idx, entry in enumerate(raw_chain):
+            path = f"signer.request.recheck_context.mandate_chain[{idx}]"
+            if type(entry) is not dict or set(entry) != {"body", "signature"}:
+                raise SchemaError(path, "expected {body, signature}")
+            body = entry["body"]
+            if type(body) is not dict:
+                raise SchemaError(f"{path}.body", "expected an object")
+            mandate_type = _MANDATE_SCHEMAS.get(body.get("schema", ""))
+            if mandate_type is None:
+                raise SchemaError(f"{path}.body.schema", "expected auth.mandate or auth.child_mandate schema")
+            validated_chain.append(
+                {"body": validate(mandate_type, body), "signature": validate("signature.block", entry["signature"])}
+            )
+        out["mandate_chain"] = validated_chain
+    if "public_keys" in ctx and ctx["public_keys"] is not None:
+        raw_keys = ctx["public_keys"]
+        if type(raw_keys) is not dict:
+            raise SchemaError("signer.request.recheck_context.public_keys", "expected an object")
+        validated_keys: dict[str, dict[str, Any]] = {}
+        for key_id, record in raw_keys.items():
+            if not isinstance(key_id, str):
+                raise SchemaError("signer.request.recheck_context.public_keys", "key ids must be strings")
+            validated_keys[key_id] = validate("key", record)
+        out["public_keys"] = validated_keys
+    return out
 
 
 def _check_recheck(ctx: dict[str, Any]) -> dict[str, Any]:

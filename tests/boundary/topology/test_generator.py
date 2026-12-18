@@ -83,7 +83,11 @@ def test_real_signers_and_cold_device_follow_ruling_10_healthchecks():
         assert "WWAA_READY_FILE" in svc["environment"]
         assert "WWAA_AUDIT_LOG" in svc["environment"]
         assert "WWAA_ALLOWED_UIDS" in svc["environment"]
-        assert "WWAA_ACCOUNT_ID" in svc["environment"]
+        assert svc["environment"]["WWAA_GENESIS_PATH"] == "/etc/wwaa/genesis/genesis.json"
+        if name == "nomad-signer":
+            assert "WWAA_ACCOUNT_ID" not in svc["environment"]
+        else:
+            assert "WWAA_ACCOUNT_ID" in svc["environment"]
         hc = " ".join(svc["healthcheck"]["test"])
         assert "WWAA_READY_FILE" in hc
         assert "S_ISSOCK" in hc
@@ -94,11 +98,13 @@ def test_real_signers_and_cold_device_follow_ruling_10_healthchecks():
     assert cold["image"] == "wwaa-poc/signer:local"
     assert cold["command"] == ["python", "-m", "wwaa_services.cold_device"]
     assert "WWAA_READY_FILE" in cold["environment"]
+    assert cold["environment"]["WWAA_SEED_FILE"] == "/etc/wwaa/seed/seed.v1.json"
     cold_hc = " ".join(cold["healthcheck"]["test"])
     assert "WWAA_READY_FILE" in cold_hc
     assert "S_ISSOCK" in cold_hc
     assert "Client" not in cold_hc
     assert ".connect(" not in cold_hc
+    assert "WWAA_ALLOW_UNSIGNED_ACCEPTANCES" not in protocol["bootstrap"]["environment"]
 
 
 def test_real_bootstrap_ledger_console_and_inspector_rendered_from_manifest():
@@ -136,38 +142,97 @@ def test_real_bootstrap_ledger_console_and_inspector_rendered_from_manifest():
     assert console["environment"]["WWAA_COLD_SOCKET"] == "/run/wwaa/cold.sock"
     assert "Host" in " ".join(console["healthcheck"]["test"])
 
-    # inspector stays on stub pending CR-0D-INSPECTOR-01; flipping its image switches cleanly.
-    doc_flip = generator.load_manifest(ROOT)
-    doc_flip["services"]["inspector"]["image"] = "wwaa-poc/protocol:local"
-    flipped = json.loads(generator.render(doc_flip)["deploy/compose.protocol.yml"])["services"]["inspector"]
-    assert flipped["command"] == ["python", "-m", "wwaa_services.inspector"]
-    assert "WWAA_PUBLIC_ORIGIN" in flipped["environment"]
-    assert "Host" in " ".join(flipped["healthcheck"]["test"])
+    insp = protocol["inspector"]
+    assert insp["image"] == "wwaa-poc/protocol:local"
+    assert insp["command"] == ["python", "-m", "wwaa_services.inspector"]
+    assert "WWAA_PUBLIC_ORIGIN" in insp["environment"]
+    assert "Host" in " ".join(insp["healthcheck"]["test"])
+
+
+def test_real_agent_nodes_apps_and_scenario_runner_rendered_correctly():
+    generator = load_generator()
+    files = generator.render(generator.load_manifest(ROOT))
+    protocol = json.loads(files["deploy/compose.protocol.yml"])["services"]
+    apps = json.loads(files["deploy/compose.apps.yml"])["services"]
+    harness = json.loads(files["deploy/compose.harness.yml"])["services"]
+
+    expected_nodes = {
+        "sam-node": ("sam", "sam", "wwaaa-client-app"),
+        "alex-node": ("alex", "alex", "openstay-host-app"),
+        "nomad-node": ("nomad", "nomad", "nomad-client-app"),
+        "maya-node": ("maya", "maya", "turnover-oracle-app"),
+    }
+    for name, (rt, acct, app_id) in expected_nodes.items():
+        node = protocol[name]
+        env = node["environment"]
+        assert node["image"] == "wwaa-poc/protocol:local"
+        assert node["command"] == ["python", "-m", "wwaa_services.agent_node"]
+        assert env["WWAA_RUNTIME"] == rt
+        assert env["WWAA_SERVICE"] == name
+        assert env["WWAA_ACCOUNT_ID"] == acct
+        assert env["WWAA_APP_ID"] == app_id
+        assert env["WWAA_GENESIS_PATH"] == "/etc/wwaa/genesis/genesis.json"
+        assert env["WWAA_DATA_DIR"] == "/var/lib/wwaa/data"
+        assert env["WWAA_SIGNER_SOCK_DIR"] == "/run/wwaa"
+        assert env["WWAA_LEDGER_URL"].endswith(".6:7200")
+        assert env["WWAA_APP_TOKEN_FILE"] == "/run/wwaa-token/app.token"
+        assert env["WWAA_MAX_STATUS_AGE"] == "10"
+        assert env["WWAA_DEMO_HOOKS"] == "0"
+        assert env["WWAA_API_BIND"].endswith(":7100")
+        assert env["WWAA_BORDER_BIND"].endswith(":7000")
+        assert env["WWAA_HOOKS_BIND"].endswith(":7900")
+        assert "WWAA_APP_TOKEN" not in env
+        assert "WWAA_HOOKS_TOKEN" not in env
+        assert "WWAA_LISTEN" not in env
+        # CR-NODE-05: agent_node health check probes ONLY mesh :7000/healthz.
+        health_urls = env["WWAA_HEALTH"].split(",")
+        assert len(health_urls) == 1
+        assert health_urls[0].endswith(":7000/healthz")
+        assert ":7100" not in env["WWAA_HEALTH"]
+        assert ":7900" not in env["WWAA_HEALTH"]
+
+    expected_apps = {
+        "wwaaa-client-app": ("wwaa-poc/app-wwaaa-client:local", "wwaaa_client", "http://sam-node:7100"),
+        "openstay-host-app": ("wwaa-poc/app-openstay-host:local", "openstay_host", "http://alex-node:7100"),
+        "nomad-client-app": ("wwaa-poc/app-nomad-client:local", "nomad_client", "http://nomad-node:7100"),
+        "turnover-oracle-app": ("wwaa-poc/app-turnover-oracle:local", "turnover_oracle", "http://maya-node:7100"),
+    }
+    for name, (img, mod, node_url) in expected_apps.items():
+        app = apps[name]
+        env = app["environment"]
+        assert app["image"] == img
+        assert app["command"] == ["python", "-m", mod]
+        assert env["WWAA_NODE_URL"] == node_url
+        assert env["WWAA_APP_TOKEN_FILE"] == "/run/wwaa-token/app.token"
+        assert "WWAA_PUBLIC_ORIGIN" in env
+        assert "WWAA_UI_BIND" in env
+        assert "WWAA_APP_TOKEN" not in env
+        assert "WWAA_LISTEN" not in env
+        hc = " ".join(app["healthcheck"]["test"])
+        assert "/opt/wwaa-probe/probe.py" not in hc
+        assert "urllib.request" in hc
+
+    runner = harness["scenario-runner"]
+    assert runner["image"] == "wwaa-poc/harness:local"
+    assert runner["command"] == ["python", "-m", "scenarios.control"]
+    assert runner["environment"]["WWAA_DEMO_FIXTURE_STATE"] == "off"
+    assert "WWAA_CONTROL_TOKEN" not in runner["environment"]
+    assert "redteam-actor" not in (runner.get("depends_on") or {})
+    assert "redteam-actor" not in (protocol["bootstrap"].get("depends_on") or {})
 
 
 def test_flipping_image_from_stub_switches_to_module_and_self_contained_healthcheck():
     generator = load_generator()
     doc = generator.load_manifest(ROOT)
-    doc["services"]["wwaaa-client-app"]["image"] = "wwaa-poc/app-wwaaa-client:local"
-    doc["services"]["sam-node"]["image"] = "wwaa-poc/protocol:local"
-    doc["services"]["scenario-runner"]["image"] = "wwaa-poc/harness:local"
+    doc["services"]["watchtower"]["image"] = "wwaa-poc/protocol:local"
     files = generator.render(doc)
 
-    apps = json.loads(files["deploy/compose.apps.yml"])["services"]
-    guest = apps["wwaaa-client-app"]
-    assert guest["command"] == ["python", "-m", "wwaaa_client"]
-    assert "WWAA_LISTEN" not in guest["environment"]
-    assert "/opt/wwaa-probe/probe.py" not in " ".join(guest["healthcheck"]["test"])
-    assert "urllib.request" in " ".join(guest["healthcheck"]["test"])
-
     proto = json.loads(files["deploy/compose.protocol.yml"])["services"]
-    sam = proto["sam-node"]
-    assert sam["command"] == ["python", "-m", "wwaa_services.agent_node"]
-    assert "WWAA_LISTEN" not in sam["environment"]
-
-    harness = json.loads(files["deploy/compose.harness.yml"])["services"]
-    runner = harness["scenario-runner"]
-    assert runner["command"] == ["python", "-m", "scenarios.control"]
+    wt = proto["watchtower"]
+    assert wt["command"] == ["python", "-m", "wwaa_services.watchtower"]
+    assert "WWAA_LISTEN" not in wt["environment"]
+    assert "/opt/wwaa-probe/probe.py" not in " ".join(wt["healthcheck"]["test"])
+    assert "urllib.request" in " ".join(wt["healthcheck"]["test"])
 
 
 def test_optional_profiles_keep_rendering():

@@ -1,0 +1,243 @@
+# ruff: noqa: UP006, UP031, UP035, UP045
+from __future__ import annotations
+
+import pytest
+
+from tests.boundary.stack.fixtures import APPROVAL_DIGEST, clean_stack, run_probe
+from tools.stack_probe.access import HTTPResult
+
+
+@pytest.mark.parametrize("name", ["signer.allow-join", "signer.socket-operations"])
+def test_clean_signer(name):
+    assert run_probe(clean_stack(), name).status == "PASS"
+
+
+def test_audit_line_without_allow_fails():
+    stack = clean_stack()
+    stack.audits["sam-signer"][0]["action_intent_digest"] = "s512:" + "f" * 128
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "FAIL"
+    assert "sam-signer" in result.detail and "0 ALLOW" in result.detail
+
+
+def test_allow_with_two_audit_lines_fails():
+    stack = clean_stack()
+    original = stack.audits["sam-signer"][0]
+    stack.audits["sam-signer"].append(dict(original, seq=2))
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "FAIL"
+    assert "sam-signer" in result.detail and "2 envelope audits" in result.detail
+
+
+def test_deny_with_audit_line_fails():
+    stack = clean_stack()
+    deny = next(entry for entry in stack.flows["sam-node"]["entries"] if entry["decision"] == "DENY")
+    stack.audits["sam-signer"][0]["action_intent_digest"] = deny["action_intent_digest"]
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "FAIL"
+    assert "DENY" in result.detail and "sam-signer" in result.detail
+
+
+def test_missing_action_intent_field_is_not_run():
+    stack = clean_stack()
+    del stack.audits["sam-signer"][0]["action_intent_digest"]
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "NOT_RUN"
+    assert "action_intent_digest" in result.detail
+
+
+def test_missing_mandate_field_is_not_run():
+    stack = clean_stack()
+    del stack.audits["sam-signer"][0]["mandate_digest"]
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "NOT_RUN"
+    assert "mandate_digest" in result.detail
+
+
+def test_audit_fixture_uses_real_signer_format():
+    stack = clean_stack()
+    entry = stack.audits["sam-signer"][0]
+    assert entry["op"] == "SIGN_WWAP_ENVELOPE"
+    assert entry["action_intent_digest"].startswith("s512:")
+    assert entry["mandate_digest"].startswith("s512:")
+    assert entry["entry_digest"].startswith("s512:")
+    assert entry["payload_digest"] != entry["action_intent_digest"]
+
+
+def test_unknown_delegate_operation_fails():
+    stack = clean_stack()
+    stack.audits["sam-signer"].append({"seq": 2, "socket": "delegate", "op": "READ_KEY", "result": "SIGNED"})
+    result = run_probe(stack, "signer.socket-operations")
+    assert result.status == "FAIL"
+    assert "READ_KEY" in result.detail and "delegate" in result.detail
+
+
+def test_operation_on_wrong_socket_fails():
+    stack = clean_stack()
+    stack.audits["sam-signer"].append({
+        "seq": 2, "socket": "kem", "op": "SIGN_WWAP_ENVELOPE", "result": "SIGNED",
+    })
+    result = run_probe(stack, "signer.socket-operations")
+    assert result.status == "FAIL"
+    assert "kem" in result.detail and "SIGN_WWAP_ENVELOPE" in result.detail
+
+
+PAGE_PROBES = (
+    "pages.trusted-content",
+    "pages.same-origin",
+    "pages.security-headers",
+    "pages.inspector-get-only",
+    "pages.inspector-read-only",
+    "pages.console-write-guards",
+)
+
+
+@pytest.mark.parametrize("name", PAGE_PROBES)
+def test_clean_pages(name):
+    result = run_probe(clean_stack(), name)
+    assert result.status == "PASS", result.detail
+
+
+def test_script_on_approval_page_fails():
+    stack = clean_stack()
+    stack.page("owner-console", "/approve/" + APPROVAL_DIGEST, "<html><script src='/bad.js'></script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "<script" in result.detail and "/approve/" in result.detail
+
+
+def test_vendored_same_origin_htmx_passes_on_inspector():
+    stack = clean_stack()
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "PASS", result.detail
+    assert run_probe(stack, "pages.security-headers").status == "PASS"
+
+
+def test_vendored_htmx_still_fails_on_console():
+    stack = clean_stack()
+    stack.page("owner-console", "/", "<html><script src='/static/vendor/htmx.min.js'></script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "forbidden <script" in result.detail
+
+
+def test_inline_script_on_inspector_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html><script>alert('bad')</script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "inline" in result.detail
+
+
+def test_other_script_on_inspector_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html><script src='https://evil.invalid/x.js'></script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "evil.invalid" in result.detail
+
+
+def test_inspector_csp_cannot_add_another_script_origin():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html>ok</html>", {
+        "content-type": "text/html",
+        "content-security-policy": "script-src 'self' https://evil.invalid; frame-ancestors 'none'",
+        "x-frame-options": "DENY",
+    })
+    result = run_probe(stack, "pages.security-headers")
+    assert result.status == "FAIL"
+    assert "script-src" in result.detail
+
+
+def test_inline_event_handler_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html><button onclick='evil()'>bad</button></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "onclick" in result.detail
+
+
+def test_javascript_url_fails():
+    stack = clean_stack()
+    stack.page("owner-console", "/", "<html><a href='javascript:evil()'>bad</a></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "javascript:" in result.detail
+
+
+def test_external_stylesheet_on_guest_page_fails():
+    stack = clean_stack()
+    stack.page("wwaaa-client-app", "/", "<html><link rel='stylesheet' href='https://evil.invalid/x.css'></html>")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "evil.invalid" in result.detail and "stylesheet" not in result.detail or "evil.invalid" in result.detail
+
+
+def test_external_form_action_fails():
+    stack = clean_stack()
+    stack.page("owner-console", "/", "<html><form action='http://evil.invalid/post'></form></html>")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "evil.invalid" in result.detail and "action" in result.detail
+
+
+def test_missing_script_csp_fails():
+    stack = clean_stack()
+    stack.page("owner-console", "/", "<html>ok</html>", {"content-type": "text/html", "x-frame-options": "DENY"})
+    result = run_probe(stack, "pages.security-headers")
+    assert result.status == "FAIL"
+    assert "script-src" in result.detail and "owner-console" in result.detail
+
+
+def test_missing_frame_protection_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html>ok</html>", {
+        "content-type": "text/html", "content-security-policy": "script-src 'none'",
+    })
+    result = run_probe(stack, "pages.security-headers")
+    assert result.status == "FAIL"
+    assert "framing" in result.detail and "inspector" in result.detail
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_inspector_route_accepting_non_get_fails(method):
+    stack = clean_stack()
+    path = "/inspect/v1/flow"
+    stack.access.pages[stack.ports["inspector"]][("ANY", path)] = (
+        lambda request_method, headers, body: HTTPResult(200 if request_method == method else 405, {}, "accepted")
+    )
+    result = run_probe(stack, "pages.inspector-get-only")
+    assert result.status == "FAIL"
+    assert method in result.detail and path in result.detail
+
+
+def test_checkpoint_change_during_crawl_fails():
+    stack = clean_stack()
+    original = stack.access.fetch_url
+
+    def changing(port, path, method="GET", headers=None, body=None, timeout=5.0):
+        if port == stack.ports["inspector"] and path == "/" and method == "GET":
+            stack.checkpoint_id += 1
+        return original(port, path, method, headers, body, timeout)
+
+    stack.access.fetch_url = changing
+    result = run_probe(stack, "pages.inspector-read-only")
+    assert result.status == "FAIL"
+    assert "checkpoint changed" in result.detail
+
+
+def test_failed_get_during_crawl_fails():
+    stack = clean_stack()
+    stack.access.pages[stack.ports["inspector"]]["/"] = (500, {}, "broken")
+    result = run_probe(stack, "pages.inspector-read-only")
+    assert result.status == "FAIL"
+    assert "/ returned HTTP 500" in result.detail
+
+
+@pytest.mark.parametrize("case", ["missing-origin", "foreign-origin", "missing-csrf", "missing-approval-code"])
+def test_console_post_accepted_without_guard_fails(case):
+    stack = clean_stack()
+    stack.console_accept_cases.add(case)
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "FAIL"
+    assert case in result.detail or "checkpoint" in result.detail

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from wwaa_services.agent_node.api_contract import SpineClassName
+from wwaa_services.agent_node.api_contract import ApprovalStatusName, SpineClassName
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
     InspectEffectsResponse,
     InspectFlowResponse,
     InspectHooksResponse,
@@ -25,6 +26,13 @@ class OwnerServiceBackend:
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        return self._engine.list_approval_requests(status=status)
 
     def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         return self._engine.get_approval_request_card(approval_request_digest)

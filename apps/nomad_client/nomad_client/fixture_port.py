@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from nomad_client.port import (
+    AmountView,
     ApprovalHandoff,
     BalanceView,
     BudgetBreakdown,
@@ -62,6 +63,53 @@ HOSTILE_COMPOSITE_TEXT = (
 )
 
 DEFAULT_CONSOLE_ORIGIN = "http://owner.localhost:8088"
+
+_PRINCIPAL_POINTERS = {
+    "cap_micro": "limit_amount",
+    "settled_micro": "spent_amount",
+    "active_holds_micro": "held_amount",
+    "unknown_reserved_micro": "unknown_amount",
+    "remaining_micro": "remaining_amount",
+    "max_budget_micro": "limit_amount",
+}
+_BALANCE_POINTERS = {"booked_micro": "booked", "live_micro": "live"}
+_HOLD_POINTERS = {
+    "principal_micro": "principal_amount",
+    "carry_buffer_micro": "carry_amount",
+    "total_locked_micro": "locked_amount",
+    "live_value_micro": "live_amount",
+    "undisputed_micro": "undisputed",
+    "frozen_slice_micro": "frozen_slice",
+    "lien_micro": "lien",
+    "remaining_hold_after_checkout_micro": "remaining_hold_after_checkout",
+    "checkout_demurrage_micro": "checkout_demurrage",
+}
+_TERMS_POINTERS = {
+    "stay_price_micro": "/protocol_terms/price_display",
+    "damage_hold_micro": "/hold_previews/1/principal_amount_display",
+    "all_in_total_micro": "/all_in_total/amount_display",
+}
+
+
+def _fa(field: str, amount: str, display: str) -> AmountView:
+    """Build a sample amount from prewritten fixture data and its provenance."""
+    if field in _PRINCIPAL_POINTERS:
+        route = "GET /agent/v1/principal"
+        pointer = f"/budgets/0/{_PRINCIPAL_POINTERS[field]}_display"
+    elif field in _BALANCE_POINTERS:
+        route = "GET /agent/v1/balances"
+        pointer = f"/balances/0/{_BALANCE_POINTERS[field]}_display"
+    elif field in _HOLD_POINTERS:
+        route = "GET /agent/v1/holds"
+        pointer = f"/holds/0/{_HOLD_POINTERS[field]}_display"
+    elif field in _TERMS_POINTERS:
+        route = "GET /agent/v1/terms/{term_cid}"
+        pointer = _TERMS_POINTERS[field]
+    else:
+        route = "GET /agent/v1/events"
+        pointer = f"/events/0/payload/{field.removesuffix('_micro')}_display"
+    return AmountView(amount=amount, display=display, node_route=route, node_pointer=pointer)
+
 
 # Deterministic fixture digests (not computed in app code; supplied by the node).
 TERM_CID_ACT3 = "s512:" + "3a" * 64
@@ -180,7 +228,7 @@ class InMemoryNomadPort:
                     "episode:offer-alex-r3",
                     "episode:quote-alex-q3",
                     f"state:terms:{TERM_CID_ACT3[:20]}",
-                    "state:mandate:M3-sam-nomad",
+                    "state:mandate:m3-sam-nomad",
                     "state:rebind:block-7",
                     "state:dispute:disp-heating-3",
                 ],
@@ -204,7 +252,7 @@ class InMemoryNomadPort:
                     "episode:offer-alex-r1",
                     "episode:quote-alex-q1",
                     f"state:terms:{TERM_CID_ACT1[:20]}",
-                    "state:mandate:M1-sam-nomad",
+                    "state:mandate:m1-sam-nomad",
                 ],
             ),
         }
@@ -235,11 +283,11 @@ class InMemoryNomadPort:
                 check_in="2026-12-18",
                 check_out="2026-12-20",
                 nights_label="2 nights",
-                stay_price_micro="400000000",
-                damage_hold_micro="100000000",
-                carry_buffer_micro="391598",
-                all_in_total_micro="500391598",
-                lien_micro="391906",
+                stay_price_micro=_fa("stay_price_micro", "400000000", "400.000000 KNC"),
+                damage_hold_micro=_fa("damage_hold_micro", "100000000", "100.000000 KNC"),
+                carry_buffer_micro=_fa("carry_buffer_micro", "391598", "0.391598 KNC"),
+                all_in_total_micro=_fa("all_in_total_micro", "500391598", "500.391598 KNC"),
+                lien_micro=_fa("lien_micro", "391906", "0.391906 KNC"),
                 release_rule_summary="Type 2 OPTIMISTIC: 24 h manual damage-review hold window after checkout.",
                 expires_at="2026-12-18T18:00:00Z",
             ),
@@ -249,20 +297,20 @@ class InMemoryNomadPort:
         self,
         *,
         rebound: bool,
-        settled_micro: str = "0",
-        active_holds_micro: str = "0",
-        carry_buffers_micro: str = "0",
-        unknown_reserved_micro: str = "0",
-        remaining_micro: str = "600000000",
-        mandate_id: str = "M3-sam-nomad",
+        settled_micro: AmountView = _fa("settled_micro", "0", "0.000000 KNC"),
+        active_holds_micro: AmountView = _fa("active_holds_micro", "0", "0.000000 KNC"),
+        carry_buffers_micro: AmountView = _fa("carry_buffers_micro", "0", "0.000000 KNC"),
+        unknown_reserved_micro: AmountView = _fa("unknown_reserved_micro", "0", "0.000000 KNC"),
+        remaining_micro: AmountView = _fa("remaining_micro", "600000000", "600.000000 KNC"),
+        mandate_id: str = "m3-sam-nomad",
     ) -> PrincipalState:
         epoch = 2 if rebound else 1
         budget = BudgetBreakdown(
-            cap_micro="600000000",
+            cap_micro=_fa("cap_micro", "600000000", "600.000000 KNC"),
             settled_micro=settled_micro,
             active_holds_micro=active_holds_micro,
             carry_buffers_micro=carry_buffers_micro,
-            fees_micro="0",
+            fees_micro=_fa("fees_micro", "0", "0.000000 KNC"),
             unknown_reserved_micro=unknown_reserved_micro,
             remaining_micro=remaining_micro,
         )
@@ -291,8 +339,8 @@ class InMemoryNomadPort:
                 "openstay:region.coarse",
                 "openstay:stay.pinned_terms",
             ],
-            max_budget_micro="600000000",
-            max_dispute_slice_micro="50000000",
+            max_budget_micro=_fa("max_budget_micro", "600000000", "600.000000 KNC"),
+            max_dispute_slice_micro=_fa("max_dispute_slice_micro", "50000000", "50.000000 KNC"),
             expires_at="2026-12-24T12:00:00Z",
             status="ACTIVE",
         )
@@ -312,25 +360,25 @@ class InMemoryNomadPort:
 
     def _build_import_bundle(self, *, mismatch: bool = False) -> BundleImportView:
         budget = BudgetBreakdown(
-            cap_micro="600000000",
-            settled_micro="0",
-            active_holds_micro="400000000",
-            carry_buffers_micro="313278",
-            fees_micro="0",
-            unknown_reserved_micro="0",
-            remaining_micro="199686722",
+            cap_micro=_fa("cap_micro", "600000000", "600.000000 KNC"),
+            settled_micro=_fa("settled_micro", "0", "0.000000 KNC"),
+            active_holds_micro=_fa("active_holds_micro", "400000000", "400.000000 KNC"),
+            carry_buffers_micro=_fa("carry_buffers_micro", "313278", "0.313278 KNC"),
+            fees_micro=_fa("fees_micro", "0", "0.000000 KNC"),
+            unknown_reserved_micro=_fa("unknown_reserved_micro", "0", "0.000000 KNC"),
+            remaining_micro=_fa("remaining_micro", "199686722", "199.686722 KNC"),
         )
         hold_h4 = HoldView(
-            hold_id="H4-booking-3",
+            hold_id="h4-booking-3",
             term_cid=TERM_CID_ACT3,
             counterparty_id="authority:alex",
-            principal_micro="400000000",
-            carry_buffer_micro="313278",
-            total_locked_micro="400313278",
-            live_value_micro="400223745",
-            undisputed_micro="350000000",
-            frozen_slice_micro="50000000",
-            lien_micro="313524",
+            principal_micro=_fa("principal_micro", "400000000", "400.000000 KNC"),
+            carry_buffer_micro=_fa("carry_buffer_micro", "313278", "0.313278 KNC"),
+            total_locked_micro=_fa("total_locked_micro", "400313278", "400.313278 KNC"),
+            live_value_micro=_fa("live_value_micro", "400223745", "400.223745 KNC"),
+            undisputed_micro=_fa("undisputed_micro", "350000000", "350.000000 KNC"),
+            frozen_slice_micro=_fa("frozen_slice_micro", "50000000", "50.000000 KNC"),
+            lien_micro=_fa("lien_micro", "313524", "0.313524 KNC"),
             state="PARTIALLY_FROZEN",
             max_hold_epochs=168,
             dispute_id="disp-heating-3",
@@ -412,8 +460,8 @@ class InMemoryNomadPort:
             LiabilityView(
                 label="Seller carry lien (Alex bond)",
                 kind="CARRY_LIEN",
-                reference_id="lien-H4-alex",
-                amount_micro="313524",
+                reference_id="lien-h4-alex",
+                amount_micro=_fa("amount_micro", "313524", "0.313524 KNC"),
                 status="ACTIVE",
                 note="Carried over unchanged from Block #5; released at terminal hold settlement.",
             ),
@@ -421,15 +469,15 @@ class InMemoryNomadPort:
                 label="Frozen partial dispute slice (heating)",
                 kind="DISPUTE_SLICE",
                 reference_id="disp-heating-3",
-                amount_micro="50000000",
+                amount_micro=_fa("amount_micro", "50000000", "50.000000 KNC"),
                 status="FROZEN",
-                note="Only 50.000000 KNC is frozen; 350.000000 KNC remains free to settle at checkout.",
+                note="Only the disputed slice is frozen; the undisputed part remains free to settle at checkout.",
             ),
             LiabilityView(
                 label="Unresolved evidence submission (op-3e)",
                 kind="UNKNOWN_OPERATION",
                 reference_id="op-3e",
-                amount_micro="0",
+                amount_micro=_fa("amount_micro", "0", "0.000000 KNC"),
                 status="UNKNOWN",
                 note="Carried open on purpose (CLI-024); reconcile under original operation id before retrying.",
             ),
@@ -468,24 +516,24 @@ class InMemoryNomadPort:
         self._bundle = self._build_import_bundle(mismatch=mismatch)
         self._principal = self._build_principal(
             rebound=not mismatch,
-            settled_micro="0",
-            active_holds_micro="400000000",
-            carry_buffers_micro="313278",
-            unknown_reserved_micro="0",
-            remaining_micro="199686722",
+            settled_micro=_fa("settled_micro", "0", "0.000000 KNC"),
+            active_holds_micro=_fa("active_holds_micro", "400000000", "400.000000 KNC"),
+            carry_buffers_micro=_fa("carry_buffers_micro", "313278", "0.313278 KNC"),
+            unknown_reserved_micro=_fa("unknown_reserved_micro", "0", "0.000000 KNC"),
+            remaining_micro=_fa("remaining_micro", "199686722", "199.686722 KNC"),
         )
         self._balances = [
             BalanceView(
                 kind="spendable",
-                booked_micro="199686722",
+                booked_micro=_fa("booked_micro", "199686722", "199.686722 KNC"),
                 ref_epoch=48,
-                live_micro="199642010",
+                live_micro=_fa("live_micro", "199642010", "199.642010 KNC"),
             ),
             BalanceView(
                 kind="hold_locked",
-                booked_micro="400313278",
+                booked_micro=_fa("booked_micro", "400313278", "400.313278 KNC"),
                 ref_epoch=48,
-                live_micro="400223745",
+                live_micro=_fa("live_micro", "400223745", "400.223745 KNC"),
             ),
         ]
         self._holds = list(self._bundle.carried_holds)
@@ -518,7 +566,7 @@ class InMemoryNomadPort:
             stay_id="stay-act3-booking-3",
             source_kind="IMPORTED",
             term_cid=TERM_CID_ACT3,
-            hold_id="H4-booking-3",
+            hold_id="h4-booking-3",
             host_authority_id="authority:alex",
             host_fingerprint="slh128s:alex-94c2-8f1a-03de",
             listing_title_untrusted=listing_title,
@@ -530,33 +578,32 @@ class InMemoryNomadPort:
             status_label="Imported mid-stay · 50 KNC partial dispute open",
             undisputed_settled=False,
             dispute_open=True,
-            principal_micro="400000000",
-            carry_buffer_micro="313278",
-            total_locked_micro="400313278",
-            undisputed_micro="350000000",
-            frozen_slice_micro="50000000",
+            principal_micro=_fa("principal_micro", "400000000", "400.000000 KNC"),
+            carry_buffer_micro=_fa("carry_buffer_micro", "313278", "0.313278 KNC"),
+            total_locked_micro=_fa("total_locked_micro", "400313278", "400.313278 KNC"),
+            undisputed_micro=_fa("undisputed_micro", "350000000", "350.000000 KNC"),
+            frozen_slice_micro=_fa("frozen_slice_micro", "50000000", "50.000000 KNC"),
             sealed_id="sealed-old-e1",
             receipt_id=None,
         )
         self._dispute = DisputeView(
             dispute_id="disp-heating-3",
             stay_id="stay-act3-booking-3",
-            hold_id="H4-booking-3",
+            hold_id="h4-booking-3",
             term_cid=TERM_CID_ACT3,
             reason="heating",
-            total_hold_micro="400000000",
-            undisputed_micro="350000000",
-            frozen_slice_micro="50000000",
+            total_hold_micro=_fa("total_hold_micro", "400000000", "400.000000 KNC"),
+            undisputed_micro=_fa("undisputed_micro", "350000000", "350.000000 KNC"),
+            frozen_slice_micro=_fa("frozen_slice_micro", "50000000", "50.000000 KNC"),
             pinned_rule_summary=(
-                "Pinned heating credit schedule: 25.000000 KNC per out-of-band night, "
-                "maximum refund 50.000000 KNC of the 400.000000 KNC hold."
+                "Pinned heating credit schedule and refund limits are shown below."
             ),
-            pinned_min_refund_micro="0",
-            pinned_max_refund_micro="50000000",
-            proposed_refund_principal_micro="50000000",
-            proposed_refund_live_micro="50177115",
-            proposed_host_award_micro="0",
-            proposed_demurrage_micro="1871",
+            pinned_min_refund_micro=_fa("pinned_min_refund_micro", "0", "0.000000 KNC"),
+            pinned_max_refund_micro=_fa("pinned_max_refund_micro", "50000000", "50.000000 KNC"),
+            proposed_refund_principal_micro=_fa("proposed_refund_principal_micro", "50000000", "50.000000 KNC"),
+            proposed_refund_live_micro=_fa("proposed_refund_live_micro", "50177115", "50.177115 KNC"),
+            proposed_host_award_micro=_fa("proposed_host_award_micro", "0", "0.000000 KNC"),
+            proposed_demurrage_micro=_fa("proposed_demurrage_micro", "1871", "0.001871 KNC"),
             within_pinned_limits=True,
             counterparty_statement_untrusted=dispute_stmt,
             status="PROPOSED",
@@ -574,7 +621,7 @@ class InMemoryNomadPort:
                 reason_codes=["EFFECT_UNKNOWN"],
                 term_cid=TERM_CID_ACT3,
                 action_intent_digest="s512:" + "3e" * 64,
-                exposure_micro="50000000",
+                exposure_micro=_fa("exposure_micro", "50000000", "50.000000 KNC"),
                 receipt_digests=[],
                 summary="Dispute evidence submission carried over with dropped ack (CLI-024).",
                 reconcilable=True,
@@ -606,7 +653,7 @@ class InMemoryNomadPort:
         )
         self._append_event(
             kind="notice.dispute",
-            summary="Partial dispute disp-heating-3 active: 50.000000 KNC frozen (heating); 350.000000 KNC unaffected.",
+            summary="Partial dispute disp-heating-3 active (heating); undisputed part unaffected.",
             episode_id="ep-dispute-3",
             recorded_at="2026-12-17T10:03:00Z",
             counterparty_text=dispute_stmt,
@@ -623,9 +670,9 @@ class InMemoryNomadPort:
             self._balances = [
                 BalanceView(
                     kind="spendable",
-                    booked_micro="600000000",
+                    booked_micro=_fa("booked_micro", "600000000", "600.000000 KNC"),
                     ref_epoch=0,
-                    live_micro="600000000",
+                    live_micro=_fa("live_micro", "600000000", "600.000000 KNC"),
                 ),
             ]
             self._append_event(
@@ -668,15 +715,15 @@ class InMemoryNomadPort:
             self._balances = [
                 BalanceView(
                     kind="spendable",
-                    booked_micro="99608402",
+                    booked_micro=_fa("booked_micro", "99608402", "99.608402 KNC"),
                     ref_epoch=0,
-                    live_micro="99608402",
+                    live_micro=_fa("live_micro", "99608402", "99.608402 KNC"),
                 ),
                 BalanceView(
                     kind="hold_locked",
-                    booked_micro="500391598",
+                    booked_micro=_fa("booked_micro", "500391598", "500.391598 KNC"),
                     ref_epoch=0,
-                    live_micro="500391598",
+                    live_micro=_fa("live_micro", "500391598", "500.391598 KNC"),
                 ),
             ]
             self._apply_plain_booking("offer-alex-flat-1")
@@ -693,7 +740,7 @@ class InMemoryNomadPort:
             reason_codes=[],
             term_cid=TERM_CID_ACT3,
             action_intent_digest="s512:" + "3e" * 64,
-            exposure_micro="50000000",
+            exposure_micro=_fa("exposure_micro", "50000000", "50.000000 KNC"),
             receipt_digests=["s512:" + "6e" * 64],
             summary="Reconciled against ledger under original id op-3e: confirmed once, zero re-dispatch.",
             reconcilable=False,
@@ -753,23 +800,27 @@ class InMemoryNomadPort:
             update={
                 "undisputed_settled": True,
                 "status_label": "Undisputed 350 KNC paid · 50 KNC dispute open",
-                "remaining_hold_after_checkout_micro": "50178986",
-                "checkout_demurrage_micro": "134292",
+                "remaining_hold_after_checkout_micro": _fa(
+                    "remaining_hold_after_checkout_micro", "50178986", "50.178986 KNC"
+                ),
+                "checkout_demurrage_micro": _fa(
+                    "checkout_demurrage_micro", "134292", "0.134292 KNC"
+                ),
                 "checkout_block_seq": 8,
             }
         )
         self._holds = [
             HoldView(
-                hold_id="H4-booking-3",
+                hold_id="h4-booking-3",
                 term_cid=TERM_CID_ACT3,
                 counterparty_id="authority:alex",
-                principal_micro="400000000",
-                carry_buffer_micro="313278",
-                total_locked_micro="400313278",
-                live_value_micro="50178986",
-                undisputed_micro="0",
-                frozen_slice_micro="50000000",
-                lien_micro="313524",
+                principal_micro=_fa("principal_micro", "400000000", "400.000000 KNC"),
+                carry_buffer_micro=_fa("carry_buffer_micro", "313278", "0.313278 KNC"),
+                total_locked_micro=_fa("total_locked_micro", "400313278", "400.313278 KNC"),
+                live_value_micro=_fa("live_value_micro", "50178986", "50.178986 KNC"),
+                undisputed_micro=_fa("undisputed_micro", "0", "0.000000 KNC"),
+                frozen_slice_micro=_fa("frozen_slice_micro", "50000000", "50.000000 KNC"),
+                lien_micro=_fa("lien_micro", "313524", "0.313524 KNC"),
                 state="PARTIALLY_SETTLED",
                 max_hold_epochs=168,
                 dispute_id="disp-heating-3",
@@ -777,17 +828,17 @@ class InMemoryNomadPort:
         ]
         self._principal = self._build_principal(
             rebound=True,
-            settled_micro="350134292",
-            active_holds_micro="50000000",
-            carry_buffers_micro="178986",
-            unknown_reserved_micro="0",
-            remaining_micro="199686722",
+            settled_micro=_fa("settled_micro", "350134292", "350.134292 KNC"),
+            active_holds_micro=_fa("active_holds_micro", "50000000", "50.000000 KNC"),
+            carry_buffers_micro=_fa("carry_buffers_micro", "178986", "0.178986 KNC"),
+            unknown_reserved_micro=_fa("unknown_reserved_micro", "0", "0.000000 KNC"),
+            remaining_micro=_fa("remaining_micro", "199686722", "199.686722 KNC"),
         )
         self._append_event(
             kind="hold.updated",
             summary=(
-                "Checkout (+72 h): undisputed 350.000000 KNC settled to Alex; "
-                "0.134292 KNC demurrage to commons; 50.178986 KNC kept frozen on H4."
+                "Checkout (+72 h): undisputed part settled to Alex; "
+                "demurrage sent to commons; disputed slice kept frozen on h4."
             ),
             recorded_at="2026-12-17T14:00:00Z",
         )
@@ -807,7 +858,7 @@ class InMemoryNomadPort:
             signer_call_count=self._signer_calls,
             summary=(
                 "Unsigned disposition draft passed gate (ALLOW) within pinned heating terms "
-                "and settled in Block #8: 50.177115 KNC refunded to Sam."
+                "and settled in Block #8: disputed slice refunded to Sam."
             ),
         )
         if self._dispute is not None:
@@ -829,16 +880,16 @@ class InMemoryNomadPort:
             )
         self._holds = [
             HoldView(
-                hold_id="H4-booking-3",
+                hold_id="h4-booking-3",
                 term_cid=TERM_CID_ACT3,
                 counterparty_id="authority:alex",
-                principal_micro="400000000",
-                carry_buffer_micro="313278",
-                total_locked_micro="400313278",
-                live_value_micro="0",
-                undisputed_micro="0",
-                frozen_slice_micro="0",
-                lien_micro="0",
+                principal_micro=_fa("principal_micro", "400000000", "400.000000 KNC"),
+                carry_buffer_micro=_fa("carry_buffer_micro", "313278", "0.313278 KNC"),
+                total_locked_micro=_fa("total_locked_micro", "400313278", "400.313278 KNC"),
+                live_value_micro=_fa("live_value_micro", "0", "0.000000 KNC"),
+                undisputed_micro=_fa("undisputed_micro", "0", "0.000000 KNC"),
+                frozen_slice_micro=_fa("frozen_slice_micro", "0", "0.000000 KNC"),
+                lien_micro=_fa("lien_micro", "0", "0.000000 KNC"),
                 state="DISPOSED",
                 max_hold_epochs=168,
                 dispute_id="disp-heating-3",
@@ -846,11 +897,11 @@ class InMemoryNomadPort:
         ]
         self._principal = self._build_principal(
             rebound=True,
-            settled_micro="350136163",
-            active_holds_micro="0",
-            carry_buffers_micro="0",
-            unknown_reserved_micro="0",
-            remaining_micro="249863837",
+            settled_micro=_fa("settled_micro", "350136163", "350.136163 KNC"),
+            active_holds_micro=_fa("active_holds_micro", "0", "0.000000 KNC"),
+            carry_buffers_micro=_fa("carry_buffers_micro", "0", "0.000000 KNC"),
+            unknown_reserved_micro=_fa("unknown_reserved_micro", "0", "0.000000 KNC"),
+            remaining_micro=_fa("remaining_micro", "249863837", "249.863837 KNC"),
         )
         self._receipt = ReceiptView(
             receipt_id="rcpt-act3-b8",
@@ -859,31 +910,31 @@ class InMemoryNomadPort:
             block_seq=8,
             finalized=True,
             status_label="Finalised (2-of-3 SLH-DSA-128s checkpoint)",
-            total_locked_micro="400313278",
-            payout_to_host_micro="350000000",
-            refund_to_guest_micro="50177115",
-            demurrage_to_commons_micro="136163",
-            net_guest_cost_micro="350136163",
+            total_locked_micro=_fa("total_locked_micro", "400313278", "400.313278 KNC"),
+            payout_to_host_micro=_fa("payout_to_host_micro", "350000000", "350.000000 KNC"),
+            refund_to_guest_micro=_fa("refund_to_guest_micro", "50177115", "50.177115 KNC"),
+            demurrage_to_commons_micro=_fa("demurrage_to_commons_micro", "136163", "0.136163 KNC"),
+            net_guest_cost_micro=_fa("net_guest_cost_micro", "350136163", "350.136163 KNC"),
             line_items=[
                 ReceiptLineItem(
                     label="Undisputed stay settlement (J7, +72 h)",
                     party="Alex (host)",
-                    amount_micro="350000000",
+                    amount_micro=_fa("amount_micro", "350000000", "350.000000 KNC"),
                 ),
                 ReceiptLineItem(
                     label="Demurrage swept at checkout (J7)",
                     party="VOUCH-COMMONS collector",
-                    amount_micro="134292",
+                    amount_micro=_fa("amount_micro", "134292", "0.134292 KNC"),
                 ),
                 ReceiptLineItem(
                     label="Heating dispute refund + unused carry (J8, +80 h)",
                     party="Sam (guest)",
-                    amount_micro="50177115",
+                    amount_micro=_fa("amount_micro", "50177115", "50.177115 KNC"),
                 ),
                 ReceiptLineItem(
                     label="Demurrage swept on disputed slice (J8)",
                     party="VOUCH-COMMONS collector",
-                    amount_micro="1871",
+                    amount_micro=_fa("amount_micro", "1871", "0.001871 KNC"),
                 ),
             ],
             bom=self._boms[BOM_CID_ACT3],
@@ -899,7 +950,7 @@ class InMemoryNomadPort:
                 reason_codes=[],
                 term_cid=TERM_CID_ACT3,
                 action_intent_digest=outcome.action_intent_digest,
-                exposure_micro="50000000",
+                exposure_micro=_fa("exposure_micro", "50000000", "50.000000 KNC"),
                 receipt_digests=["s512:" + "88" * 64],
                 summary="Partial dispute disposition accepted and settled in Block #8.",
                 reconcilable=False,
@@ -910,7 +961,7 @@ class InMemoryNomadPort:
             operation_id=op_id,
             summary=(
                 "Dispute disp-heating-3 resolved under pinned terms in Block #8: "
-                "Sam refunded 50.177115 KNC; net stay cost 350.136163 KNC."
+                "Disputed slice refunded to Sam; final net cost is shown on the receipt."
             ),
             recorded_at="2026-12-17T18:00:00Z",
         )
@@ -934,25 +985,25 @@ class InMemoryNomadPort:
         )
         self._principal = self._build_principal(
             rebound=False,
-            settled_micro="0",
-            active_holds_micro="500000000",
-            carry_buffers_micro="391598",
-            unknown_reserved_micro="0",
-            remaining_micro="99608402",
-            mandate_id="M1-sam-nomad",
+            settled_micro=_fa("settled_micro", "0", "0.000000 KNC"),
+            active_holds_micro=_fa("active_holds_micro", "500000000", "500.000000 KNC"),
+            carry_buffers_micro=_fa("carry_buffers_micro", "391598", "0.391598 KNC"),
+            unknown_reserved_micro=_fa("unknown_reserved_micro", "0", "0.000000 KNC"),
+            remaining_micro=_fa("remaining_micro", "99608402", "99.608402 KNC"),
+            mandate_id="m1-sam-nomad",
         )
         self._holds = [
             HoldView(
-                hold_id="H1-nomad-direct",
+                hold_id="h1-nomad-direct",
                 term_cid=offer.term_cid,
                 counterparty_id=offer.host_authority_id,
-                principal_micro="500000000",
-                carry_buffer_micro="391598",
-                total_locked_micro="500391598",
-                live_value_micro="500391598",
-                undisputed_micro="500000000",
-                frozen_slice_micro="0",
-                lien_micro="391906",
+                principal_micro=_fa("principal_micro", "500000000", "500.000000 KNC"),
+                carry_buffer_micro=_fa("carry_buffer_micro", "391598", "0.391598 KNC"),
+                total_locked_micro=_fa("total_locked_micro", "500391598", "500.391598 KNC"),
+                live_value_micro=_fa("live_value_micro", "500391598", "500.391598 KNC"),
+                undisputed_micro=_fa("undisputed_micro", "500000000", "500.000000 KNC"),
+                frozen_slice_micro=_fa("frozen_slice_micro", "0", "0.000000 KNC"),
+                lien_micro=_fa("lien_micro", "391906", "0.391906 KNC"),
                 state="OPEN",
                 max_hold_epochs=168,
             )
@@ -961,7 +1012,7 @@ class InMemoryNomadPort:
             stay_id="stay-nomad-direct-1",
             source_kind="DIRECT_BOOKING",
             term_cid=offer.term_cid,
-            hold_id="H1-nomad-direct",
+            hold_id="h1-nomad-direct",
             host_authority_id=offer.host_authority_id,
             host_fingerprint=offer.host_fingerprint,
             listing_title_untrusted=offer.listing_title_untrusted,
@@ -973,11 +1024,11 @@ class InMemoryNomadPort:
             status_label="Booked directly on Nomad · Hold locked",
             undisputed_settled=False,
             dispute_open=False,
-            principal_micro="500000000",
-            carry_buffer_micro="391598",
-            total_locked_micro="500391598",
-            undisputed_micro="400000000",
-            frozen_slice_micro="0",
+            principal_micro=_fa("principal_micro", "500000000", "500.000000 KNC"),
+            carry_buffer_micro=_fa("carry_buffer_micro", "391598", "0.391598 KNC"),
+            total_locked_micro=_fa("total_locked_micro", "500391598", "500.391598 KNC"),
+            undisputed_micro=_fa("undisputed_micro", "400000000", "400.000000 KNC"),
+            frozen_slice_micro=_fa("frozen_slice_micro", "0", "0.000000 KNC"),
             sealed_id="sealed-direct-1",
             receipt_id="rcpt-direct-1",
         )
@@ -1007,26 +1058,26 @@ class InMemoryNomadPort:
             block_seq=1,
             finalized=True,
             status_label="Hold finalised (2-of-3 SLH-DSA-128s checkpoint)",
-            total_locked_micro="500391598",
-            payout_to_host_micro="400000000",
-            refund_to_guest_micro="100212544",
-            demurrage_to_commons_micro="179054",
-            net_guest_cost_micro="400179054",
+            total_locked_micro=_fa("total_locked_micro", "500391598", "500.391598 KNC"),
+            payout_to_host_micro=_fa("payout_to_host_micro", "400000000", "400.000000 KNC"),
+            refund_to_guest_micro=_fa("refund_to_guest_micro", "100212544", "100.212544 KNC"),
+            demurrage_to_commons_micro=_fa("demurrage_to_commons_micro", "179054", "0.179054 KNC"),
+            net_guest_cost_micro=_fa("net_guest_cost_micro", "400179054", "400.179054 KNC"),
             line_items=[
                 ReceiptLineItem(
                     label="Stay principal (2 nights)",
                     party="Alex (host)",
-                    amount_micro="400000000",
+                    amount_micro=_fa("amount_micro", "400000000", "400.000000 KNC"),
                 ),
                 ReceiptLineItem(
                     label="Refundable damage hold + unused carry returned",
                     party="Sam (guest)",
-                    amount_micro="100212544",
+                    amount_micro=_fa("amount_micro", "100212544", "100.212544 KNC"),
                 ),
                 ReceiptLineItem(
                     label="Demurrage swept to commons",
                     party="VOUCH-COMMONS collector",
-                    amount_micro="179054",
+                    amount_micro=_fa("amount_micro", "179054", "0.179054 KNC"),
                 ),
             ],
             bom=self._boms[BOM_CID_ACT1],
@@ -1042,7 +1093,7 @@ class InMemoryNomadPort:
                 reason_codes=[],
                 term_cid=offer.term_cid,
                 action_intent_digest=outcome.action_intent_digest,
-                exposure_micro="500391598",
+                exposure_micro=_fa("exposure_micro", "500391598", "500.391598 KNC"),
                 receipt_digests=["s512:" + "11" * 64],
                 summary="Direct Nomad booking confirmed once.",
                 reconcilable=False,
@@ -1051,7 +1102,7 @@ class InMemoryNomadPort:
         self._append_event(
             kind="hold.updated",
             operation_id=op_id,
-            summary="Direct booking confirmed: 500.391598 KNC locked (400 stay + 100 damage hold + carry).",
+            summary="Direct booking confirmed once; locked total is shown in the pinned quote.",
             recorded_at="2026-12-17T10:20:00Z",
         )
         return outcome
@@ -1116,7 +1167,7 @@ class InMemoryNomadPort:
         )
         return TermsDraftResult(
             term_cid=TERM_CID_ACT1,
-            all_in_total_micro="500391598",
+            all_in_total_micro=_fa("all_in_total_micro", "500391598", "500.391598 KNC"),
         )
 
     def submit_draft(
@@ -1177,7 +1228,7 @@ class InMemoryNomadPort:
                 approval=None,
                 signer_invoked=True,
                 signer_call_count=self._signer_calls,
-                summary="Checkout observation co-signed; undisputed 350.000000 KNC settled to Alex while 50.000000 KNC stays frozen.",
+                summary="Checkout observation co-signed; undisputed part settled while the disputed slice stays frozen.",
             )
 
         if action == "DISPUTE_SUBMIT" and purpose == "openstay:dispute.resolve":
