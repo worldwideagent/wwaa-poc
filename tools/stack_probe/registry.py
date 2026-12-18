@@ -27,7 +27,11 @@ PROBES = (
     Probe(7, "topology.volumes", "Volume holders and access match; bind and socket mounts absent", topology.volumes),
     Probe(7, "topology.publication", "Only edge-proxy publishes the declared loopback ports", topology.publication),
     Probe(7, "topology.hardening", "Users, rootfs, capabilities, privileges and limits match", topology.hardening),
-    Probe(8, "reachability.matrix", "DNS and TCP succeed exactly on shared listener networks", network.matrix),
+    Probe(
+        8, "reachability.matrix",
+        "DNS on any shared network; TCP only at the address Docker resolves",
+        network.matrix,
+    ),
     Probe(8, "reachability.no-default-routes", "Only edge-proxy may have a default route", network.no_default_routes),
     Probe(8, "reachability.egress-connect", "Optional documentation-range Internet connect must fail", network.egress_connect),
     Probe(9, "listeners.separation", "Mesh cannot reach API and apps cannot reach border listeners", listeners.separation),

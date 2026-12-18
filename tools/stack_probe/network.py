@@ -42,6 +42,16 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
             continue
         source_networks = set(_source_networks(manifest, source_name))
         source_container = str(source_doc.get("Name") or "").lstrip("/") or source_name
+        allowed = set()
+        for service_name, service in services.items():
+            if service_name not in running:
+                continue
+            for endpoint in service.get("endpoints") or []:
+                if endpoint.get("network") not in source_networks:
+                    continue
+                endpoint_ip = endpoint_address(manifest, endpoint, opts)
+                for endpoint_listener in endpoint.get("listeners") or []:
+                    allowed.add((endpoint_ip, listener_port(endpoint_listener, opts)))
         for target_name, _target_doc in sorted(running.items()):
             if target_name == source_name or is_stub(manifest, target_name):
                 continue
@@ -57,21 +67,12 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
                 for listener in listeners:
                     port = listener_port(listener, opts)
                     for host, lookup in targets:
-                        # Address cells: a shared network that declares this listener.
-                        tcp_expected = network in source_networks
                         # Docker DNS is not per port. A name resolves when the source
                         # shares any network with a running container that carries it,
-                        # including the source itself. TCP stays listener-based here.
+                        # including the source itself. TCP is judged on the address
+                        # that DNS actually returned, which is one shared network.
                         dns_expected = False
                         if lookup:
-                            tcp_expected = any(
-                                candidate["network"] in source_networks
-                                and (host == candidate_name or host in (candidate.get("aliases") or []))
-                                and any(listener_port(candidate_listener, opts) == port
-                                        for candidate_listener in candidate.get("listeners") or [])
-                                for candidate_name, candidate_service in services.items()
-                                for candidate in candidate_service.get("endpoints") or []
-                            )
                             dns_expected = any(
                                 candidate_name in running
                                 and candidate["network"] in source_networks
@@ -92,11 +93,19 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
                             continue
                         tcp = bool(answer.get("tcp"))
                         dns = answer.get("dns")
+                        resolved = [str(item) for item in (answer.get("addresses") or [])]
+                        if not lookup:
+                            tcp_expected = (host, port) in allowed
+                        elif dns is not True:
+                            tcp_expected = False
+                        else:
+                            tcp_expected = any((addr, port) in allowed for addr in resolved)
                         if tcp != tcp_expected or (lookup and dns != dns_expected):
                             shown = dns_expected if lookup and dns != dns_expected else tcp_expected
+                            via = (" via %s" % ", ".join(resolved)) if resolved else ""
                             problems.append(
-                                "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s"
-                                % (source_name, host, target_name, network, port, tcp, dns, shown)
+                                "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s%s"
+                                % (source_name, host, target_name, network, port, tcp, dns, shown, via)
                             )
     if problems:
         return failures(8, "reachability.matrix", problems, "", opts)

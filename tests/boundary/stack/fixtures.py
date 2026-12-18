@@ -191,6 +191,37 @@ class FakeStack:
         self._build_reachability()
         return document
 
+    def _name_addresses(self, source: str, host: str) -> List[str]:
+        """One IPv4 address for host, on the first shared network name.
+
+        Docker's embedded DNS answers with the target address on only one
+        shared network. hooks sorts before mesh, harness before ui-control.
+        """
+        services = self.manifest["services"]
+        source_networks = {
+            item["network"] for item in (services.get(source) or {}).get("endpoints") or []
+        }
+        running = {
+            document["Config"]["Labels"][SERVICE_LABEL]
+            for document in self.containers
+            if document["State"]["Status"] == "running"
+        }
+        prefix = self.manifest["prefix"]["default"]
+        matches = []
+        for name, service in services.items():
+            if name not in running:
+                continue
+            for item in service.get("endpoints") or []:
+                if item.get("network") not in source_networks:
+                    continue
+                if host != name and host not in (item.get("aliases") or []):
+                    continue
+                matches.append((item["network"], "%s.%d" % (prefix, int(item["octet"]))))
+        if not matches:
+            return []
+        matches.sort()
+        return [matches[0][1]]
+
     def _build_reachability(self) -> None:
         services = self.manifest["services"]
         running = {document["Config"]["Labels"][SERVICE_LABEL] for document in self.containers if document["State"]["Status"] == "running"}
@@ -199,6 +230,10 @@ class FakeStack:
             for item in services[source].get("endpoints") or []:
                 for host in [source] + list(item.get("aliases") or []):
                     self.dns_cells.add((source, host))
+                for listener in item.get("listeners") or []:
+                    port = listener_port(listener, self.options)
+                    address = "%s.%d" % (self.manifest["prefix"]["default"], item["octet"])
+                    self.open_cells.add((source, address, port))
             for target in running:
                 if source == target:
                     continue
@@ -213,17 +248,6 @@ class FakeStack:
                         if item["network"] in source_networks:
                             address = "%s.%d" % (self.manifest["prefix"]["default"], item["octet"])
                             self.open_cells.add((source, address, port))
-                        for host in names:
-                            resolves = any(
-                                candidate["network"] in source_networks
-                                and (host == candidate_name or host in (candidate.get("aliases") or []))
-                                and any(listener_port(candidate_listener, self.options) == port
-                                        for candidate_listener in candidate.get("listeners") or [])
-                                for candidate_name, candidate_service in services.items()
-                                for candidate in candidate_service.get("endpoints") or []
-                            )
-                            if resolves:
-                                self.open_cells.add((source, host, port))
 
     def _build_protocol_responses(self) -> None:
         fixture_path = ROOT / "tests" / "boundary" / "stack" / "signer_audit.fixture.json"
@@ -327,9 +351,15 @@ class FakeStack:
             host = payload["host"]
             port = int(payload["port"])
             lookup = payload.get("lookup", True)
+            # One address, on the lexicographically first shared network, as Docker 29.2.1 does.
+            addresses = self._name_addresses(service, host) if lookup else []
+            tcp = (service, host, port) in self.open_cells or any(
+                (service, address, port) in self.open_cells for address in addresses
+            )
             return {
                 "dns": (service, host) in self.dns_cells if lookup else None,
-                "tcp": (service, host, port) in self.open_cells,
+                "tcp": tcp,
+                "addresses": addresses,
                 "dns_error": None,
                 "tcp_error": None,
             }

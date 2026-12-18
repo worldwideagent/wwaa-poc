@@ -7,11 +7,12 @@ import json, socket, sys
 request = json.load(sys.stdin)
 host = request["host"]
 port = int(request["port"])
-answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None}
+answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None, "addresses": []}
 if request.get("lookup", True):
     try:
-        socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
         answer["dns"] = True
+        answer["addresses"] = sorted({info[4][0] for info in infos})
     except OSError as exc:
         answer["dns"] = False
         answer["dns_error"] = type(exc).__name__

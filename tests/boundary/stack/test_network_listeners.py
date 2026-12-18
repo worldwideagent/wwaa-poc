@@ -54,6 +54,21 @@ def test_shared_network_name_without_listener_is_clean():
     assert "alex-node -> inspector" not in result.detail
 
 
+def test_multihomed_name_resolving_to_other_network_is_clean():
+    stack = clean_stack()
+    result = run_probe(stack, "reachability.matrix")
+    # maya-node resolves to the hooks address, which does not listen on 7000.
+    assert "alex-node -> maya-node" not in result.detail
+
+
+def test_name_connect_to_undeclared_listener_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("inspector", "10.213.77.4", 7100))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    assert "7100" in result.detail
+
+
 @pytest.mark.parametrize("service", ["sam-node", "alex-node"])
 def test_default_route_in_node_fails(service):
     stack = clean_stack()
