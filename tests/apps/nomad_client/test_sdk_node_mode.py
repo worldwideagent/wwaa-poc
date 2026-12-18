@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from nomad_client import InMemoryNomadPort, SdkNomadPort, create_app
 from nomad_client.app import DEFAULT_PUBLIC_ORIGIN
 from nomad_client.port import DraftIntentInput, TermsDraftInput
+from wwaa_app_sdk import AgentEvent, EventVerification
 
 from tests.apps.nomad_client.conftest import extract_csrf_and_op_key, make_client
 from tests.stubnode import StubNode, StubToken, act1, build_act1_stub_node
@@ -211,7 +212,14 @@ def test_act1_guest_flow_through_pages_and_lost_ack_reconcile() -> None:
         assert "COMPLETE_FOR_DECLARED_CLOSURE" in receipt.text
         assert _amounts(receipt) == [
             "500.391598 KNC",
+            "400.000000 KNC",
+            "100.033558 KNC",
             "400.179054 KNC",
+            "400.000000 KNC",
+            "0.134292 KNC",
+            "0.178986 KNC",
+            "0.044762 KNC",
+            "100.033558 KNC",
         ]
 
         drafts = _draft_requests(recorder)
@@ -338,6 +346,28 @@ def test_unreachable_node_is_explicit_and_retryable() -> None:
     assert "Node unreachable" in page.text
     assert "Retry node connection" in page.text
     assert "Standalone sample data" not in page.text
+
+
+def test_event_display_twin_preserves_exact_pointer() -> None:
+    """An event amount uses the supplied display verbatim at its indexed pointer."""
+    event = AgentEvent(
+        seq="4",
+        event_id="evt-display",
+        kind="hold.updated",
+        payload={
+            "state": "SETTLED",
+            "demurrage": "134292",
+            "demurrage_display": "0.134292 KNC",
+        },
+        verification=EventVerification(verified=True),
+    )
+    port = SdkNomadPort(node_url="http://sam-node:7100", app_token="unused")
+    amount = port._event_amount(event, 3, "demurrage")
+    assert amount is not None
+    assert amount.display == "0.134292 KNC"
+    assert amount.node_route == "GET /agent/v1/events"
+    assert amount.node_pointer == "/events/3/payload/demurrage_display"
+    asyncio.run(port.stop())
 
 
 def test_background_poll_answers_requests_without_auto_accepting() -> None:

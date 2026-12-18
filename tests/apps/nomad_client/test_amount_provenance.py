@@ -176,7 +176,7 @@ def test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text() -> None
         "checkout": 2,
         "access": 0,
         "checkout-settled": 2,
-        "receipt": 2,
+        "receipt": 9,
         "import-post": 10,
     }
     snapshot = load_openapi_snapshot()
@@ -192,10 +192,6 @@ def test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text() -> None
             assert _resolve_pointer(body, marker["pointer"]) == marker["display"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A3-CR3: recorded stub event payloads do not yet serve the schema's new display twins",
-)
 def test_receipt_uses_event_display_twins_for_all_settlement_figures() -> None:
     """Payee, returned, demurrage, rebate and net cost resolve in GET events."""
     pages, history = _act1_amount_pages()
