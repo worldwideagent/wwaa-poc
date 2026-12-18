@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import secrets
+import time
 from typing import Any
 
 import pytest
@@ -32,9 +33,48 @@ from tests.protocol.ledger_service.conftest import (
     SessionCryptoRig,
     build_act1_terms,
     build_cosigned_observation_envelope,
+    register_account_mandate,
     sign_cold_policy_update,
     sign_wwap_envelope,
 )
+
+
+def _snapshot_state(ledger: Any) -> dict[str, Any]:
+    """Full ledger state snapshot for R15 invariance assertions on refused operations."""
+    client = ledger.client
+    cp = client.get_latest_checkpoint()
+    j_count = 0
+    cursor_seq: str | None = None
+    while True:
+        page = client.get_ledger_journal(after_seq=cursor_seq, limit=200)
+        j_count += len(page.entries)
+        if not page.has_more or not page.entries:
+            break
+        cursor_seq = page.next_after_seq
+    balances: dict[str, dict[str, int]] = {}
+    for acct_id in ("sam", "alex", "maya", "nomad", "commons:collector", "commons:reserve"):
+        try:
+            acct = client.get_ledger_account(acct_id)
+            balances[acct_id] = {r.account_ref: parse_amount(r.booked) for r in acct.accounts}
+        except LedgerClientError:
+            pass
+    holds = {
+        h.hold_id: (h.status, h.principal, h.booked, h.frozen_slice)
+        for h in ledger._sequencer._journal.holds()  # noqa: SLF001
+    }
+    bonds = {
+        b.bond_account: (b.free_booked, b.frozen_booked, b.slashed_findings, b.freeze_decision)
+        for b in ledger._sequencer._journal.bonds()  # noqa: SLF001
+    }
+    return {
+        "checkpoint_seq": cp.body["sequence"],
+        "checkpoint_digest": cp.body_digest,
+        "registry_root": ledger._sequencer._meta.state_digest(),  # noqa: SLF001
+        "journal_count": j_count,
+        "balances": balances,
+        "holds": holds,
+        "bonds": bonds,
+    }
 
 
 def _acct_booked(accounts_resp: Any, ref: str) -> int:
@@ -120,6 +160,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
         alex_bond_before = _acct_booked(client.get_ledger_account("alex"), "bond_free:alex")
 
         # Attack 1: Sam tries to release Alex's bond into spendable:sam.
+        snap_before_attacks = _snapshot_state(ledger)
         steal_payload = validate(
             "ledger.payload.bond_release",
             {
@@ -147,6 +188,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
         assert steal_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in steal_res.reason_codes
         assert _acct_booked(client.get_ledger_account("alex"), "bond_free:alex") == alex_bond_before
+        assert _snapshot_state(ledger) == snap_before_attacks
 
         # Attack 2: Account tries to send ledger-only direct payloads (unfreeze, slash, freeze, post, decision, issue_fixture).
         ledger_only_cases: list[tuple[str, dict[str, Any]]] = [
@@ -250,6 +292,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
             )
             assert res.status == "REJECTED", ptype
             assert ReasonCode.GRANT_RESTRICTED in res.reason_codes, ptype
+        assert _snapshot_state(ledger) == snap_before_attacks
 
         # Attack 3: Sam tries to sweep Alex's spendable account.
         sweep_policy_digest = digest_text(digest("wwaa-poc/v1/ledger.payload.demurrage_sweep", b"pol"))
@@ -284,6 +327,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
         )
         assert bad_sweep_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in bad_sweep_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_attacks
 
         # Authorised owner BOND_RELEASE (Alex releases part of own unlocked free bond with no open holds).
         own_rel = validate(
@@ -367,9 +411,13 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         hooks = ledger.hooks_client
         assert hooks is not None
 
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-f3-mandate"
+        )
         terms, term_cid = build_act1_terms(ledger.genesis, golden)
 
         # Unauthorised HOLD_OPEN: bond obligor (Alex) cannot open a hold against own bond.
+        snap_before_self_open = _snapshot_state(ledger)
         self_open = client.submit_ledger_op(
             LedgerOpRequest(
                 operation_id="op-f3-alex-self-open",
@@ -386,6 +434,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         )
         assert self_open.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in self_open.reason_codes
+        assert _snapshot_state(ledger) == snap_before_self_open
 
         open_env = sign_wwap_envelope(
             crypto_rig,
@@ -394,6 +443,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
             payload_type="terms",
             payload=terms,
             operation_id="op-f3-open",
+            mandate_digest=mandate_digest,
         )
         assert (
             client.submit_ledger_op(
@@ -427,6 +477,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         assert obs_res.checkpoint_seq is not None
 
         # Unauthorised HOLD_SETTLE: payer (Sam) cannot instruct HOLD_SETTLE.
+        snap_before_sam_settle = _snapshot_state(ledger)
         sam_settle = validate(
             "vouch.instruction",
             {
@@ -455,6 +506,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         )
         assert sam_settle_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in sam_settle_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_sam_settle
 
         # Legitimate settlement of act1-primary succeeds.
         settle_pri = validate(
@@ -488,6 +540,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         )
 
         # Attack A: Alex tries to reuse obs_digest to settle act1-secondary (deposit hold!).
+        snap_before_steal_a = _snapshot_state(ledger)
         steal_sec = validate(
             "vouch.instruction",
             {
@@ -516,6 +569,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         )
         assert steal_sec_res.status == "REJECTED"
         assert client.get_ledger_hold("act1-secondary").state == "OPEN"
+        assert _snapshot_state(ledger) == snap_before_steal_a
 
         # Attack B: Even with a brand-new co-signed observation, release-default act1-secondary cannot be settled.
         obs2_env, obs2_digest = build_cosigned_observation_envelope(
@@ -533,6 +587,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
             LedgerOpRequest(operation_id="op-f3-obs2", envelope=obs2_env),
             idempotency_key="idem-f3-obs2",
         )
+        snap_before_steal_b = _snapshot_state(ledger)
         steal_sec2 = validate(
             "vouch.instruction",
             {
@@ -561,6 +616,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         )
         assert steal_sec2_res.status == "REJECTED"
         assert client.get_ledger_hold("act1-secondary").state == "OPEN"
+        assert _snapshot_state(ledger) == snap_before_steal_b
 
         # Act 1 regression: advance +24h to +96h, payer (Sam) releases act1-secondary after claim window,
         # and Act 1 golden numbers remain exact!
@@ -627,7 +683,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
             slot="poc:equiv",
             kind="poc:equiv",
             measurement_tag=b"m-a",
-            operation_id="op-equiv-shared-id",
+            operation_id="op-reg-eq-a",
         )
         stmt_b, sig_b, env_b = _sign_obs_statement(
             crypto_rig,
@@ -637,7 +693,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
             slot="poc:equiv",
             kind="poc:equiv",
             measurement_tag=b"m-b",
-            operation_id="op-equiv-shared-id",
+            operation_id="op-reg-eq-b",
         )
         client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-reg-eq-a", envelope=env_a),
@@ -677,6 +733,9 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
         assert unrelated_decision is not None
 
         # 2. Sam opens a hold with Alex and tries to breach-refund citing the unrelated decision.
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-f8-mandate"
+        )
         terms, _cid = build_act1_terms(ledger.genesis, golden)
         assert (
             client.submit_ledger_op(
@@ -689,12 +748,14 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
                         payload_type="terms",
                         payload=terms,
                         operation_id="op-f8-open",
+                        mandate_digest=mandate_digest,
                     ),
                 ),
                 idempotency_key="idem-f8-open",
             ).status
             == "FINAL"
         )
+        snap_before_bad_ref = _snapshot_state(ledger)
         bad_refund = validate(
             "vouch.instruction",
             {
@@ -724,6 +785,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
         assert ref_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in ref_res.reason_codes
         assert client.get_ledger_hold("act1-primary").state == "OPEN"
+        assert _snapshot_state(ledger) == snap_before_bad_ref
 
         # 3. Authorised HOLD_REFUND_BREACH: payee (Alex) admits breach and refunds Sam.
         good_refund = validate(
@@ -788,14 +850,19 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
             operation_id="op-nb-same-id",
         )
         alex_key = ledger.genesis.all_keys_for_account("alex")[sig_nb1["key_id"]]
-        ev_no_bodies = build_equivocation_evidence(
-            stmt_nb1,
-            sig_nb1,
-            stmt_nb2,
-            sig_nb2,
-            alex_key,
-            signing_profile=SigningProfile.TEST_128F,
+        snap_before_nb = _snapshot_state(ledger)
+        ev_no_bodies = dict(
+            build_equivocation_evidence(
+                stmt_nb1,
+                sig_nb1,
+                stmt_nb2,
+                sig_nb2,
+                alex_key,
+                signing_profile=SigningProfile.TEST_128F,
+            )
         )
+        ev_no_bodies.pop("first_statement", None)
+        ev_no_bodies.pop("second_statement", None)
         res_no_bodies = client.submit_ledger_op(
             LedgerOpRequest(
                 operation_id="op-f11-no-bodies",
@@ -812,6 +879,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
         )
         assert res_no_bodies.status == "REJECTED"
         assert ReasonCode.NOT_MECHANICAL in res_no_bodies.reason_codes
+        assert _snapshot_state(ledger) == snap_before_nb
 
         # 2. Register two contradictory obs.statement bodies under DIFFERENT operation_ids at the same slot.
         stmt_1, sig_1, env_1 = _sign_obs_statement(
@@ -822,7 +890,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
             slot="poc:real-slot",
             kind="poc:real-slot",
             measurement_tag=b"val-1",
-            operation_id="op-f11-diff-1",
+            operation_id="op-f11-reg-1",
         )
         stmt_2, sig_2, env_2 = _sign_obs_statement(
             crypto_rig,
@@ -832,7 +900,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
             slot="poc:real-slot",
             kind="poc:real-slot",
             measurement_tag=b"val-2",
-            operation_id="op-f11-diff-2",
+            operation_id="op-f11-reg-2",
         )
         assert (
             client.submit_ledger_op(
@@ -875,6 +943,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
         assert _acct_booked(client.get_ledger_account("alex"), "bond_frozen:alex") > 0
 
         # 3. Swapping (second, first) for the same key + body pair MUST be rejected as duplicate.
+        snap_before_swap = _snapshot_state(ledger)
         ev_swapped = build_equivocation_evidence(
             stmt_2,
             sig_2,
@@ -898,6 +967,8 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
             idempotency_key="idem-f11-swapped",
         )
         assert res_swapped.status == "REJECTED"
+        assert ReasonCode.COORDINATE_ALREADY_SIGNED in res_swapped.reason_codes
+        assert _snapshot_state(ledger) == snap_before_swap
 
         # 4. Advancing clock past response_window_epochs automatically executes ledger-principal BOND_SLASH.
         bond_terms = next(iter(ledger.genesis.initial_bond_terms.values()))
@@ -992,9 +1063,18 @@ def test_finding_15_two_policy_updates_including_rebind_in_one_block(
             new_keyset=None,
         )
 
+        ledger.hold_batcher()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(client.submit_policy_update, maya_req, idempotency_key="idem-f15-maya")
             f2 = pool.submit(client.submit_policy_update, alex_req, idempotency_key="idem-f15-alex")
+            try:
+                for _ in range(400):
+                    if ledger.batch_queue_size() >= 2:
+                        break
+                    time.sleep(0.005)
+                assert ledger.batch_queue_size() == 2
+            finally:
+                ledger.release_batcher()
             r1 = f1.result()
             r2 = f2.result()
 
@@ -1049,6 +1129,7 @@ def test_finding_19_rebind_refuses_unsigned_new_keyset(
                 "cold_root_key_id": alex_cold_kid,
             },
         )
+        snap_before_f19 = _snapshot_state(ledger)
         with pytest.raises(LedgerClientError) as err:
             client.submit_policy_update(
                 PolicyUpdateRequest(
@@ -1062,6 +1143,7 @@ def test_finding_19_rebind_refuses_unsigned_new_keyset(
             )
         assert err.value.status_code in (400, 403, 422)
         assert client.get_account_status("sam").keyset["cold_root_key_id"] == st_sam.keyset["cold_root_key_id"]
+        assert _snapshot_state(ledger) == snap_before_f19
 
         # Unauthorised POLICY_UPDATE: delegate key signing auth.policy_update is refused (POLICY_UPDATE_NOT_COLD_ROOT).
         pol_body = validate(
@@ -1094,6 +1176,7 @@ def test_finding_19_rebind_refuses_unsigned_new_keyset(
                 idempotency_key="idem-del-pol-bad",
             )
         assert ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT in del_pol_err.value.reason_codes
+        assert _snapshot_state(ledger) == snap_before_f19
 
 
 def test_finding_20_mandate_registration_enforces_ledger_budget(
@@ -1111,7 +1194,8 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                 "mandate_id": "mandate-sam-f20",
                 "principal_id": "sam",
                 "delegate_id": "sam",
-                "audience": "alex",
+                "delegate_key_id": st_sam.keyset["delegate_key_ids"][0],
+                "audience": ledger.genesis.ledger.issuer,
                 "policy_digest": st_sam.policy_state["active_policy_root"],
                 "allowed_actions": [ActionKind.PAY_HOLD.value, ActionKind.OBSERVE.value],
                 "recipient_rules": ["alex"],
@@ -1134,7 +1218,9 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                 },
             },
         )
+        mandate_digest = digest_text(record_digest("auth.mandate", mandate_body))
         # Unauthorised: delegate key cannot register auth.mandate (cold root required).
+        snap_before_del_m = _snapshot_state(ledger)
         del_mandate_env = sign_wwap_envelope(
             crypto_rig,
             ledger.genesis,
@@ -1149,6 +1235,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
         )
         assert del_m_res.status == "REJECTED"
         assert ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT in del_m_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_del_m
 
         m_mat = prepare_signed_context(
             suite_id=SUITE_SLH_DSA_128S,
@@ -1216,6 +1303,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                 "body": {"k": "overspend"},
             },
         ).terms
+        snap_before_big = _snapshot_state(ledger)
         big_res = client.submit_ledger_op(
             LedgerOpRequest(
                 operation_id="op-f20-overspend",
@@ -1226,12 +1314,14 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                     payload_type="terms",
                     payload=big_terms,
                     operation_id="op-f20-overspend",
+                    mandate_digest=mandate_digest,
                 ),
             ),
             idempotency_key="idem-f20-overspend",
         )
         assert big_res.status == "REJECTED"
         assert ReasonCode.BUDGET_EXCEEDED in big_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_big
 
         # A 400 KNC hold within the 600 KNC cap succeeds!
         ok_terms = pin(
@@ -1272,6 +1362,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                     payload_type="terms",
                     payload=ok_terms,
                     operation_id="op-f20-within",
+                    mandate_digest=mandate_digest,
                 ),
             ),
             idempotency_key="idem-f20-within",

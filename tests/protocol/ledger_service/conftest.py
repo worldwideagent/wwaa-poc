@@ -573,6 +573,7 @@ def build_act1_terms(genesis: Genesis, golden: dict[str, Any]) -> tuple[dict[str
                     "release_rule_digest": rule_settle,
                     "max_hold_epochs": str(primary["time_limit"]),
                     "default_action": "settle",
+                    "settle_slot": "poc:completion",
                 },
                 {
                     "hold_id": "act1-secondary",
@@ -644,3 +645,89 @@ def sign_cold_policy_update(
             "ctx": mat.context,
         },
     )
+
+
+def register_account_mandate(
+    rig: SessionCryptoRig,
+    ledger: InProcessLedger,
+    *,
+    account_id: str = "sam",
+    payee_id: str = "alex",
+    max_amount: int = 2_000_000_000,
+    mandate_id: str = "mandate-default-1",
+    operation_id: str = "op-reg-mandate-default-1",
+    expires_at: int = 10_000,
+    wait_ms: int = 0,
+) -> str:
+    """Register a cold-root-signed ``auth.mandate`` with ``delegate_key_id`` and return its digest."""
+    from wwaa_core.actions import ActionKind
+    from wwaa_services.ledger_node.contract import LedgerOpRequest
+
+    st = ledger.client.get_account_status(account_id)
+    delegate_kid = st.keyset["delegate_key_ids"][0]
+    mandate_body = validate(
+        "auth.mandate",
+        {
+            "schema": "wwaa-poc/auth.mandate/1",
+            "mandate_id": mandate_id,
+            "principal_id": account_id,
+            "delegate_id": account_id,
+            "delegate_key_id": delegate_kid,
+            "audience": ledger.genesis.ledger.issuer,
+            "policy_digest": st.policy_state["active_policy_root"],
+            "allowed_actions": [ActionKind.PAY_HOLD.value, ActionKind.OBSERVE.value],
+            "recipient_rules": [payee_id],
+            "purpose_rules": ["poc:commerce"],
+            "data_scope": ["poc:summary"],
+            "procedure_digest": None,
+            "runtime_profile_digest": None,
+            "tool_bindings": [],
+            "per_asset_limits": [{"asset_id": FIXTURE_ASSET_ID, "max_amount": str(max_amount)}],
+            "fee_limits": [{"asset_id": FIXTURE_ASSET_ID, "max_amount": "50000000"}],
+            "budget_window_and_refund_rule": {"window_epochs": "168", "refund_rule_digest": None},
+            "budget_authority_id": f"budget-{account_id}-{mandate_id}",
+            "challenge_policy": None,
+            "expires_at": str(expires_at),
+            "status_reference": st.checkpoint_digest,
+            "attenuation": {
+                "parent_mandate_digest": None,
+                "depth_remaining": "1",
+                "issuer_key_id": st.keyset["cold_root_key_id"],
+            },
+        },
+    )
+    m_mat = prepare_signed_context(
+        suite_id=SUITE_SLH_DSA_128S,
+        execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
+        account_id=account_id,
+        policy_epoch=st.policy_state["policy_epoch"],
+        authority_id=account_id,
+        audience=ledger.genesis.ledger.issuer,
+        operation_id=operation_id,
+        nonce=secrets.token_bytes(16),
+        not_before=0,
+        expires_at=expires_at,
+        keyset_commitment=st.policy_state["keyset_commitment"],
+        payload_type="auth.mandate",
+        payload=mandate_body,
+        purpose=SignPurpose.ROOT_MANDATE.value,
+    )
+    cold_res = rig.cold.client.sign_root_mandate(
+        account_id=account_id,
+        m=m_mat.context,
+        payload=mandate_body,
+        approval_code=f"CODE-{operation_id.upper()}",
+    )
+    assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
+    mandate_env = attach_signature(
+        unsigned_envelope("auth.mandate", mandate_body),
+        m_mat,
+        key_id=cold_res.key_id,
+        signature=cold_res.signature,
+    )
+    res = ledger.client.submit_ledger_op(
+        LedgerOpRequest(operation_id=operation_id, envelope=mandate_env, wait_ms=wait_ms),
+        idempotency_key=f"idem-{operation_id}",
+    )
+    assert res.status in {"ACCEPTED", "FINAL"}, f"mandate registration failed: {res}"
+    return digest_text(record_digest("auth.mandate", mandate_body))

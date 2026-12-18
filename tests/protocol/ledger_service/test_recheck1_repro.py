@@ -1,4 +1,4 @@
-"""Strict xfail reproduction tests for LEDGER-RECHECK-1 (R1–R15) and Trust-Path Finding 8.
+"""Regression tests for LEDGER-RECHECK-1 (R1–R15) and Trust-Path Finding 8.
 
 Every test uses real SLH-DSA cryptography and the real in-process ledger assembly
 (sequencer + three validators). No cryptography is mocked.
@@ -9,19 +9,21 @@ from __future__ import annotations
 import concurrent.futures
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import format_hex, parse_amount
+from wwaa_core.canonical import dumps, format_hex, parse_amount
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode, Stage
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.wwap import attach_signature, pin, prepare_signed_context, unsigned_envelope
+from wwaa_ledger.checkpoint import build_checkpoint
 from wwaa_ledger.evidence import build_equivocation_evidence
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
@@ -32,7 +34,13 @@ from wwaa_services.ledger_node.contract import (
     ValidatorFinalRequest,
 )
 from wwaa_services.ledger_node.core import InProcessLedger
-from wwaa_services.ledger_node.sequencer.translation import ReplicaMetadata
+from wwaa_services.ledger_node.sequencer.translation import (
+    ReplicaMetadata,
+    build_wire_tx,
+    clone_journal_in_memory,
+    replica_substates,
+    verify_and_plan_envelope,
+)
 
 from tests.protocol.ledger_service.conftest import (
     SessionCryptoRig,
@@ -68,12 +76,19 @@ def _snapshot_state(
             hold_map[hid] = (h.state, h.booked, h.principal_amount, len(h.frozen_slices))
         except LedgerClientError:
             hold_map[hid] = None
-    j_entries = client.get_ledger_journal(limit=1000).entries
+    j_count = 0
+    cursor_seq: str | None = None
+    while True:
+        page = client.get_ledger_journal(after_seq=cursor_seq, limit=200)
+        j_count += len(page.entries)
+        if not page.has_more or not page.entries:
+            break
+        cursor_seq = page.next_after_seq
     latest = client.get_latest_checkpoint()
     return {
         "accounts": acct_map,
         "holds": hold_map,
-        "journal_count": len(j_entries),
+        "journal_count": j_count,
         "head_seq": latest.body["sequence"],
         "head_digest": latest.body_digest,
     }
@@ -180,7 +195,7 @@ def _register_mandate(
         account_id=account_id,
         m=m_mat.context,
         payload=mandate_body,
-        approval_code=f"CODE-{mandate_id}",
+        approval_code=f"CODE-{resolved_op_id.upper()}",
     )
     assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
     mandate_env = attach_signature(
@@ -252,10 +267,6 @@ def _sign_obs_stmt(
     return stmt, sig_block, env
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Trust-Path Finding 8 (Ruling 14): wrapper/ctx operation_id not compared, unauthenticated refusal poisons id, higher epoch stored as REJECTED",
-)
 def test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -296,7 +307,7 @@ def test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused(
                 "bom_revision_digest": digest_text(digest("wwaa-poc/v1/spine.bom", b"tp8")),
                 "license_digest": digest_text(digest("wwaa-poc/v1/rights.grant", b"tp8")),
                 "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
-                "pool_account_id": "spendable:maya",
+                "pool_account_id": "maya",
                 "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
                 "cascade": "NONE",
             },
@@ -342,10 +353,6 @@ def test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused(
         assert nf3.value.status_code == 404
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R1]: frozen slice stops clock at hold limit",
-)
 def test_r1_frozen_slice_never_stops_clock_and_slice_executes_default_at_claim_window(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -456,10 +463,6 @@ def test_r1_frozen_slice_never_stops_clock_and_slice_executes_default_at_claim_w
         assert _acct_booked(client.get_ledger_account("alex"), "spendable:alex") == 10_000_000
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R2]: caller operation_id 'time-limit-2' collides with ledger-derived default tx_id",
-)
 def test_r2_caller_cannot_preempt_ledger_derived_tx_id(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -533,10 +536,6 @@ def test_r2_caller_cannot_preempt_ledger_derived_tx_id(
         assert _acct_booked(client.get_ledger_account("alex"), "spendable:alex") == 10_000_000
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R3]: sequencer and validators iterate use_receipts in different orders",
-)
 def test_r3_canonical_selection_across_different_insertion_orders(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -561,7 +560,7 @@ def test_r3_canonical_selection_across_different_insertion_orders(
                     {"payee_account_id": "maya", "basis_points": 9000},
                     {"payee_account_id": "commons:reserve", "basis_points": 1000},
                 ],
-                "pool_account_id": "spendable:maya",
+                "pool_account_id": "maya",
                 "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
                 "cascade": "NONE",
             },
@@ -716,20 +715,131 @@ def test_r3_canonical_selection_across_different_insertion_orders(
         assert _acct_booked(client.get_ledger_account("maya"), "spendable:maya") == 900_000
         assert _acct_booked(client.get_ledger_account("alex"), "spendable:alex") == 19_000_000
 
-        # Two ReplicaMetadata objects fed the same two receipts in opposite orders produce identical digests.
-        m_a = ReplicaMetadata.from_genesis(ledger.genesis)
-        m_b = ReplicaMetadata.from_genesis(ledger.genesis)
+        # Two independent replicas fed the same two receipts in opposite insertion orders
+        # produce byte-identical checkpoint bodies and state digests (Ruling 18 R3).
+        m_a = ledger._sequencer._meta.clone()  # noqa: SLF001
+        m_b = ledger._sequencer._meta.clone()  # noqa: SLF001
+        m_a.use_receipts.clear()
+        m_b.use_receipts.clear()
         m_a.use_receipts[receipts[0][0]] = receipts[0][1]
         m_a.use_receipts[receipts[1][0]] = receipts[1][1]
         m_b.use_receipts[receipts[1][0]] = receipts[1][1]
         m_b.use_receipts[receipts[0][0]] = receipts[0][1]
         assert m_a.state_digest() == m_b.state_digest()
 
+        # Re-open a fresh rights-dependent hold on two cloned replicas with opposite receipt dict orders
+        # and verify byte-identical block checkpoint bodies!
+        j_a = clone_journal_in_memory(ledger._sequencer._journal)  # noqa: SLF001
+        j_b = clone_journal_in_memory(ledger._sequencer._journal)  # noqa: SLF001
+        try:
+            m_a.used_utilization_events.clear()
+            m_b.used_utilization_events.clear()
+            t_cmp, cid_cmp = _make_terms(
+                ledger.genesis,
+                holds=[
+                    {
+                        "hold_id": "hold-r3-cmp",
+                        "amount": "20000000",
+                        "release_rule_digest": rule_set,
+                        "max_hold_epochs": "24",
+                        "default_action": "settle",
+                        "settle_slot": "poc:completion",
+                    }
+                ],
+                rights_dependencies=[
+                    {
+                        "license_digest": lic,
+                        "royalty_policy_digest": rpol_dig,
+                        "bom_revision_digest": bom,
+                        "fee": "1000000",
+                        "payer_account_id": "sam",
+                    }
+                ],
+                tag="r3-cmp",
+            )
+            open_cmp = sign_wwap_envelope(
+                crypto_rig,
+                ledger.genesis,
+                account_id="sam",
+                payload_type="terms",
+                payload=t_cmp,
+                operation_id="op-r3-cmp-open",
+                mandate_digest=m_dig,
+            )
+            obs_cmp, obs_cmp_dig = build_cosigned_observation_envelope(
+                crypto_rig,
+                ledger.genesis,
+                carrier_account_id="alex",
+                signer_a="sam",
+                signer_b="alex",
+                subject_ref=cid_cmp,
+                slot="poc:completion",
+                observed_at=0,
+                operation_id="op-r3-cmp-obs",
+            )
+            settle_cmp_env = sign_wwap_envelope(
+                crypto_rig,
+                ledger.genesis,
+                account_id="alex",
+                payload_type="vouch.instruction",
+                payload=validate(
+                    "vouch.instruction",
+                    {
+                        "schema": "wwaa-poc/vouch.instruction/1",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "hold_id": "hold-r3-cmp",
+                        "op": "HOLD_SETTLE",
+                        "amount": "20000000",
+                        "basis_digest": obs_cmp_dig,
+                    },
+                ),
+                operation_id="op-r3-cmp-settle",
+            )
+            prev_dig = client.get_latest_checkpoint().body_digest
+            block_bytes: list[bytes] = []
+            for rep_j, rep_m in ((j_a, m_a), (j_b, m_b)):
+                prior = rep_m.history_leaves()
+                wires: list[dict[str, Any]] = []
+                for env_item, op_name in (
+                    (open_cmp, "op-r3-cmp-open"),
+                    (obs_cmp, "op-r3-cmp-obs"),
+                    (settle_cmp_env, "op-r3-cmp-settle"),
+                ):
+                    plan_item = verify_and_plan_envelope(
+                        env_item,
+                        operation_id=op_name,
+                        idempotency_key=f"idem-{op_name}",
+                        genesis=ledger.genesis,
+                        journal=rep_j,
+                        meta=rep_m,
+                    )
+                    for ptx in plan_item.transactions:
+                        applied = rep_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
+                        w = build_wire_tx(ptx.tx_header, applied)
+                        rep_m.append_history_leaf(w)
+                        wires.append(w)
+                cp_cmp = build_checkpoint(
+                    height=99,
+                    previous_checkpoint_digest=prev_dig,
+                    block_transactions=wires,
+                    substate_roots=replica_substates(rep_j, rep_m),
+                    validator_set=ledger.genesis.validators.validator_set,
+                    epoch=rep_j.clock(),
+                    issued_at=rep_j.clock(),
+                    prior_events=prior,
+                    issuer=ledger.genesis.ledger.issuer,
+                    log_namespace=ledger.genesis.ledger.log_namespace,
+                    branch_id=ledger.genesis.ledger.branch_id,
+                    genesis_sequence=0,
+                )
+                block_bytes.append(dumps(cp_cmp.body))
+            assert block_bytes[0] == block_bytes[1]
+        finally:
+            j_a.close()
+            j_b.close()
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R4]: registered mandates and budget rows are not account-scoped",
-)
+
 def test_r4_mandates_and_budgets_scoped_to_account(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -799,10 +909,6 @@ def test_r4_mandates_and_budgets_scoped_to_account(
         }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R5] & Ruling 16: uncapped hold opened with no mandate; delegate_key_id not enforced",
-)
 def test_r5_no_uncapped_hold_without_registered_mandate_and_dead_after_rebind(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -949,10 +1055,6 @@ class _InjectRejectTransport(httpx.BaseTransport):
         return self._inner.handle_request(request)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R6] (Ruling 18): sequencer abandons refused block instead of stopping and re-offering same bytes",
-)
 def test_r6_refused_block_stops_sequencer_and_reoffers_same_bytes_on_restart(
     crypto_rig: SessionCryptoRig,
     tmp_path: Path,
@@ -977,7 +1079,7 @@ def test_r6_refused_block_stops_sequencer_and_reoffers_same_bytes_on_restart(
                 "bom_revision_digest": digest_text(digest("wwaa-poc/v1/spine.bom", b"r6")),
                 "license_digest": digest_text(digest("wwaa-poc/v1/rights.grant", b"r6")),
                 "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
-                "pool_account_id": "spendable:maya",
+                "pool_account_id": "maya",
                 "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
                 "cascade": "NONE",
             },
@@ -1029,10 +1131,6 @@ def test_r6_refused_block_stops_sequencer_and_reoffers_same_bytes_on_restart(
             assert vh.head_sequence == "1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R7]: HOLD_OPEN does not refuse rights fee exceeding hold amount; invalid royalty leaf accepted",
-)
 def test_r7_rights_fee_exceeding_hold_refused_at_open_and_bad_policy_refused(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1053,8 +1151,11 @@ def test_r7_rights_fee_exceeding_hold_refused_at_open_and_bad_policy_refused(
                 "schema": "wwaa-poc/royalty_policy/1",
                 "bom_revision_digest": bom,
                 "license_digest": lic,
-                "fee_split": [{"payee_account_id": "hold:bad", "basis_points": 10000}],
-                "pool_account_id": "spendable:maya",
+                "fee_split": [
+                    {"payee_account_id": "hold:bad", "basis_points": 5000},
+                    {"payee_account_id": "maya", "basis_points": 5000},
+                ],
+                "pool_account_id": "maya",
                 "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
                 "cascade": "NONE",
             },
@@ -1125,10 +1226,6 @@ def test_r7_rights_fee_exceeding_hold_refused_at_open_and_bad_policy_refused(
         }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R8]: early disposition before settle-around returns full undisputed principal to payer",
-)
 def test_r8_early_disposition_touches_only_frozen_slice(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1282,10 +1379,6 @@ def test_r8_early_disposition_touches_only_frozen_slice(
         assert h_after.frozen_slices == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R9]: validators run co-batched registration AFTER clock advance instead of arrival order",
-)
 def test_r9_cobatched_registration_and_clock_advance_agree_across_replicas(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1302,7 +1395,7 @@ def test_r9_cobatched_registration_and_clock_advance_agree_across_replicas(
                 "bom_revision_digest": digest_text(digest("wwaa-poc/v1/spine.bom", b"r9")),
                 "license_digest": digest_text(digest("wwaa-poc/v1/rights.grant", b"r9")),
                 "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
-                "pool_account_id": "spendable:maya",
+                "pool_account_id": "maya",
                 "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
                 "cascade": "NONE",
             },
@@ -1318,21 +1411,32 @@ def test_r9_cobatched_registration_and_clock_advance_agree_across_replicas(
             not_before=0,
             expires_at=0,
         )
+        # Hold the batcher so registration is deterministically queued FIRST, then clock advance SECOND.
+        ledger.hold_batcher()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_reg = pool.submit(
                 client.submit_ledger_op,
                 LedgerOpRequest(operation_id="op-r9-reg-e0", envelope=reg_env),
                 idempotency_key="idem-r9-reg-e0",
             )
-            # Wait briefly so registration enters batch first, then submit clock advance in same batch!
-            import time
-
-            time.sleep(0.05)
-            f_clk = pool.submit(
-                hooks.advance_clock,
-                ClockAdvanceRequest(hours=1, reason="r9 cobatch +1h"),
-                idempotency_key="clk-r9-1",
-            )
+            try:
+                for _ in range(400):
+                    if ledger.batch_queue_size() >= 1:
+                        break
+                    time.sleep(0.005)
+                assert ledger.batch_queue_size() == 1
+                f_clk = pool.submit(
+                    hooks.advance_clock,
+                    ClockAdvanceRequest(hours=1, reason="r9 cobatch +1h"),
+                    idempotency_key="clk-r9-1",
+                )
+                for _ in range(400):
+                    if ledger.batch_queue_size() >= 2:
+                        break
+                    time.sleep(0.005)
+                assert ledger.batch_queue_size() == 2
+            finally:
+                ledger.release_batcher()
             reg_res = f_reg.result()
             clk_res = f_clk.result()
 
@@ -1341,10 +1445,6 @@ def test_r9_cobatched_registration_and_clock_advance_agree_across_replicas(
         assert reg_res.checkpoint_seq == clk_res.checkpoint_seq == "1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R10]: time-limit settle default pays payee with fee=0 when no unused use receipt exists",
-)
 def test_r10_rights_settle_default_without_receipt_executes_as_release(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1366,7 +1466,7 @@ def test_r10_rights_settle_default_without_receipt_executes_as_release(
                 "bom_revision_digest": bom,
                 "license_digest": lic,
                 "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
-                "pool_account_id": "spendable:maya",
+                "pool_account_id": "maya",
                 "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
                 "cascade": "NONE",
             },
@@ -1435,10 +1535,6 @@ def test_r10_rights_settle_default_without_receipt_executes_as_release(
         assert _acct_booked(client.get_ledger_account("alex"), "spendable:alex") == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R11]: stand-in infers settle_slot from first declared slot instead of hold line",
-)
 def test_r11_settle_slot_must_be_explicit_on_hold_line(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1538,10 +1634,6 @@ def test_r11_settle_slot_must_be_explicit_on_hold_line(
         assert _snapshot_state(ledger, holds=("hold-r11-named", "hold-r11-noslot")) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R12]: validator storage failure in stage_pending_final raises uncaught 500 and leaves health ok",
-)
 def test_r12_validator_storage_failure_on_stage_or_backup_marks_degraded(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1573,10 +1665,6 @@ def test_r12_validator_storage_failure_on_stage_or_backup_marks_degraded(
         assert ledger.validator_clients["validator-2"].get_healthz().status == "degraded"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R14]: ReplicaMetadata.state_digest omits account_policy_states and last_external_update",
-)
 def test_r14_state_digest_covers_policy_states_and_last_external_update(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1595,10 +1683,6 @@ def test_r14_state_digest_covers_policy_states_and_last_external_update(
     assert meta_a.state_digest() != meta_c.state_digest()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R15]: cross-terms observation reuse & post-slash equivocation dedupe with full state invariance",
-)
 def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and_reuse(
     crypto_rig: SessionCryptoRig,
 ) -> None:

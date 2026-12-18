@@ -21,6 +21,9 @@ from __future__ import annotations
 import concurrent.futures
 import copy
 import hmac
+import json
+import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -91,6 +94,7 @@ from wwaa_services.ledger_node.sequencer.translation import (
     PlannedTx,
     PolicyUpdatePlan,
     ReplicaMetadata,
+    TranslationIndeterminate,
     TranslationRejected,
     apply_policy_plan_metadata,
     build_wire_tx,
@@ -99,6 +103,7 @@ from wwaa_services.ledger_node.sequencer.translation import (
     open_threadsafe_journal,
     plan_and_apply_clock_advance,
     replica_substates,
+    validate_caller_operation_id,
     verify_and_plan_envelope,
     verify_and_plan_policy_update,
 )
@@ -182,8 +187,35 @@ class SequencerService:
         self._batch_cond = threading.Condition()
         self._batch_queue: list[_BatchTicket] = []
         self._batch_leader_active = False
+        self._batch_gate: threading.Event | None = None
         self._stream_cond = threading.Condition()
+        self._storage_error: str | None = None
         self._closed = False
+
+    @property
+    def halted_state(self) -> dict[str, Any] | None:
+        """Persisted halt details if a block was refused by validators (Ruling 18 R6)."""
+        with self._cut_lock:
+            return self._store.get_halted_state()
+
+    def hold_batcher(self) -> None:
+        """Pause batch release until ``release_batcher()`` is called (test-only hook)."""
+        with self._batch_cond:
+            self._batch_gate = threading.Event()
+
+    def release_batcher(self) -> None:
+        """Release a held batcher so queued operations cut together deterministically."""
+        with self._batch_cond:
+            gate = self._batch_gate
+            self._batch_gate = None
+            if gate is not None:
+                gate.set()
+            self._batch_cond.notify_all()
+
+    def batch_queue_size(self) -> int:
+        """Return the number of tickets currently waiting in the batch queue."""
+        with self._batch_cond:
+            return len(self._batch_queue)
 
     def _build_validator_clients(self) -> dict[str, ValidatorClient]:
         clients: dict[str, ValidatorClient] = {}
@@ -199,10 +231,17 @@ class SequencerService:
         return clients
 
     def start(self) -> FinalizedCheckpoint | None:
-        """Ensure genesis Block 0 is finalised (idempotent if already persisted)."""
+        """Ensure genesis Block 0 is finalised and re-offer any pending proposal on restart (R6)."""
         with self._cut_lock:
             latest = self._store.latest_checkpoint()
             if latest is not None:
+                pending = self._store.get_pending_proposal()
+                if pending is not None:
+                    outcome = self._try_finalize_pending_locked(
+                        pending, wait_ms=self.config.quorum_timeout_ms
+                    )
+                    if outcome.finalized is not None:
+                        return outcome.finalized
                 return FinalizedCheckpoint.from_dict(latest[2])
             return self._cut_and_finalize_genesis_locked()
 
@@ -545,10 +584,13 @@ class SequencerService:
     ) -> _QuorumOutcome:
         """Attempt to finalise the exact frozen pending proposal; commit ONLY on quorum.
 
-        Ruling 12 (findings 7, 12, 14):
-        - If two validators deterministically reject the proposal, abandon it
-          (clear ``pending_proposal``) and mark its operations ``REJECTED`` so
-          the chain continues cleanly.
+        Ruling 18 (R6):
+        - If two validators deterministically refuse the proposal, STOP the
+          sequencer without abandoning ``pending_proposal``: keep the exact
+          pending bytes on disk, persist ``halted_state`` with height and
+          reason codes, log one structured JSON event, and answer callers
+          ``UNKNOWN`` / ``INDETERMINATE`` until the exact same block finalises
+          or an operator resolves the fault.
         - If too few validators answered, keep ``pending_proposal`` frozen for
           exact byte-for-byte retry once validators return.
         """
@@ -563,37 +605,34 @@ class SequencerService:
         proposal_req = ValidatorProposalRequest.model_validate(bundle["proposal"])
         outcome = self._collect_quorum(proposed, proposal_req, wait_ms=wait_ms)
         if outcome.status == "REJECTED":
-            # Deterministic validator refusal: abandon pending block and record rejections.
+            # Ruling 18 (R6): NEVER abandon a refused block! Stop the sequencer, keep exact
+            # pending bytes, persist halted_state, and log height + validator reason codes.
             reasons = list(outcome.reason_codes) or [ReasonCode.PAYLOAD_DIGEST_MISMATCH]
-            for item in bundle.get("op_items", []):
-                rej = LedgerOpResponse(
-                    operation_id=item["operation_id"],
-                    status="REJECTED",
-                    reason_codes=reasons,
-                    replayed=False,
+            detail = outcome.detail or "proposal refused by validators"
+            try:
+                self._store.save_halted_state(
+                    sequence=pending.sequence,
+                    body_digest=pending.body_digest,
+                    reason_codes=[r.value for r in reasons],
+                    detail=detail,
                 )
-                self._store.record_operation(
-                    operation_id=item["operation_id"],
-                    idempotency_key=item["idempotency_key"],
-                    body_digest=item["body_digest"],
-                    status="REJECTED",
-                    response=rej.model_dump(mode="json"),
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"failed to persist halted_state: {exc}"
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "service": self.genesis.ledger.issuer,
+                        "event": "sequencer_halted",
+                        "height": pending.sequence,
+                        "body_digest": pending.body_digest,
+                        "reason_codes": [r.value for r in reasons],
+                        "detail": detail,
+                    },
+                    sort_keys=True,
                 )
-            for item in bundle.get("reg_items", []):
-                rej = LedgerOpResponse(
-                    operation_id=item["operation_id"],
-                    status="REJECTED",
-                    reason_codes=reasons,
-                    replayed=False,
-                )
-                self._store.record_operation(
-                    operation_id=item["operation_id"],
-                    idempotency_key=item["idempotency_key"],
-                    body_digest=item["body_digest"],
-                    status="REJECTED",
-                    response=rej.model_dump(mode="json"),
-                )
-            self._store.clear_pending_proposal()
+                + "\n"
+            )
+            sys.stdout.flush()
             return outcome
 
         if outcome.status != "FINAL" or outcome.finalized is None:
@@ -604,22 +643,20 @@ class SequencerService:
         # Deliver finalised checkpoint to all reachable validators.
         self._deliver_final_to_all(finalized, proposal_req, pending.sequence)
 
-        # Update metadata policy checkpoint digest anchor to this finalised block digest.
         new_meta = ReplicaMetadata.from_dict(bundle["meta"])
 
         # Commit to sequencer's durable finalised journal atomically ONLY AFTER quorum finality.
-        if bundle["planned_txs"]:
+        if bundle["planned_txs"] or new_meta.registered_mandates:
             commit_journal = clone_journal_in_memory(self._journal)
             try:
-                for m_rec in new_meta.registered_mandates.values():
-                    b_auth = m_rec.get("budget_authority_id")
-                    if b_auth:
-                        b_digest = digest_text(
-                            digest(tag_for("ledger.apply-body"), str(b_auth).encode("utf-8"))
-                        )
+                # R4: register account-scoped mandate budgets before applying block txs.
+                for m_key, m_rec in sorted(new_meta.registered_mandates.items()):
+                    if ":" in m_key:
+                        acct_id, m_digest = m_key.split(":", 1)
                         for lim in m_rec.get("per_asset_limits", []):
                             commit_journal.register_budget(
-                                b_digest,
+                                acct_id,
+                                m_digest,
                                 str(lim["asset_id"]),
                                 parse_amount(lim["max_amount"]),
                             )
@@ -631,17 +668,26 @@ class SequencerService:
                     )
                 commit_journal.verify_conservation()
                 commit_journal.connection.backup(self._journal.connection)
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"sequencer journal commit failed: {exc}"
+                return _QuorumOutcome(
+                    status="UNAVAILABLE",
+                    reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                    detail=self._storage_error,
+                )
             finally:
                 commit_journal.close()
 
-        prev_anchor = (
-            self.genesis.ledger.genesis_checkpoint_digest
-            if finalized.body["previous_checkpoint_digest"] is None
-            else str(finalized.body["previous_checkpoint_digest"])
-        )
-        for ps in new_meta.account_policy_states.values():
-            if ps["checkpoint_digest"] == prev_anchor:
-                ps["checkpoint_digest"] = finalized.body_digest
+        # R14: patch checkpoint_digest ONLY for accounts whose POLICY_UPDATE ran in this block
+        # (matching validators identically).
+        updated_policy_accounts = {
+            str(tx["principal_id"])
+            for tx in proposal_req.transactions
+            if tx["op"] == LedgerOp.POLICY_UPDATE.value
+        }
+        for acct_id in updated_policy_accounts:
+            if acct_id in new_meta.account_policy_states:
+                new_meta.account_policy_states[acct_id]["checkpoint_digest"] = finalized.body_digest
 
         all_leaves = new_meta.history_leaves()
         seq_str = format_index(pending.sequence)
@@ -778,19 +824,28 @@ class SequencerService:
             }
         )
 
-        self._store.commit_finalized_block(
-            sequence=pending.sequence,
-            body_digest=finalized.body_digest,
-            checkpoint_dict=finalized.to_dict(),
-            proposal_dict=bundle["proposal"],
-            meta_dict=new_meta.to_dict(),
-            journal_rows=bundle["journal_rows"],
-            op_records=op_records,
-            policy_records=policy_records,
-            clock_records=clock_records,
-            hook_entries=bundle["hook_entries"],
-            stream_events=stream_events,
-        )
+        try:
+            self._store.commit_finalized_block(
+                sequence=pending.sequence,
+                body_digest=finalized.body_digest,
+                checkpoint_dict=finalized.to_dict(),
+                proposal_dict=bundle["proposal"],
+                meta_dict=new_meta.to_dict(),
+                journal_rows=bundle["journal_rows"],
+                op_records=op_records,
+                policy_records=policy_records,
+                clock_records=clock_records,
+                hook_entries=bundle["hook_entries"],
+                stream_events=stream_events,
+            )
+        except (sqlite3.Error, OSError) as exc:
+            self._storage_error = f"sequencer store commit failed: {exc}"
+            return _QuorumOutcome(
+                status="UNAVAILABLE",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                detail=self._storage_error,
+            )
+        self._storage_error = None
         self._meta = new_meta
         with self._stream_cond:
             self._stream_cond.notify_all()
@@ -822,7 +877,10 @@ class SequencerService:
 
         if is_leader:
             try:
-                if self.config.linger_ms > 0:
+                gate = self._batch_gate
+                if gate is not None:
+                    gate.wait(timeout=10.0)
+                elif self.config.linger_ms > 0:
                     deadline = time.monotonic() + (self.config.linger_ms / 1000.0)
                     with self._batch_cond:
                         while (
@@ -900,12 +958,21 @@ class SequencerService:
                 latest = self._store.latest_checkpoint()
                 assert latest is not None
 
-            # If an earlier block failed quorum, retry that EXACT block first!
+            # If an earlier block failed quorum or was refused (R6), re-offer that EXACT block first!
             pending = self._store.get_pending_proposal()
             if pending is not None:
                 max_wait = max(t.wait_ms for t in tickets) if tickets else self.config.quorum_timeout_ms
                 outcome = self._try_finalize_pending_locked(pending, wait_ms=max_wait)
-                if outcome.status == "UNAVAILABLE":
+                if outcome.status != "FINAL":
+                    reasons = (
+                        list(outcome.reason_codes)
+                        if outcome.reason_codes
+                        else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                    )
+                    detail = (
+                        outcome.detail
+                        or "pending block at current height has not reached validator quorum"
+                    )
                     for t in tickets:
                         op_id = t.payload.operation_id if t.kind == "op" else None
                         if t.kind == "clock":
@@ -913,8 +980,8 @@ class SequencerService:
                                 code="VERIFICATION_UNAVAILABLE",
                                 status=503,
                                 title="Quorum Unavailable",
-                                detail="pending block at current height has not reached validator quorum",
-                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                detail=detail,
+                                reason_codes=reasons,
                                 retryable=True,
                             )
                         else:
@@ -922,8 +989,8 @@ class SequencerService:
                                 code="INDETERMINATE",
                                 status=503,
                                 title="Indeterminate",
-                                detail="pending block at current height has not reached validator quorum",
-                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                detail=detail,
+                                reason_codes=reasons,
                                 operation_id=op_id,
                                 retryable=True,
                             )
@@ -1058,6 +1125,20 @@ class SequencerService:
                                     }
                                 )
                             snap_j.verify_conservation()
+                        except TranslationIndeterminate as exc:
+                            snap_j.close()
+                            # Part A.5: INDETERMINATE is never persisted as a final rejection.
+                            t.error = LedgerProblemError(
+                                code="INDETERMINATE",
+                                status=503,
+                                title="Indeterminate",
+                                detail=exc.detail,
+                                reason_codes=[exc.reason],
+                                operation_id=req.operation_id,
+                                retryable=True,
+                            )
+                            t.done.set()
+                            continue
                         except TranslationRejected as exc:
                             snap_j.close()
                             rej = LedgerOpResponse(
@@ -1066,13 +1147,29 @@ class SequencerService:
                                 reason_codes=[exc.reason],
                                 replayed=False,
                             )
-                            self._store.record_operation(
-                                operation_id=req.operation_id,
-                                idempotency_key=t.idempotency_key,
-                                body_digest=t.body_digest,
-                                status="REJECTED",
-                                response=rej.model_dump(mode="json"),
-                            )
+                            # Trust-path finding 8: never persist a refusal for an unauthenticated request.
+                            if exc.authenticated:
+                                try:
+                                    self._store.record_operation(
+                                        operation_id=req.operation_id,
+                                        idempotency_key=t.idempotency_key,
+                                        body_digest=t.body_digest,
+                                        status="REJECTED",
+                                        response=rej.model_dump(mode="json"),
+                                    )
+                                except (sqlite3.Error, OSError) as store_exc:
+                                    self._storage_error = f"sequencer store write failed: {store_exc}"
+                                    t.error = LedgerProblemError(
+                                        code="INDETERMINATE",
+                                        status=503,
+                                        title="Indeterminate",
+                                        detail=self._storage_error,
+                                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                        operation_id=req.operation_id,
+                                        retryable=True,
+                                    )
+                                    t.done.set()
+                                    continue
                             t.result = rej
                             t.done.set()
                             continue
@@ -1089,13 +1186,27 @@ class SequencerService:
                                 reason_codes=[reason],
                                 replayed=False,
                             )
-                            self._store.record_operation(
-                                operation_id=req.operation_id,
-                                idempotency_key=t.idempotency_key,
-                                body_digest=t.body_digest,
-                                status="REJECTED",
-                                response=rej.model_dump(mode="json"),
-                            )
+                            try:
+                                self._store.record_operation(
+                                    operation_id=req.operation_id,
+                                    idempotency_key=t.idempotency_key,
+                                    body_digest=t.body_digest,
+                                    status="REJECTED",
+                                    response=rej.model_dump(mode="json"),
+                                )
+                            except (sqlite3.Error, OSError) as store_exc:
+                                self._storage_error = f"sequencer store write failed: {store_exc}"
+                                t.error = LedgerProblemError(
+                                    code="INDETERMINATE",
+                                    status=503,
+                                    title="Indeterminate",
+                                    detail=self._storage_error,
+                                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                    operation_id=req.operation_id,
+                                    retryable=True,
+                                )
+                                t.done.set()
+                                continue
                             t.result = rej
                             t.done.set()
                             continue
@@ -1250,12 +1361,14 @@ class SequencerService:
                         snap_m = staged_meta.clone()
                         prev_epoch = snap_j.clock()
                         try:
-                            clk_planned, clk_wire, clk_jrows = plan_and_apply_clock_advance(
-                                snap_j,
-                                snap_m,
-                                hours=clk_req.hours,
-                                idempotency_key=t.idempotency_key,
-                                genesis=self.genesis,
+                            clk_planned, clk_wire, clk_jrows, clk_envs = (
+                                plan_and_apply_clock_advance(
+                                    snap_j,
+                                    snap_m,
+                                    hours=clk_req.hours,
+                                    idempotency_key=t.idempotency_key,
+                                    genesis=self.genesis,
+                                )
                             )
                             new_epoch = snap_j.clock()
                         except (ClockRejected, JournalError, TranslationRejected) as exc:
@@ -1272,6 +1385,8 @@ class SequencerService:
                         staged_journal.close()
                         staged_journal = snap_j
                         staged_meta = snap_m
+                        # R9: clock marker envelopes sit at exact arrival position in block_envelopes.
+                        block_envelopes.extend(clk_envs)
                         block_planned_txs.extend(clk_planned)
                         block_wire_txs.extend(clk_wire)
                         block_journal_rows.extend(clk_jrows)
@@ -1357,51 +1472,19 @@ class SequencerService:
                 "hook_entries": block_hook_entries,
             }
             # Persist pending proposal BEFORE contacting validators so retries use identical bytes.
-            self._store.save_pending_proposal(next_seq, proposed.body_digest, bundle)
-            stored_pending = self._store.get_pending_proposal()
-            assert stored_pending is not None
-
-            max_wait = max(
-                (t.wait_ms for t in block_tickets),
-                default=self.config.quorum_timeout_ms,
-            )
-            outcome = self._try_finalize_pending_locked(stored_pending, wait_ms=max_wait)
-            if outcome.status == "REJECTED":
-                reasons = list(outcome.reason_codes) or [ReasonCode.PAYLOAD_DIGEST_MISMATCH]
-                detail = outcome.detail or "block deterministically rejected by validators"
-                for t in block_tickets:
-                    if t.kind == "op":
-                        t.result = LedgerOpResponse(
-                            operation_id=t.payload.operation_id,
-                            status="REJECTED",
-                            reason_codes=reasons,
-                            replayed=False,
-                        )
-                    elif t.kind == "policy":
-                        t.error = LedgerProblemError.from_reason(reasons[0], detail)
-                    elif t.kind == "clock":
-                        t.error = ServiceProblemError(
-                            code="REVISION_CONFLICT",
-                            status=409,
-                            title="Block Rejected",
-                            detail=detail,
-                        )
-                    t.done.set()
-                for dup, primary in cobatched_duplicates:
-                    dup.error = primary.error
-                    dup.result = primary.result
-                    dup.done.set()
-                return
-
-            if outcome.status != "FINAL" or outcome.finalized is None:
-                # Fail closed: block is NOT final, no receipt is released, same block remains pending.
+            try:
+                self._store.save_pending_proposal(next_seq, proposed.body_digest, bundle)
+                stored_pending = self._store.get_pending_proposal()
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"failed to persist pending proposal: {exc}"
+                err_msg = self._storage_error
                 for t in block_tickets:
                     if t.kind == "clock":
                         t.error = ServiceProblemError(
                             code="VERIFICATION_UNAVAILABLE",
                             status=503,
-                            title="Quorum Unavailable",
-                            detail="validator quorum not reached; clock advance not finalised",
+                            title="Storage Unavailable",
+                            detail=err_msg,
                             reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                             retryable=True,
                         )
@@ -1411,8 +1494,55 @@ class SequencerService:
                             code="INDETERMINATE",
                             status=503,
                             title="Indeterminate",
-                            detail="validator quorum not reached; block not finalised",
+                            detail=err_msg,
                             reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            operation_id=op_id,
+                            retryable=True,
+                        )
+                    t.done.set()
+                for dup, primary in cobatched_duplicates:
+                    dup.error = primary.error
+                    dup.result = primary.result
+                    dup.done.set()
+                return
+            assert stored_pending is not None
+
+            max_wait = max(
+                (t.wait_ms for t in block_tickets),
+                default=self.config.quorum_timeout_ms,
+            )
+            outcome = self._try_finalize_pending_locked(stored_pending, wait_ms=max_wait)
+            if outcome.status != "FINAL" or outcome.finalized is None:
+                # Ruling 18 (R6): on BOTH validator refusal and quorum unavailability,
+                # the block is NOT final, pending bytes remain frozen, and callers receive
+                # UNKNOWN / INDETERMINATE (503).
+                reasons = (
+                    list(outcome.reason_codes)
+                    if outcome.reason_codes
+                    else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                )
+                detail = (
+                    outcome.detail
+                    or "validator quorum not reached; block not finalised"
+                )
+                for t in block_tickets:
+                    if t.kind == "clock":
+                        t.error = ServiceProblemError(
+                            code="VERIFICATION_UNAVAILABLE",
+                            status=503,
+                            title="Quorum Unavailable",
+                            detail=detail,
+                            reason_codes=reasons,
+                            retryable=True,
+                        )
+                    else:
+                        op_id = t.payload.operation_id if t.kind == "op" else None
+                        t.error = LedgerProblemError(
+                            code="INDETERMINATE",
+                            status=503,
+                            title="Indeterminate",
+                            detail=detail,
+                            reason_codes=reasons,
                             operation_id=op_id,
                             retryable=True,
                         )
@@ -1524,6 +1654,35 @@ class SequencerService:
         *,
         idempotency_key: str,
     ) -> LedgerOpResponse:
+        # R2: refuse caller operation_ids inside the reserved ledger-derived namespace.
+        try:
+            validate_caller_operation_id(body.operation_id)
+        except TranslationRejected as exc:
+            return LedgerOpResponse(
+                operation_id=body.operation_id,
+                status="REJECTED",
+                reason_codes=[exc.reason],
+                replayed=False,
+            )
+
+        # Trust-path finding 8: verify wrapper operation_id matches signed context BEFORE
+        # touching the operation store so a mismatched request can never poison or collide.
+        raw_att = body.envelope.get("att") if isinstance(body.envelope, Mapping) else None
+        raw_type = body.envelope.get("type") if isinstance(body.envelope, Mapping) else None
+        if isinstance(raw_att, list) and raw_att:
+            if len(raw_att) == 1 or raw_type == "dispute.disposition":
+                for sig_blk in raw_att:
+                    if isinstance(sig_blk, Mapping):
+                        blk_ctx = sig_blk.get("ctx")
+                        if isinstance(blk_ctx, Mapping) and "operation_id" in blk_ctx:
+                            if str(blk_ctx["operation_id"]) != body.operation_id:
+                                return LedgerOpResponse(
+                                    operation_id=body.operation_id,
+                                    status="REJECTED",
+                                    reason_codes=[ReasonCode.OPERATION_ID_MISMATCH],
+                                    replayed=False,
+                                )
+
         req_dig = _req_digest(
             "wwap.envelope",
             {"operation_id": body.operation_id, "envelope": body.envelope},
@@ -1578,13 +1737,19 @@ class SequencerService:
                                 self.config.quorum_timeout_ms,
                             ),
                         )
-                        if outcome.status == "UNAVAILABLE":
+                        if outcome.status != "FINAL":
+                            reasons = (
+                                list(outcome.reason_codes)
+                                if outcome.reason_codes
+                                else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                            )
                             raise LedgerProblemError(
                                 code="INDETERMINATE",
                                 status=503,
                                 title="Indeterminate",
-                                detail="validator quorum not reached; pending block not finalised",
-                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                detail=outcome.detail
+                                or "validator quorum not reached; pending block not finalised",
+                                reason_codes=reasons,
                                 operation_id=body.operation_id,
                                 retryable=True,
                             )
@@ -1708,8 +1873,15 @@ class SequencerService:
         with self._cut_lock:
             latest = self._store.latest_checkpoint()
             pending = self._store.get_pending_proposal()
+            halted = self._store.get_halted_state()
             epoch = self._journal.clock()
-            status = "ok" if (latest is not None and pending is None) else "degraded"
+            healthy = (
+                latest is not None
+                and pending is None
+                and halted is None
+                and self._storage_error is None
+            )
+            status = "ok" if healthy else "degraded"
             return SequencerHealthResponse(
                 status=status,
                 issuer=self.genesis.ledger.issuer,
@@ -1745,6 +1917,12 @@ class SequencerService:
                 )
             pending = self._store.get_pending_proposal()
             if pending is not None:
+                halted = self._store.get_halted_state()
+                pending_reasons = (
+                    [ReasonCode(c) for c in halted["reason_codes"]]
+                    if halted is not None and halted.get("reason_codes")
+                    else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                )
                 pending_items = list(pending.bundle.get("op_items", [])) + list(
                     pending.bundle.get("reg_items", [])
                 )
@@ -1755,7 +1933,7 @@ class SequencerService:
                             original_operation_id=operation_id,
                             status="UNKNOWN",
                             stage=Stage.UNKNOWN,
-                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            reason_codes=pending_reasons,
                         )
         raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 

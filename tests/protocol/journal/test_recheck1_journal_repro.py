@@ -1,7 +1,7 @@
-"""Strict xfail reproduction tests for LEDGER-RECHECK-1 journal-layer findings (R1, R8, R13).
+"""Regression tests for LEDGER-RECHECK-1 journal-layer findings (R1, R8, R13).
 
-Each test reproduces a defect confirmed in ``docs/design/reviews/LEDGER-RECHECK-1.md``
-directly against ``wwaa_ledger.journal.Journal`` before the Round 3 fixes are applied.
+Each test verifies a defect confirmed in ``docs/design/reviews/LEDGER-RECHECK-1.md``
+and fixed per Ruling 18 directly against ``wwaa_ledger.journal.Journal``.
 """
 
 from __future__ import annotations
@@ -20,10 +20,6 @@ PAYER = "spendable:payer-1"
 PAYEE = "spendable:payee-1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R1]: frozen-only hold stops clock at limit and cannot be disposed past limit",
-)
 def test_r1_frozen_slice_does_not_stop_clock_and_dispose_past_limit_conserves(
     journal: Journal,
 ) -> None:
@@ -83,10 +79,6 @@ def test_r1_frozen_slice_does_not_stop_clock_and_dispose_past_limit_conserves(
     journal.verify()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R8]: HOLD_DISPOSE before settle-around returns undisputed principal to payer",
-)
 def test_r8_journal_dispose_before_settle_around_touches_only_slice(journal: Journal) -> None:
     """HOLD_DISPOSE on a partially frozen hold disposes ONLY the slice and leaves undisputed principal open."""
     script = Script(journal, "r8j")
@@ -159,10 +151,6 @@ def test_r8_journal_dispose_before_settle_around_touches_only_slice(journal: Jou
     journal.verify()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="LEDGER-RECHECK-1 [R13]: Journal.open only checks ledger_clock table and accepts partial schema",
-)
 def test_r13_journal_partial_schema_file_rejected_on_reopen(tmp_path: Path) -> None:
     """An interrupted first open leaving only ledger_clock (missing tables/triggers) is refused on reopen."""
     db_path = tmp_path / "partial.sqlite3"

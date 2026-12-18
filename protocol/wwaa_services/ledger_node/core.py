@@ -303,6 +303,24 @@ class InProcessLedger:
             raise RuntimeError("InProcessLedger is not started")
         return self._sequencer.retry_pending(wait_ms=wait_ms)
 
+    def hold_batcher(self) -> None:
+        """Pause batch release so test threads can enqueue deterministically before cutting."""
+        if self._sequencer is None:
+            raise RuntimeError("InProcessLedger is not started")
+        self._sequencer.hold_batcher()
+
+    def release_batcher(self) -> None:
+        """Release a paused batcher to cut all queued items into one block."""
+        if self._sequencer is None:
+            raise RuntimeError("InProcessLedger is not started")
+        self._sequencer.release_batcher()
+
+    def batch_queue_size(self) -> int:
+        """Return the number of requests currently waiting in the batcher queue."""
+        if self._sequencer is None:
+            raise RuntimeError("InProcessLedger is not started")
+        return self._sequencer.batch_queue_size()
+
 
 __all__ = [
     "DEFAULT_VALIDATOR_IDS",

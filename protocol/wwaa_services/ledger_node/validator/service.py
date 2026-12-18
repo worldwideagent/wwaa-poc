@@ -27,6 +27,7 @@ sequencer on the internal ``ledger`` network.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import threading
 from typing import Any
@@ -40,6 +41,7 @@ from wwaa_ledger.checkpoint import build_checkpoint, verify_checkpoint
 from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.state import substate_digests
+from wwaa_ledger.txtypes import LedgerOp
 
 from wwaa_services.bootstrap.genesis import Genesis, GenesisError
 from wwaa_services.bootstrap.genesis import load as load_genesis
@@ -113,6 +115,7 @@ class ValidatorService:
         self._genesis: Genesis | None = None
         self._meta: ReplicaMetadata | None = None
         self._replica_error: str | None = None
+        self._storage_error: str | None = None
         self._staged_cache: (
             tuple[int, str, str | None, Journal, ReplicaMetadata, dict[str, str]] | None
         ) = None
@@ -187,8 +190,8 @@ class ValidatorService:
                 raise
             return
 
-        # Re-open journal with ledger_principal enforced now that genesis is known.
-        self._journal._ledger_principal = genesis.ledger.issuer  # noqa: SLF001
+        # Ensure journal enforces Amendment 4 LEDGER_PRINCIPAL.
+        self._journal._ledger_principal = LEDGER_PRINCIPAL  # noqa: SLF001
         self._genesis = genesis
         self._reconcile_pending_final_locked(raise_on_corruption=raise_on_error)
         self._init_metadata_locked(genesis)
@@ -211,7 +214,13 @@ class ValidatorService:
 
     def _reconcile_pending_final_locked(self, *, raise_on_corruption: bool) -> None:
         """Detect and repair a half-applied final block left by a crash between DB writes."""
-        pending = self._vote_store.get_pending_final()
+        try:
+            pending = self._vote_store.get_pending_final()
+        except (sqlite3.Error, OSError) as exc:
+            self._storage_error = f"failed to read pending final: {exc}"
+            if raise_on_corruption:
+                raise RuntimeError(self._storage_error) from exc
+            return
         if pending is None:
             return
         actual_j = substate_digests(self._journal)
@@ -228,12 +237,14 @@ class ValidatorService:
                     meta_dict=pending["meta_dict"],
                 )
             except Exception as exc:
-                self._replica_error = f"failed to promote pending final {pending['sequence']}: {exc}"
+                self._storage_error = f"failed to promote pending final {pending['sequence']}: {exc}"
+                self._replica_error = self._storage_error
                 if raise_on_corruption:
                     raise RuntimeError(self._replica_error) from exc
                 return
             self._meta = ReplicaMetadata.from_dict(pending["meta_dict"])
             self._replica_error = None
+            self._storage_error = None
             return
 
         head = self._vote_store.head()
@@ -247,7 +258,15 @@ class ValidatorService:
                     fin["compartment_manifest"]
                 )
         if head_matches:
-            self._vote_store.clear_pending_final()
+            try:
+                self._vote_store.clear_pending_final()
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"failed to clear pending final: {exc}"
+                if raise_on_corruption:
+                    raise RuntimeError(self._storage_error) from exc
+                return
+            # R12: preserve _storage_error if a write failure occurred in this process
+            # until a subsequent final commit succeeds (or process restarts).
             self._replica_error = None
             return
 
@@ -275,11 +294,12 @@ class ValidatorService:
         try:
             loaded = load_genesis(self.config.genesis_path)
         except (GenesisError, OSError) as exc:
+            self._replica_error = f"failed to load genesis: {exc}"
             raise LedgerProblemError(
                 code="VERIFICATION_UNAVAILABLE",
                 status=503,
                 title="Genesis Invalid",
-                detail=f"failed to load genesis: {exc}",
+                detail=self._replica_error,
                 reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                 retryable=False,
             ) from exc
@@ -305,17 +325,28 @@ class ValidatorService:
 
     def get_healthz(self) -> ValidatorHealthResponse:
         with self._lock:
-            head = self._vote_store.head()
-            head_seq = "0" if head is None else format_index(head.sequence)
-            head_digest = None if head is None else head.body_digest
-            pending_exists = self._vote_store.get_pending_final() is not None
+            try:
+                head = self._vote_store.head()
+                head_seq = "0" if head is None else format_index(head.sequence)
+                head_digest = None if head is None else head.body_digest
+                pending_exists = self._vote_store.get_pending_final() is not None
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"validator health read failed: {exc}"
+                head_seq = "0"
+                head_digest = None
+                pending_exists = True
             key_mismatch = (
                 self._genesis is not None
                 and self.key_id not in self._genesis.validators.validator_set["key_ids"]
             )
             status = (
                 "degraded"
-                if (self._replica_error is not None or pending_exists or key_mismatch)
+                if (
+                    self._replica_error is not None
+                    or self._storage_error is not None
+                    or pending_exists
+                    or key_mismatch
+                )
                 else "ok"
             )
             return ValidatorHealthResponse(
@@ -353,9 +384,11 @@ class ValidatorService:
         del idempotency_key
         with self._lock:
             genesis, meta = self._ensure_genesis_locked()
-            if self._replica_error is not None:
+            if self._replica_error is not None or self._storage_error is not None:
                 return self._reject_proposal(
-                    body, ReasonCode.VERIFICATION_UNAVAILABLE, self._replica_error
+                    body,
+                    ReasonCode.VERIFICATION_UNAVAILABLE,
+                    self._storage_error or self._replica_error or "validator unavailable",
                 )
             seq = parse_index(body.body["sequence"])
 
@@ -524,6 +557,11 @@ class ValidatorService:
                     return self._reject_proposal(
                         body, ReasonCode.COORDINATE_ALREADY_SIGNED, str(exc)
                     )
+                except (sqlite3.Error, OSError) as exc:
+                    self._storage_error = f"validator vote intent write failed: {exc}"
+                    return self._reject_proposal(
+                        body, ReasonCode.VERIFICATION_UNAVAILABLE, self._storage_error
+                    )
 
                 if prior_record is not None and prior_record.vote is not None:
                     return ValidatorProposalResponse(
@@ -544,11 +582,17 @@ class ValidatorService:
                     execution_domain_digest=genesis.ledger.execution_domain_digest,
                     signing_profile=self.signing_profile,
                 )
-                self._vote_store.store_signed_vote(
-                    sequence=seq,
-                    body_digest=local_proposed.body_digest,
-                    vote=vote,
-                )
+                try:
+                    self._vote_store.store_signed_vote(
+                        sequence=seq,
+                        body_digest=local_proposed.body_digest,
+                        vote=vote,
+                    )
+                except (sqlite3.Error, OSError) as exc:
+                    self._storage_error = f"validator vote persist failed: {exc}"
+                    return self._reject_proposal(
+                        body, ReasonCode.VERIFICATION_UNAVAILABLE, self._storage_error
+                    )
                 # Cache verified staged state so submit_validator_final avoids redundant re-execution.
                 self._clear_staged_cache_locked()
                 self._staged_cache = (
@@ -707,9 +751,18 @@ class ValidatorService:
                         head_sequence=cur_head_seq_str,
                         reason_codes=[ReasonCode.PAYLOAD_DIGEST_MISMATCH],
                     )
-                for ps in staged_meta.account_policy_states.values():
-                    if ps["checkpoint_digest"] == checkpoint_anchor:
-                        ps["checkpoint_digest"] = finalized.body_digest
+                # R14: patch checkpoint_digest ONLY for accounts whose POLICY_UPDATE ran in this block
+                # (identical to sequencer/service.py).
+                updated_policy_accounts = {
+                    str(tx["principal_id"])
+                    for tx in proposal.transactions
+                    if tx["op"] == LedgerOp.POLICY_UPDATE.value
+                }
+                for acct_id in updated_policy_accounts:
+                    if acct_id in staged_meta.account_policy_states:
+                        staged_meta.account_policy_states[acct_id]["checkpoint_digest"] = (
+                            finalized.body_digest
+                        )
                 finalized_dict = finalized.to_dict()
                 meta_dict = staged_meta.to_dict()
                 issued_at_int = parse_index(finalized.body["issued_at"])
@@ -723,6 +776,17 @@ class ValidatorService:
                     meta_dict=meta_dict,
                 )
                 staged_journal.connection.backup(self._journal.connection)
+            except (sqlite3.Error, OSError) as exc:
+                # R12: storage failures never become HTTP 500; mark degraded and answer unavailable.
+                self._storage_error = f"validator final storage write failed at {seq}: {exc}"
+                return ValidatorFinalResponse(
+                    validator_id=self.validator_id,
+                    sequence=format_index(seq),
+                    body_digest=finalized.body_digest,
+                    applied=False,
+                    head_sequence=cur_head_seq_str,
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                )
             except (TranslationRejected, JournalError, ValueError):
                 return ValidatorFinalResponse(
                     validator_id=self.validator_id,
@@ -744,7 +808,8 @@ class ValidatorService:
                     meta_dict=meta_dict,
                 )
             except Exception as exc:
-                self._replica_error = f"failed to commit finalized head {seq}: {exc}"
+                self._storage_error = f"failed to commit finalized head {seq}: {exc}"
+                self._replica_error = self._storage_error
                 return ValidatorFinalResponse(
                     validator_id=self.validator_id,
                     sequence=format_index(seq),
@@ -756,6 +821,7 @@ class ValidatorService:
 
             self._meta = staged_meta
             self._replica_error = None
+            self._storage_error = None
             return ValidatorFinalResponse(
                 validator_id=self.validator_id,
                 sequence=format_index(seq),

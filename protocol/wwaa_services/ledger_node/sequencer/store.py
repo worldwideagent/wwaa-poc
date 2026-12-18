@@ -88,6 +88,14 @@ CREATE TABLE IF NOT EXISTS replica_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     meta_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS halted_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    sequence INTEGER NOT NULL,
+    body_digest TEXT NOT NULL,
+    reason_codes_json TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
 """
 
 
@@ -222,6 +230,59 @@ class SequencerStore:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             self._conn.execute("DELETE FROM pending_proposal WHERE singleton = 1")
+            self._conn.execute("DELETE FROM halted_state WHERE singleton = 1")
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    # -- Halted state on validator refusal (Ruling 18 R6) --------------------
+
+    def get_halted_state(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT sequence, body_digest, reason_codes_json, detail "
+            "FROM halted_state WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "sequence": int(row["sequence"]),
+            "body_digest": str(row["body_digest"]),
+            "reason_codes": list(json.loads(row["reason_codes_json"])),
+            "detail": str(row["detail"]),
+        }
+
+    def save_halted_state(
+        self,
+        *,
+        sequence: int,
+        body_digest: str,
+        reason_codes: list[str],
+        detail: str,
+    ) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO halted_state (singleton, sequence, body_digest, reason_codes_json, detail)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    sequence = excluded.sequence,
+                    body_digest = excluded.body_digest,
+                    reason_codes_json = excluded.reason_codes_json,
+                    detail = excluded.detail
+                """,
+                (sequence, body_digest, json.dumps(reason_codes), detail),
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def clear_halted_state(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute("DELETE FROM halted_state WHERE singleton = 1")
             self._conn.execute("COMMIT")
         except Exception:
             self._conn.execute("ROLLBACK")
@@ -349,6 +410,7 @@ class SequencerStore:
                 (json.dumps(meta_dict, sort_keys=True),),
             )
             self._conn.execute("DELETE FROM pending_proposal WHERE singleton = 1")
+            self._conn.execute("DELETE FROM halted_state WHERE singleton = 1")
             self._conn.execute("COMMIT")
             return hook_seqs
         except Exception:

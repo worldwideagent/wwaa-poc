@@ -9,6 +9,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -44,8 +45,47 @@ from tests.protocol.ledger_service.conftest import (
     SessionCryptoRig,
     build_act1_terms,
     build_cosigned_observation_envelope,
+    register_account_mandate,
     sign_wwap_envelope,
 )
+
+
+def _snapshot_state(ledger: Any) -> dict[str, Any]:
+    """Full ledger state snapshot for R15 invariance assertions on refused operations."""
+    client = ledger.client
+    cp = client.get_latest_checkpoint()
+    j_count = 0
+    cursor_seq: str | None = None
+    while True:
+        page = client.get_ledger_journal(after_seq=cursor_seq, limit=200)
+        j_count += len(page.entries)
+        if not page.has_more or not page.entries:
+            break
+        cursor_seq = page.next_after_seq
+    balances: dict[str, dict[str, int]] = {}
+    for acct_id in ("sam", "alex", "maya", "nomad", "commons:collector", "commons:reserve"):
+        try:
+            acct = client.get_ledger_account(acct_id)
+            balances[acct_id] = {r.account_ref: parse_amount(r.booked) for r in acct.accounts}
+        except LedgerClientError:
+            pass
+    holds = {
+        h.hold_id: (h.status, h.principal, h.booked, h.frozen_slice)
+        for h in ledger._sequencer._journal.holds()  # noqa: SLF001
+    }
+    bonds = {
+        b.bond_account: (b.free_booked, b.frozen_booked, b.slashed_findings, b.freeze_decision)
+        for b in ledger._sequencer._journal.bonds()  # noqa: SLF001
+    }
+    return {
+        "checkpoint_seq": cp.body["sequence"],
+        "checkpoint_digest": cp.body_digest,
+        "registry_root": ledger._sequencer._meta.state_digest(),  # noqa: SLF001
+        "journal_count": j_count,
+        "balances": balances,
+        "holds": holds,
+        "bonds": bonds,
+    }
 
 
 def _acct_booked(accounts_resp: Any, ref: str) -> int:
@@ -64,10 +104,12 @@ def _single_hold_terms(
     default_action: str,
     claim_window_epochs: int | None = None,
     observation_slots: list[str] | None = None,
+    settle_slot: str | None = None,
     rights_dependencies: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     bond_ref = next(iter(genesis.initial_bond_terms.keys()))
     rule = digest_text(digest("wwaa-poc/v1/terms", f"default:{default_action}".encode("ascii")))
+    slots = observation_slots if observation_slots is not None else ["poc:completion"]
     hold_line: dict[str, Any] = {
         "hold_id": hold_id,
         "amount": str(amount),
@@ -77,6 +119,10 @@ def _single_hold_terms(
     }
     if claim_window_epochs is not None:
         hold_line["claim_window_epochs"] = str(claim_window_epochs)
+    if settle_slot is not None:
+        hold_line["settle_slot"] = settle_slot
+    elif default_action == "settle" and "poc:completion" in slots:
+        hold_line["settle_slot"] = "poc:completion"
     pinned = pin(
         {
             "hash_suite": "shake256-512",
@@ -88,7 +134,7 @@ def _single_hold_terms(
             "completion_predicate_digest": digest_text(digest("wwaa-poc/v1/terms", b"pred")),
             "dispute_policy_digest": digest_text(digest("wwaa-poc/v1/terms", b"disp")),
             "rights_dependencies": rights_dependencies or [],
-            "observation_slots": observation_slots if observation_slots is not None else ["poc:completion"],
+            "observation_slots": slots,
             "bond_ref": bond_ref,
         },
         {
@@ -113,6 +159,9 @@ def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
         signing_profile=SigningProfile.TEST_128F,
         base_dir=persist_dir,
     ) as ledger1:
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger1, operation_id="op-restart-mandate"
+        )
         terms, _cid = build_act1_terms(ledger1.genesis, golden)
         assert (
             ledger1.client.submit_ledger_op(
@@ -125,6 +174,7 @@ def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
                         payload_type="terms",
                         payload=terms,
                         operation_id="op-restart-1",
+                        mandate_digest=mandate_digest,
                     ),
                 ),
                 idempotency_key="idem-restart-1",
@@ -145,7 +195,7 @@ def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
         signing_profile=SigningProfile.TEST_128F,
         base_dir=persist_dir,
     ) as ledger2:
-        assert ledger2.client.get_latest_checkpoint().body["sequence"] == "2"
+        assert ledger2.client.get_latest_checkpoint().body["sequence"] == "3"
         assert ledger2.client.get_latest_checkpoint().body_digest == head_before
         assert ledger2.client.get_ledger_hold("act1-primary").state == "OPEN"
         assert ledger2.hooks_client is not None
@@ -153,7 +203,7 @@ def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
             ClockAdvanceRequest(hours=1, reason="after restart"),
             idempotency_key="clk-after-restart",
         )
-        assert clk_after.checkpoint_seq == "3"
+        assert clk_after.checkpoint_seq == "4"
         assert clk_after.new_epoch == "3"
 
 
@@ -165,6 +215,10 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
         client = ledger.client
         hooks = ledger.hooks_client
         assert hooks is not None
+
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-f6-mandate"
+        )
 
         terms, _cid = _single_hold_terms(
             ledger.genesis,
@@ -180,6 +234,7 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
             payload_type="terms",
             payload=terms,
             operation_id="op-f6-dup",
+            mandate_digest=mandate_digest,
         )
         env2 = sign_wwap_envelope(
             crypto_rig,
@@ -188,6 +243,7 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
             payload_type="terms",
             payload=terms,
             operation_id="op-f6-dup",
+            mandate_digest=mandate_digest,
         )
 
         def _send(env: dict[str, Any]) -> Any:
@@ -199,9 +255,18 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
             except LedgerClientError as exc:
                 return exc
 
+        ledger.hold_batcher()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(_send, env1)
             f2 = pool.submit(_send, env2)
+            try:
+                for _ in range(400):
+                    if ledger.batch_queue_size() >= 2:
+                        break
+                    time.sleep(0.005)
+                assert ledger.batch_queue_size() == 2
+            finally:
+                ledger.release_batcher()
             r1 = f1.result()
             r2 = f2.result()
 
@@ -215,7 +280,7 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
             ClockAdvanceRequest(hours=1, reason="after f6"),
             idempotency_key="clk-after-f6",
         )
-        assert clk.checkpoint_seq == "2"
+        assert clk.checkpoint_seq == "3"
 
 
 def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
@@ -298,6 +363,9 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
         )
         assert ur_res.checkpoint_seq is not None
 
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-act2-mandate"
+        )
         terms, term_cid = _single_hold_terms(
             ledger.genesis,
             hold_id="act2-hold",
@@ -325,6 +393,7 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
                         payload_type="terms",
                         payload=terms,
                         operation_id="op-act2-open",
+                        mandate_digest=mandate_digest,
                     ),
                 ),
                 idempotency_key="idem-act2-open",
@@ -436,14 +505,17 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
                 fresh_v.close()
 
 
-def test_finding_7_12_14_deterministic_rejection_abandons_pending_block(
+def test_finding_7_12_14_deterministic_rejection_stops_sequencer_per_ruling_18(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """When two validators deterministically reject a proposal, the pending block is abandoned and the chain continues."""
+    """Ruling 18 (R6): when two validators refuse a block, sequencer STOPS (never abandons) and retries exact bytes."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
         hooks = ledger.hooks_client
         assert hooks is not None
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-det-reject-mandate"
+        )
 
         def _reject_reply(req: httpx.Request) -> dict[str, Any]:
             import json
@@ -475,32 +547,40 @@ def test_finding_7_12_14_deterministic_rejection_abandons_pending_block(
             max_hold_epochs=24,
             default_action="release",
         )
-        rej_res = client.submit_ledger_op(
-            LedgerOpRequest(
-                operation_id="op-det-reject",
-                envelope=sign_wwap_envelope(
-                    crypto_rig,
-                    ledger.genesis,
-                    account_id="sam",
-                    payload_type="terms",
-                    payload=terms,
+        with pytest.raises(LedgerClientError) as err:
+            client.submit_ledger_op(
+                LedgerOpRequest(
                     operation_id="op-det-reject",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=terms,
+                        operation_id="op-det-reject",
+                        mandate_digest=mandate_digest,
+                    ),
                 ),
-            ),
-            idempotency_key="idem-det-reject",
-        )
-        assert rej_res.status == "REJECTED"
-        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in rej_res.reason_codes
-        assert ledger._sequencer._store.get_pending_proposal() is None  # noqa: SLF001
+                idempotency_key="idem-det-reject",
+            )
+        assert err.value.status_code == 503
+        assert client.get_healthz().status == "degraded"
+        assert client.get_ledger_operation("op-det-reject").status == "UNKNOWN"
+        pending = ledger._sequencer._store.get_pending_proposal()  # noqa: SLF001
+        assert pending is not None and pending.sequence == 2
+        halted = ledger._sequencer.halted_state  # noqa: SLF001
+        assert halted is not None and halted["sequence"] == 2
 
-        # Restore validators and verify the chain immediately commits Block 1.
+        # Restore validators: re-offering the exact same pending block finalises it at height 2, then chain continues!
         for vid, tr in saved_transports.items():
             ledger._sequencer._validators[vid]._http._transport = tr  # noqa: SLF001
         clk = hooks.advance_clock(
-            ClockAdvanceRequest(hours=1, reason="after deterministic rejection"),
+            ClockAdvanceRequest(hours=1, reason="after refusal recovery"),
             idempotency_key="clk-after-det-reject",
         )
-        assert clk.checkpoint_seq == "1"
+        assert clk.checkpoint_seq == "3"
+        assert client.get_ledger_operation("op-det-reject").status == "FINAL"
+        assert client.get_healthz().status == "ok"
 
 
 def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
@@ -513,6 +593,9 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
         client = ledger.client
         hooks = ledger.hooks_client
         assert hooks is not None
+        mandate_digest_a = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-auto-mandate"
+        )
 
         t_settle, _ = _single_hold_terms(
             ledger.genesis,
@@ -541,6 +624,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                             payload_type="terms",
                             payload=t_body,
                             operation_id=op_id,
+                            mandate_digest=mandate_digest_a,
                         ),
                     ),
                     idempotency_key=f"idem-{op_id}",
@@ -564,6 +648,9 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
         client = ledger.client
         hooks = ledger.hooks_client
         assert hooks is not None
+        mandate_digest_c = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-cw-mandate"
+        )
 
         # Payer release after claim window (claim_window_epochs=2, limit=24).
         t_cw, _ = _single_hold_terms(
@@ -585,6 +672,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         payload_type="terms",
                         payload=t_cw,
                         operation_id="op-cw-open",
+                        mandate_digest=mandate_digest_c,
                     ),
                 ),
                 idempotency_key="idem-cw-open",
@@ -592,6 +680,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             == "FINAL"
         )
         # Unauthorised HOLD_RELEASE: payer (Sam) tries to release BEFORE claim_window_epochs=2 elapses.
+        snap_before_early = _snapshot_state(ledger)
         early_rel = validate(
             "vouch.instruction",
             {
@@ -620,6 +709,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
         )
         assert early_res.status == "REJECTED"
         assert ReasonCode.NOT_YET_VALID in early_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_early
 
         hooks.advance_clock(ClockAdvanceRequest(hours=2, reason="claim window passed"), idempotency_key="clk-cw-2")
         rel_payload = validate(
@@ -670,6 +760,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         payload_type="terms",
                         payload=t_disp,
                         operation_id="op-disp-open",
+                        mandate_digest=mandate_digest_c,
                     ),
                 ),
                 idempotency_key="idem-disp-open",
@@ -694,6 +785,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             },
         )
         # Unauthorised HOLD_FREEZE_SLICE: signer claiming to be another claimant_authority_id is refused.
+        snap_before_bad_freeze = _snapshot_state(ledger)
         bad_intent = dict(case_intent)
         bad_intent["claimant_authority_id"] = "alex"
         bad_intent["respondent_authority_id"] = "sam"
@@ -713,6 +805,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
         )
         assert bad_freeze_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in bad_freeze_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_bad_freeze
 
         assert (
             client.submit_ledger_op(
@@ -804,7 +897,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                 policy_epoch=1,
                 authority_id=party,
                 audience=ledger.genesis.ledger.issuer,
-                operation_id=f"op-disp-final-{party}",
+                operation_id="op-disp-final",
                 nonce=secrets.token_bytes(16),
                 not_before=0,
                 expires_at=10_000,
@@ -827,6 +920,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                 )
             )
         # Unauthorised HOLD_DISPOSE: single-signature dispute.disposition MUST be refused.
+        snap_before_single = _snapshot_state(ledger)
         single_sig_env = validate(
             "wwap.envelope",
             {
@@ -838,10 +932,12 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             },
         )
         single_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-disp-single-bad", envelope=single_sig_env),
+            LedgerOpRequest(operation_id="op-disp-final", envelope=single_sig_env),
             idempotency_key="idem-disp-single-bad",
         )
         assert single_res.status == "REJECTED"
+        assert ReasonCode.COSIGN_MISSING in single_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_single
 
         disp_env = validate(
             "wwap.envelope",
@@ -924,6 +1020,9 @@ def test_finding_18_await_finality_false_is_durable_immediately(
     """Nothing is acknowledged ACCEPTED unless durably recorded; await_finality=False finalises durably."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-f18-mandate"
+        )
         terms, _ = _single_hold_terms(
             ledger.genesis,
             hold_id="hold-f18",
@@ -938,6 +1037,7 @@ def test_finding_18_await_finality_false_is_durable_immediately(
             payload_type="terms",
             payload=terms,
             operation_id="op-f18",
+            mandate_digest=mandate_digest,
         )
         resp = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-f18", envelope=env, await_finality=False),
