@@ -241,7 +241,9 @@ def test_standalone_trip_list_follows_the_scripted_beat() -> None:
     assert "Booking status changed" not in returned
     detail = settled.get("/trips/op-1").text
     assert "Stage CONFIRMED" in detail or "Stage SETTLED" in detail
-    assert "Booked once" in detail
+    assert "This stay is complete. See the receipt." in detail
+    assert "Unsigned draft · UNSIGNED" not in detail
+    assert "Booked once" not in detail
 
 
 def _hold_display(payer: StubNode, state: str, field: str) -> tuple[str, str]:
@@ -325,7 +327,9 @@ def test_trip_list_names_the_stage_the_node_events_reached() -> None:
         assert "Booking status changed" not in done
         assert _links(done).count("Open booking") == 1
         still = guest.client.get("/trips/" + booking).text
-        assert "Booked once" in still
+        assert "This stay is complete. See the receipt." in still
+        assert "Unsigned draft · UNSIGNED" not in still
+        assert "Booked once" not in still
         assert "Stage CONFIRMED" in still
 
 
