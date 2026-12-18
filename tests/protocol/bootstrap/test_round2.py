@@ -814,3 +814,12 @@ def test_pending_contract_shim_removed_frozen_digest_tags() -> None:
     assert genesis_mod.GENESIS_POLICY_ROOT_TAG == tag_for("genesis.policy_root")
     assert genesis_mod.GENESIS_CHECKPOINT_ANCHOR_TAG == tag_for("genesis.checkpoint_anchor")
     assert genesis_mod.GENESIS_ACCEPTANCE_TAG == tag_for("genesis.acceptance")
+
+
+@pytest.mark.unit
+def test_spine_payload_tag_uses_frozen_dst_byte_identical() -> None:
+    """Bootstrap hashes seeded procedure payloads under frozen tag_for('spine.payload')."""
+    assert genesis_mod.SPINE_PAYLOAD_TAG == tag_for("spine.payload")
+    assert genesis_mod.SPINE_PAYLOAD_TAG.encode("ascii") == b"wwaa-poc/v1/spine.payload"
+    sample = {"procedure_id": "maya-turnover-v1", "revision": "1"}
+    assert genesis_mod._derive_spine_payload_digest(sample) == Store._payload_digest(sample)
