@@ -11,14 +11,10 @@ from fastapi.testclient import TestClient
 from wwaaa_client.fixture import (
     ACCESS_CODE,
     APPROVAL_URL,
-    FEE_RELEASE_U,
-    NET_COST_U,
-    REFUND_U,
     TERM_CID,
     TOTAL_LOCK_U,
     FixturePort,
 )
-from wwaaa_client.money import format_amount
 from wwaaa_client.proposer import PAYLOAD_CATALOGUE
 from wwaaa_client.settings import Settings
 
@@ -187,9 +183,9 @@ def test_checkout_receipt_has_step_seven_lines_only() -> None:
     assert "100.078320" in response.text
     assert "commons collector" in response.text
     assert "Net cost" not in response.text
-    assert format_amount(FEE_RELEASE_U, 6) not in response.text
-    assert format_amount(REFUND_U, 6) not in response.text
-    assert format_amount(NET_COST_U, 6) not in response.text
+    assert "0.044762" not in response.text
+    assert "100.033558" not in response.text
+    assert "400.179054" not in response.text
     from dataclasses import replace
 
     settled, settled_port = client_at("settled")
@@ -201,9 +197,9 @@ def test_checkout_receipt_has_step_seven_lines_only() -> None:
     final = settled.get("/receipts/op-1").text
     assert "mandate-changed" in final
     assert "Net cost" in final
-    assert format_amount(FEE_RELEASE_U, 6) in final
-    assert format_amount(REFUND_U, 6) in final
-    assert format_amount(NET_COST_U, 6) in final
+    assert "0.044762" in final
+    assert "100.033558" in final
+    assert "400.179054" in final
     assert "fixture-bom-act1" in final
     assert "mandate-m1" in final
     assert "COMPLETE_FOR_DECLARED_CLOSURE" in final

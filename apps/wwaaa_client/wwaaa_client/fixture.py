@@ -74,7 +74,28 @@ REMAINING_DONE_U = "199820946"
 # PoC stand-in. Not a story figure. Not recomputed.
 OPENING_BALANCE_U = "1000000000"
 
+# Recorded sample display strings. These are data, not a formatter.
+_FIXTURE_DISPLAY = {
+    PRICE_U: "400.000000 KNC (test credit)",
+    REFUNDABLE_U: "100.000000 KNC (test credit)",
+    CARRY_BUFFER_U: "0.391598 KNC (test credit)",
+    TOTAL_LOCK_U: "500.391598 KNC (test credit)",
+    LOCK_PRICE_U: "400.313278 KNC (test credit)",
+    LOCK_REFUNDABLE_U: "100.078320 KNC (test credit)",
+    FEE_SETTLE_U: "0.134292 KNC (test credit)",
+    FEE_RELEASE_U: "0.044762 KNC (test credit)",
+    REBATE_U: "0.178986 KNC (test credit)",
+    REFUND_U: "100.033558 KNC (test credit)",
+    NET_COST_U: "400.179054 KNC (test credit)",
+    LIMIT_U: "600.000000 KNC (test credit)",
+    REMAINING_LOCKED_U: "99.608402 KNC (test credit)",
+    REMAINING_DONE_U: "199.820946 KNC (test credit)",
+    OPENING_BALANCE_U: "1000.000000 KNC (test credit)",
+}
+
 TERM_CID = "term-cid-act1"
+_ROUTE_HOLDS = "GET /agent/v1/holds"
+_ROUTE_TERMS = f"GET /agent/v1/terms/{TERM_CID}"
 MANDATE_ID = "mandate-m1"
 OFFER_ID = "offer-act1"
 HOSTILE_OFFER_ID = "offer-injection"
@@ -108,12 +129,24 @@ _MANDATE_ACTIONS = ("DISCOVER", "QUOTE_ACCEPT", "PAY_HOLD", "OBSERVE")
 _NEEDS_OWNER_PURPOSE = "poc:needs-owner"
 
 
-def _money(amount: str) -> Money:
-    return Money(asset_id=ASSET_ID, exponent=EXPONENT, amount=amount)
+def _money(amount: str, route: str, pointer: str, display: str | None = None) -> Money:
+    shown = _FIXTURE_DISPLAY.get(amount, "") if display is None else display
+    return Money(
+        asset_id=ASSET_ID,
+        exponent=EXPONENT,
+        amount=amount,
+        display=shown,
+        route=route,
+        pointer=pointer,
+    )
 
 
-def _line(label: str, amount: str) -> LabelledMoney:
-    return LabelledMoney(label=label, amount=_money(amount))
+def _line(label: str, amount: str, route: str, pointer: str) -> LabelledMoney:
+    return LabelledMoney(label=label, amount=_money(amount, route, pointer))
+
+
+def _hold_money(amount: str, index: int) -> Money:
+    return _money(amount, _ROUTE_HOLDS, f"/holds/{index}/live_amount_display")
 
 
 @dataclass
@@ -154,6 +187,9 @@ class World:
 
     ai_training: str = "denied"
     remaining_u: str = LIMIT_U
+    # Set by a test that replaces the remaining integer. The page shows this
+    # string and does not derive it from remaining_u.
+    remaining_display: str = ""
     mandate_issued: bool = True
     offers: dict[str, OfferView] = field(default_factory=dict)
     quotes: dict[str, QuoteView] = field(default_factory=dict)
@@ -207,8 +243,13 @@ class FixturePort:
             policy_epoch="E",
             watermark="fixture-watermark",
             mandate_id=MANDATE_ID,
-            limit=_money(LIMIT_U),
-            remaining=_money(self.world.remaining_u),
+            limit=_money(LIMIT_U, "GET /agent/v1/principal", "/budgets/0/limit_amount_display"),
+            remaining=_money(
+                self.world.remaining_u,
+                "GET /agent/v1/principal",
+                "/budgets/0/remaining_amount_display",
+                display=self.world.remaining_display or None,
+            ),
             actions=_MANDATE_ACTIONS,
             expiry_label="7d",
             ai_training=self.world.ai_training,
@@ -216,9 +257,14 @@ class FixturePort:
 
     def balances(self) -> tuple[BalanceView, ...]:
         self._note("balances", {})
-        opening = _money(OPENING_BALANCE_U)
+        route = "GET /agent/v1/balances"
         return (
-            BalanceView(kind="spendable", booked=opening, ref_epoch="0", live=opening),
+            BalanceView(
+                kind="spendable",
+                booked=_money(OPENING_BALANCE_U, route, "/balances/0/booked_display"),
+                ref_epoch="0",
+                live=_money(OPENING_BALANCE_U, route, "/balances/0/live_display"),
+            ),
         )
 
     def holds(self) -> tuple[HoldView, ...]:
@@ -408,7 +454,7 @@ class FixturePort:
         if draft.get("data_scope") != ["openstay:booking"]:
             op = self._make(draft, "op-scope", "DENY", None, ("DATA_SCOPE_EXCEEDED",), "DENIED", False)
             return self._finish_new(op, idempotency_key, fingerprint)
-        amount = _amount_of(draft)
+        amount = _amount_of(draft, "op-budget")
         if amount is not None and amount.amount == "650000000":
             op = self._make(draft, "op-budget", "DENY", None, ("BUDGET_EXCEEDED",), "DENIED", False)
             return self._finish_new(op, idempotency_key, fingerprint)
@@ -422,11 +468,11 @@ class FixturePort:
         self._event("operation.updated", operation_id=OPERATION_ID, stage="DISPATCHED", summary="DISPATCHED")
         self._event("operation.updated", operation_id=OPERATION_ID, stage="UNKNOWN", summary="UNKNOWN")
         self.world.holds = [
-            HoldView(OPERATION_ID + "-price", TERM_CID, _money(LOCK_PRICE_U), "open", "168 h limit", "open"),
+            HoldView(OPERATION_ID + "-price", TERM_CID, _hold_money(LOCK_PRICE_U, 0), "open", "168 h limit", "open"),
             HoldView(
                 OPERATION_ID + "-refundable",
                 TERM_CID,
-                _money(LOCK_REFUNDABLE_U),
+                _hold_money(LOCK_REFUNDABLE_U, 1),
                 "open",
                 "24 h after checkout",
                 "still held",
@@ -459,11 +505,18 @@ class FixturePort:
         self._event("operation.updated", operation_id="op-checkout", stage="CONFIRMED", summary="CONFIRMED")
         self._event("operation.updated", operation_id=OPERATION_ID, stage="SETTLED", summary="SETTLED")
         self.world.holds = [
-            HoldView(OPERATION_ID + "-price", TERM_CID, _money(LOCK_PRICE_U), "settled", "168 h limit", "settled"),
+            HoldView(
+                OPERATION_ID + "-price",
+                TERM_CID,
+                _hold_money(LOCK_PRICE_U, 0),
+                "settled",
+                "168 h limit",
+                "settled",
+            ),
             HoldView(
                 OPERATION_ID + "-refundable",
                 TERM_CID,
-                _money(LOCK_REFUNDABLE_U),
+                _hold_money(LOCK_REFUNDABLE_U, 1),
                 "open",
                 "24 h after checkout",
                 "still held",
@@ -506,7 +559,7 @@ class FixturePort:
     ) -> _Op:
         if signer:
             self.world.signer_calls += 1
-        amount = _amount_of(draft)
+        amount = _amount_of(draft, operation_id)
         return _Op(
             operation_id=operation_id,
             decision=decision,
@@ -596,11 +649,18 @@ class FixturePort:
             raise RuntimeError("release runs only after checkout")
         self.world.remaining_u = REMAINING_DONE_U
         self.world.holds = [
-            HoldView(OPERATION_ID + "-price", TERM_CID, _money(LOCK_PRICE_U), "settled", "168 h limit", "settled"),
+            HoldView(
+                OPERATION_ID + "-price",
+                TERM_CID,
+                _hold_money(LOCK_PRICE_U, 0),
+                "settled",
+                "168 h limit",
+                "settled",
+            ),
             HoldView(
                 OPERATION_ID + "-refundable",
                 TERM_CID,
-                _money(REFUND_U),
+                _hold_money(REFUND_U, 1),
                 "released",
                 "24 h after checkout",
                 "returned",
@@ -681,13 +741,13 @@ def _quote(offer_id: str, episode_id: str) -> QuoteView:
         offer_id=offer_id,
         episode_id=episode_id,
         term_cid=TERM_CID,
-        price=_money(PRICE_U),
-        refundable_hold=_money(REFUNDABLE_U),
-        carry_buffer=_money(CARRY_BUFFER_U),
-        total_to_lock=_money(TOTAL_LOCK_U),
+        price=_money(PRICE_U, _ROUTE_TERMS, "/protocol_terms/price_display"),
+        refundable_hold=_money(REFUNDABLE_U, _ROUTE_TERMS, "/hold_previews/1/principal_amount_display"),
+        carry_buffer=_money(CARRY_BUFFER_U, _ROUTE_TERMS, "/hold_previews/0/carry_amount_display"),
+        total_to_lock=_money(TOTAL_LOCK_U, _ROUTE_TERMS, "/all_in_total/amount_display"),
         lock_lines=(
-            _line("price lock", LOCK_PRICE_U),
-            _line("refundable hold lock", LOCK_REFUNDABLE_U),
+            _line("price lock", LOCK_PRICE_U, _ROUTE_TERMS, "/hold_previews/0/locked_amount_display"),
+            _line("refundable hold lock", LOCK_REFUNDABLE_U, _ROUTE_TERMS, "/hold_previews/1/locked_amount_display"),
         ),
         counterparty_fingerprint=FINGERPRINT,
         expiry_label="168 h",
@@ -713,11 +773,11 @@ def _receipt_checked_out() -> ReceiptView:
     return ReceiptView(
         operation_id=OPERATION_ID,
         amounts=(
-            _line("counterparty proceeds", PRICE_U),
-            _line("carry rebate", REBATE_U),
+            _line("counterparty proceeds", PRICE_U, _ROUTE_TERMS, "/protocol_terms/price_display"),
+            _line("carry rebate", REBATE_U, _ROUTE_TERMS, "/hold_previews/0/carry_amount_display"),
         ),
-        fee_lines=(_line("commons collector", FEE_SETTLE_U),),
-        held=(_line("refundable hold still held", LOCK_REFUNDABLE_U),),
+        fee_lines=(_line("commons collector", FEE_SETTLE_U, _ROUTE_TERMS, "/protocol_terms/fees/0/amount_display"),),
+        held=(_line("refundable hold still held", LOCK_REFUNDABLE_U, _ROUTE_HOLDS, "/holds/1/live_amount_display"),),
         net_cost=None,
         bom=_bom(),
     )
@@ -727,16 +787,16 @@ def _receipt_settled() -> ReceiptView:
     return ReceiptView(
         operation_id=OPERATION_ID,
         amounts=(
-            _line("counterparty proceeds", PRICE_U),
-            _line("carry rebate", REBATE_U),
-            _line("refundable hold returned", REFUND_U),
+            _line("counterparty proceeds", PRICE_U, _ROUTE_TERMS, "/protocol_terms/price_display"),
+            _line("carry rebate", REBATE_U, _ROUTE_TERMS, "/hold_previews/0/carry_amount_display"),
+            _line("refundable hold returned", REFUND_U, _ROUTE_HOLDS, "/holds/1/live_amount_display"),
         ),
         fee_lines=(
-            _line("commons collector", FEE_SETTLE_U),
-            _line("commons collector", FEE_RELEASE_U),
+            _line("commons collector", FEE_SETTLE_U, _ROUTE_TERMS, "/protocol_terms/fees/0/amount_display"),
+            _line("commons collector", FEE_RELEASE_U, _ROUTE_TERMS, "/protocol_terms/fees/1/amount_display"),
         ),
         held=(),
-        net_cost=_money(NET_COST_U),
+        net_cost=_money(NET_COST_U, _ROUTE_TERMS, "/all_in_total/amount_display"),
         bom=_bom(),
     )
 
@@ -808,7 +868,7 @@ def _recipient(draft: dict[str, Any]) -> str | None:
     return None
 
 
-def _amount_of(draft: dict[str, Any]) -> Money | None:
+def _amount_of(draft: dict[str, Any], operation_id: str) -> Money | None:
     amount = draft.get("amount")
     if not isinstance(amount, dict):
         return None
@@ -817,7 +877,14 @@ def _amount_of(draft: dict[str, Any]) -> Money | None:
     exponent = amount.get("exponent")
     if not isinstance(digits, str) or not isinstance(asset, str) or not isinstance(exponent, int):
         return None
-    return Money(asset_id=asset, exponent=exponent, amount=digits)
+    return Money(
+        asset_id=asset,
+        exponent=exponent,
+        amount=digits,
+        display=_FIXTURE_DISPLAY.get(digits, ""),
+        route=f"GET /agent/v1/operations/{operation_id}",
+        pointer="/exposure/0/amount_display",
+    )
 
 
 def _fingerprint(draft: dict[str, Any]) -> str:
