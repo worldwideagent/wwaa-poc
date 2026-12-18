@@ -211,6 +211,13 @@ def _journal(access: StackAccess, manifest: Dict, running: Dict, opts: StackProb
     return document.get("entries") or [], None
 
 
+# One advance is a ledger block: two of three SLH-DSA-SHAKE-128s signatures,
+# about 2.8 s each idle and up to 6.5 s under load. The snippet's read timeout
+# is 3 s, so this POST carries its own budget. 45 s matches the owner console's
+# signed-delivery wait for the same signatures.
+CLOCK_ADVANCE_TIMEOUT_SECONDS = 45.0
+
+
 def _clock_request(access: StackAccess, manifest: Dict, running: Dict, opts: StackProbeOptions, token: str, hours: int):
     listeners = _listeners(manifest, running, opts)
     target = next((item for item in listeners if item[0] == "ledger-sequencer"), None)
@@ -221,11 +228,16 @@ def _clock_request(access: StackAccess, manifest: Dict, running: Dict, opts: Sta
     payload = {
         "url": "http://%s:%d/demo/v1/clock/advance" % (address, port),
         "method": "POST",
+        "timeout": CLOCK_ADVANCE_TIMEOUT_SECONDS,
         "token_stdin": token,
         "headers": {"Content-Type": "application/json", "Idempotency-Key": "boundary-clock-%d" % hours},
         "body": json.dumps({"hours": hours, "reason": "runtime boundary probe"}),
     }
-    return exec_json(access, container, snippets.HTTP, payload, timeout=15.0)
+    # exec_python adds 2 s on top of this. The extra seconds let the snippet
+    # print after urlopen returns; the old 15 s exec died during a slow block.
+    return exec_json(
+        access, container, snippets.HTTP, payload, timeout=CLOCK_ADVANCE_TIMEOUT_SECONDS + 5.0
+    )
 
 
 def clock_backward(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):

@@ -300,8 +300,21 @@ class InMemoryControlPort:
             journal=tuple(self._journal),
         )
 
-    def advance_clock(self, hours: int, *, reason: str = "") -> ClockAdvanceResult:
-        """Advance the simulated ledger epoch strictly forward."""
+    def advance_clock(
+        self,
+        hours: int,
+        *,
+        reason: str = "",
+        step: str = "",
+        basis_epoch: int | None = None,
+    ) -> ClockAdvanceResult:
+        """Advance the simulated ledger epoch strictly forward.
+
+        ``step`` and ``basis_epoch`` are accepted so the page can pass the
+        same arguments it passes to the HTTP adapter. This fixture has no
+        hook idempotency store; ``hours`` is what moves the epoch.
+        """
+        del step, basis_epoch
         self._require_enabled()
         if not isinstance(hours, int) or isinstance(hours, bool) or hours <= 0:
             raise ValueError("hours must be a strictly positive integer; demo clock is forward-only.")

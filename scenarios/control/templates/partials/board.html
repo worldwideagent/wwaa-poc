@@ -69,6 +69,7 @@
         >
           <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
           <input type="hidden" name="step" value="{{ preset.key }}">
+          <input type="hidden" name="basis_epoch" value="{{ snapshot.clock.epoch }}">
           <button
             type="submit"
             class="btn btn-primary btn-block"

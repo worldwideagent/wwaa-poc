@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from wwaa_core.canonical import format_index, parse_amount, parse_index
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text
+from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
 from wwaa_core.spine.model import KeySnapshot
 from wwaa_core.types import record_digest
@@ -281,15 +282,91 @@ class StatusTracker:
             raise StatusUnavailableError(f"checkpoint quorum failed: {result.reason}")
         return cp
 
-    def sync_holds_and_clock(self) -> None:
-        """Read-only synchronization of known holds against the ledger (Ruling 15).
+    def sync_pending_registrations(self) -> None:
+        """Read-only re-check of mandates and policy updates left in UNKNOWN/ACCEPTED status.
 
-        Refreshes hold states from the ledger, emits ``hold.updated`` events on
-        terminal transitions, and finalizes local budget/receipts once all holds
-        for an operation are terminal. Never signs or submits ledger operations
-        (a hold is released only by a gated ``HOLD_RELEASE`` draft or by the
-        ledger itself at its time limit per Ruling 12). No-op while
+        Queries ledger status scoped by ``self._engine.account_id`` and promotes
+        records to ``FINAL`` or ``REJECTED`` from the ledger's answer. Never invokes
+        the isolated signer and never builds or submits a new envelope. No-op while
         ``pause_status_follower`` is active.
+        """
+        if self.is_follower_paused:
+            return
+
+        # 1. Re-check mandates whose ledger registration is still UNKNOWN/ACCEPTED.
+        mandates = self._engine.store.list_mandates(active_only=True, registered_only=False)
+        for row in mandates:
+            if row["ledger_registration_status"] not in {"UNKNOWN", "ACCEPTED"}:
+                continue
+            op_id = row.get("ledger_registration_op_id")
+            if not op_id:
+                continue
+            try:
+                st = self._engine.ledger.get_ledger_operation(
+                    str(op_id),
+                    account_id=self._engine.account_id,
+                )
+            except Exception as exc:
+                logging.getLogger(__name__).debug(
+                    "pending mandate registration status read skipped for %s: %s", op_id, exc
+                )
+                continue
+            if st.status == "FINAL":
+                self._engine.store.update_mandate_registration(
+                    mandate_digest=row["mandate_digest"],
+                    ledger_registered=True,
+                    ledger_registration_status="FINAL",
+                    ledger_registration_op_id=str(op_id),
+                    ledger_registration_reasons=[r.value for r in st.reason_codes],
+                )
+            elif st.status == "REJECTED":
+                self._engine.store.update_mandate_registration(
+                    mandate_digest=row["mandate_digest"],
+                    ledger_registered=False,
+                    ledger_registration_status="REJECTED",
+                    ledger_registration_op_id=str(op_id),
+                    ledger_registration_reasons=[r.value for r in st.reason_codes],
+                )
+
+        # 2. Re-check policy updates left pending in UNKNOWN/ACCEPTED status.
+        pending_pols = self._engine.store.list_policy_update_registrations(pending_only=True)
+        if pending_pols:
+            try:
+                acct_status = self.get_account_status(self._engine.account_id, respect_pause=True)
+            except StatusUnavailableError as exc:
+                logging.getLogger(__name__).debug(
+                    "pending policy update status read skipped for %s: %s",
+                    self._engine.account_id,
+                    exc,
+                )
+                return
+            cur_epoch = parse_index(acct_status.policy_state["policy_epoch"])
+            cur_pred = acct_status.policy_state.get("predecessor_update_digest")
+            for entry in pending_pols:
+                target_epoch = parse_index(str(entry["policy_epoch"]))
+                if cur_epoch == target_epoch and cur_pred == entry["update_digest"]:
+                    self._engine.store.update_policy_update_registration(
+                        update_digest=str(entry["update_digest"]),
+                        ledger_registration_status="FINAL",
+                        ledger_registration_reasons=(),
+                    )
+                elif cur_epoch >= target_epoch and cur_pred != entry["update_digest"]:
+                    self._engine.store.update_policy_update_registration(
+                        update_digest=str(entry["update_digest"]),
+                        ledger_registration_status="REJECTED",
+                        ledger_registration_reasons=[ReasonCode.POLICY_EPOCH_CAS_CONFLICT.value],
+                    )
+
+    def sync_holds_and_clock(self) -> None:
+        """Read-only synchronization of pending registrations and known holds against the ledger (Ruling 15).
+
+        Re-checks pending mandate and policy-update registrations, refreshes hold
+        states from the ledger, emits ``hold.updated`` events on terminal
+        transitions, and finalizes local budget/receipts once all holds for an
+        operation are terminal. Never signs or submits ledger operations (a hold
+        is released only by a gated ``HOLD_RELEASE`` draft or by the ledger itself
+        at its time limit per Ruling 12). No-op while ``pause_status_follower``
+        is active.
         """
         if self.is_follower_paused:
             return
@@ -297,6 +374,8 @@ class StatusTracker:
             ledger_epoch = self.current_ledger_epoch(allow_cached=False)
         except StatusUnavailableError:
             return
+
+        self.sync_pending_registrations()
 
         holds = self._engine.store.list_known_holds()
         if not holds:

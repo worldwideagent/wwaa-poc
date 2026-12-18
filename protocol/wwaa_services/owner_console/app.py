@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from wwaa_core.dst import DigestError, parse_digest_text
@@ -179,7 +180,7 @@ def create_app(
         known_owners = service.directory.all_owner_ids()
         selected_owner = _validate_owner_filter(owner)
 
-        pending_items, recent_outcomes = service.list_inbox(owner_filter=selected_owner)
+        state = service.inbox_state(owner_filter=selected_owner)
         current_epoch = service.current_logical_epoch()
         return _render(
             request,
@@ -187,22 +188,26 @@ def create_app(
             {
                 "owners": known_owners,
                 "selected_owner": selected_owner,
-                "pending_items": pending_items,
-                "recent_outcomes": recent_outcomes,
+                "pending_items": state.items,
+                "recent_outcomes": state.recent,
                 "current_epoch": str(current_epoch) if current_epoch is not None else None,
+                "unreached_nodes": state.unreached_nodes,
+                "inbox_unavailable": state.unavailable,
+                "status_notice": state.status_notice,
             },
+            status_code=503 if state.unavailable else 200,
         )
 
     @app.get("/healthz", include_in_schema=False)
-    async def healthz() -> JSONResponse:
+    def healthz() -> JSONResponse:
         return JSONResponse(status_code=200, content=service.health_summary())
 
     @app.get("/", include_in_schema=False)
-    async def root(request: Request, owner: str | None = None) -> Response:
+    def root(request: Request, owner: str | None = None) -> Response:
         return _render_inbox(request, owner)
 
     @app.get("/inbox", include_in_schema=False)
-    async def inbox(request: Request, owner: str | None = None) -> Response:
+    def inbox(request: Request, owner: str | None = None) -> Response:
         return _render_inbox(request, owner)
 
     @app.post("/inbox/open", include_in_schema=False)
@@ -228,7 +233,7 @@ def create_app(
         return ("application/json" in accept or PROBLEM_MEDIA_TYPE in accept) and "text/html" not in accept
 
     @app.get("/approve/{approval_request_digest}", include_in_schema=False)
-    async def get_approve_page(
+    def get_approve_page(
         request: Request,
         approval_request_digest: str,
         owner: str | None = None,
@@ -281,8 +286,11 @@ def create_app(
             },
         )
 
-    @app.post("/approve/{approval_request_digest}", include_in_schema=False)
-    async def post_approve_decision(request: Request, approval_request_digest: str) -> Response:
+    def _post_approve_decision_sync(
+        request: Request,
+        approval_request_digest: str,
+        form: Any,
+    ) -> Response:
         try:
             parse_digest_text(approval_request_digest)
         except DigestError as exc:
@@ -293,7 +301,6 @@ def create_app(
                 detail="Approval request digest must have s512:<128 lower-case hex> format.",
             ) from exc
 
-        form = await request.form()
         raw_csrf = form.get(CSRF_FIELD_NAME)
         _require_csrf(request, raw_csrf if isinstance(raw_csrf, str) else None)
 
@@ -423,6 +430,18 @@ def create_app(
             approval_binding=approval_binding,
         )
         return _render(request, "result.html", {"outcome": outcome})
+
+    @app.post("/approve/{approval_request_digest}", include_in_schema=False)
+    async def post_approve_decision(request: Request, approval_request_digest: str) -> Response:
+        # The body is parsed on the event loop. Node and ledger calls run in the
+        # threadpool so a slow delivery cannot freeze every other request.
+        form = await request.form()
+        return await run_in_threadpool(
+            _post_approve_decision_sync,
+            request,
+            approval_request_digest,
+            form,
+        )
 
     return app
 

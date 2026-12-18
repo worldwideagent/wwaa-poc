@@ -284,3 +284,227 @@ def test_invalid_register_status_is_caught(document_repo: Path) -> None:
     report = docs_check.check_repository(document_repo)
 
     assert any("cannot load or render register" in error for error in report.errors)
+
+
+def test_ruling22_recipient_limitation_required_in_limitations(document_repo: Path) -> None:
+    rulings = document_repo / "docs/design/RULINGS.md"
+    rulings.parent.mkdir(parents=True, exist_ok=True)
+    rulings.write_text(
+        "22. Looser than the design's per-deal recipient rules and recorded in LIMITATIONS.\n",
+        encoding="utf-8",
+    )
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any("per-deal" in error and "DISCOVER" in error for error in missing_report.errors)
+
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- Both apps' mandate requests name every genesis peer; there is no per-deal or user-chosen "
+        "recipient rule, and a guest search sends DISCOVER (with the region) to every peer (ruling 22).\n",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_ruling22_unissued_content_ids_limitation_required(document_repo: Path) -> None:
+    rulings = document_repo / "docs/design/RULINGS.md"
+    rulings.parent.mkdir(parents=True, exist_ok=True)
+    rulings.write_text(
+        "22. Refusing ids the node did not issue is left for a later round and recorded.\n",
+        encoding="utf-8",
+    )
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any("node-issued" in error for error in missing_report.errors)
+
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- Terms drafts do not yet reject `release_rule_digest`, `completion_predicate_digest`, "
+        "or `dispute_policy_digest` values that are not node-issued through `POST /app-schemas` (ruling 22).\n",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_limitations_stale_stack_claims_caught(document_repo: Path) -> None:
+    (document_repo / "protocol/wwaa_services/agent_node/runtime").mkdir(parents=True)
+    (document_repo / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").write_text("", encoding="utf-8")
+    (document_repo / "protocol/wwaa_services/isolated_signer").mkdir(parents=True)
+    (document_repo / "deploy").mkdir(parents=True)
+    (document_repo / "deploy/compose.apps.yml").write_text("{}", encoding="utf-8")
+
+    limitations = document_repo / "LIMITATIONS_AND_RECONCILIATION.md"
+    limitations.write_text(
+        "# Limitations\n\nPOC-DEC-01.\n"
+        "The applications are not connected to a node; no gate or signer daemon exists.\n",
+        encoding="utf-8",
+    )
+
+    report = docs_check.check_repository(document_repo)
+    assert not report.ok
+    assert any("not connected to a node" in error for error in report.errors)
+    assert any("no gate or signer daemon exists" in error for error in report.errors)
+
+    limitations.write_text(
+        "# Limitations\n\nPOC-DEC-01.\n"
+        "The compose stack connects apps to real nodes with a deterministic gate and isolated signers; "
+        "Act 1 acceptance has not yet passed.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_limitations_ruling22_23_and_web_disclosures_required(document_repo: Path) -> None:
+    (document_repo / "mk/0D.mk").write_text("web:\n\t@true\ndown:\n\t@true\n", encoding="utf-8")
+    rulings = document_repo / "docs/design/RULINGS.md"
+    rulings.parent.mkdir(parents=True, exist_ok=True)
+    rulings.write_text(
+        "22. The story's budget of nine blocks is a target, not an acceptance gate.\n"
+        "23. Who releases the refundable hold: the payee only.\n",
+        encoding="utf-8",
+    )
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any("docker inspect" in error for error in missing_report.errors)
+    assert any("make down VOLUMES=1" in error for error in missing_report.errors)
+    assert any("nine-block" in error for error in missing_report.errors)
+    assert any("payee alone" in error for error in missing_report.errors)
+
+    append(
+        document_repo / "SECURITY.md",
+        "Under `make web`, the demo control page holds a live bearer token visible to `docker inspect` "
+        "that can advance ledger time and drop acknowledgements.\n",
+    )
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- `make web` passes a random per-run hooks token as container environment, visible to `docker inspect`.\n"
+        "- Resetting the demo needs `make down VOLUMES=1` because genesis records the hooks switch.\n"
+        "- The nine-block budget is a target, not an acceptance gate; blocks are counted (ruling 22).\n"
+        "- Before the refundable hold's time limit, the payee alone releases it via `HOLD_RELEASE` (ruling 23).\n",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_readme_requires_stack_targets_and_rejects_stale_standalone_claims(document_repo: Path) -> None:
+    (document_repo / "mk/0D.mk").write_text(
+        "images:\n\t@true\nup:\n\t@true\nweb:\n\t@true\ndown:\n\t@true\n",
+        encoding="utf-8",
+    )
+    (document_repo / "deploy").mkdir(parents=True)
+    (document_repo / "deploy/compose.apps.yml").write_text("{}", encoding="utf-8")
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- `make web` passes a per-run token visible to `docker inspect`.\n"
+        "- Resetting needs `make down VOLUMES=1` because genesis records it.\n",
+    )
+    append(
+        document_repo / "SECURITY.md",
+        "Under `make web`, the demo control page holds a live bearer token visible to `docker inspect` "
+        "that can advance ledger time and drop acknowledgements.\n",
+    )
+    append(
+        document_repo / "README.md",
+        "There is no node-connected application or ledger stack. Apps are not yet connected to a node "
+        "using `sdk/wwaa_app_sdk` (planned).\n",
+    )
+
+    bad_report = docs_check.check_repository(document_repo)
+    assert not bad_report.ok
+    assert any("make images" in error for error in bad_report.errors)
+    assert any("make up" in error for error in bad_report.errors)
+    assert any("make web" in error for error in bad_report.errors)
+    assert any("There is no node-connected".lower() in error.lower() for error in bad_report.errors)
+
+    (document_repo / "README.md").write_text(
+        f"# Fixture\n\nAn independent fixture. {NO_AFFILIATION}\n\n"
+        "Run `make docs-check`, `make images`, `make up`, and `make down VOLUMES=1` then `make web`.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_architecture_rejects_stale_missing_service_claims(document_repo: Path) -> None:
+    (document_repo / "protocol/wwaa_services/agent_node/runtime").mkdir(parents=True)
+    (document_repo / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").write_text("", encoding="utf-8")
+    (document_repo / "protocol/wwaa_services/owner_console").mkdir(parents=True)
+    (document_repo / "deploy").mkdir(parents=True)
+    (document_repo / "deploy/compose.protocol.yml").write_text("{}", encoding="utf-8")
+    (document_repo / "sdk/wwaa_app_sdk").mkdir(parents=True)
+
+    arch = document_repo / "ARCHITECTURE.md"
+    arch.write_text(
+        "# Architecture\n\n"
+        "Services have not yet run together as a stack.\n"
+        "There is no gate, node API, signer daemon, or owner console on this branch.\n"
+        "None of these service containers is defined on this branch.\n"
+        "`sdk/wwaa_app_sdk` (planned) and `cold-device` container (planned).\n",
+        encoding="utf-8",
+    )
+
+    bad_report = docs_check.check_repository(document_repo)
+    assert not bad_report.ok
+    assert any("no gate, node api, signer daemon" in error for error in bad_report.errors)
+    assert any("none of these service containers" in error for error in bad_report.errors)
+    assert any("`cold-device` container (planned)" in error for error in bad_report.errors)
+
+    arch.write_text(
+        "# Architecture\n\n"
+        "The compose services, deterministic gate, signer daemon, owner console, `cold-device` container, "
+        "and `sdk/wwaa_app_sdk` exist and run; Act 1 acceptance is still pending.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_security_requires_live_control_threat_and_app_images(document_repo: Path) -> None:
+    (document_repo / "deploy/images").mkdir(parents=True)
+    (document_repo / "deploy/images/Dockerfile.app").write_text("FROM scratch\n", encoding="utf-8")
+    (document_repo / "mk/0D.mk").write_text("web:\n\t@true\ndown:\n\t@true\n", encoding="utf-8")
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- `make web` passes a per-run token visible to `docker inspect`.\n"
+        "- Resetting needs `make down VOLUMES=1` because genesis records it.\n",
+    )
+
+    security = document_repo / "SECURITY.md"
+    security.write_text(
+        "# Security\n\n"
+        "Tested on sample data, not yet against a running node. "
+        "Base image only; no application service image exists.\n",
+        encoding="utf-8",
+    )
+
+    bad_report = docs_check.check_repository(document_repo)
+    assert not bad_report.ok
+    assert any("no application service image exists" in error for error in bad_report.errors)
+    assert any("not yet against a running node" in error for error in bad_report.errors)
+    assert any("hooks bearer token" in error for error in bad_report.errors)
+
+    security.write_text(
+        "# Security\n\n"
+        "Application service images exist in `deploy/images/Dockerfile.app`. Under `make web`, "
+        "the demo control page holds a live bearer token visible to `docker inspect` that can "
+        "advance ledger time and drop acknowledgements on nodes.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_readme_must_list_protocol_htmx_copy(document_repo: Path) -> None:
+    vendor_dir = document_repo / "protocol/wwaa_services/inspector/static/vendor"
+    vendor_dir.mkdir(parents=True)
+    (vendor_dir / "htmx.min.js").write_text("// htmx\n", encoding="utf-8")
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any(
+        "protocol/wwaa_services/inspector/static/vendor/" in error
+        for error in missing_report.errors
+    )
+
+    append(
+        document_repo / "README.md",
+        "- htmx: `protocol/wwaa_services/inspector/static/vendor/`\n",
+    )
+    assert docs_check.check_repository(document_repo).ok

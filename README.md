@@ -6,7 +6,7 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 
 “Exists” means the named files and tests are on this branch. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
 
-**Status note (18 December 2026).** The table below predates the latest work. The tree now also contains the agent node, isolated signer, ledger sequencer and validators, cold device, owner console and inspector services, the generated SDK (`sdk/wwaa_app_sdk/`) and the compose files under `deploy/`; the applications have SDK adapters tested against a recorded stub node. These pass their package tests (`make wp WP=<package>`) but have not yet been verified together as a running stack (milestone M1). They are unreviewed work in progress beyond the design reviews in `docs/design/reviews/`, are not covered by the claims in `SECURITY.md`, and must not hold anything of value.
+**Status note (18 December 2026).** The compose stack runs on this branch: four node-connected applications (`apps/`), the generated SDK (`sdk/wwaa_app_sdk/`), the demo control page (`scenarios/control/`), four agent nodes with deterministic gate (`protocol/wwaa_services/agent_node/`), isolated signers (`protocol/wwaa_services/isolated_signer/`), the simulated cold device (`protocol/wwaa_services/cold_device/`), owner console (`protocol/wwaa_services/owner_console/`), inspector (`protocol/wwaa_services/inspector/`), and the keyless ledger sequencer with three SLH-DSA-SHAKE-128s validators (`protocol/wwaa_services/ledger_node/`). The stack is being brought to a full Act 1 end-to-end pass; Act 1 acceptance has not yet passed on the stack, later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, and nothing here may hold anything of value.
 
 | Milestone | State | Scope |
 |---|---|---|
@@ -17,29 +17,30 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 | M0 | Exists | Core record types, canonical JSON, digest tags, closed registries, wire schemas, and signer and ledger contracts described in `docs/design/CONTRACTS.md` |
 | M0 | Exists | Static plane-map, dependency, import, AST, vocabulary, and htmx checks with canaries and `BOUNDARIES.md` |
 | M0 | Exists | Immutable story fixtures and the exact scenario-string checker |
-| M1 | Exists, standalone | OpenStay Host server-rendered screens on built-in sample data; no node connection |
-| M2 | Exists, standalone | Turnover Oracle predicate and publisher screens on built-in sample data; no node connection |
-| M3 | Exists, standalone | Nomad application screens on built-in sample data; no node connection or real bundle import |
-| M1 | Exists, standalone | Demo control page with an in-memory control port and fixture outcomes |
-| M5 | Exists | Reviewer documents, generated reconciliation register, and documentation checker |
-| M0 | Planned | Compose topology and executable Act 1 acceptance fixture |
-| M1 | Planned | Node-connected Act 1: guest app, owner approval, gate, signer, memory, sealed delivery, journal, checkpoint blocks, and lost-acknowledgement recovery |
-| M2 | Planned | Node-connected Act 2: module publication, governed promotion, SPINE-BOM rights binding, and illustrative fee settlement |
-| M3 | Planned | Node-connected Act 3: active-state export, writer fence, rebind, and import with two real verification reports |
-| M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery |
-| M5 | Planned | Whole-story timing, mobile and honesty audits, and optional LAN and Ollama profiles |
+| M0 | Exists | Compose topology (`docker-compose.yml`, `deploy/`), per-plane service images (`deploy/images/`), and executable Act 1 acceptance suite (`tests/e2e/test_act1_acceptance.py`) |
+| M1 | Exists | Guest app (`apps/wwaaa_client/`) and OpenStay Host (`apps/openstay_host/`) wired to their owner nodes through `sdk/wwaa_app_sdk/`, with standalone sample-data ports for local/unit use |
+| M1 | Exists | Demo control page (`scenarios/control/`) wired to live node and sequencer hooks under `make web` (fails closed under plain `make up`), with an in-memory port for local/unit tests |
+| M1 | In progress | Node-connected Act 1: agent nodes, owner console, gate, isolated signers, cold device, SPINE memory, sealed delivery, SQLite journal, and 2-of-3 checkpoint blocks run in compose; full Act 1 acceptance has not yet passed on the stack |
+| M2 | Exists in part | Turnover Oracle (`apps/turnover_oracle/`) screens wired to `sdk/wwaa_app_sdk/`; Act 2 module promotion, SPINE-BOM rights binding, and illustrative fee settlement on the stack remain planned |
+| M3 | Exists in part | Nomad (`apps/nomad_client/`) screens wired to `sdk/wwaa_app_sdk/`; Act 3 active-state export, writer fence, rebind, and dual-verifier import (`nomad-verify2` is stubbed) remain planned |
+| M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery (`watchtower` and `redteam-actor` are stubbed) |
+| M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; whole-story timing, mobile and honesty audits, and optional LAN and Ollama profiles remain planned |
 
 ## Run what exists today
 
 The base images need Docker. `make base` builds all five base images and uses the network for the pinned source and package downloads; later commands use the local images without network access.
 
 - `make smoke` runs the liboqs self-test and checks that the app base image contains no protocol crypto material.
+- `make images` builds the per-plane service images offline from the local base images; `make images-check` verifies built image contents against `deploy/images/contents.lock.json`.
+- `make up` starts the node-connected compose stack from built images with demo hooks **off** (the control page fails closed with an empty token); `make down` stops it.
+- `make down VOLUMES=1 && make web` starts the demo-ready stack with hooks **on** and a random per-run bearer token passed as container environment (visible to `docker inspect` on the host; switching hooks mode or resetting the demo needs `make down VOLUMES=1` because genesis records the switch — see `LIMITATIONS_AND_RECONCILIATION.md` and `SECURITY.md`).
+- `make boundaries-stack` runs the runtime boundary probes against a running stack.
 - `make bench` measures the real primitives in `wwaa-poc/protocol-base:local`; it does not start the application stack.
 - `make wp WP=P1` checks the crypto package in a read-only, network-less test container.
 - `make wp WP=Y1` checks the independent verifier and its known-answer vectors.
 - `make wp WP=MONEY` checks the money arithmetic and frozen golden numbers.
 - `make wp WP=DOCS` checks this package's ownership, lint, and fixture tests.
-- `make wp WP=0B`, `make wp WP=0C`, `make wp WP=A1`, `make wp WP=A3`, `make wp WP=A4`, `make wp WP=CTRL`, and `make wp WP=FIX` check the other newly merged packages.
+- `make wp WP=<ID>` checks any other package in `OWNERS.json` (including `0B`, `0C`, `0D`, `0S`, `GATE`, `SPINE`, `SIGNER`, `CHAIN`, `WWAP`, `BOOT`, `LEDGER`, `NODE`, `CONSOLE`, `INSPECT`, `A1`, `A2`, `A3`, `A4`, `CTRL`, `FIX`, `RUNNER`, `ACC`, `PROBE`, and `TIER`).
 - `make vectors-check` checks the vendored vector subset with the host-side standard-library tool.
 - `make golden-check` regenerates and compares the money fixtures on the host.
 - `make contracts-check` checks generated schema mirrors for drift.
@@ -47,7 +48,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make strings-check` checks the exact scenario strings.
 - `make docs-check` checks the real documents and generated register on the host. This host-side command is separate from the DOCS container tests.
 
-There is no node-connected application or ledger stack to open in a browser. The three applications and demo control page currently run on built-in sample data and are not yet connected to a node.
+When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above; Act 1 end-to-end acceptance is still in progress and does not pass on the stack yet. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
 
 ## Measured primitive numbers
 
@@ -62,11 +63,11 @@ These are one development machine's results: Intel Core i5-8259U, portable C bui
 | 128f verification | about 3.5 ms | — |
 | FrodoKEM-640-SHAKE key generation, encapsulation, decapsulation | about 2 ms each | public key 9,616 bytes; ciphertext 9,752 bytes; shared secret 16 bytes |
 
-No whole-test, startup, or four-act timing has been measured on this branch. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup (POC-DEC-27).
+On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). No full Act 1 or four-act stack run has passed acceptance or been benchmarked end to end. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup (POC-DEC-27).
 
 ## Code planes and the one bridge
 
-The domain-agnostic `protocol/` plane owns keys, canonical forms, envelopes, memory, and clearing arithmetic. Three server-rendered applications under `apps/` and the demo control under `scenarios/` currently use in-memory sample data; the story fixtures also live under `scenarios/`. Node-connected applications will reach the owner's node only through its Local Agent API, using `sdk/wwaa_app_sdk` (planned). They will not import protocol code or perform key, digest, signature, or money operations. See `ARCHITECTURE.md` for the control flow and custody model.
+The domain-agnostic `protocol/` plane owns keys, canonical forms, envelopes, memory, and clearing arithmetic, along with the node, signer, cold-device, ledger, owner-console, and inspector services. Four server-rendered applications under `apps/` (`wwaaa_client`, `openstay_host`, `nomad_client`, and `turnover_oracle`) reach their owner's node only through its Local Agent API using `sdk/wwaa_app_sdk/` (while retaining in-memory sample-data ports for local unit runs). They do not import protocol code or perform key, digest, signature, or money operations. The story fixtures, scripted narrative, and demo control page live under `scenarios/`. See `ARCHITECTURE.md` for the control flow and custody model.
 
 ## How this project is built
 
@@ -78,7 +79,7 @@ Project code is Apache-2.0; see `LICENSE`. The draft specification states no lic
 
 Third-party material, not covered by the Apache-2.0 licence:
 
-- htmx 2.0.11 (0BSD): `third_party/htmx/htmx.min.js` and its byte-identical copies in the `static/vendor/` folder of each application and of `scenarios/control/`; see `third_party/htmx/README.md`.
+- htmx 2.0.11 (0BSD): `third_party/htmx/htmx.min.js` and its byte-identical copies in the `static/vendor/` folder of each application and of `scenarios/control/`, plus `protocol/wwaa_services/inspector/static/vendor/`; see `third_party/htmx/README.md`.
 - A subset of the NIST ACVP-Server v1.1.0.42 FIPS 205 signature-verification vectors and published NIST SHAKE256 (FIPS 202) vectors in `protocol/schemas/vectors/`: US Government works, public domain in the United States (17 U.S.C. 105). Provenance and hashes are in `protocol/schemas/vectors/SOURCES.json`.
 - Example cases from IETF RFC 8785 in `protocol/schemas/vectors/jcs.v1.json`, marked per case; see the RFC for its copyright notice.
 

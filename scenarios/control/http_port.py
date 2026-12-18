@@ -7,8 +7,10 @@ Speaks the frozen hooks contract (``hooks_sequencer.v1`` and ``hooks_node.v1``):
   has none. 404 means the listener mounted no routes (controls off). 401
   raises ``ControlPortError('control token rejected')``.
 - ``POST {sequencer}/demo/v1/clock/advance`` with ``Idempotency-Key``
-  ``ctrl-clock-<uuid4 hex>``. When the response carries ``checkpoint_seq``,
-  the journal reference is ``Ledger block #<checkpoint_seq>`` and the
+  ``ctrl-clock-<epoch>-<step>`` (or ``ctrl-clock-<epoch>-h<hours>`` when the
+  caller did not name a step). The epoch is the snapshot the button was
+  rendered against, so a retried click is a replay. When the response carries
+  ``checkpoint_seq``, the journal reference is ``Ledger block #<checkpoint_seq>`` and the
   ``tx_id`` (``sys:clock:`` on the real ledger) is kept beside it for the
   page to disclose. A null ``checkpoint_seq`` leaves the reference as the
   ``tx_id`` alone. The clock response has no ``ledger_journal_ref``.
@@ -35,7 +37,7 @@ from uuid import uuid4
 import httpx
 
 from scenarios.control.catalog import ATTACK_ORDER, ATTACK_SPECS
-from scenarios.control.config import ControlEndpoints
+from scenarios.control.config import CLOCK_READ_TIMEOUT_SECONDS, ControlEndpoints
 from scenarios.control.models import (
     AttackId,
     AttackResult,
@@ -56,6 +58,36 @@ from scenarios.control.models import (
 # arrive as decimal strings, not JSON numbers.
 _INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]{0,19})$")
 _IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
+# Closed clock-step names are plus_1h, plus_24h, to_checkout, to_hold_limit.
+_CLOCK_STEP_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def clock_post_timeout(configured_seconds: float) -> httpx.Timeout:
+    """Timeout for ``POST /demo/v1/clock/advance``.
+
+    The read budget is at least two quorum waits plus margin
+    (``CLOCK_READ_TIMEOUT_SECONDS``). A larger configured timeout is kept.
+    Connect, write and pool stay short: a dead hook should fail quickly,
+    and the long wait is only for the body the validators are signing.
+    """
+    read = max(float(configured_seconds), CLOCK_READ_TIMEOUT_SECONDS)
+    return httpx.Timeout(connect=10.0, read=read, write=10.0, pool=10.0)
+
+
+def _clock_idempotency_key(epoch: int, *, step: str, hours: int) -> str:
+    """Stable hook key for one rendered clock button.
+
+    The sequencer stores a clock hook by this key and returns the stored
+    response when the same key arrives with the same body. A fresh uuid on
+    every click is a new relative advance.
+    """
+    if step:
+        if _CLOCK_STEP_RE.fullmatch(step) is None:
+            raise ValueError(f"Unsupported clock step: {step!r}")
+        label = step
+    else:
+        label = f"h{hours}"
+    return f"ctrl-clock-{epoch}-{label}"
 
 
 def _index_int(value: object, field: str) -> int:
@@ -109,7 +141,7 @@ class HttpControlPort:
         *,
         endpoints: ControlEndpoints,
         control_token: str,
-        timeout_seconds: float = 15.0,
+        timeout_seconds: float = CLOCK_READ_TIMEOUT_SECONDS,
         client: httpx.Client | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -121,14 +153,17 @@ class HttpControlPort:
             raise ValueError("WWAA_CONTROL_TOKEN is required for HttpControlPort")
         self._endpoints = endpoints
         self._control_token = control_token
+        # Clock reads use this even when the caller passed a shorter client.
+        # Other calls on an injected client keep that client's own timeout.
+        self._clock_timeout = clock_post_timeout(timeout_seconds)
         if client is not None:
             self._client = client
             self._owns_client = False
         elif transport is not None:
-            self._client = httpx.Client(transport=transport, timeout=timeout_seconds)
+            self._client = httpx.Client(transport=transport, timeout=self._clock_timeout)
             self._owns_client = True
         else:
-            self._client = httpx.Client(timeout=timeout_seconds)
+            self._client = httpx.Client(timeout=self._clock_timeout)
             self._owns_client = True
         self._clock = ClockState(epoch=0)
         self._faults = FaultState()
@@ -269,21 +304,44 @@ class HttpControlPort:
             journal=tuple(self._journal),
         )
 
-    def advance_clock(self, hours: int, *, reason: str = "") -> ClockAdvanceResult:
-        """POST ``/demo/v1/clock/advance`` on the sequencer hook listener."""
+    def advance_clock(
+        self,
+        hours: int,
+        *,
+        reason: str = "",
+        step: str = "",
+        basis_epoch: int | None = None,
+    ) -> ClockAdvanceResult:
+        """POST ``/demo/v1/clock/advance`` on the sequencer hook listener.
+
+        The Idempotency-Key is ``ctrl-clock-<basis epoch>-<step>``. ``basis_epoch``
+        is the epoch the button was rendered against; it defaults to the last
+        snapshot this adapter read. A transport error means the commit may
+        already have happened: the hook log is re-read, then the error is
+        ``outcome unknown``.
+        """
         if not isinstance(hours, int) or isinstance(hours, bool) or hours <= 0:
             raise ValueError("hours must be a strictly positive integer; demo clock is forward-only.")
+        epoch = self._clock.epoch if basis_epoch is None else basis_epoch
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
+            raise ValueError("basis epoch must be a non-negative integer")
         seq_url = self._require_endpoint(
             self._endpoints.sequencer_hook_url, "WWAA_SEQUENCER_HOOK_URL"
         )
         body: dict[str, Any] = {"hours": hours}
         if reason:
             body["reason"] = reason
-        resp = self._client.post(
-            f"{seq_url}/demo/v1/clock/advance",
-            headers=self._mutation_headers("ctrl-clock"),
-            json=body,
-        )
+        idempotency_key = _clock_idempotency_key(epoch, step=step, hours=hours)
+        try:
+            resp = self._client.post(
+                f"{seq_url}/demo/v1/clock/advance",
+                headers={**self._hook_headers(), "Idempotency-Key": idempotency_key},
+                json=body,
+                timeout=self._clock_timeout,
+            )
+        except httpx.HTTPError as exc:
+            self._refresh_clock_from_log()
+            raise ControlPortError("outcome unknown; re-read the hook log") from exc
         data = self._handle_response(resp, action="clock.advance")
         previous_epoch = _index_int(_require(data, "previous_epoch"), "previous_epoch")
         new_epoch = _index_int(_require(data, "new_epoch"), "new_epoch")
@@ -312,6 +370,28 @@ class HttpControlPort:
             ledger_journal_ref=ledger_ref,
             recorded_at=recorded_at,
         )
+
+    def _refresh_clock_from_log(self) -> None:
+        """Re-read ``GET /demo/v1/log`` after a clock POST whose outcome is unknown.
+
+        A read timeout can arrive after the sequencer has committed. The cached
+        epoch follows the log when the re-read succeeds. A failed re-read leaves
+        the cache alone; the caller still reports the outcome as unknown.
+        """
+        seq_url = self._endpoints.sequencer_hook_url
+        if not seq_url:
+            return
+        try:
+            resp = self._client.get(f"{seq_url}/demo/v1/log", headers=self._hook_headers())
+        except httpx.HTTPError:
+            return
+        if resp.status_code != 200:
+            return
+        try:
+            epoch = _epoch_from_hooks_log(self._json_object(resp, "demo hook log"))
+        except ControlPortError:
+            return
+        self._clock = self._clock.model_copy(update={"epoch": epoch})
 
     def inject_drop_ack_once(self, target_node: FaultTarget = "sam-node") -> FaultResult:
         """POST ``/demo/v1/faults`` with ``drop_ack_once`` on the chosen node."""
