@@ -52,16 +52,16 @@ from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.crypto_pq.selftest import run_selftest
 from wwaa_core.dst import digest_text, object_digest
 from wwaa_core.errors import DecisionError, ReasonCode
+from wwaa_core.mandates.builder import mandate_digest
 from wwaa_core.mandates.verify import check_attenuation
 from wwaa_core.types import SchemaError, record_digest
 from wwaa_core.types.model import ID_PATTERN
 from wwaa_core.types.signing import KeyRole, SignerOp, SignerResult, SignPurpose
 
-from wwaa_services.bootstrap.genesis import GenesisError
+from wwaa_services.bootstrap.genesis import Genesis, GenesisError
 from wwaa_services.bootstrap.genesis import load as load_genesis
 from wwaa_services.isolated_signer.daemon._pending_contract import (
     loads_canonical_object,
-    mandate_digest_compat,
     split_pending_request,
 )
 from wwaa_services.isolated_signer.daemon.audit import AuditLog
@@ -177,6 +177,50 @@ class IsolatedSignerDaemon:
             return False
         return isinstance(raw, dict) and raw.get("pinned_cold_root") is not None
 
+    @staticmethod
+    def _genesis_account_binds_delegate(
+        genesis: Genesis,
+        account_id: str,
+        own_delegate: StoredKey,
+    ) -> tuple[dict[str, Any], dict[str, str]] | None:
+        """Return ``(cold_root_key_record, delegate_label_bindings)`` if ``account_id`` binds ``own_delegate``.
+
+        Reads genesis strictly through bootstrap's typed accessors
+        (``cold_roots_for_account``, ``delegate_keys_by_label``,
+        ``delegate_key_id``, ``is_runtime_delegate_key``, ``RuntimeEntry.is_standby``).
+        """
+        cold_roots = genesis.cold_roots_for_account(account_id)
+        if not cold_roots:
+            return None
+        try:
+            labels = genesis.delegate_keys_by_label(account_id)
+            bindings = {label: genesis.delegate_key_id(account_id, label) for label in labels}
+            all_keys = genesis.all_keys_for_account(account_id)
+        except KeyError:
+            return None
+
+        own_hex = own_delegate.public_key.hex()
+        matched_runtime = any(
+            not rt.is_standby
+            and rt.owner_account_id == account_id
+            and genesis.is_runtime_delegate_key(rt.runtime_id, own_delegate.key_id)
+            and rt.delegate_key.suite_id == own_delegate.suite_id
+            and rt.delegate_key.public_key_hex == own_hex
+            for rt in genesis.runtimes.values()
+        )
+        matched_label = own_delegate.key_id in bindings.values()
+        if not matched_runtime and not matched_label:
+            return None
+
+        key_rec = all_keys.get(own_delegate.key_id)
+        if (
+            key_rec is None
+            or key_rec.get("suite_id") != own_delegate.suite_id
+            or key_rec.get("public_key") != own_hex
+        ):
+            return None
+        return cold_roots[0].key_record, bindings
+
     def _ensure_cold_root_pin(
         self,
         request_account_id: str | None = None,
@@ -195,7 +239,10 @@ class IsolatedSignerDaemon:
             and self.keystore.state.pinned_cold_root_key_id is not None
         ):
             if (
-                self.keystore.state.pinned_ledger_issuer is None
+                (
+                    self.keystore.state.pinned_ledger_issuer is None
+                    or not self.keystore.state.pinned_delegate_bindings
+                )
                 and self.config.genesis_path is not None
                 and self.config.genesis_path.is_file()
             ):
@@ -215,44 +262,37 @@ class IsolatedSignerDaemon:
             return None
 
         own_delegate = self.keystore.get_key(KeyRole.DELEGATE)
-        own_delegate_hex = own_delegate.public_key.hex()
 
-        def _names_own_delegate(acct: Any) -> bool:
-            if acct is None or acct.cold_root_key is None:
-                return False
-            return any(
-                dk.key_id == own_delegate.key_id
-                and dk.suite_id == own_delegate.suite_id
-                and dk.public_key_hex == own_delegate_hex
-                for dk in acct.delegate_keys
-            )
+        target_account_id: str | None = None
+        target_cold_record: dict[str, Any] | None = None
+        target_bindings: dict[str, str] | None = None
 
-        target_account: Any = None
         if self.config.account_id is not None:
-            candidate = genesis.accounts.get(self.config.account_id)
-            if _names_own_delegate(candidate):
-                target_account = candidate
+            bound = self._genesis_account_binds_delegate(
+                genesis, self.config.account_id, own_delegate
+            )
+            if bound is not None:
+                target_account_id = self.config.account_id
+                target_cold_record, target_bindings = bound
         else:
-            matches = [acct for acct in genesis.accounts.values() if _names_own_delegate(acct)]
+            matches: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+            for acct_id in genesis.accounts:
+                bound = self._genesis_account_binds_delegate(genesis, acct_id, own_delegate)
+                if bound is not None:
+                    matches.append((acct_id, bound[0], bound[1]))
             if len(matches) == 1:
-                if request_account_id is None or matches[0].account_id == request_account_id:
-                    target_account = matches[0]
+                if request_account_id is None or matches[0][0] == request_account_id:
+                    target_account_id, target_cold_record, target_bindings = matches[0]
 
-        if target_account is None or target_account.cold_root_key is None:
+        if target_account_id is None or target_cold_record is None or target_bindings is None:
             return None
 
         try:
-            acct_snap = genesis.gate_snapshot(target_account.account_id)
-            bindings = {
-                label: kid
-                for label, kid in acct_snap.delegate_bindings.items()
-                if isinstance(kid, str)
-            }
             return self.keystore.pin_cold_root(
-                target_account.cold_root_key.key_record,
-                account_id=target_account.account_id,
-                ledger_issuer=genesis.ledger.issuer,
-                delegate_bindings=bindings,
+                target_cold_record,
+                account_id=target_account_id,
+                ledger_issuer=genesis.ledger_issuer(),
+                delegate_bindings=target_bindings,
             )
         except (GenesisError, ValueError, OSError):
             return None
@@ -268,30 +308,22 @@ class IsolatedSignerDaemon:
         except (GenesisError, OSError, ValueError):
             return
         own_delegate = self.keystore.get_key(KeyRole.DELEGATE)
-        own_delegate_hex = own_delegate.public_key.hex()
         pinned_kid = self.keystore.state.pinned_cold_root_key_id
         acct_id = self.config.account_id or request_account_id
-        acct = genesis.accounts.get(acct_id) if acct_id else None
-        if acct is None or acct.cold_root_key is None or acct.cold_root_key.key_id != pinned_kid:
+        if not acct_id:
             return
-        if not any(
-            dk.key_id == own_delegate.key_id
-            and dk.suite_id == own_delegate.suite_id
-            and dk.public_key_hex == own_delegate_hex
-            for dk in acct.delegate_keys
-        ):
+        cold_roots = genesis.cold_roots_for_account(acct_id)
+        if not cold_roots or all(cr.key_id != pinned_kid for cr in cold_roots):
             return
+        bound = self._genesis_account_binds_delegate(genesis, acct_id, own_delegate)
+        if bound is None:
+            return
+        cold_record, bindings = bound
         try:
-            acct_snap = genesis.gate_snapshot(acct.account_id)
-            bindings = {
-                label: kid
-                for label, kid in acct_snap.delegate_bindings.items()
-                if isinstance(kid, str)
-            }
             self.keystore.pin_cold_root(
-                acct.cold_root_key.key_record,
-                account_id=acct.account_id,
-                ledger_issuer=genesis.ledger.issuer,
+                cold_record,
+                account_id=acct_id,
+                ledger_issuer=genesis.ledger_issuer(),
                 delegate_bindings=bindings,
             )
         except (GenesisError, ValueError, OSError):
@@ -947,7 +979,7 @@ class IsolatedSignerDaemon:
                 )
 
             audit_intent_digest = digest_text(record_digest("action_intent", action_intent))
-            chain_digests = [mandate_digest_compat(sm.body) for sm in mandate_chain]
+            chain_digests = [mandate_digest(sm.body) for sm in mandate_chain]
             audit_mandate_digest = chain_digests[-1]
 
             if list(evidence_chain) != chain_digests:
@@ -1105,8 +1137,7 @@ class IsolatedSignerDaemon:
             pinned_record, pinned_kid = pinned
 
             recheck_ctx = core.get("recheck_context") or {}
-            raw_chain = pending.get("mandate_chain_full") or recheck_ctx.get("mandate_chain")
-            mandate_chain = deserialize_mandate_chain(raw_chain)
+            mandate_chain = deserialize_mandate_chain(recheck_ctx.get("mandate_chain"))
             evidence_chain = core["evidence"].get("mandate_chain") or []
             if not mandate_chain or not evidence_chain:
                 return self._refuse(
@@ -1121,7 +1152,7 @@ class IsolatedSignerDaemon:
                     code=ReasonCode.VERIFICATION_UNAVAILABLE,
                 )
 
-            audit_mandate_digest = mandate_digest_compat(mandate_chain[-1].body)
+            audit_mandate_digest = mandate_digest(mandate_chain[-1].body)
             merged_public_keys = {}
             for kid, rec in (recheck_ctx.get("public_keys") or {}).items():
                 if rec.get("suite_id") == SUITE_SLH_DSA_128S or kid in (pinned_kid, key.key_id):
@@ -1130,7 +1161,6 @@ class IsolatedSignerDaemon:
             merged_public_keys[key.key_id] = key.public_record()
             merged_public_keys[pinned_kid] = dict(pinned_record)
 
-            child_payload = pending.get("child_payload_full") or payload
             hook_result, hook_code = run_recheck_hook(
                 self.config.recheck_hook,
                 core,
@@ -1140,7 +1170,7 @@ class IsolatedSignerDaemon:
                 current_epoch=current_epoch,
                 policy_epoch=current_epoch,
                 payload_type=payload_type,
-                payload_body=child_payload,
+                payload_body=payload,
                 mandate_chain=mandate_chain,
                 public_keys=merged_public_keys,
                 cold_root_key_id=pinned_kid,
@@ -1179,10 +1209,7 @@ class IsolatedSignerDaemon:
                     mandate_digest=audit_mandate_digest,
                 )
 
-        if op is SignerOp.SIGN_CHILD_MANDATE and "child_payload_full" in pending:
-            expected_digest = mandate_digest_compat(pending["child_payload_full"])
-        else:
-            expected_digest = digest_text(record_digest(payload_type, payload))
+        expected_digest = digest_text(record_digest(payload_type, payload))
         if pdigest != expected_digest:
             return self._refuse(
                 socket_name=socket_name,
@@ -1199,7 +1226,7 @@ class IsolatedSignerDaemon:
             )
 
         if op is SignerOp.SIGN_SPINE_DECISION:
-            refusal = self._check_spine_decision_approval(core, pending, payload)
+            refusal = self._check_spine_decision_approval(core, payload)
             if refusal is not None:
                 return self._refuse(
                     socket_name=socket_name,
@@ -1245,7 +1272,6 @@ class IsolatedSignerDaemon:
     def _check_spine_decision_approval(
         self,
         core: dict[str, Any],
-        pending: dict[str, Any],
         payload: dict[str, Any],
     ) -> ReasonCode | None:
         assert self.keystore is not None
@@ -1253,7 +1279,7 @@ class IsolatedSignerDaemon:
             payload["spine_class"] == "PROCEDURES" and payload["outcome"] == "PROMOTE"
         )
         approval_digest = payload.get("owner_approval_digest")
-        owner_approval = pending.get("owner_approval")
+        owner_approval = core.get("owner_approval")
         approval_sig = core.get("owner_approval_signature")
 
         if (
@@ -1360,8 +1386,8 @@ class IsolatedSignerDaemon:
         standby_matches = [
             rt
             for rt in genesis.runtimes.values()
-            if rt.owner_account_id is None
-            and rt.delegate_key.key_id == key.key_id
+            if rt.is_standby
+            and genesis.is_runtime_delegate_key(rt.runtime_id, key.key_id)
             and rt.delegate_key.suite_id == key.suite_id
             and rt.delegate_key.public_key_hex == own_hex
         ]
@@ -1419,8 +1445,13 @@ class IsolatedSignerDaemon:
                 code=ReasonCode.KEY_NOT_IN_KEYSET,
             )
 
-        acct = genesis.accounts.get(policy_update["account_id"])
-        if acct is None or acct.cold_root_key is None:
+        target_acct_id = policy_update["account_id"]
+        cold_roots = genesis.cold_roots_for_account(target_acct_id)
+        matched_cold_root = next(
+            (cr for cr in cold_roots if cr.key_id == cold_sig["key_id"]),
+            None,
+        )
+        if matched_cold_root is None:
             return self._refuse(
                 socket_name=socket_name,
                 peer_uid=peer_uid,
@@ -1433,8 +1464,8 @@ class IsolatedSignerDaemon:
                 code=ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
             )
 
-        pinned = acct.cold_root_key.key_record
-        pinned_kid = acct.cold_root_key.key_id
+        pinned = matched_cold_root.key_record
+        pinned_kid = matched_cold_root.key_id
         update_digest = digest_text(record_digest("client.rebind", policy_update))
         cold_ctx = cold_sig["ctx"]
         if (
@@ -1525,8 +1556,8 @@ class IsolatedSignerDaemon:
         }
         self.keystore.pin_cold_root(
             pinned,
-            account_id=acct.account_id,
-            ledger_issuer=genesis.ledger.issuer,
+            account_id=target_acct_id,
+            ledger_issuer=genesis.ledger_issuer(),
             delegate_bindings=standby_bindings,
         )
         self.keystore.state.policy_epoch = new_epoch
