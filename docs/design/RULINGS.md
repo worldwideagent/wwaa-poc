@@ -585,3 +585,33 @@ These were decided by the integrator when a merged package or a cross-check rais
       validator accepts with byte-identical blocks; every final block conserves value per asset;
       a refused operation changes nothing. Its example count is bounded for the fast tier and
       raised by an environment variable for longer runs.
+21. **Rules that follow from the re-review of the ledger's fourth fix round**
+    (`docs/design/reviews/LEDGER-RECHECK-3.md`; finding numbers T1-T15 in brackets). Ruling 20's
+    identifier and no-halt rules held; these settle what remains and correct one sentence of it.
+    - **Final means final** [T1]. Every operation in a finalised block is answered `FINAL` with
+      its checkpoint, registrations included; `ACCEPTED` is only ever an answer before finality.
+      A node treats a mandate as registered only on `FINAL`.
+    - **Correction to ruling 20 on mandate registration** [T10]. The signed context of an
+      `auth.mandate` record names the mandate's own `audience` field as the builder sets it; the
+      ledger issuer is not an accepted audience. Ruling 20's "its delegate" was wrong: the
+      delegate is named by `delegate_id` and `delegate_key_id`, which the ledger checks is enrolled
+      for that principal. Everything else in ruling 20's mandate rule stands.
+    - **Status is per account** [T2, T9]. Operation-status routes answer for an account and an
+      operation id, never for the id alone. The contracts add an optional `account_id` query
+      parameter (additive); with it the ledger answers only that account's operation (404 for
+      another's); without it the ledger answers 409 when more than one account has used the id.
+      The node always passes its own account.
+    - **Two-signature registrations are named by their record** [T8]: by the statement digest,
+      in a scope made of the two signer accounts in sorted order; the caller's wrapper id and
+      Idempotency-Key are replay keys inside that scope only.
+    - **No latch, no made-up values** [T3-T7]. A storage error on any request path answers
+      unavailable for that request and reports degraded until the next successful operation of
+      the same kind; nothing stays locked until restart except ruling 18's deliberate halt. A
+      read that fails is never reported as a default value: health that cannot read the epoch
+      answers 503, not `current_epoch` 0, and a node treats that as unavailable (fail closed).
+    - **A test proves its scenario** [T11-T15]. Each reproduction test builds the scenario the
+      review states and fails on the code before the fix (the report says it was checked
+      against the parent commit); the differential test carries an explicit example for each
+      reviewed scenario (S1, S5, S6, S14, a hold-limit crossing) and one where the reserved-prefix
+      check passes but the validators' function refuses, so the sequencer pre-check is what
+      stops it. A test name or docstring never claims a case its body does not run.
