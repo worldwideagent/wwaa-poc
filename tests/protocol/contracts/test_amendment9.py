@@ -9,7 +9,7 @@ from wwaa_core.types import REGISTRY, SchemaError, example_for, record_digest, v
 from wwaa_core.types.examples import D
 from wwaa_core.types.signing import SignerOp, approval_binding_example
 from wwaa_core.types.spine import OwnerApproval
-from wwaa_services.cold_device.daemon._pending_contract import (
+from wwaa_services.cold_device.client import (
     APPROVAL_BINDING_DOMAIN_TAG,
     compute_approval_binding_digest,
 )
