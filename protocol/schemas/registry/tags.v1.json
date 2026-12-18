@@ -1,6 +1,7 @@
 {
   "domains": {
     "app_schema": "wwaa-poc/v1/app_schema",
+    "cold.approval_binding": "wwaa-poc/v1/cold.approval_binding",
     "cold.approval_code": "wwaa-poc/v1/cold.approval_code",
     "execution_domain": "wwaa-poc/v1/execution_domain",
     "genesis": "wwaa-poc/v1/genesis",

@@ -27,7 +27,7 @@ from wwaa_core.actions import is_namespaced_label
 from wwaa_core.canonical import CanonicalError, parse_amount
 from wwaa_core.dst import RECORD_TYPES, DigestError, digest_text, object_digest, parse_digest_text
 from wwaa_core.errors import Decision, DecisionError, ReasonCode
-from wwaa_core.types.examples import H, ex
+from wwaa_core.types.examples import D, H, ex
 from wwaa_core.types.model import (
     Field,
     Record,
@@ -160,6 +160,7 @@ _EXTENSION_NAMES = (
     "cold_root_signature",
     "activate_pending_key",
     "approval_code",
+    "approval_binding",
     "owner_approval",
     "owner_approval_signature",
 )
@@ -175,9 +176,15 @@ _ALLOWED_EXTENSIONS: dict[str, frozenset[str]] = {
     "PREPARE_ROTATION": frozenset(),
     "GET_PUBLIC": frozenset(),
     "GET_STATS": frozenset(),
-    "SIGN_ROOT_MANDATE": frozenset({"approval_code", "payload_type", "payload"}),
-    "SIGN_POLICY_UPDATE": frozenset({"approval_code", "payload_type", "payload"}),
-    "SIGN_APPROVAL": frozenset({"approval_code", "payload_type", "payload"}),
+    "SIGN_ROOT_MANDATE": frozenset(
+        {"approval_code", "approval_binding", "payload_type", "payload"}
+    ),
+    "SIGN_POLICY_UPDATE": frozenset(
+        {"approval_code", "approval_binding", "payload_type", "payload"}
+    ),
+    "SIGN_APPROVAL": frozenset(
+        {"approval_code", "approval_binding", "payload_type", "payload"}
+    ),
 }
 _PAYLOAD_TYPES: dict[str, frozenset[str]] = {
     "SIGN_DISPATCH": frozenset({"dispatch.envelope"}),
@@ -214,6 +221,21 @@ _ENVELOPE_RECHECK_KEYS = frozenset({"mandate_chain", "public_keys"})
 _HISTORY_KEYS = frozenset({"key_id", "term_cid", "observation_slot", "body_digest"})
 _HISTORY_REQUIRED = ("key_id", "observation_slot", "body_digest")
 _APPROVAL_CODE = r"^[A-Za-z0-9._-]{6,64}$"
+# Same closed set as spine.owner_approval.kind. The console calls these approval kinds.
+_APPROVAL_KINDS = (
+    "MANDATE_ISSUE",
+    "PROMOTION_APPROVAL",
+    "CLIENT_REBIND",
+    "EPOCH_BUMP",
+    "ACTION_APPROVAL",
+)
+_APPROVAL_BINDING = (
+    ident("account_id"),
+    ident("node_id"),
+    enum("kind", _APPROVAL_KINDS),
+    digest("payload_digest"),
+    digest("binding_digest"),
+)
 
 
 class SignerRequest(Record):
@@ -258,6 +280,26 @@ class SignerRequest(Record):
     On ``SIGN_SPINE_DECISION``, optional ``owner_approval`` is a
     ``spine.owner_approval`` record. It is validated when present, and null
     is allowed. Other operations refuse the field. The example omits it.
+
+    On ``SIGN_ROOT_MANDATE``, ``SIGN_POLICY_UPDATE`` and ``SIGN_APPROVAL``,
+    optional ``approval_binding`` has exactly ``account_id``, ``node_id``,
+    ``kind``, ``payload_digest`` and ``binding_digest``. ``kind`` is an
+    owner-console approval kind, the same closed set as
+    ``spine.owner_approval.kind``. Null is allowed. Every other operation
+    refuses the field. The published example omits it.
+
+    The cold device recomputes ``binding_digest`` under the domain tag
+    ``cold.approval_binding``. The preimage is canonical JSON of
+    ``account_id``, ``approval_code``, ``kind``, ``node_id`` and
+    ``payload_digest``. ``approval_code`` is the request field, not a member
+    of this object. The device requires the binding account to equal the
+    request account, the binding payload digest to equal the payload object
+    digest and ``m.payload_digest``, and the kind to select this operation.
+    On ``SIGN_APPROVAL`` the payload kind, the payload node and the context
+    audience must equal the binding. The approval-code digest under
+    ``cold.approval_code`` is single-use, and so is the binding digest.
+    This record does not recompute or compare them.
+    ``approval_binding_example`` carries one binding.
     """
 
     type_id = "signer.request"
@@ -288,6 +330,7 @@ class SignerRequest(Record):
             optional=True,
             null=True,
         ),
+        obj("approval_binding", _APPROVAL_BINDING, optional=True, null=True),
         ref("owner_approval_signature", "signature.block", optional=True, null=True),
         ref("owner_approval", "spine.owner_approval", optional=True, null=True),
     )
@@ -328,6 +371,26 @@ def envelope_recheck_example() -> dict[str, Any]:
     request["recheck_context"] = {
         "mandate_chain": [{"body": body, "signature": signature}],
         "public_keys": {_record_digest_text("key", key): key},
+    }
+    return request
+
+
+def approval_binding_example() -> dict[str, Any]:
+    """One ``SIGN_ROOT_MANDATE`` request carrying an approval binding.
+
+    ``binding_digest`` is well-formed and is not the digest of the approval
+    code. The cold device recomputes that digest. This record accepts either
+    value. The published ``signer.request`` example omits the field.
+    """
+    request = copy.deepcopy(SignerRequest.example)
+    request["type"] = SignerOp.SIGN_ROOT_MANDATE.value
+    request["approval_code"] = "approve-1"
+    request["approval_binding"] = {
+        "account_id": "acct-a",
+        "node_id": "node-1",
+        "kind": "MANDATE_ISSUE",
+        "payload_digest": D(94),
+        "binding_digest": D(95),
     }
     return request
 
