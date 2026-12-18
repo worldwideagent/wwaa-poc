@@ -43,8 +43,18 @@ MERKLE_LEAF_PREFIX = b"\x00"
 MERKLE_NODE_PREFIX = b"\x01"
 
 # Fixture asset. Demurrage constants live with the money package.
+# display_label is the text a node appends when it formats an amount.
 FIXTURE_ASSET_ID = "knc:fixture:wwaa-poc"
 FIXTURE_ASSET_EXPONENT = 6
+FIXTURE_ASSET_DISPLAY_LABEL = "KNC"
+
+# Closed asset registry. format_display refuses an id that is not a key.
+ASSETS: dict[str, dict[str, int | str]] = {
+    FIXTURE_ASSET_ID: {
+        "exponent": FIXTURE_ASSET_EXPONENT,
+        "display_label": FIXTURE_ASSET_DISPLAY_LABEL,
+    },
+}
 
 # Suite ids and the lengths review U-01/U-02 require. No liboqs import.
 SUITES: dict[str, dict[str, int | str]] = {
