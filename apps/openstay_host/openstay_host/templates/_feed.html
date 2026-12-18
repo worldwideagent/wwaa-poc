@@ -59,12 +59,45 @@
         {% include "_unknown.html" %}
       {% endfor %}
       {% endif %}
-      {% if stay.figures %}
-        <dl class="amount-list event-amounts">
-          {% for figure in stay.figures %}
-            <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
-          {% endfor %}
-        </dl>
+      {% if stay.hold_rows %}
+        <div class="ledger-scroll">
+          <table class="ledger-table">
+            <caption>Holds</caption>
+            <thead>
+              <tr>
+                <th scope="col">Hold</th>
+                <th scope="col">Principal</th>
+                <th scope="col">Locked total</th>
+                <th scope="col">State</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for hold in stay.hold_rows %}
+                <tr>
+                  <th scope="row">{{ hold.name }}</th>
+                  <td>{% if hold.principal %}{{ amount(hold.principal) }}{% endif %}</td>
+                  <td>{% if hold.locked %}{{ amount(hold.locked) }}{% endif %}</td>
+                  <td>{{ hold.state }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+      {% if stay.settled_rows %}
+        <div class="ledger-scroll">
+          <table class="ledger-table">
+            <caption>Settled amounts</caption>
+            <tbody>
+              {% for row in stay.settled_rows %}
+                <tr>
+                  <th scope="row">{{ row.label }}</th>
+                  <td>{{ amount(row.amount) }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       {% endif %}
       {% with items=stay.activity %}{% include "_activity.html" %}{% endwith %}
     </article>

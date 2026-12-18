@@ -20,6 +20,7 @@ from tests.stubnode.act1 import (
     ACT1_SECONDARY_PRINCIPAL,
     ACT1_SECONDARY_RETURNED,
     fixture_digest,
+    format_stub_display,
 )
 
 _QUOTE_BUTTON = "Issue quote with pinned terms"
@@ -62,8 +63,8 @@ def _quote_offer(stub, term_cid: str) -> None:
     )
 
 
-def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> None:
-    stub.push_event(
+def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
+    return stub.push_event(
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
@@ -77,8 +78,8 @@ def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -
     )
 
 
-def _hold_settled(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> None:
-    stub.push_event(
+def _hold_settled(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
+    return stub.push_event(
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
@@ -96,8 +97,8 @@ def _hold_settled(stub, term_cid: str, hold_id: str, principal: str, locked: str
     )
 
 
-def _hold_released(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> None:
-    stub.push_event(
+def _hold_released(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
+    return stub.push_event(
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
@@ -227,3 +228,136 @@ def test_any_terminal_hold_pair_hides_actions(client_factory: ClientFactory) -> 
     finished = _page(port, client)
     for control in _CONTROLS:
         assert finished.count(control) == 0, control
+
+
+def _pointer(event: dict, field: str) -> str:
+    return f"/events/{int(event['seq']) - 1}/payload/{field}_display"
+
+
+def _span(amount: str, pointer: str) -> str:
+    return (
+        f'data-wwaa-amount="{amount}" data-wwaa-node-route="GET /agent/v1/events" '
+        f'data-wwaa-node-pointer="{pointer}"'
+    )
+
+
+def _section(page: str, caption: str) -> str:
+    marker = f"<caption>{caption}</caption>"
+    assert marker in page, caption
+    return page.split(marker, 1)[1].split("</table>", 1)[0]
+
+
+def _shown(html: str, amount: str) -> int:
+    """Count rendered amounts. The visible text repeats the provenance attribute."""
+    return html.count(f'data-wwaa-amount="{amount}"')
+
+
+def test_finished_stay_lists_each_hold_and_settled_amount_once(client_factory: ClientFactory) -> None:
+    """OPEN and terminal hold events repeat the same figures. The card shows each once."""
+    stub, _transport, port, client, listing = _published(client_factory)
+    term_cid = listing.term_cid or ""
+    _quote_request(stub, fixture_digest(90), "ab" * 64)
+    _quote_offer(stub, term_cid)
+    stub.push_event(
+        "notice.acceptance",
+        operation_id="cd" * 64,
+        episode_id=fixture_digest(91),
+        term_cid=term_cid,
+        sender_authority_id="sam",
+        payload={"max_total": "500391598", "term_cid": term_cid},
+    )
+    opened_stay = _hold_open(stub, term_cid, "h1", ACT1_PRIMARY_PRINCIPAL, ACT1_PRIMARY_LOCKED)
+    opened_bond = _hold_open(stub, term_cid, "h2", ACT1_SECONDARY_PRINCIPAL, ACT1_SECONDARY_LOCKED)
+    stub.push_event(
+        "operation.updated",
+        term_cid=term_cid,
+        sender_authority_id="alex",
+        payload={"action_kind": "DELIVER_SEALED", "stage": "CONFIRMED", "decision": "ALLOW"},
+    )
+    settled = _hold_settled(stub, term_cid, "h1", ACT1_PRIMARY_PRINCIPAL, ACT1_PRIMARY_LOCKED)
+    released = _hold_released(stub, term_cid, "h2", ACT1_SECONDARY_PRINCIPAL, ACT1_SECONDARY_LOCKED)
+    stub._holds = [
+        _hold("h1", term_cid, "SETTLED", ACT1_PRIMARY_PRINCIPAL),
+        _hold("h2", term_cid, "RELEASED", ACT1_SECONDARY_PRINCIPAL),
+    ]
+    page = _page(port, client)
+    visible = page.split('<details class="node-activity"', 1)[0]
+    story = visible.split('<ol class="story">', 1)[1].split("</ol>", 1)[0]
+    for line in (
+        "Quote request received",
+        "Quote issued",
+        "Accepted quote",
+        "Booking paid (both holds, from ledger, verified)",
+        "Door code sent",
+        "Stay hold settled",
+        "Refundable hold returned to sam",
+    ):
+        assert line in story, line
+    assert "Stay hold settled:" not in story
+    assert "SETTLED" in story
+    assert "RELEASED" in story
+
+    primary = format_stub_display(ACT1_PRIMARY_PRINCIPAL)
+    primary_locked = format_stub_display(ACT1_PRIMARY_LOCKED)
+    secondary = format_stub_display(ACT1_SECONDARY_PRINCIPAL)
+    secondary_locked = format_stub_display(ACT1_SECONDARY_LOCKED)
+    stay_decay = format_stub_display(ACT1_PRIMARY_DEMURRAGE)
+    bond_decay = format_stub_display(ACT1_SECONDARY_DEMURRAGE)
+    carry = format_stub_display(ACT1_PRIMARY_REBATE)
+    bond = format_stub_display(ACT1_PRIMARY_BOND_LIEN_RELEASED)
+    returned = format_stub_display(ACT1_SECONDARY_RETURNED)
+    accepted = format_stub_display("500391598")
+
+    holds = _section(visible, "Holds")
+    assert holds.find("Stay hold") < holds.find("Refundable hold")
+    assert holds.count("Stay hold") == 1
+    assert holds.count("Refundable hold") == 1
+    assert ">SETTLED<" in holds or "SETTLED" in holds
+    assert "RELEASED" in holds
+    for amount in (primary, primary_locked, secondary, secondary_locked):
+        assert _shown(holds, amount) == 1, amount
+    assert _span(primary, _pointer(settled, "principal_amount")) in holds
+    assert _span(primary_locked, _pointer(settled, "locked_amount")) in holds
+    assert _span(secondary, _pointer(released, "principal_amount")) in holds
+    assert _span(secondary_locked, _pointer(released, "locked_amount")) in holds
+    assert _pointer(opened_stay, "principal_amount") not in page
+    assert _pointer(opened_bond, "principal_amount") not in page
+
+    settled_table = _section(visible, "Settled amounts")
+    cursor = 0
+    for needle in (
+        "Paid to you",
+        primary,
+        "Demurrage to commons",
+        stay_decay,
+        "Demurrage to commons",
+        bond_decay,
+        "Carry returned to guest",
+        carry,
+        "Bond lien released",
+        bond,
+        "Refundable hold returned to sam",
+        returned,
+    ):
+        found = settled_table.find(needle, cursor)
+        assert found != -1, needle
+        cursor = found + len(needle)
+    assert _span(primary, _pointer(settled, "payee_amount")) in settled_table
+    assert _span(stay_decay, _pointer(settled, "demurrage")) in settled_table
+    assert _span(bond_decay, _pointer(released, "demurrage")) in settled_table
+    assert _span(carry, _pointer(settled, "rebate")) in settled_table
+    assert _span(bond, _pointer(settled, "bond_lien_released")) in settled_table
+    assert _span(returned, _pointer(released, "returned")) in settled_table
+
+    assert "Hold principal" not in page
+    assert _shown(page, accepted) == 1
+    assert _shown(page, primary_locked) == 1
+    assert _shown(page, secondary) == 1
+    assert _shown(page, secondary_locked) == 1
+    assert _shown(page, stay_decay) == 1
+    assert _shown(page, bond_decay) == 1
+    assert _shown(page, carry) == 1
+    assert _shown(page, bond) == 1
+    assert _shown(page, returned) == 1
+    # Principal and "Paid to you" are the same node string, in two labelled rows.
+    assert _shown(page, primary) == 2
