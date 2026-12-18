@@ -395,6 +395,20 @@ def _check_ruling_disclosures(
                 "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that mandate requests "
                 "name every genesis peer with no per-deal rule and guest search sends DISCOVER to every peer"
             )
+    if "refusing ids the node did not issue" in rulings:
+        needed = (
+            "release_rule_digest",
+            "completion_predicate_digest",
+            "dispute_policy_digest",
+        )
+        if not (
+            all(field in limitations for field in needed)
+            and ("node-issued" in limitations or "node did not issue" in limitations)
+        ):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that rule, predicate, "
+                "and dispute digests are not yet checked as node-issued"
+            )
 
 
 def check_repository(root: Path) -> CheckReport:

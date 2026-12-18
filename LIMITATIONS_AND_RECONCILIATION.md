@@ -63,6 +63,7 @@ These entries cover design details that do not fit the plan's original departure
 - The sham-buyer scenario is one parameterised arithmetic case. It does not establish universal Sybil resistance, cross-organisation atomicity, or solvency beyond the fixture.
 - Large signatures and plaintext application payloads have no deployed border, body-limit, backpressure, or denial-of-service evaluation on this branch.
 - Mandate recipient scoping is looser than the design's per-deal recipient rules (ruling 22): both apps' mandate requests (`apps/wwaaa_client/` and `apps/openstay_host/`) name every genesis peer returned by `GET /agent/v1/peers`, with no per-deal or user-chosen recipient selector in either form, and a guest search sends a `DISCOVER` envelope carrying the search region to every peer named in the mandate.
+- Node-issued content-ID enforcement is incomplete (ruling 22): when pinning terms (`protocol/wwaa_services/agent_node/runtime/gate_runner.py`), the node checks `app_terms.app_schema_cid` against registered schemas and `bond_ref` against the caller's genesis bond, but `release_rule_digest`, `completion_predicate_digest`, and `dispute_policy_digest` are not yet verified as node-issued through `POST /app-schemas`. Refusing content ids the node did not issue is deferred to a later round.
 
 ## Specification requirements stated as unmet
 

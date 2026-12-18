@@ -304,3 +304,23 @@ def test_ruling22_recipient_limitation_required_in_limitations(document_repo: Pa
         "recipient rule, and a guest search sends DISCOVER (with the region) to every peer (ruling 22).\n",
     )
     assert docs_check.check_repository(document_repo).ok
+
+
+def test_ruling22_unissued_content_ids_limitation_required(document_repo: Path) -> None:
+    rulings = document_repo / "docs/design/RULINGS.md"
+    rulings.parent.mkdir(parents=True, exist_ok=True)
+    rulings.write_text(
+        "22. Refusing ids the node did not issue is left for a later round and recorded.\n",
+        encoding="utf-8",
+    )
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any("node-issued" in error for error in missing_report.errors)
+
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- Terms drafts do not yet reject `release_rule_digest`, `completion_predicate_digest`, "
+        "or `dispute_policy_digest` values that are not node-issued through `POST /app-schemas` (ruling 22).\n",
+    )
+    assert docs_check.check_repository(document_repo).ok
