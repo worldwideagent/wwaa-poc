@@ -112,7 +112,6 @@ def _advance_clock(script: Script, to_epoch: int) -> None:
         )
 
 
-@pytest.mark.xfail(strict=True, reason="S12: past-limit rights settle credits post-limit offset to payer instead of payee")
 def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> None:
     """S12: Past-limit rights settle fixes payer rebate at limit_epoch; post-limit offset returns to payee."""
     principal = 100_000_000
@@ -165,15 +164,15 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
         assert res1.effects["commons_fee"] == 200_000 - 22_369
         assert res1.effects["shortfall"] == 0
         credits_by_acct = {
-            p["account"]: parse_amount(p["amount"])
+            p["account_ref"]: parse_amount(p["amount"])
             for p in res1.postings
             if p["direction"] == "CREDIT"
         }
+        assert res1.effects["commons_decay"] == 22_369 + res1.effects["lien_decay"]
         assert credits_by_acct["spendable:sam"] == 11_185
         assert credits_by_acct["spendable:alex"] == 90_000_000
         assert credits_by_acct["spendable:maya"] == 9_800_000
         assert credits_by_acct["commons:reserve"] == 177_631
-        assert credits_by_acct["commons:collector"] == 22_369 + res1.effects["lien_decay"]
     finally:
         j1.close()
 
@@ -211,7 +210,7 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
         assert res2.effects["payee_amount"] == live_at_48
         assert res2.effects["shortfall"] == principal - live_at_48 == 11_184
         credits2 = {
-            p["account"]: parse_amount(p["amount"])
+            p["account_ref"]: parse_amount(p["amount"])
             for p in res2.postings
             if p["direction"] == "CREDIT"
         }
@@ -221,7 +220,6 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
         j2.close()
 
 
-@pytest.mark.xfail(strict=True, reason="S18: past-limit HOLD_DISPOSE does not record explicit shortfall in effects")
 def test_s18_journal_past_limit_dispose_records_explicit_shortfall() -> None:
     """S18: Past-limit HOLD_DISPOSE records explicit shortfall against the award in effects and conserves value."""
     principal = 100_000_000

@@ -10,10 +10,10 @@ across all blocks on sequencer and all 3 validator replicas).
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from typing import Any
 
-import pytest
 from wwaa_core.canonical import parse_amount, parse_index
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
@@ -78,7 +78,7 @@ def _register_royalty_and_receipt(
             "license_digest": lic_dig,
             "fee_split": fee_split,
             "pool_account_id": "maya",
-            "pool_split": fee_split,
+            "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
             "cascade": "NONE",
         },
     )
@@ -138,7 +138,6 @@ def _spendable_live(ledger: Any, account_id: str) -> int:
     return sum(parse_amount(a.live) for a in resp.accounts if a.kind == "spendable")
 
 
-@pytest.mark.xfail(strict=True, reason="S3: ReplicaMetadata lacks rights_fee_charged_holds and slice default asks for 2nd receipt/fee")
 def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -270,7 +269,6 @@ def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt
         _assert_all_blocks_conserve_and_agree(ledger)
 
 
-@pytest.mark.xfail(strict=True, reason="S4: freeze leaving < fee undisputed is not refused FEE_LIMIT_EXCEEDED")
 def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fee(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -473,7 +471,6 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
         _assert_all_blocks_conserve_and_agree(ledger)
 
 
-@pytest.mark.xfail(strict=True, reason="S13: terms with > 1 rights dependency are not refused")
 def test_s13_terms_with_more_than_one_rights_dependency_refused(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -555,7 +552,6 @@ def test_s13_terms_with_more_than_one_rights_dependency_refused(
         _assert_all_blocks_conserve_and_agree(ledger)
 
 
-@pytest.mark.xfail(strict=True, reason="S12/S18: past-limit rights settle gives post-limit offset to payer and dispose omits shortfall")
 def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_conservation(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -727,9 +723,9 @@ def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_
 
         # Check explicit shortfall recorded in the journal log for hold-s18-svc's HOLD_DISPOSE.
         disp_rows = [
-            row
-            for row in seq._journal.log()  # noqa: SLF001
-            if row["op"] == "HOLD_DISPOSE"
+            json.loads(op.result_json)
+            for op in seq._journal.operations()  # noqa: SLF001
+            if op.op == "HOLD_DISPOSE"
         ]
         assert len(disp_rows) == 1
         assert disp_rows[0]["effects"]["shortfall"] == 11_184
