@@ -60,7 +60,6 @@ def fixture_variables(*, region: str, access_code: str) -> dict[str, str]:
     variables.update(
         {name: format_micro(str(value["micro"])) for name, value in act["amounts"].items()}
     )
-    variables["operation_id"] = str(act["operation_id"])
     variables["region"] = region
     variables["access_code"] = access_code
     return variables
