@@ -6,6 +6,8 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 
 “Exists” means the named files and tests are on this branch. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
 
+**Status note (18 December 2026).** The table below predates the latest work. The tree now also contains the agent node, isolated signer, ledger sequencer and validators, cold device, owner console and inspector services, the generated SDK (`sdk/wwaa_app_sdk/`) and the compose files under `deploy/`; the applications have SDK adapters tested against a recorded stub node. These pass their package tests (`make wp WP=<package>`) but have not yet been verified together as a running stack (milestone M1). They are unreviewed work in progress beyond the design reviews in `docs/design/reviews/`, are not covered by the claims in `SECURITY.md`, and must not hold anything of value.
+
 | Milestone | State | Scope |
 |---|---|---|
 | M0 | Exists | Repository skeleton, base-image recipe, pinned dependencies, and liboqs start-up self-test |
@@ -73,6 +75,12 @@ Work packages are authored by several AI coding agents from written briefs, each
 ## Licence and documents
 
 Project code is Apache-2.0; see `LICENSE`. The draft specification states no licence, so this repository cites it by page rather than copying its prose.
+
+Third-party material, not covered by the Apache-2.0 licence:
+
+- htmx 2.0.11 (0BSD): `third_party/htmx/htmx.min.js` and its byte-identical copies in the `static/vendor/` folder of each application and of `scenarios/control/`; see `third_party/htmx/README.md`.
+- A subset of the NIST ACVP-Server v1.1.0.42 FIPS 205 signature-verification vectors and published NIST SHAKE256 (FIPS 202) vectors in `protocol/schemas/vectors/`: US Government works, public domain in the United States (17 U.S.C. 105). Provenance and hashes are in `protocol/schemas/vectors/SOURCES.json`.
+- Example cases from IETF RFC 8785 in `protocol/schemas/vectors/jcs.v1.json`, marked per case; see the RFC for its copyright notice.
 
 - `ARCHITECTURE.md`: planes, control flow, deployment, custody, ledger, memory, and money.
 - `LIMITATIONS_AND_RECONCILIATION.md`: departures, weaknesses, and unmet requirements.
