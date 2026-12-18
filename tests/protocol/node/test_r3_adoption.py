@@ -506,12 +506,8 @@ def test_r3_item3_mandate_registered_with_ledger_and_unregistered_refused(cluste
     assert ok.stage is Stage.CONFIRMED
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CR-LEDGER-01: InProcessLedger sequencer/translation.py does not yet accept auth.mandate registration envelopes (Amendment 4 / Ruling 18)",
-)
 def test_r3_item3_mandate_registration_on_inprocess_ledger(fresh_real_cluster: NodeTestCluster) -> None:
-    """Ledger: InProcessLedger. Documents CR-LEDGER-01 until ledger sequencer supports auth.mandate registration."""
+    """Ledger: InProcessLedger. Verifies Ruling 18 + Ruling 21: auth.mandate registration answers FINAL."""
     req = fresh_real_cluster.sam.app_client.request_mandate(
         MandateRequestInput(
             allowed_actions=[ActionKind.DISCOVER],

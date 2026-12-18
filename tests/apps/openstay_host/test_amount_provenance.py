@@ -153,24 +153,18 @@ def test_acceptance_and_hold_figures_have_verbatim_event_provenance(client_facto
         ),
         operation_key="0123456789abcdef0123456789",
     )
-    rig.stub.push_event(
-        "notice.acceptance",
-        operation_id="op-act1-event-displays",
-        payload={"max_total": act1.ACT1_TOTAL_LOCKED},
-    )
-    rig.stub.push_event(
-        "hold.updated",
-        operation_id="op-act1-event-displays",
-        payload={
-            "state": "OPEN",
-            "principal_amount": act1.ACT1_PRIMARY_PRINCIPAL,
-            "locked_amount": act1.ACT1_PRIMARY_LOCKED,
-        },
-    )
     rig.port._poll_once()
     response = rig.client.get("/stays")
     assert response.status_code == 200
     assert assert_provenance(response, rig.stub) == 3
+    parser = AmountParser()
+    parser.feed(response.text)
+    assert [(element["amount"], element["pointer"]) for element in parser.amounts] == [
+        ("500.391598 KNC", "/events/2/payload/max_total_display"),
+        ("400.000000 KNC", "/events/3/payload/principal_amount_display"),
+        ("400.313278 KNC", "/events/3/payload/locked_amount_display"),
+    ]
+    assert {element["route"] for element in parser.amounts} == {"GET /agent/v1/events"}
 
 
 def test_release_figures_have_verbatim_event_provenance(client_factory: ClientFactory) -> None:
