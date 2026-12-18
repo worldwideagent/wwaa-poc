@@ -537,3 +537,51 @@ These were decided by the integrator when a merged package or a cross-check rais
       the same statement digest and the same two parties as registered (idempotent), derives the
       settle operation's id in its own namespace (ruling 18, R2), and checks the writer fence of
       each block, as the disposition path does.
+20. **Rules that follow from the second re-review of the ledger's fix rounds**
+    (`docs/design/reviews/LEDGER-RECHECK-2.md`; finding numbers S1-S18 in brackets). Three fix
+    rounds in a row have each closed what they were asked to close and introduced new defects
+    where the changes interact. These rules remove the two classes most of the new defects belong
+    to, instead of patching each case, and add a test that would have caught them.
+    - **The ledger derives every identifier it stores** [S1, S5, S6, S14, S15]. A caller's
+      operation id and idempotency key are scoped to the signing account (two accounts may use the
+      same string) and enter the ledger only as inputs to a ledger-derived digest, under a
+      registered tag, in the ledger's own namespace; no caller string appears raw in a transaction
+      id, an idempotency key or any other stored key. A multi-signature registration is named by
+      its record digest. Validators re-derive every identifier from the signed envelopes and refuse
+      a proposal whose identifiers differ; they never copy one from the proposal. The reserved
+      prefix check stays as a second line, not the defence.
+    - **The sequencer never proposes what a validator would refuse for a caller's reason** [S1].
+      Before batching, the sequencer runs the same verification function the validators run on
+      each operation; a caller-caused refusal is answered to the caller and never enters a block.
+      A validator refusal is then always a fault or a bug, so ruling 18's halt stands.
+    - **A rights fee is charged once per hold line** [S3, S4, S13]. The line records in replica
+      state (covered by the state digest) that its fee was charged, when value first moves to the
+      payee; a later slice default or disposition never asks for a second use receipt and never
+      charges the fee again. A freeze that would leave less than the line's fee undisputed is
+      refused with `FEE_LIMIT_EXCEEDED`. A hold line names at most one rights dependency; terms
+      with more are refused (a recorded limitation of the PoC).
+    - **Past a hold's limit, decay is explicit** [S12, S18]. The payer's rebate is fixed at the
+      limit epoch; decay after the limit reduces the frozen slice and falls on whoever the slice
+      is finally paid to, and the effects of that transaction record the shortfall against the
+      award. Nothing is reduced silently.
+    - **Every account's checkpoint anchor moves with every final block** [S2], as before fix
+      round 3; the patch for policy updates applies on top of that, identically on the sequencer
+      and every validator.
+    - **The deployed flow registers mandates** [S7]. The ledger registers a mandate from the
+      owner's cold-root-signed `auth.mandate` record as the owner's node submits it when the
+      approval arrives (ruling 18): the signature is the cold root of the account the mandate
+      names as principal, the record's audience is its delegate (the ledger is not), and
+      registration is idempotent by record digest and scoped to that account.
+    - **Health tells the truth and does not latch** [S9, S10, S11, S16]. Every storage error on
+      every path, including the genesis bind and journal clones, is caught, answered as
+      unavailable and reported as degraded; a failed read inside a health answer degrades that
+      answer only. A halted sequencer's health names the halted height and the validators' reason
+      codes; that the operator must reset it is a recorded limitation.
+    - **How the ledger proves it** [S17 and the pattern of all three re-reviews]. A differential
+      property test generates random sequences of operations (including hostile identifiers:
+      `sys`, `sys:`, case and Unicode variants, collisions with derived ids; multi-epoch clock
+      jumps; freezes and dispositions around hold limits; co-batched registrations) and runs them
+      through the sequencer and every validator replica: whatever the sequencer accepts, every
+      validator accepts with byte-identical blocks; every final block conserves value per asset;
+      a refused operation changes nothing. Its example count is bounded for the fast tier and
+      raised by an environment variable for longer runs.
