@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
+import wwaa_services.inspector.app as inspector_app
 from conftest import PAGE_PATHS, FakeLedger, FakeNode, ProtocolState
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from starlette.responses import FileResponse
 from wwaa_services.inspector import create_app
 from wwaa_services.inspector.config import Settings, parse_node_urls
 
@@ -88,6 +91,54 @@ def test_only_vendored_script_and_no_inline_script(client: TestClient) -> None:
     vendored = Path("third_party/htmx/htmx.min.js").read_bytes()
     assert script.content == vendored
     assert "allowEval" not in script.headers.get("Content-Security-Policy", "")
+
+
+def test_htmx_asset_resolves_inside_inspector_package(client: TestClient) -> None:
+    route = next(
+        route
+        for route in client.app.routes
+        if isinstance(route, APIRoute) and route.path == "/static/vendor/htmx.min.js"
+    )
+    file_response = route.endpoint()
+    assert isinstance(file_response, FileResponse)
+    package_dir = Path(inspector_app.__file__).resolve().parent
+    resolved = Path(file_response.path).resolve()
+    assert resolved.is_relative_to(package_dir)
+    assert resolved == package_dir / "static" / "vendor" / "htmx.min.js"
+
+    vendored = (Path(__file__).resolve().parents[3] / "third_party" / "htmx" / "htmx.min.js").read_bytes()
+    script = client.get("/static/vendor/htmx.min.js")
+    assert script.status_code == 200
+    assert script.headers["content-type"].startswith("text/javascript")
+    assert script.content == vendored
+    assert resolved.read_bytes() == vendored
+
+
+class _HtmxConfigParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.contents: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "meta":
+            return
+        mapping = dict(attrs)
+        if mapping.get("name") == "htmx-config" and mapping.get("content") is not None:
+            self.contents.append(mapping["content"])
+
+
+def test_base_htmx_config_disables_indicator_styles(client: TestClient) -> None:
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "style-src 'self'" in response.headers["Content-Security-Policy"]
+    parser = _HtmxConfigParser()
+    parser.feed(response.text)
+    assert len(parser.contents) == 1
+    config = json.loads(parser.contents[0])
+    assert config["includeIndicatorStyles"] is False
+    assert config["allowEval"] is False
+    assert config["allowScriptTags"] is False
+    assert config["historyEnabled"] is False
 
 
 def test_one_json_log_line_per_request(client: TestClient, capsys: pytest.CaptureFixture[str]) -> None:
