@@ -316,7 +316,7 @@ def test_reoffered_pending_block_uses_full_quorum_limit_across_all_paths(
         )
         with pytest.raises(LedgerClientError) as err_a:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-r8-reoffer-a", envelope=env_a, wait_ms=10),
+                LedgerOpRequest(operation_id="op-r8-reoffer-a", envelope=env_a, wait_ms=0),
                 idempotency_key="idem-r8-reoffer-a",
             )
         assert err_a.value.status_code == 503
@@ -361,7 +361,7 @@ def test_reoffered_pending_block_uses_full_quorum_limit_across_all_paths(
         )
         with pytest.raises(LedgerClientError):
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-r8-reoffer-b", envelope=env_b, wait_ms=10),
+                LedgerOpRequest(operation_id="op-r8-reoffer-b", envelope=env_b, wait_ms=0),
                 idempotency_key="idem-r8-reoffer-b",
             )
         pending_b = seq._store.get_pending_proposal()  # noqa: SLF001
@@ -416,7 +416,7 @@ def test_reoffered_pending_block_uses_full_quorum_limit_across_all_paths(
         )
         with pytest.raises(LedgerClientError):
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-r8-reoffer-c", envelope=env_c, wait_ms=10),
+                LedgerOpRequest(operation_id="op-r8-reoffer-c", envelope=env_c, wait_ms=0),
                 idempotency_key="idem-r8-reoffer-c",
             )
         pending_c = seq._store.get_pending_proposal()  # noqa: SLF001
@@ -547,8 +547,8 @@ def test_cr_ledger_r11_02_get_ledger_account_includes_bond_lien_rows(
         assert "lien:act1-secondary" in alex_by_ref
         assert alex_by_ref["lien:act1-primary"].kind == "lien"
         assert alex_by_ref["lien:act1-secondary"].kind == "lien"
-        assert parse_amount(alex_by_ref["lien:act1-primary"].booked) == primary["seller_lien"]
-        assert parse_amount(alex_by_ref["lien:act1-secondary"].booked) == secondary["seller_lien"]
+        assert parse_amount(alex_by_ref["lien:act1-primary"].booked) == primary["lien"]
+        assert parse_amount(alex_by_ref["lien:act1-secondary"].booked) == secondary["lien"]
         lien_total = sum(parse_amount(r.live) for r in alex_acct.accounts if r.kind == "lien")
         assert lien_total == act1["liens_total"]
 
@@ -632,4 +632,4 @@ def test_cr_ledger_r11_02_get_ledger_account_includes_bond_lien_rows(
         assert rel_resp.status == "FINAL"
         alex_after_rel = {r.account_ref: r for r in client.get_ledger_account("alex").accounts}
         assert alex_after_rel["lien:act1-secondary"].live == "0"
-        assert parse_amount(alex_after_rel["lien:act1-primary"].live) == primary["seller_lien"]
+        assert parse_amount(alex_after_rel["lien:act1-primary"].live) == primary["lien"]
