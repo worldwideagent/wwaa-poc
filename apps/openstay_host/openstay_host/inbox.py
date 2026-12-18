@@ -32,6 +32,7 @@ _RETURNED = "Refundable hold returned"
 _PAID_TO_YOU = "Paid to you"
 _NAME_ORDER = {"Stay hold": 0, "Refundable hold": 1, "Hold": 2}
 # Settled-table order. The returned row is named for the guest at render time.
+# Demurrage from two holds would otherwise share one label.
 _SETTLED_FIELDS = (_PAYEE, _DEMURRAGE, _REBATE, _BOND, _RETURNED)
 _STORY_ROLES = frozenset(
     {
@@ -119,7 +120,7 @@ class HoldRow:
 
 @dataclass(frozen=True, slots=True)
 class SettledRow:
-    """One settled figure. The same label may name two holds; the amounts stay apart."""
+    """One settled figure. Demurrage names its hold; the amount string stays verbatim."""
 
     label: str
     amount: DisplayAmount
@@ -402,6 +403,14 @@ def _role_for(hold_id: str, listing: Listing, state: str, fields: Mapping[str, D
     return "Hold"
 
 
+def _demurrage_label(hold_name: str) -> str:
+    """Name the hold a demurrage figure came from. The amount string is not changed."""
+    qualifier = " ".join(hold_name.casefold().split())
+    if not qualifier:
+        return _DEMURRAGE
+    return f"{_DEMURRAGE} ({qualifier})"
+
+
 def _hold_name(accum: _HoldAccum, listing: Listing) -> str:
     names: list[str] = []
     for hold_id in accum.hold_ids:
@@ -477,7 +486,7 @@ def _ledger(
     )
     settled: list[SettledRow] = []
     for field_label in _SETTLED_FIELDS:
-        for _row_name, accum in named:
+        for hold_name, accum in named:
             amount = accum.fields.get(field_label)
             if amount is None:
                 continue
@@ -485,6 +494,8 @@ def _ledger(
                 label = _PAID_TO_YOU
             elif field_label == _RETURNED:
                 label = f"Refundable hold returned to {guest}"
+            elif field_label == _DEMURRAGE:
+                label = _demurrage_label(hold_name)
             else:
                 label = field_label
             settled.append(SettledRow(label=label, amount=amount))

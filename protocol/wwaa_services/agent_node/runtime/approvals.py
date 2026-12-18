@@ -731,6 +731,10 @@ class ApprovalManager:
             },
             payload={"policy_epoch": new_epoch_str, "record_type": record_type},
         )
+        if record_type == "client.rebind":
+            bound_account = policy_body.get("account_id")
+            if isinstance(bound_account, str):
+                self._engine.bind_runtime(bound_account)
 
     def _emit_approval_resolved(self, approval_request_digest: str, status_val: str) -> None:
         self._engine.emit_event(

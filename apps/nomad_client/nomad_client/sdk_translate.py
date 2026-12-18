@@ -46,8 +46,16 @@ from nomad_client.port import (
 PRINCIPAL_ROUTE = "GET /agent/v1/principal"
 BALANCES_ROUTE = "GET /agent/v1/balances"
 HOLDS_ROUTE = "GET /agent/v1/holds"
-TERMS_ROUTE = "GET /agent/v1/terms/{term_cid}"
 EVENTS_ROUTE = "GET /agent/v1/events"
+
+
+def terms_route(term_cid: str) -> str:
+    """Concrete Local Agent route for one node-issued term id.
+
+    The cid is the node's string, copied verbatim. A template such as
+    ``{term_cid}`` is not a path the amount probe can fetch.
+    """
+    return f"GET /agent/v1/terms/{term_cid}"
 
 
 def amount_view(amount: str, display: str, route: str, pointer: str) -> AmountView:
@@ -385,7 +393,7 @@ def offer_view(
         damage_hold = amount_view(
             terms.hold_previews[1].principal_amount,
             terms.hold_previews[1].principal_amount_display,
-            TERMS_ROUTE,
+            terms_route(terms.term_cid),
             "/hold_previews/1/principal_amount_display",
         )
     nights = offer.payload.get("nights")
@@ -409,7 +417,7 @@ def offer_view(
         stay_price_micro=amount_view(
             terms.protocol_terms.price,
             terms.protocol_terms.price_display,
-            TERMS_ROUTE,
+            terms_route(terms.term_cid),
             "/protocol_terms/price_display",
         ),
         damage_hold_micro=damage_hold,
@@ -417,7 +425,7 @@ def offer_view(
         all_in_total_micro=amount_view(
             terms.all_in_total.amount,
             terms.all_in_total.amount_display,
-            TERMS_ROUTE,
+            terms_route(terms.term_cid),
             "/all_in_total/amount_display",
         ),
         lien_micro=None,
