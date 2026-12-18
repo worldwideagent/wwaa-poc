@@ -67,6 +67,7 @@ dd { margin: 0; font-weight: 600; }
 .meta { color: var(--muted); font-size: 0.88rem; }
 .note, .empty { color: var(--muted); }
 .warning-text, .fail-text { color: var(--red); font-weight: 750; }
+.rejected-votes { margin: 0 0 1rem; padding: 0.8rem 1rem; border: 1px solid var(--red); border-radius: 8px; background: var(--red-bg); color: var(--red); font-weight: 700; }
 .pass-text { color: var(--green); font-weight: 750; }
 .table-wrap { width: 100%; overflow-x: auto; margin: 0.6rem 0 1rem; border: 1px solid var(--line); border-radius: 9px; background: white; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
