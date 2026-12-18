@@ -11,9 +11,10 @@ on every step:
 4. No caller input ever puts the sequencer into a halted state.
 
 Environment variable ``WWAA_LEDGER_PROP_EXAMPLES`` controls the Hypothesis
-``max_examples`` count (default ``6`` random sequences of ``5-8`` steps for
-the fast tier, plus the explicit ``@example`` sequences that always run; set
-higher for deeper property runs).
+``max_examples`` count (default ``6`` random sequences of ``6-8`` steps for
+the fast tier — each guaranteeing at least one evidence settlement and one
+past-limit slice disposal — plus the explicit ``@example`` sequences that
+always run; set higher for deeper property runs).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
 from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.ledger_node.contract import (
     LedgerClientError,
+    LedgerEvidenceItem,
     LedgerOpRequest,
     SyncASGITransport,
 )
@@ -55,6 +57,11 @@ from .conftest import (
 )
 from .test_recheck1_repro import _make_terms, _snapshot_state
 from .test_recheck2_repro import _sign_bilateral_disposition, _sign_two_party_obs_statement
+from .test_ruling19_evidence_repro import (
+    _make_obs_statement,
+    _sign_obs_block,
+    _unsigned_hold_settle_env,
+)
 
 PROP_EXAMPLES_ENV = "WWAA_LEDGER_PROP_EXAMPLES"
 DEFAULT_PROP_EXAMPLES = 6
@@ -115,13 +122,38 @@ _STEP_STRATEGY = st.one_of(
         st.sampled_from(["shared-op-a", "shared-op-b", "sys"]),
     ),
     st.tuples(
+        st.just("evidence_settle"),
+        st.booleans(),  # check_replay_and_reuse
+    ),
+    st.tuples(
+        st.just("past_limit_slice_dispose"),
+        st.sampled_from(["all_payee", "split", "all_payer"]),
+        st.integers(min_value=1, max_value=2),  # extra epochs past limit_epoch
+    ),
+    st.tuples(
         st.just("raw_hostile_http"),
         _HOSTILE_IDS,
         _HOSTILE_IDS,
     ),
 )
 
-_SEQUENCE_STRATEGY = st.lists(_STEP_STRATEGY, min_size=5, max_size=8)
+
+@st.composite
+def _sequence_strategy(draw: st.DrawFn) -> list[tuple[Any, ...]]:
+    """Generate 6-8 step sequences guaranteeing >=1 evidence settlement and >=1 past-limit slice disposal."""
+    core = draw(st.lists(_STEP_STRATEGY, min_size=4, max_size=6))
+    ev_step = draw(st.tuples(st.just("evidence_settle"), st.booleans()))
+    pl_step = draw(
+        st.tuples(
+            st.just("past_limit_slice_dispose"),
+            st.sampled_from(["all_payee", "split", "all_payer"]),
+            st.integers(min_value=1, max_value=2),
+        )
+    )
+    return list(draw(st.permutations([*core, ev_step, pl_step])))
+
+
+_SEQUENCE_STRATEGY = _sequence_strategy()
 
 
 def _assert_replicas_and_conservation(ledger: Any) -> None:
@@ -283,6 +315,15 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
     steps=[
         ("cobatch_conflict",),
         ("precheck_validator_refusal",),
+        ("clock_jump", 1),
+    ]
+)
+# Explicit example 5 (Part C): unsigned evidence HOLD_SETTLE (Ruling 19) + past-limit slice disposal (S18).
+@example(
+    steps=[
+        ("open_hold", "settle", 4, 0, "normal"),
+        ("evidence_settle", True),
+        ("past_limit_slice_dispose", "all_payee", 2),
         ("clock_jump", 1),
     ]
 )
@@ -939,6 +980,241 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         )
                         assert exc.status_code == 409
                         assert _snapshot_state(ledger, holds=all_hids) == snap_before
+
+            elif kind == "evidence_settle":
+                # Part C / Ruling 19: unsigned vouch.instruction HOLD_SETTLE backed by obs.cosigned evidence.
+                _, check_replay_and_reuse = step
+                cur_ep = parse_index(client.get_healthz().current_epoch)
+                settle_open = [
+                    h
+                    for h in tracked_holds
+                    if h["default_action"] == "settle"
+                    and client.get_ledger_hold(h["hold_id"]).state == "OPEN"
+                    and cur_ep < h["limit_epoch"]
+                ]
+                target_h: dict[str, Any] | None = settle_open[0] if settle_open else None
+                if target_h is None:
+                    hid = f"hold-p-ev-{step_idx}-{secrets.token_hex(3)}"
+                    open_op = f"op-p-ev-open-{step_idx}"
+                    ev_terms, ev_cid = _make_terms(
+                        ledger.genesis,
+                        holds=[
+                            {
+                                "hold_id": hid,
+                                "amount": "10000000",
+                                "release_rule_digest": rule_set,
+                                "max_hold_epochs": "6",
+                                "default_action": "settle",
+                                "settle_slot": "poc:completion",
+                            }
+                        ],
+                        observation_slots=["poc:completion"],
+                        tag=f"prop-ev-{step_idx}-{secrets.token_hex(2)}",
+                    )
+                    open_r = client.submit_ledger_op(
+                        LedgerOpRequest(
+                            operation_id=open_op,
+                            envelope=sign_wwap_envelope(
+                                crypto_rig,
+                                ledger.genesis,
+                                account_id="sam",
+                                payload_type="terms",
+                                payload=ev_terms,
+                                operation_id=open_op,
+                                mandate_digest=sam_mandate,
+                            ),
+                        ),
+                        idempotency_key=f"idem-{open_op}",
+                    )
+                    assert open_r.status == "FINAL"
+                    target_h = {
+                        "hold_id": hid,
+                        "term_cid": ev_cid,
+                        "default_action": "settle",
+                        "principal": 10_000_000,
+                        "limit_epoch": cur_ep + 6,
+                        "claim_window": 0,
+                        "is_s6_decoy": False,
+                    }
+                    tracked_holds.append(target_h)
+                    all_hids = tuple(h["hold_id"] for h in tracked_holds)
+
+                stmt = _make_obs_statement(
+                    subject_ref=target_h["term_cid"],
+                    slot="poc:completion",
+                    observed_at=cur_ep,
+                    tag=f"prop-ev-s-{step_idx}-{secrets.token_hex(2)}".encode(),
+                )
+                blk_sam = _sign_obs_block(
+                    crypto_rig,
+                    ledger,
+                    account_id="sam",
+                    statement=stmt,
+                    operation_id=f"op-p-ev-obs-s-{step_idx}",
+                )
+                blk_alex = _sign_obs_block(
+                    crypto_rig,
+                    ledger,
+                    account_id="alex",
+                    statement=stmt,
+                    operation_id=f"op-p-ev-obs-a-{step_idx}",
+                )
+                cosigned = validate(
+                    "obs.cosigned",
+                    {
+                        "schema": "wwaa-poc/obs.cosigned/1",
+                        "statement": stmt,
+                        "att": [blk_sam, blk_alex],
+                    },
+                )
+                cosigned_dig = digest_text(record_digest("obs.cosigned", cosigned))
+                ev_op_id = f"settle-{target_h['hold_id']}"
+                ev_req = LedgerOpRequest(
+                    operation_id=ev_op_id,
+                    envelope=_unsigned_hold_settle_env(
+                        hold_id=target_h["hold_id"],
+                        amount=target_h["principal"],
+                        basis_digest=cosigned_dig,
+                    ),
+                    evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+                )
+                ev_res = client.submit_ledger_op(ev_req, idempotency_key=f"idem-{ev_op_id}")
+                assert ev_res.status == "FINAL"
+                assert ev_res.tx_id is not None and ev_res.tx_id.startswith("sys:evidence-settle:")
+                assert client.get_ledger_hold(target_h["hold_id"]).state == "SETTLED"
+
+                if check_replay_and_reuse:
+                    snap_post_ev = _snapshot_state(ledger, holds=all_hids)
+                    rep_ev = client.submit_ledger_op(ev_req, idempotency_key=f"idem-{ev_op_id}")
+                    assert rep_ev.status == "FINAL"
+                    assert rep_ev.replayed is True
+                    assert rep_ev.tx_id == ev_res.tx_id
+                    assert _snapshot_state(ledger, holds=all_hids) == snap_post_ev
+
+            elif kind == "past_limit_slice_dispose":
+                # Part C / S18: freeze full slice, advance past limit_epoch (within claim_window),
+                # then dispose bilaterally past the limit and check conservation + byte-identical blocks.
+                _, award_mode, extra_ep = step
+                cur_ep = parse_index(client.get_healthz().current_epoch)
+                hid = f"hold-p-pl-{step_idx}-{secrets.token_hex(3)}"
+                open_op = f"op-p-pl-open-{step_idx}"
+                claim_w = extra_ep + 2
+                pl_terms, pl_cid = _make_terms(
+                    ledger.genesis,
+                    holds=[
+                        {
+                            "hold_id": hid,
+                            "amount": "10000000",
+                            "release_rule_digest": rule_rel,
+                            "max_hold_epochs": "1",
+                            "claim_window_epochs": str(claim_w),
+                            "default_action": "release",
+                        }
+                    ],
+                    tag=f"prop-pl-{step_idx}-{secrets.token_hex(2)}",
+                )
+                open_pl = client.submit_ledger_op(
+                    LedgerOpRequest(
+                        operation_id=open_op,
+                        envelope=sign_wwap_envelope(
+                            crypto_rig,
+                            ledger.genesis,
+                            account_id="sam",
+                            payload_type="terms",
+                            payload=pl_terms,
+                            operation_id=open_op,
+                            mandate_digest=sam_mandate,
+                        ),
+                    ),
+                    idempotency_key=f"idem-{open_op}",
+                )
+                assert open_pl.status == "FINAL"
+                tracked_holds.append(
+                    {
+                        "hold_id": hid,
+                        "term_cid": pl_cid,
+                        "default_action": "release",
+                        "principal": 10_000_000,
+                        "limit_epoch": cur_ep + 1,
+                        "claim_window": claim_w,
+                        "is_s6_decoy": False,
+                    }
+                )
+                all_hids = tuple(h["hold_id"] for h in tracked_holds)
+
+                # Freeze full 10,000,000 slice before limit_epoch.
+                frz_case = f"case-p-pl-{step_idx}-{secrets.token_hex(2)}"
+                frz_op = f"op-p-pl-frz-{step_idx}"
+                frz_body = validate(
+                    "dispute.case_intent",
+                    {
+                        "schema": "wwaa-poc/dispute.case_intent/1",
+                        "case_id": frz_case,
+                        "term_cid": pl_cid,
+                        "hold_id": hid,
+                        "claimant_authority_id": "alex",
+                        "respondent_authority_id": "sam",
+                        "alleged_rule": "poc:rule",
+                        "asset_id": FIXTURE_ASSET_ID,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "held_amount": "10000000",
+                        "evidence_digest": digest_text(
+                            digest("wwaa-poc/v1/dispute.case_intent", frz_case.encode("ascii"))
+                        ),
+                        "opened_at": str(cur_ep),
+                    },
+                )
+                frz_r = client.submit_ledger_op(
+                    LedgerOpRequest(
+                        operation_id=frz_op,
+                        envelope=sign_wwap_envelope(
+                            crypto_rig,
+                            ledger.genesis,
+                            account_id="alex",
+                            payload_type="dispute.case_intent",
+                            payload=frz_body,
+                            operation_id=frz_op,
+                        ),
+                    ),
+                    idempotency_key=f"idem-{frz_op}",
+                )
+                assert frz_r.status == "FINAL"
+                assert client.get_ledger_hold(hid).state == "FROZEN"
+
+                # Advance strictly past limit_epoch (1 + extra_ep) while still inside claim_window.
+                hooks.advance_clock(
+                    ClockAdvanceRequest(hours=1 + extra_ep, reason=f"prop-pl-past-limit-{step_idx}"),
+                    idempotency_key=f"clk-p-pl-{step_idx}-{secrets.token_hex(3)}",
+                )
+                h_past = client.get_ledger_hold(hid)
+                assert h_past.state == "FROZEN"
+                assert parse_amount(h_past.live_amount) < 10_000_000
+
+                if award_mode == "all_payee":
+                    rel_amt, pay_amt = 0, 10_000_000
+                elif award_mode == "split":
+                    rel_amt, pay_amt = 5_000_000, 5_000_000
+                else:
+                    rel_amt, pay_amt = 10_000_000, 0
+
+                disp_op = f"op-p-pl-disp-{step_idx}"
+                disp_env = _sign_bilateral_disposition(
+                    crypto_rig,
+                    ledger.genesis,
+                    hold_id=hid,
+                    term_cid=pl_cid,
+                    held_amount=10_000_000,
+                    release_amount=rel_amt,
+                    payee_award=pay_amt,
+                    op_id=disp_op,
+                    case_id=frz_case,
+                )
+                disp_r = client.submit_ledger_op(
+                    LedgerOpRequest(operation_id=disp_op, envelope=disp_env),
+                    idempotency_key=f"idem-{disp_op}",
+                )
+                assert disp_r.status == "FINAL"
+                assert client.get_ledger_hold(hid).state == "RELEASED"
 
             elif kind == "raw_hostile_http":
                 _, hostile_op, hostile_idem = step
