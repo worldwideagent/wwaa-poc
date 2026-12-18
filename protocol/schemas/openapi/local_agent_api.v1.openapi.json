@@ -2293,6 +2293,9 @@
       "HoldUpdatedPayload": {
         "additionalProperties": false,
         "dependentRequired": {
+          "bond_lien_released": [
+            "bond_lien_released_display"
+          ],
           "demurrage": [
             "demurrage_display"
           ],
@@ -2312,8 +2315,35 @@
             "returned_display"
           ]
         },
-        "description": "Payload of hold.updated. Each present amount requires its display twin.",
+        "description": "Payload of hold.updated. Each present amount requires its display twin.\n\n``state: OPEN`` is already in ``HoldStateName``. The payee's node emits it\nthe first time the ledger reports a known hold OPEN. ``operation.updated``\nis also emitted when reconcile changes a stage, with payload\n``{operation_id, action_kind, stage, decision, reconciled: true}``, and on\nthe sender after DELIVER_SEALED. Neither sentence adds a field.",
         "properties": {
+          "bond_lien_released": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bond Lien Released"
+          },
+          "bond_lien_released_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Bond Lien Released Display"
+          },
           "demurrage": {
             "anyOf": [
               {
