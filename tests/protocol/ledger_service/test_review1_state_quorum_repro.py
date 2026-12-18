@@ -1006,6 +1006,7 @@ def test_finding_16_17_22_validator_crash_between_writes_recovers_and_healthz_ho
             idempotency_key="clk-crash-1",
         )
         assert clk1.checkpoint_seq == "1"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
 
         # Immediately after the interrupted write, validator-2 MUST report degraded health (never falsely ok).
         h2 = ledger.validator_clients["validator-2"].get_healthz()
@@ -1029,6 +1030,7 @@ def test_finding_16_17_22_validator_crash_between_writes_recovers_and_healthz_ho
             idempotency_key="clk-crash-2",
         )
         assert clk2.checkpoint_seq == "2"
+        assert ledger2.wait_for_final_delivery(timeout=15.0)
         h2_after = ledger2.validator_clients["validator-2"].get_healthz()
         assert h2_after.status == "ok"
         assert h2_after.head_sequence == "2"

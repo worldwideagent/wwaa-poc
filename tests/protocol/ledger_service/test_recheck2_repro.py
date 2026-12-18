@@ -394,6 +394,7 @@ def test_s2_account_status_checkpoint_anchor_moves_after_non_policy_block_and_ga
         assert result.decision is Decision.ALLOW, f"gate rejected at height 1: {result.reason_codes}"
 
         # Validators must have identical registry substate digest to sequencer.
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert ledger._sequencer is not None  # noqa: SLF001
         seq_reg = ledger._sequencer._meta.state_digest()  # noqa: SLF001
         for vid, vsvc in ledger._validators.items():  # noqa: SLF001

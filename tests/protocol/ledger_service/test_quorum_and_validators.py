@@ -78,6 +78,7 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
             idempotency_key="clk-catchup-1",
         )
         assert clk.checkpoint_seq == "3"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert ledger.validator_clients["validator-3"].get_healthz().head_sequence == "3"
 
 

@@ -72,6 +72,7 @@ def _assert_replicas_conserve(ledger: Any) -> None:
                 totals[str(p["asset_id"])] += amt if p["direction"] == "CREDIT" else -amt
             for asset, net in totals.items():
                 assert net == 0, f"block {h} tx {tx['tx_id']} unbalanced for {asset}: {net}"
+    assert ledger.wait_for_final_delivery(timeout=15.0)
     for vid, vsvc in ledger._validators.items():  # noqa: SLF001
         assert vsvc._meta is not None  # noqa: SLF001
         assert replica_substates(vsvc._journal, vsvc._meta) == seq_substates, f"{vid} diverged"

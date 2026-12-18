@@ -192,6 +192,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
                 idempotency_key="clk-u3-1",
             )
             assert clk1.checkpoint_seq == "1"
+            assert ledger.wait_for_final_delivery(timeout=15.0)
             assert fail_votes["hits"] >= 2
             assert v2_client.get_healthz().status == "degraded"
         finally:
@@ -206,6 +207,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-2",
         )
         assert clk2.checkpoint_seq == "2"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         v2_health = v2_client.get_healthz()
         assert v2_health.status == "ok"
         assert v2_health.head_sequence == "2"
@@ -249,6 +251,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-4",
         )
         assert clk4.checkpoint_seq == "4"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert v2_client.get_healthz().status == "ok"
         assert v2_client.get_healthz().head_sequence == "4"
         v2_vote4 = v2._vote_store.get_vote(4)  # noqa: SLF001
@@ -271,6 +274,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
                 idempotency_key="clk-u3-5",
             )
             assert clk5.checkpoint_seq == "5"
+            assert ledger.wait_for_final_delivery(timeout=15.0)
             assert v2_client.get_healthz().status == "degraded"
             assert ledger._sequencer is not None  # noqa: SLF001
             prop5 = ValidatorProposalRequest.model_validate(
@@ -290,6 +294,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-6",
         )
         assert clk6.checkpoint_seq == "6"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert v2_client.get_healthz().status == "ok"
         assert v2_client.get_healthz().head_sequence == "6"
         v2_vote6 = v2._vote_store.get_vote(6)  # noqa: SLF001
@@ -301,6 +306,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-7",
         )
         assert clk7.checkpoint_seq == "7"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert len(ledger.client.get_checkpoint("7").signatures) == 3
         assert v2_client.get_healthz().status == "ok"
         assert v2_client.get_healthz().head_sequence == "7"

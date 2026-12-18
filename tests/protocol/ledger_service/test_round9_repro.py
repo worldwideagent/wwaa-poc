@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import json
+import threading
 from typing import Any
 
-from wwaa_core.canonical import format_amount, format_hex, parse_amount
+import httpx
+from wwaa_core.canonical import format_amount, format_hex, parse_amount, parse_index
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode
@@ -435,3 +439,113 @@ def test_nlsec02_evidence_hold_settle_cannot_poison_scope_or_409_equivalent_repl
         assert eq_replay.status == "FINAL"
         assert eq_replay.replayed is True
         assert eq_replay.tx_id == good_res.tx_id
+
+
+def test_tmo06_final_delivery_after_commit_outside_cut_lock_and_nonblocking_catchup(
+    crypto_rig: SessionCryptoRig,
+) -> None:
+    """TMO-06: slow 3rd validator signing or catching up must not hold _cut_lock or delay commit/next block."""
+    with crypto_rig.new_ledger(
+        signing_profile=SigningProfile.TEST_128F,
+        quorum_timeout_ms=5000,
+    ) as ledger:
+        client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
+        seq_svc = ledger._sequencer  # noqa: SLF001
+        assert seq_svc is not None
+        v3 = ledger._validators["validator-3"]  # noqa: SLF001
+
+        # Gate validator-3 inside sign_fn on its very next signature (block 1), holding v3._lock
+        # exactly like a 6.5 s SLH-DSA-128s signature on the real stack.
+        sign_entered = threading.Event()
+        sign_release = threading.Event()
+        sign_finished = threading.Event()
+        orig_sign_fn = v3.keystore.sign_fn
+        gate_armed = {"active": True}
+
+        def _gated_sign_fn(suite_id: str, canonical_ctx_bytes: bytes) -> bytes:
+            if gate_armed["active"]:
+                gate_armed["active"] = False
+                sign_entered.set()
+                sign_release.wait()
+                try:
+                    return orig_sign_fn(suite_id, canonical_ctx_bytes)
+                finally:
+                    sign_finished.set()
+            return orig_sign_fn(suite_id, canonical_ctx_bytes)
+
+        # Observe when POST /validator/v1/finals for block 1 reaches validator-3's transport:
+        # at that instant, block 1 must ALREADY be committed on sequencer and _cut_lock must be free.
+        final1_seen = threading.Event()
+        final1_observed: dict[str, Any] = {}
+        v3_client_on_seq = seq_svc._validators["validator-3"]  # noqa: SLF001
+        orig_v3_transport = v3_client_on_seq._http._transport  # noqa: SLF001
+
+        class _ObservingTransport(httpx.BaseTransport):
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                if request.url.path == "/validator/v1/finals":
+                    payload = json.loads(request.content.decode("utf-8"))
+                    fseq = parse_index(payload["finalized_checkpoint"]["body"]["sequence"])
+                    if fseq == 1 and not final1_seen.is_set():
+                        final1_observed["cut_lock_held"] = seq_svc._cut_lock.locked()  # noqa: SLF001
+                        final1_observed["committed_seq"] = client.get_latest_checkpoint().body["sequence"]
+                        final1_seen.set()
+                return orig_v3_transport.handle_request(request)
+
+        # Track concurrent _catch_up_validator_to calls per validator to prove single-flight (TMO-06).
+        orig_catchup = seq_svc._catch_up_validator_to  # noqa: SLF001
+        cu_lock = threading.Lock()
+        active_cu: dict[str, int] = {}
+        max_cu: dict[str, int] = {}
+
+        def _tracked_catchup(vid: str, vclient: Any, target_seq: int) -> bool:
+            with cu_lock:
+                cur = active_cu.get(vid, 0) + 1
+                active_cu[vid] = cur
+                max_cu[vid] = max(max_cu.get(vid, 0), cur)
+            try:
+                return orig_catchup(vid, vclient, target_seq)
+            finally:
+                with cu_lock:
+                    active_cu[vid] -= 1
+
+        seq_svc._catch_up_validator_to = _tracked_catchup  # type: ignore[method-assign]  # noqa: SLF001
+        v3.keystore.sign_fn = _gated_sign_fn  # type: ignore[method-assign]
+        v3_client_on_seq._http._transport = _ObservingTransport()  # noqa: SLF001
+        try:
+            # Submit block 1 while validator-3 is held inside sign_fn.
+            clk1 = hooks.advance_clock(
+                ClockAdvanceRequest(hours=1, reason="tmo06 block 1"),
+                idempotency_key="clk-tmo06-1",
+            )
+            assert clk1.checkpoint_seq == "1"
+            assert sign_entered.is_set(), "validator-3 should have started signing block 1"
+            assert not sign_finished.is_set(), (
+                "block 1 must commit without waiting for the slow 3rd validator to finish signing"
+            )
+
+            # Final delivery to v3 must have started AFTER commit and OUTSIDE _cut_lock.
+            assert final1_seen.wait(timeout=5.0)
+            assert final1_observed["committed_seq"] == "1"
+            assert final1_observed["cut_lock_held"] is False
+
+            # Submit block 2 while validator-3 is STILL held inside block 1's sign_fn!
+            clk2 = hooks.advance_clock(
+                ClockAdvanceRequest(hours=1, reason="tmo06 block 2"),
+                idempotency_key="clk-tmo06-2",
+            )
+            assert clk2.checkpoint_seq == "2"
+            assert not sign_finished.is_set()
+        finally:
+            sign_release.set()
+            v3.keystore.sign_fn = orig_sign_fn  # type: ignore[method-assign]
+            v3_client_on_seq._http._transport = orig_v3_transport  # noqa: SLF001
+
+        # Wait for background delivery/catch-up to bring validator-3 up to height 2.
+        assert seq_svc.wait_for_final_delivery(timeout=15.0)
+        seq_svc._catch_up_validator_to = orig_catchup  # type: ignore[method-assign]  # noqa: SLF001
+        assert max_cu.get("validator-3", 0) == 1
+        h3 = ledger.validator_clients["validator-3"].get_healthz()
+        assert h3.status == "ok"
+        assert h3.head_sequence == "2"

@@ -52,6 +52,7 @@ def _assert_all_blocks_conserve_and_agree(ledger: Any) -> None:
                 totals[asset] += amt if posting["direction"] == "CREDIT" else -amt
             for asset, net in totals.items():
                 assert net == 0, f"block {h} tx {tx['tx_id']} unbalanced for {asset}: {net}"
+    assert ledger.wait_for_final_delivery(timeout=15.0)
     for vid, vsvc in ledger._validators.items():  # noqa: SLF001
         assert vsvc._meta is not None  # noqa: SLF001
         assert replica_substates(vsvc._journal, vsvc._meta) == seq_substates, f"{vid} substates diverged"

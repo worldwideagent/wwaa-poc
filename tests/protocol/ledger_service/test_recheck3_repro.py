@@ -371,6 +371,7 @@ def test_t3_validator_transient_proposal_clone_failure_recovers_without_restart(
                 idempotency_key="clk-t3-1",
             )
             assert clk1.checkpoint_seq == "1"
+            assert ledger.wait_for_final_delivery(timeout=15.0)
             assert injected["hit"] is True
 
         # Fault is now cleared (NO restart, NO manual flag reset!).
@@ -381,6 +382,7 @@ def test_t3_validator_transient_proposal_clone_failure_recovers_without_restart(
             idempotency_key="clk-t3-2",
         )
         assert clk2.checkpoint_seq == "2"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         v2_health2 = ledger.validator_clients["validator-2"].get_healthz()
         assert v2_health2.status == "ok"
         assert v2_health2.head_sequence == "2"
@@ -392,6 +394,7 @@ def test_t3_validator_transient_proposal_clone_failure_recovers_without_restart(
             idempotency_key="clk-t3-3",
         )
         assert clk3.checkpoint_seq == "3"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         cp3 = ledger.client.get_checkpoint("3")
         assert len(cp3.signatures) == 3
         assert ledger.validator_clients["validator-2"].get_healthz().status == "ok"

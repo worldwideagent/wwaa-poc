@@ -192,6 +192,7 @@ class InProcessLedger:
             validator_clients=self._validator_clients,
         )
         self._sequencer.start()
+        self._sequencer.wait_for_final_delivery(timeout=15.0)
         self._sequencer_app = self._sequencer.create_app()
         self._hooks_app = self._sequencer.create_hooks_app(enabled=self.demo_hooks)
 
@@ -302,6 +303,12 @@ class InProcessLedger:
         if self._sequencer is None:
             raise RuntimeError("InProcessLedger is not started")
         return self._sequencer.retry_pending(wait_ms=wait_ms)
+
+    def wait_for_final_delivery(self, timeout: float | None = None) -> bool:
+        """Wait for all scheduled background final deliveries and catch-ups to finish."""
+        if self._sequencer is None:
+            raise RuntimeError("InProcessLedger is not started")
+        return self._sequencer.wait_for_final_delivery(timeout=timeout)
 
     def hold_batcher(self) -> None:
         """Pause batch release so test threads can enqueue deterministically before cutting."""
