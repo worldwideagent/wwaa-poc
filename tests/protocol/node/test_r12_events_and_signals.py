@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import format_display, parse_amount
 from wwaa_core.dst import FIXTURE_ASSET_ID
@@ -15,12 +16,17 @@ from wwaa_services.agent_node.api_contract import (
     DraftIntentRequest,
     DraftProposedParams,
     ProtocolTermsInput,
+    SealedCreateRequest,
     TermsDraftRequest,
 )
 from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
 
-from tests.protocol.node.conftest import NodeTestCluster
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.protocol.node.conftest import LocalApiError, NodeTestCluster
+from tests.stubnode.act1 import (
+    ACT1_DEFAULT_APP_TERMS,
+    ACT1_DEFAULT_PROTOCOL_TERMS,
+    ACT1_SEALED_PLAINTEXT,
+)
 
 
 def _setup_accepted_terms(cluster: NodeTestCluster, *, suffix: str) -> Any:
@@ -346,3 +352,90 @@ def test_r12_booking_paid_signal_and_list_holds_omits_unpaid_provider_holds(
         and ev.payload.get("state") == "SETTLED"
     ]
     assert len(alex_settled_evs) == 1
+
+
+def test_r12_sealed_unfinal_stable_idempotency_and_delivery_operation_updated_event(
+    cluster: NodeTestCluster,
+) -> None:
+    """Ledger: FakeLedgerSequencer. ACCESS-8 stable unfinal sealed refusal + ACCESS-2 DELIVER_SEALED operation.updated event."""
+    pinned = _setup_accepted_terms(cluster, suffix="sealed-ev")
+
+    req_unfinal = SealedCreateRequest(
+        recipient_authority_id="sam",
+        term_cid=pinned.term_cid,
+        valid_not_before="0",
+        valid_expires_at="168",
+        plaintext=dict(ACT1_SEALED_PLAINTEXT),
+    )
+    signs_before = cluster.alex.delegate_sign_count()
+
+    # Before PAY_HOLD: refusal has stable operation_id and is stored under save_idempotency (ACCESS-8).
+    ref1 = cluster.alex.app_client.create_sealed(req_unfinal, idempotency_key="r12-sealed-unfinal-k1")
+    assert ref1.decision is Decision.DENY
+    assert ref1.stage is Stage.DENIED
+    assert ReasonCode.TERMS_NOT_PINNED in ref1.reason_codes
+    assert ref1.sealed_id is None
+    assert ref1.signer_invoked is False
+    assert ref1.operation_id.startswith("sealed-unfinal-")
+    assert cluster.alex.delegate_sign_count() == signs_before
+
+    # Replay with same idempotency_key + same body returns the exact same stable operation_id.
+    ref1_replay = cluster.alex.app_client.create_sealed(req_unfinal, idempotency_key="r12-sealed-unfinal-k1")
+    assert ref1_replay.operation_id == ref1.operation_id
+    assert ref1_replay.decision is Decision.DENY
+
+    # Reusing the same idempotency_key with a different body gets 409 IDEMPOTENCY_KEY_REUSED.
+    req_other_body = SealedCreateRequest(
+        recipient_authority_id="sam",
+        term_cid=pinned.term_cid,
+        valid_not_before="0",
+        valid_expires_at="160",
+        plaintext=dict(ACT1_SEALED_PLAINTEXT),
+    )
+    with pytest.raises(LocalApiError) as conflict_exc:
+        cluster.alex.app_client.create_sealed(req_other_body, idempotency_key="r12-sealed-unfinal-k1")
+    assert conflict_exc.value.status_code == 409
+
+    # Different idempotency_key derives a different stable operation_id.
+    ref2 = cluster.alex.app_client.create_sealed(req_unfinal, idempotency_key="r12-sealed-unfinal-k2")
+    assert ref2.operation_id.startswith("sealed-unfinal-")
+    assert ref2.operation_id != ref1.operation_id
+
+    # Now Sam pays the hold -> Alex DELIVER_SEALED succeeds and emits operation.updated (ACCESS-2).
+    pay = cluster.sam.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r12-sealed-pay",
+            action_kind=ActionKind.PAY_HOLD,
+            recipient_authority_id="alex",
+            purpose="openstay:book",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r12-sealed-pay",
+    )
+    assert pay.stage is Stage.CONFIRMED
+
+    events_before_sealed = cluster.alex.app_client.get_events(limit=200).events
+    sealed = cluster.alex.app_client.create_sealed(req_unfinal, idempotency_key="r12-sealed-ok")
+    assert sealed.decision is Decision.ALLOW
+    assert sealed.stage is Stage.CONFIRMED
+    assert sealed.sealed_id is not None
+
+    events_after_sealed = cluster.alex.app_client.get_events(limit=200).events
+    new_sealed_ops = [
+        ev
+        for ev in events_after_sealed[len(events_before_sealed) :]
+        if ev.kind == "operation.updated" and ev.operation_id == sealed.operation_id
+    ]
+    assert len(new_sealed_ops) == 1
+    ev = new_sealed_ops[0]
+    assert ev.term_cid == pinned.term_cid
+    assert ev.verification.verified is True
+    assert ev.verification.sender_authority_id == "alex"
+    assert ev.payload == {
+        "operation_id": sealed.operation_id,
+        "action_kind": ActionKind.DELIVER_SEALED.value,
+        "stage": Stage.CONFIRMED.value,
+        "decision": Decision.ALLOW.value,
+    }
