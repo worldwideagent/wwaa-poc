@@ -9,6 +9,7 @@ from wwaa_core.canonical import dumps, loads_strict
 from wwaa_core.dst import digest, digest_text, object_digest, tag_for
 from wwaa_core.spine import MemoryClass, RevisionStatus, Store
 from wwaa_core.spine_bom import build, verify
+from wwaa_core.types import SchemaError, validate
 from wwaa_core.types.examples import D
 
 GENESIS_DIGEST = D(1200)
@@ -163,3 +164,25 @@ def test_genesis_seed_export_replays_with_provenance() -> None:
     assert replayed.revision(revision.revision_id).status is RevisionStatus.GENESIS_SEEDED
     assert replayed.head(MemoryClass.PROCEDURES, "module-1").revision_id == revision.revision_id
     assert replayed.verify_chain().ok
+
+
+def test_loaded_genesis_event_matches_frozen_validation_bytes() -> None:
+    store = Store()
+    header, payload = _revision()
+    _load(store, header, payload)
+    event = store.events()[0].body
+    frozen = validate("spine.memory_event", event)
+    assert dumps(frozen) == dumps(event)
+    assert store._validate_genesis_event(event) == frozen
+
+
+def test_genesis_fields_on_another_kind_are_refused_by_frozen_validator() -> None:
+    store = Store()
+    header, payload = _revision()
+    _load(store, header, payload)
+    forged = store.events()[0].body
+    forged["event_type"] = "REVISION_APPENDED"
+    with pytest.raises(SchemaError, match="refused on this event kind"):
+        validate("spine.memory_event", forged)
+    with pytest.raises(SchemaError, match="refused on this event kind"):
+        store._validate_genesis_event(forged)
