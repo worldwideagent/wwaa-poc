@@ -615,3 +615,46 @@ These were decided by the integrator when a merged package or a cross-check rais
       reviewed scenario (S1, S5, S6, S14, a hold-limit crossing) and one where the reserved-prefix
       check passes but the validators' function refuses, so the sequencer pre-check is what
       stops it. A test name or docstring never claims a case its body does not run.
+
+22. **Act 1 on the real stack** (from the stack-gap diagnosis of 18 December 2026, when the
+    whole stack first ran and the scripted story stopped at its second step because every app,
+    the owner console's inbox, the control page and the narrative had been built against
+    stand-ins that already held the end state)
+    - **An empty start is a state, not a failure.** A fresh node answers reads with 200 and empty
+      lists. Every page renders that state with the action that leaves it ("No mandate yet" with
+      "Request mandate"; "No published offer" with the offer form); 503 is only for a node that
+      cannot be reached or answered with a server error. No page shows a made-up value (ruling 21).
+      Errors from the node render as pages in the app's layout, never as raw JSON.
+    - **Both owners approve on stage.** Sam's mandate (guest) and Alex's provider mandate (host)
+      are each requested from the app and approved on the owner console with the cold root. The
+      story gains Alex's approval beat; the cold-root signature cap of six still holds.
+    - **The owner console asks the nodes what is pending**, through the existing
+      `GET /owner/v1/approval-requests`; opening a hand-off URL is a shortcut, not the only way in.
+    - **Counterparties come from the genesis directory**, through `GET /agent/v1/peers` (account
+      and node ids only; addresses never leave the node). A mandate names the peers it may deal
+      with; the request form defaults to all peers. That is looser than the design's per-deal
+      recipient rules and is recorded in `LIMITATIONS_AND_RECONCILIATION.md`.
+    - **The node issues every content id an app uses**: terms (`term_cid`), the provider's bond
+      binding (a null `bond_ref` binds the caller's own genesis bond), and rule, predicate and
+      dispute digests through `POST /app-schemas`. Refusing ids the node did not issue is left
+      for a later round and recorded.
+    - **Budgets come only from registered mandates.** `GET /agent/v1/principal` lists a mandate
+      and its budget only once the ledger answered FINAL for its registration (ruling 21); the
+      approval flow returns after finality, so the window is short.
+    - **Expiry is index arithmetic, not money**: an app may send `expires_at` as the watermark
+      plus a number of epochs until an additive relative field replaces it.
+    - **Demo controls.** `make web` starts a demo-ready stack: hooks on, with a random token for
+      that run passed as container environment (visible to `docker inspect` on the host; recorded
+      as a limitation of the local demo). Plain `make up` stays hooks-off. Because genesis records
+      the switch, changing it needs fresh volumes (`make down VOLUMES=1`).
+    - **Blocks are counted, not squeezed.** On the real ledger every mandate registration, clock
+      advance and settlement is a block. The stack run reports the real count; the story's budget
+      of nine blocks is a target to revisit when batching is designed, not an acceptance gate.
+    - **One image set.** After any SDK regeneration every app image is rebuilt with the node images,
+      because SDK models forbid unknown fields.
+    - **Acceptance** is the scripted Act 1, run inside the scenario-runner container on a stack
+      started with `make down VOLUMES=1 && make web`, passing every step; then a walk by hand at
+      375 x 812 through the five beats: Sam's mandate approved on the owner console; search,
+      quote and booking in the guest app; the gate's decision, then the door code; checkout and
+      release in the host app; the signed block in the inspector, with its tamper check failing on
+      an altered copy.

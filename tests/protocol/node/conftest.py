@@ -1070,16 +1070,8 @@ class NodeTestCluster:
             with_sequencer=True,
         )
 
-    def _finalize_t1_accepted_registration(self, node: NodeHandle, mandate_digest: str) -> None:
-        """Fixture-only bridge for Ledger finding T1 (LEDGER-RECHECK-3.md) & Ruling 21.
-
-        InProcessLedger currently answers an ``auth.mandate`` registration committed in
-        a finalized block with ``status="ACCEPTED"`` instead of ``"FINAL"`` (finding T1;
-        Ruling 21 requires ``FINAL`` and ledger round 5 is fixing it). The node runtime
-        itself must keep requiring ``FINAL``, so this fixture marks the local mandate row
-        registered ONLY AFTER the ledger actually accepted the registration (never
-        skipping the ledger and never overriding ``REJECTED`` or ``UNKNOWN``).
-        """
+    def _assert_mandate_registered_final(self, node: NodeHandle, mandate_digest: str) -> None:
+        """Assert the node registered the mandate with the real ledger on FINAL (Ruling 18 + Ruling 21)."""
         rows = [
             m
             for m in node.engine.store.list_mandates(active_only=True)
@@ -1087,17 +1079,11 @@ class NodeTestCluster:
         ]
         assert rows, f"mandate {mandate_digest} missing from {node.account_id} store"
         row = rows[-1]
-        if row["ledger_registered"]:
-            return
-        assert row["ledger_registration_status"] == "ACCEPTED", (
-            f"real ledger did not accept auth.mandate registration for {node.account_id}: "
+        assert row["ledger_registered"] is True and row["ledger_registration_status"] == "FINAL", (
+            f"real ledger did not finalize auth.mandate registration for {node.account_id}: "
+            f"registered={row['ledger_registered']!r}, "
             f"status={row['ledger_registration_status']!r}, "
             f"reasons={row.get('ledger_registration_reasons')!r}"
-        )
-        node.engine.store.update_mandate_registration(
-            mandate_digest=mandate_digest,
-            ledger_registered=True,
-            ledger_registration_status="ACCEPTED",
         )
 
     def ensure_alex_provider_mandate(self) -> None:
@@ -1113,7 +1099,7 @@ class NodeTestCluster:
                 self.alex.engine.approvals._apply_verified_mandate(
                     dict(m_body), dict(m_sig), m_digest, epoch
                 )
-                self._finalize_t1_accepted_registration(self.alex, m_digest)
+                self._assert_mandate_registered_final(self.alex, m_digest)
                 return
             self.alex.engine.store.save_mandate(
                 mandate_digest=m_digest,
@@ -1164,7 +1150,7 @@ class NodeTestCluster:
         saved = self.alex.engine.store.list_mandates(active_only=True)
         assert saved
         if self.use_real_ledger:
-            self._finalize_t1_accepted_registration(self.alex, saved[-1]["mandate_digest"])
+            self._assert_mandate_registered_final(self.alex, saved[-1]["mandate_digest"])
         setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
 
     def ensure_sam_buyer_mandate(self) -> str:
@@ -1180,7 +1166,7 @@ class NodeTestCluster:
                 self.sam.engine.approvals._apply_verified_mandate(
                     dict(m_body), dict(m_sig), m_digest, epoch
                 )
-                self._finalize_t1_accepted_registration(self.sam, m_digest)
+                self._assert_mandate_registered_final(self.sam, m_digest)
                 return str(m_body["mandate_id"])
             self.sam.engine.store.save_mandate(
                 mandate_digest=m_digest,
@@ -1240,7 +1226,7 @@ class NodeTestCluster:
         saved = self.sam.engine.store.list_mandates(active_only=True)
         assert saved
         if self.use_real_ledger:
-            self._finalize_t1_accepted_registration(self.sam, saved[-1]["mandate_digest"])
+            self._assert_mandate_registered_final(self.sam, saved[-1]["mandate_digest"])
         setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
         return str(saved[-1]["body"]["mandate_id"])
 

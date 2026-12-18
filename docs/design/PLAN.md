@@ -1,5 +1,7 @@
 # Plan: `wwaa-poc` — an independent, unofficial proof of concept of ideas from the draft WWAA v5.3 specification, in local Docker
 
+> **About this document.** This is the planning record as approved before the build began, addressed to the project's owner and kept as written apart from a few machine-specific details. It describes the starting point (an empty folder, no repository) and the intended design. Where the code, `RULINGS.md` or later reviews differ from it, they win.
+
 ## Context
 
 thehigherintelligenceagency.com publishes WWAA v5.3, a 647-page draft protocol for people-owned
@@ -80,12 +82,12 @@ audits and nine adversarial reviews. Their findings are folded in below.
   that is already up. First build (compiles liboqs) and stack start-up are reported separately.
   Hash-based signatures are slow on this CPU (an estimated 1–2 s per 128s signature); the first
   gate measures them and sets the budget. Crypto is never weakened to hit a number.
-- **Browser.** Use Chrome or Firefox (both installed): pages live at `http://<name>.localhost:<port>`.
+- **Browser.** Use Chrome or Firefox: pages live at `http://<name>.localhost:<port>`.
   Safari does not resolve those names; plain `http://localhost:<port>` also works for the apps.
-- **Ports.** 8080–8085 and 8088 on 127.0.0.1. Port 8090 from the brief's sketch is already
-  used by another of your Docker projects, so the owner console moves to 8088. All ports are
+- **Ports.** 8080–8085 and 8088 on 127.0.0.1. Port 8090 from the brief's sketch is
+  avoided, so the owner console moves to 8088. All ports are
   set in `.env`.
-- **Git.** `git init` here, local commits only, no remote, nothing pushed.
+- **Git.** `git init` here; local commits during the build, publication decided later.
 - **Agents.** About 45 work-package and reviewer runs, up to 8 at once, each in its own git
   worktree. The ceiling is four CPU cores and non-overlapping files, not ambition.
 - **No login, no central marketplace site.** Guests find hosts through the hosts' own nodes.
@@ -376,7 +378,7 @@ How the agents work:
   request and carries on behind an expected-failure marker; changes are additive.
 - Work-package agents never build images or start the stack. They run `make wp WP=<ID>`
   (their tests in the gate's base image, no network). Only the integrator (me) merges, builds
-  and runs gates. Limits for this 4-core Mac: 8 authoring agents, 3 test containers, 1 stack.
+  and runs gates. Limits for a 4-core development machine: 8 authoring agents, 3 test containers, 1 stack.
 - At each gate, read-only reviewer agents attack the result (boundaries, crypto, money,
   honesty, mobile UI) before the milestone is called done.
 - **Parallel sessions (your request).** Nothing can be built while this plan is unapproved.

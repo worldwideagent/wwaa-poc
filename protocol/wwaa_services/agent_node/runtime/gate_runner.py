@@ -1563,7 +1563,10 @@ class GateRunner:
             def _lookup_ledger(oid: str) -> LookupAnswer:
                 nonlocal ledger_accepted_pending
                 try:
-                    st_obj = self._engine.ledger.get_ledger_operation(oid)
+                    st_obj = self._engine.ledger.get_ledger_operation(
+                        oid,
+                        account_id=self._engine.account_id,
+                    )
                 except (LedgerClientError, httpx.HTTPError, OSError):
                     return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
                 if st_obj.status == "FINAL":
