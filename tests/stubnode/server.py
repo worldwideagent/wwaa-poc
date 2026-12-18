@@ -31,6 +31,7 @@ from tests.stubnode.act1 import (
     ACT1_HOLD_PRIMARY_ID,
     ACT1_HOLD_SECONDARY_ID,
     ACT1_MANDATE_APPROVAL_DIGEST,
+    ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST,
     ACT1_OFFER_EPISODE_DIGEST,
     ACT1_OPENAPI_DIGEST,
     ACT1_OWNER_CONSOLE_BASE,
@@ -66,6 +67,7 @@ from tests.stubnode.act1 import (
     FIXTURE_ASSET_ID,
     NAMED_PERSONAS,
     StubPersona,
+    act1_allocation,
     act1_bom_manifest,
     act2_allocation,
     act2_royalty_policy,
@@ -85,6 +87,32 @@ DEFAULT_SNAPSHOT_PATH = (
     / "openapi"
     / "local_agent_api.v1.openapi.json"
 )
+
+
+_PAYLOAD_AMOUNT_KEYS = (
+    "principal_amount",
+    "locked_amount",
+    "payee_amount",
+    "demurrage",
+    "rebate",
+    "returned",
+    "payer_net_cost",
+    "max_total",
+)
+
+
+def _with_event_display_twins(payload: dict[str, Any]) -> dict[str, Any]:
+    """Attach ``<f>_display`` beside each top-level amount. Does not walk ``app_terms``."""
+    out = copy.deepcopy(payload)
+    asset_id = out.get("asset_id", FIXTURE_ASSET_ID)
+    if not isinstance(asset_id, str):
+        asset_id = FIXTURE_ASSET_ID
+    for key in _PAYLOAD_AMOUNT_KEYS:
+        amount = out.get(key)
+        twin = f"{key}_display"
+        if isinstance(amount, str) and twin not in out:
+            out[twin] = format_stub_display(amount, asset_id)
+    return out
 
 
 class _StrictJsonError(ValueError):
@@ -381,6 +409,7 @@ class StubNode:
             ACT2_ROYALTY_POLICY_DIGEST: act2_royalty_policy(),
         }
         self._allocations: dict[str, dict[str, Any]] = {
+            ACT1_ALLOCATION_DIGEST: act1_allocation(),
             ACT2_ALLOCATION_DIGEST: act2_allocation(),
         }
         self._sealed: dict[str, dict[str, Any]] = {}
@@ -534,7 +563,7 @@ class StubNode:
             },
             "deadline": deadline,
             "dispute": dispute_copy,
-            "payload": copy.deepcopy(payload or {}),
+            "payload": _with_event_display_twins(payload or {}),
         }
         self.validator.validate_value(event, {"$ref": "#/components/schemas/AgentEvent"}, "push_event")
         self._events.append(event)
@@ -1982,6 +2011,16 @@ class StubNode:
             term_cid=term_cid,
             sealed_id=ACT1_SEALED_ID,
             payload={"sealed_id": ACT1_SEALED_ID},
+        )
+        # The guest's node asks the guest app for the checkout observation once the holds are open.
+        self._append_event(
+            "request.observation",
+            operation_id=op_id,
+            episode_id=ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST,
+            term_cid=term_cid,
+            sender_authority_id=ACT1_ALEX_ACCOUNT,
+            deadline="168",
+            payload={"term_cid": term_cid, "slot": "openstay:checkout_v1"},
         )
         return op_rec
 

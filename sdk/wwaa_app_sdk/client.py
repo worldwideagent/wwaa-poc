@@ -207,6 +207,34 @@ class AgentClient:
             raise error_from_response(response)
         return DraftDecisionResponse.model_validate(response.json())
 
+    def submit_raw_draft(
+        self,
+        body: bytes,
+        *,
+        content_type: str = "application/json",
+        idempotency_key: str | None = None,
+    ) -> DraftDecisionResponse:
+        """POST ``body`` to ``/agent/v1/drafts`` without parsing or validating it.
+
+        ``content_type`` is sent as ``Content-Type``. ``Idempotency-Key`` is sent
+        only when ``idempotency_key`` is given. The node's strict parser is what
+        refuses malformed bytes. A 200 or 202 body is a ``DraftDecisionResponse``;
+        any other status raises the problem mapped by ``error_from_response``.
+        """
+        if not isinstance(body, (bytes, bytearray)):
+            raise TypeError("body must be bytes")
+        headers = {"Content-Type": content_type}
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
+        response = self._http.post(
+            "/agent/v1/drafts",
+            content=bytes(body),
+            headers=headers,
+        )
+        if response.status_code not in (200, 202):
+            raise error_from_response(response)
+        return DraftDecisionResponse.model_validate(response.json())
+
     def list_operations(
         self,
         *,
