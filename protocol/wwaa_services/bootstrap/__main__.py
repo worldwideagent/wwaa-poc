@@ -139,6 +139,7 @@ def run_bootstrap(
     demo_hooks: bool = False,
     signing_profile: SigningProfile | str = SigningProfile.PRODUCTION_128S,
     cold_holder_id: str = DEFAULT_COLD_HOLDER,
+    allow_unsigned_acceptances: bool = False,
 ) -> BootstrapResult:
     """Execute the network-less bootstrap flow and write ``genesis.json`` atomically.
 
@@ -180,6 +181,7 @@ def run_bootstrap(
         peers_cfg,
         demo_hooks=demo_hooks,
         signing_profile=profile,
+        allow_unsigned_acceptances=allow_unsigned_acceptances,
     )
 
     dest = Path(output_path)
@@ -255,6 +257,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("WWAA_COLD_HOLDER_ID", DEFAULT_COLD_HOLDER),
         help="Directory name of the cold-device public holder (env: WWAA_COLD_HOLDER_ID)",
     )
+    parser.add_argument(
+        "--allow-unsigned-acceptances",
+        action="store_true",
+        default=_parse_bool_env(os.environ.get("WWAA_ALLOW_UNSIGNED_ACCEPTANCES")),
+        help=(
+            "Explicit opt-in to accept unsigned height-zero royalty acceptances when "
+            "cold_acceptances.json is absent; defaults to REFUSE "
+            "(env: WWAA_ALLOW_UNSIGNED_ACCEPTANCES)"
+        ),
+    )
     return parser
 
 
@@ -274,6 +286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             demo_hooks=bool(args.demo_hooks),
             signing_profile=args.signing_profile,
             cold_holder_id=args.cold_holder_id,
+            allow_unsigned_acceptances=bool(args.allow_unsigned_acceptances),
         )
     except FileExistsError as exc:
         _emit_log(
@@ -307,6 +320,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "validators": len(result.genesis.validators.members),
             "initial_ops": len(result.genesis.initial_ledger_ops),
             "hooks_enabled": result.genesis.demo_flags.hooks_enabled,
+            "unsigned_acceptances_allowed": result.genesis.demo_flags.unsigned_acceptances_allowed,
         }
     )
     return 0

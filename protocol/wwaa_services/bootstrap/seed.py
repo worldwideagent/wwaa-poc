@@ -19,8 +19,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import CanonicalError, loads_strict, parse_amount, parse_index
+from wwaa_core.actions import LABEL_PATTERN, ActionKind
+from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
 from wwaa_core.types import SchemaError, validate
 from wwaa_core.types.model import ID_PATTERN
@@ -33,9 +33,11 @@ from wwaa_services.bootstrap._pending_contract import (
 )
 
 _ID_RE = re.compile(ID_PATTERN)
+_LABEL_RE = re.compile(LABEL_PATTERN)
 _ADDR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$")
 _WILDCARD_ADDRS: frozenset[str] = frozenset({"0.0.0.0", "::", "::0", "*", "[::]", "[::0]"})
 _VALID_ROLES: frozenset[str] = frozenset({"owner", "payee", "system"})
+_VALID_COMPARTMENTS: frozenset[str] = frozenset({"PRIVATE", "MESH", "PUBLIC_ADVISORY"})
 _REQUIRED_SYSTEM_ACCOUNTS: frozenset[str] = frozenset(
     {"issuer", "commons:collector", "commons:reserve"}
 )
@@ -217,6 +219,31 @@ class SeedExtraDelegate:
 
 
 @dataclass(frozen=True, slots=True)
+class SeedProcedureContributor:
+    """One upstream contributor weight row on a genesis-seeded procedure BOM."""
+
+    contributor_id: str
+    weight: int
+
+
+@dataclass(frozen=True, slots=True)
+class SeedProcedure:
+    """One publisher ``module.procedure`` revision seeded into ``PROCEDURES`` at genesis."""
+
+    procedure_id: str
+    revision: str
+    revision_num: int
+    publisher_account_id: str
+    compartment: str
+    purpose: str
+    bom_id: str
+    bom_revision: str
+    bom_revision_num: int
+    contributors: tuple[SeedProcedureContributor, ...]
+    payload: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class SeedConfig:
     """Validated, immutable seed configuration."""
 
@@ -231,6 +258,7 @@ class SeedConfig:
     bonds: tuple[SeedBond, ...]
     royalty_acceptances: tuple[SeedRoyaltyAcceptance, ...]
     extra_delegates: tuple[SeedExtraDelegate, ...]
+    seeded_procedures: tuple[SeedProcedure, ...] = ()
 
     def runtime_map(self) -> dict[str, SeedRuntime]:
         """Return ``{runtime_id: SeedRuntime}``."""
@@ -314,25 +342,32 @@ def validate_seed(raw: Mapping[str, Any] | bytes) -> SeedConfig:
     else:
         raise SeedError("seed must be a mapping or UTF-8 JSON bytes")
 
-    top = _require_exact_keys(
-        parsed,
-        frozenset(
-            {
-                "schema",
-                "version",
-                "protocol_id",
-                "demo_only",
-                "ledger",
-                "validators",
-                "runtimes",
-                "accounts",
-                "bonds",
-                "royalty_acceptances",
-                "extra_delegates",
-            }
-        ),
-        "seed",
+    if not isinstance(parsed, Mapping):
+        raise SeedError("seed: expected a JSON object")
+    required_top = frozenset(
+        {
+            "schema",
+            "version",
+            "protocol_id",
+            "demo_only",
+            "ledger",
+            "validators",
+            "runtimes",
+            "accounts",
+            "bonds",
+            "royalty_acceptances",
+            "extra_delegates",
+        }
     )
+    allowed_top = required_top | frozenset({"seeded_procedures"})
+    keys = set(parsed)
+    unknown_top = sorted(keys - allowed_top)
+    if unknown_top:
+        raise SeedError(f"seed: unexpected fields: {', '.join(unknown_top)}")
+    missing_top = sorted(required_top - keys)
+    if missing_top:
+        raise SeedError(f"seed: missing required fields: {', '.join(missing_top)}")
+    top = parsed
     if top["schema"] != SEED_SCHEMA:
         raise SeedError(f"seed.schema: expected {SEED_SCHEMA!r}, got {top['schema']!r}")
     version = _require_int(top["version"], "seed.version", minimum=1, maximum=1)
@@ -682,6 +717,99 @@ def validate_seed(raw: Mapping[str, Any] | bytes) -> SeedConfig:
             )
         )
 
+    # Seeded procedures section (Ruling 13: publisher's own module.procedure rev 1)
+    raw_procs = top.get("seeded_procedures", [])
+    if not isinstance(raw_procs, list):
+        raise SeedError("seed.seeded_procedures: expected a list")
+    seeded_procedures: list[SeedProcedure] = []
+    seen_procs: set[tuple[str, str, int]] = set()
+    for idx, item in enumerate(raw_procs):
+        p_path = f"seed.seeded_procedures[{idx}]"
+        obj = _require_exact_keys(
+            item,
+            frozenset(
+                {
+                    "procedure_id",
+                    "revision",
+                    "publisher_account_id",
+                    "compartment",
+                    "purpose",
+                    "bom_id",
+                    "bom_revision",
+                    "contributors",
+                    "payload",
+                }
+            ),
+            p_path,
+        )
+        proc_id = _require_ident(obj["procedure_id"], f"{p_path}.procedure_id")
+        rev_str, rev_num = _require_index_str(obj["revision"], f"{p_path}.revision")
+        if rev_num < 1:
+            raise SeedError(f"{p_path}.revision: must be >= 1")
+        pub_id = _require_ident(obj["publisher_account_id"], f"{p_path}.publisher_account_id")
+        if pub_id not in account_by_id or account_by_id[pub_id].role != "owner":
+            raise SeedError(f"{p_path}.publisher_account_id: unknown owner {pub_id!r}")
+        compartment = obj["compartment"]
+        if not isinstance(compartment, str) or compartment not in _VALID_COMPARTMENTS:
+            raise SeedError(
+                f"{p_path}.compartment: must be one of {sorted(_VALID_COMPARTMENTS)}"
+            )
+        purpose = obj["purpose"]
+        if not isinstance(purpose, str) or _LABEL_RE.fullmatch(purpose) is None:
+            raise SeedError(f"{p_path}.purpose: invalid namespaced label {purpose!r}")
+        bom_id = _require_ident(obj["bom_id"], f"{p_path}.bom_id")
+        bom_rev_str, bom_rev_num = _require_index_str(obj["bom_revision"], f"{p_path}.bom_revision")
+        if bom_rev_num < 1:
+            raise SeedError(f"{p_path}.bom_revision: must be >= 1")
+        raw_contribs = obj["contributors"]
+        if not isinstance(raw_contribs, list) or not raw_contribs:
+            raise SeedError(f"{p_path}.contributors: expected a non-empty list")
+        contribs: list[SeedProcedureContributor] = []
+        seen_contribs: set[str] = set()
+        for cidx, crow in enumerate(raw_contribs):
+            c_path = f"{p_path}.contributors[{cidx}]"
+            c_obj = _require_exact_keys(crow, frozenset({"contributor_id", "weight"}), c_path)
+            cid = _require_ident(c_obj["contributor_id"], f"{c_path}.contributor_id")
+            if cid in seen_contribs:
+                raise SeedError(f"{c_path}.contributor_id: duplicate contributor {cid!r}")
+            if cid not in keyed_ids:
+                raise SeedError(
+                    f"{c_path}.contributor_id: contributor {cid!r} must be a keyed owner or payee"
+                )
+            seen_contribs.add(cid)
+            weight = _require_int(
+                c_obj["weight"], f"{c_path}.weight", minimum=0, maximum=2**53 - 1
+            )
+            contribs.append(SeedProcedureContributor(contributor_id=cid, weight=weight))
+        raw_payload = obj["payload"]
+        if not isinstance(raw_payload, Mapping) or not raw_payload:
+            raise SeedError(f"{p_path}.payload: expected a non-empty JSON object")
+        try:
+            canon_payload = loads_strict(dumps(dict(raw_payload)), reject_noncanonical=True)
+        except CanonicalError as exc:
+            raise SeedError(f"{p_path}.payload: {exc}") from exc
+        if type(canon_payload) is not dict:
+            raise SeedError(f"{p_path}.payload: expected a JSON object")
+        proc_key = (pub_id, proc_id, rev_num)
+        if proc_key in seen_procs:
+            raise SeedError(f"{p_path}: duplicate seeded procedure {proc_key!r}")
+        seen_procs.add(proc_key)
+        seeded_procedures.append(
+            SeedProcedure(
+                procedure_id=proc_id,
+                revision=rev_str,
+                revision_num=rev_num,
+                publisher_account_id=pub_id,
+                compartment=compartment,
+                purpose=purpose,
+                bom_id=bom_id,
+                bom_revision=bom_rev_str,
+                bom_revision_num=bom_rev_num,
+                contributors=tuple(contribs),
+                payload=_freeze(canon_payload),
+            )
+        )
+
     return SeedConfig(
         schema=SEED_SCHEMA,
         version=version,
@@ -694,6 +822,7 @@ def validate_seed(raw: Mapping[str, Any] | bytes) -> SeedConfig:
         bonds=tuple(bonds),
         royalty_acceptances=tuple(acceptances),
         extra_delegates=tuple(extras),
+        seeded_procedures=tuple(seeded_procedures),
     )
 
 
@@ -806,6 +935,8 @@ __all__ = [
     "SeedError",
     "SeedExtraDelegate",
     "SeedLedgerConfig",
+    "SeedProcedure",
+    "SeedProcedureContributor",
     "SeedRoyaltyAcceptance",
     "SeedRuntime",
     "SeedSplitEntry",

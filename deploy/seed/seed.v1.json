@@ -178,10 +178,53 @@
   "extra_delegates": [
     {
       "holder_id": "redteam-actor",
-      "key_name": "k_old",
+      "key_name": "k-old",
       "owner_account_id": "sam",
       "demo_only": true,
       "optional": true
+    }
+  ],
+  "seeded_procedures": [
+    {
+      "procedure_id": "maya-turnover-v1",
+      "revision": "1",
+      "publisher_account_id": "maya",
+      "compartment": "MESH",
+      "purpose": "rights:module-procedure",
+      "bom_id": "bom-pub-v1",
+      "bom_revision": "1",
+      "contributors": [
+        {
+          "contributor_id": "acoustic-lab",
+          "weight": 6000
+        },
+        {
+          "contributor_id": "hvac-coop",
+          "weight": 4000
+        }
+      ],
+      "payload": {
+        "module_title": "SmartTurnover & Acoustic/HVAC Invariant Verifier v1",
+        "module_address": "wwap://maya/turnover-verifier-v1",
+        "publisher": "maya",
+        "fee_amount": "10000000",
+        "granted_actions": [
+          "CONSULT_EXECUTE"
+        ],
+        "denied_rights": [
+          "AI_TRAINING",
+          "REDISTRIBUTE"
+        ],
+        "royalty_weights": {
+          "publisher": 7000,
+          "upstream": 2800,
+          "commons": 200
+        },
+        "upstream_weights": {
+          "acoustic-lab": 6000,
+          "hvac-coop": 4000
+        }
+      }
     }
   ]
 }

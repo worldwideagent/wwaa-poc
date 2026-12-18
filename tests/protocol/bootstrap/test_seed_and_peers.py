@@ -67,8 +67,11 @@ def test_seed_v1_is_valid_and_has_no_application_vocabulary() -> None:
     assert seed.validators.threshold == 2
     assert len(seed.validators.ids) == 3
 
-    raw_text = SEED_PATH.read_text(encoding="utf-8")
-    words = {w.lower() for w in re.findall(r"[A-Za-z]+", raw_text)}
+    raw_doc = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+    # All protocol-level seed sections outside seeded_procedures remain free of application vocabulary;
+    # seeded_procedures carries the byte-exact module strings from scenarios/fixtures/ per Ruling 13.
+    generic_doc = {k: v for k, v in raw_doc.items() if k != "seeded_procedures"}
+    words = {w.lower() for w in re.findall(r"[A-Za-z]+", json.dumps(generic_doc))}
     leaked = sorted(words & APP_DOMAIN_TOKENS)
     assert not leaked, f"application-domain words found in deploy/seed/seed.v1.json: {leaked}"
 
@@ -139,6 +142,22 @@ def test_seed_aligns_with_scenario_fixtures_and_golden_numbers() -> None:
     pool_bp = {row.payee_account_id: row.basis_points for row in acc.pool_split}
     assert pool_bp == grant["upstream_weights"]
     assert set(acc.accepting_accounts) == set(grant["upstream_weights"])
+
+    # Red-team second delegate matches cast.json ("k-old")
+    assert len(seed.extra_delegates) == 1
+    assert seed.extra_delegates[0].key_name == cast_by_id["k-old"]["id"] == "k-old"
+
+    # Seeded publisher procedure matches scenarios/fixtures/ byte for byte (Ruling 13)
+    strings = json.loads((CAST_PATH.parent / "strings.json").read_text(encoding="utf-8"))["strings"]
+    assert len(seed.seeded_procedures) == 1
+    sproc = seed.seeded_procedures[0]
+    assert sproc.procedure_id == grant["id"]
+    assert sproc.revision_num == 1
+    assert sproc.publisher_account_id == grant["publisher"]
+    assert sproc.payload["module_title"] == strings["module_title"]
+    assert sproc.payload["module_address"] == strings["module_address"]
+    assert sproc.payload["fee_amount"] == acts["act2"]["amounts"]["fee"]["micro"]
+    assert dict(sproc.payload["upstream_weights"]) == grant["upstream_weights"]
 
 
 @pytest.mark.unit

@@ -14,17 +14,24 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from wwaa_core.canonical import loads_strict
+from wwaa_core.canonical import dumps, format_hex, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import KeyPair, generate_sig_keypair
+from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.mandates import make_key_record
+from wwaa_core.types import validate
 from wwaa_services.bootstrap import (
+    build_acceptance_signing_material,
+    load_seed,
+    read_cold_device_public_record,
     write_actor_public_records,
+    write_cold_acceptances_record,
     write_validator_public_record,
 )
 from wwaa_services.cold_device.client import ColdDeviceClient
@@ -178,7 +185,10 @@ def holder_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[HolderC
     ready_pairs: list[tuple[Path, subprocess.Popen[bytes]]] = []
 
     try:
-        # Launch all 4 real isolated signers in parallel.
+        # Genesis path does not exist yet at start-up, matching the real stack sequence.
+        genesis_path_128s = base / "genesis_128s" / "genesis.json"
+
+        # Launch all 4 real isolated signers in parallel with --genesis-path.
         for holder_id in SIGNER_NAMES:
             keys_dir = base / "keys" / holder_id
             sock_dir = base / "socks" / holder_id
@@ -199,6 +209,8 @@ def holder_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[HolderC
                 str(pub_dir),
                 "--allowed-uids",
                 uid_str,
+                "--genesis-path",
+                str(genesis_path_128s),
                 "--ready-file",
                 str(ready_file),
             ]
@@ -250,7 +262,7 @@ def holder_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[HolderC
             client=ColdDeviceClient(cold_sock),
         )
 
-        # While daemons start, generate real 128s and 128f validator keys + redteam k_old.
+        # While daemons start, generate real 128s and 128f validator keys + redteam k-old.
         val_128s_kps: dict[str, KeyPair] = {}
         val_128s_recs: dict[str, dict[str, Any]] = {}
         val_128s_pubs: dict[str, Path] = {}
@@ -277,10 +289,47 @@ def holder_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[HolderC
 
         rt_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
         rt_pub = base / "pub_redteam" / "redteam-actor"
-        write_actor_public_records(rt_pub, {"k_old": make_key_record(SUITE_SLH_DSA_128F, rt_kp.public_key)})
+        write_actor_public_records(rt_pub, {"k-old": make_key_record(SUITE_SLH_DSA_128F, rt_kp.public_key)})
 
         for ready_file, proc in ready_pairs:
             _wait_for_ready(ready_file, proc)
+
+        # Sign height-zero payee acceptances with the cold device's real 128s keys (Ruling 14)
+        # so session fixtures exercise the live strict verification path by default.
+        seed_cfg = load_seed(SEED_PATH)
+        cold_pub_rec = read_cold_device_public_record(cold_pub)
+        acc_materials = build_acceptance_signing_material(seed_cfg, cold_pub_rec)
+
+        def _sign_acc(item: Any) -> tuple[str, dict[str, Any]]:
+            key_doc = loads_strict(
+                (cold_keys / f"cold_{item.account_id}.key").read_bytes(),
+                reject_noncanonical=True,
+            )
+            sk = bytes.fromhex(key_doc["secret_key"])
+            sig_bytes = pq_sign(SUITE_SLH_DSA_128S, sk, dumps(item.signed_context))
+            sig_block = validate(
+                "signature.block",
+                {
+                    "schema": "wwaa-poc/signature.block/1",
+                    "alg": SUITE_SLH_DSA_128S,
+                    "key_id": item.cold_root_key_id,
+                    "sig": format_hex(sig_bytes),
+                    "ctx": dict(item.signed_context),
+                },
+            )
+            return (
+                item.acceptance_id,
+                {
+                    "acceptance_id": item.acceptance_id,
+                    "account_id": item.account_id,
+                    "acceptance_digest": item.acceptance_digest,
+                    "signature": sig_block,
+                },
+            )
+
+        with ThreadPoolExecutor(max_workers=max(1, len(acc_materials))) as pool:
+            signed_entries = dict(pool.map(_sign_acc, acc_materials))
+        write_cold_acceptances_record(cold_pub, signed_entries)
 
         keys_dirs = [h.keys_dir for h in signers.values()] + [cold_handle.keys_dir]
         extra_sks = (

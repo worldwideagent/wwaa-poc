@@ -51,7 +51,7 @@ def test_reads_real_signer_cold_and_validator_public_records(holder_cluster: Hol
     assert "sam" in bundle.cold_device.owners
     assert "acoustic-lab" in bundle.cold_device.owners
     assert "redteam-actor" in bundle.actors
-    assert "k_old" in bundle.actors["redteam-actor"].keys
+    assert "k-old" in bundle.actors["redteam-actor"].keys
 
 
 @pytest.mark.crypto
