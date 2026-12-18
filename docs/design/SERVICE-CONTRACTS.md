@@ -275,3 +275,17 @@ All round 7 contract updates are strictly **additive**. No field was removed or 
 ### 12g. Recorded stub
 
 The Act 1 stub serves the three pinned aggregates, one `GENESIS_SEEDED` procedure revision, party limits on a dispute against an Act 1 hold, `GET /agent/v1/earnings` summed from finalized allocations whose royalty policy is registered, and per-use shares on the Act 2 royalty policy. It does not serve `/inspect` or sequencer `/healthz`.
+
+---
+
+## 13. Additions in round 8
+
+Both additions are strictly **additive**.
+
+### 13a. Operation status is per account (ruling 21)
+
+`GET /wwap/v1/operations/{operation_id}` takes an optional `account_id` query. `SequencerBackend.get_ledger_operation` and `SequencerClient.get_ledger_operation` accept `account_id` and the client sends it only when it is set. With the query, another account's row is 404. Without it, more than one account using the id is 409. There is no separate `GET /ledger/v1/operations/{operation_id}` route.
+
+### 13b. Recorded Act 1 acceptance and hold amounts
+
+The stub's Act 1 `notice.acceptance` events carry `max_total` (the golden locked total) and `max_total_display`. Each Act 1 `hold.updated` event carries `principal_amount` and `locked_amount` with display twins: the secondary hold's figures when `hold_id` names that hold, otherwise the primary hold's figures.

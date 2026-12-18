@@ -833,6 +833,8 @@ class SequencerBackend(Protocol):
     def get_ledger_operation(
         self,
         operation_id: str,
+        *,
+        account_id: str | None = None,
     ) -> LedgerOperationStatusResponse | Awaitable[LedgerOperationStatusResponse]: ...
 
     def get_account_status(
@@ -1043,10 +1045,37 @@ def create_sequencer_router(backend: SequencerBackend) -> APIRouter:
         "/wwap/v1/operations/{operation_id}",
         operation_id="get_ledger_operation",
         response_model=LedgerOperationStatusResponse,
-        responses=read_errors,
+        responses={
+            **read_errors,
+            404: {
+                "description": "Operation not found, or not this account's.",
+                "content": {
+                    PROBLEM_MEDIA_TYPE: {
+                        "schema": {"$ref": "#/components/schemas/LedgerProblemDetail"}
+                    }
+                },
+            },
+            409: {
+                "description": (
+                    "Ambiguous without account_id: more than one account has used this operation id."
+                ),
+                "content": {
+                    PROBLEM_MEDIA_TYPE: {
+                        "schema": {"$ref": "#/components/schemas/LedgerProblemDetail"}
+                    }
+                },
+            },
+        },
     )
-    async def get_ledger_operation(operation_id: IdentStr) -> LedgerOperationStatusResponse:
-        return await _invoke(backend.get_ledger_operation, operation_id)
+    async def get_ledger_operation(
+        operation_id: IdentStr,
+        account_id: IdentStr | None = Query(default=None),
+    ) -> LedgerOperationStatusResponse:
+        """Read one operation for an account.
+
+        404 when it is not that account's. 409 when account_id is omitted and the id is ambiguous.
+        """
+        return await _invoke(backend.get_ledger_operation, operation_id, account_id=account_id)
 
     @router.get(
         "/ledger/v1/status/{account_id}",
@@ -1372,9 +1401,15 @@ class SequencerClient(_BaseLedgerClient):
             )
         )
 
-    def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:
+    def get_ledger_operation(
+        self,
+        operation_id: str,
+        *,
+        account_id: str | None = None,
+    ) -> LedgerOperationStatusResponse:
         path = f"/wwap/v1/operations/{quote(operation_id, safe='')}"
-        return LedgerOperationStatusResponse.model_validate(self._request("GET", path))
+        params = {"account_id": account_id} if account_id is not None else None
+        return LedgerOperationStatusResponse.model_validate(self._request("GET", path, params=params))
 
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
         path = f"/ledger/v1/status/{quote(account_id, safe='')}"
