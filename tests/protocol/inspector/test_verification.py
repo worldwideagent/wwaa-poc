@@ -28,13 +28,13 @@ def test_verify_view_passes_on_real_block(client: TestClient) -> None:
     assert "2 valid distinct votes; threshold 2" in response.text
 
 
-def test_tampered_copy_fails_and_names_cryptographic_check(client: TestClient) -> None:
+def test_tampered_copy_fails_with_two_signatures_and_names_body_digest(client: TestClient) -> None:
     response = client.get("/blocks/1/verify?tampered=true")
     assert response.status_code == 200
     assert "Verify a tampered copy" in response.text
     assert "FAIL · at least one named check failed" in response.text
-    assert "validator signatures and quorum" in response.text
-    assert "cryptographic signature verification failed" in response.text
+    assert "checkpoint body digest" in response.text
+    assert "declared body_digest does not match recomputed checkpoint body digest" in response.text
     assert "previous checkpoint chain link" in response.text
 
 

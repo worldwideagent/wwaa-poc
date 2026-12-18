@@ -3,6 +3,7 @@
 {% block content %}
 <div class="page-heading"><p class="eyebrow">Checkpoint</p><h1>Block {{ block.body.sequence }}</h1><p>Local re-verification uses the mounted public validator set and real liboqs verification.</p></div>
 <section class="verification {{ 'pass' if report.valid else 'fail' }}"><strong>{{ 'VERIFIED' if report.valid else 'VERIFICATION FAILED OR INDETERMINATE' }}</strong>{% for item in report.checks %}<span>{{ item.name }}: {{ 'PASS' if item.passed else 'FAIL' }} — {{ item.detail }}</span>{% endfor %}</section>
+{% if report.rejected_votes %}<p class="rejected-votes">{{ report.rejected_votes|length }} vote{{ 's' if report.rejected_votes|length != 1 else '' }} rejected: {{ report.rejected_votes|join('; ') }}</p>{% endif %}
 <div class="grid two">
 <section class="card"><h2>Checkpoint body</h2><dl>
   <div><dt>Height</dt><dd>{{ block.body.sequence }}</dd></div>
@@ -25,5 +26,5 @@
 <section class="card"><h2>Detached validator signatures</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Size</th><th>Vote profile marker</th><th>Key id</th></tr></thead><tbody>
 {% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }} bytes</td><td>{{ sig.profile_marker }}</td><td class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
 </tbody></table></div></section>
-<div class="actions"><a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify server-side</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true">Verify a tampered copy</a></div>
+<div class="actions"><a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify server-side</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true&mode=body">Tamper the checkpoint body</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true&mode=vote">Corrupt one vote</a></div>
 {% endblock %}
