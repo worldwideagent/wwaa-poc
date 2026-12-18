@@ -54,13 +54,7 @@ def pinned_protocol_terms_view(protocol_terms: dict[str, Any]) -> dict[str, Any]
             }
             for fee in protocol_terms.get("fees", [])
         ],
-        "holds": [
-            {
-                **hold,
-                "amount_display": format_stub_display(hold["amount"], asset_id),
-            }
-            for hold in protocol_terms.get("holds", [])
-        ],
+        "holds": [_hold_line_view(hold, asset_id) for hold in protocol_terms.get("holds", [])],
         "completion_predicate_digest": protocol_terms["completion_predicate_digest"],
         "dispute_policy_digest": protocol_terms["dispute_policy_digest"],
         "rights_dependencies": [
@@ -75,12 +69,51 @@ def pinned_protocol_terms_view(protocol_terms: dict[str, Any]) -> dict[str, Any]
     }
     return out
 
+def _hold_line_view(hold: dict[str, Any], asset_id: str) -> dict[str, Any]:
+    """Response view of one hold line. Absent close fields stay absent."""
+    view = {
+        "hold_id": hold["hold_id"],
+        "amount": hold["amount"],
+        "amount_display": format_stub_display(hold["amount"], asset_id),
+        "release_rule_digest": hold["release_rule_digest"],
+        "max_hold_epochs": hold["max_hold_epochs"],
+    }
+    for key in ("default_action", "claim_window_epochs", "settle_slot"):
+        if hold.get(key) is not None:
+            view[key] = hold[key]
+    return view
+
+
+# Frozen genesis owner accounts (RULINGS.md). Fresh mode uses these.
+# Legacy recordings keep the acct-* ids below so existing app tests still run.
+FRESH_DIRECTORY: tuple[tuple[str, str], ...] = (
+    ("sam", "sam-node"),
+    ("alex", "alex-node"),
+    ("maya", "maya-node"),
+)
+FRESH_ACCOUNT_BY_PERSONA: dict[str, tuple[str, str]] = {
+    "payer": ("sam", "sam-node"),
+    "provider": ("alex", "alex-node"),
+    "publisher": ("maya", "maya-node"),
+}
+
 ACT1_SAM_ACCOUNT = "acct-sam"
 ACT1_ALEX_ACCOUNT = "acct-alex"
 ACT1_MAYA_ACCOUNT = "acct-maya"
 ACT1_NODE_ID = "sam-node"
 ACT1_ALEX_NODE_ID = "alex-node"
 ACT1_MAYA_NODE_ID = "maya-node"
+
+
+def account_directory(fresh: bool) -> tuple[tuple[str, str], ...]:
+    """Genesis owner accounts that have a node, including the caller."""
+    if fresh:
+        return FRESH_DIRECTORY
+    return (
+        (ACT1_SAM_ACCOUNT, ACT1_NODE_ID),
+        (ACT1_ALEX_ACCOUNT, ACT1_ALEX_NODE_ID),
+        (ACT1_MAYA_ACCOUNT, ACT1_MAYA_NODE_ID),
+    )
 ACT1_OWNER_CONSOLE_BASE = "http://owner.localhost:8088"
 
 ACT1_OPENAPI_DIGEST = fixture_digest(0x01)

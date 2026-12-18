@@ -289,3 +289,21 @@ Both additions are strictly **additive**.
 ### 13b. Recorded Act 1 acceptance and hold amounts
 
 The stub's Act 1 `notice.acceptance` events carry `max_total` (the golden locked total) and `max_total_display`. Each Act 1 `hold.updated` event carries `principal_amount` and `locked_amount` with display twins: the secondary hold's figures when `hold_id` names that hold, otherwise the primary hold's figures.
+
+---
+
+## 14. Additions in round 9
+
+Both additions are strictly **additive**. The real engines are proved by NODE, not by this contract snapshot.
+
+### 14a. Hold-line close fields
+
+`TermsHoldLine` gains optional `default_action` (`release` or `settle`), `claim_window_epochs`, and `settle_slot`. `TermsHoldLineView` inherits them. Omitted fields stay omitted, so an existing terms digest does not change. They mirror the frozen core hold line.
+
+`ProtocolTermsInput.bond_ref` is unchanged in shape. Null means the node binds the caller's own genesis bond (the `BOND_POST` whose principal is this account). Any other digest is refused with 422.
+
+### 14b. Peer directory
+
+`GET /agent/v1/peers` (`list_peers`, capability `read`) returns `PeersResponse`: the caller's `account_id` and `peers`, each a `PeerEntry` of `account_id` and `node_id` only. It lists genesis owner accounts that have a node, excluding the caller. Mesh addresses stay inside the node.
+
+The recorded stub's `fresh` start mode serves this route with the frozen account ids and starts with no mandate, terms, or episodes. `legacy` recordings stay pre-loaded so current application tests still run. The stub is a recording, not the proof.

@@ -166,6 +166,7 @@ ROUTE_CAPABILITIES: dict[tuple[str, str], CapabilityName] = {
     ("GET", f"{API_PREFIX}/health"): "read",
     ("GET", f"{API_PREFIX}/meta"): "read",
     ("GET", f"{API_PREFIX}/principal"): "read",
+    ("GET", f"{API_PREFIX}/peers"): "read",
     ("GET", f"{API_PREFIX}/balances"): "read",
     ("GET", f"{API_PREFIX}/earnings"): "read",
     ("GET", f"{API_PREFIX}/holds"): "read",
@@ -270,6 +271,21 @@ class TermsHoldLine(_StrictModel):
     amount: AmountStr
     release_rule_digest: DigestStr
     max_hold_epochs: IndexStr
+    default_action: Literal["release", "settle"] | None = Field(
+        default=None,
+        description="How this hold line closes when no observation names it. Omitted means release.",
+    )
+    claim_window_epochs: IndexStr | None = Field(
+        default=None,
+        description="Epochs after which an unclaimed hold line closes. Omitted means no claim window.",
+    )
+    settle_slot: LabelStr | None = Field(
+        default=None,
+        description=(
+            "Observation slot that can close this hold line. It must be one of the terms "
+            "observation slots. A line without one cannot be closed by an observation."
+        ),
+    )
 
 
 class TermsRightsDependency(_StrictModel):
@@ -294,7 +310,14 @@ class ProtocolTermsInput(_StrictModel):
     dispute_policy_digest: DigestStr
     rights_dependencies: list[TermsRightsDependency] = Field(default_factory=list)
     observation_slots: list[LabelStr] = Field(default_factory=list)
-    bond_ref: DigestStr | None = None
+    bond_ref: DigestStr | None = Field(
+        default=None,
+        description=(
+            "Null means the node binds the caller's own genesis bond (the BOND_POST whose "
+            "principal is this account). A non-null value must equal that digest or the "
+            "request is refused with 422."
+        ),
+    )
 
 
 class TermsDraftRequest(_StrictModel):
@@ -510,6 +533,20 @@ class PrincipalResponse(_StrictModel):
     watermark: IndexStr
     mandates: list[MandateSummary]
     budgets: list[BudgetBreakdown]
+
+
+class PeerEntry(_StrictModel):
+    """One genesis owner account and the node that serves it."""
+
+    account_id: IdentStr
+    node_id: IdentStr
+
+
+class PeersResponse(_StrictModel):
+    """Owner accounts other than the caller that have a node. Identifiers only."""
+
+    account_id: IdentStr
+    peers: list[PeerEntry]
 
 
 class BalanceEntry(_StrictModel):
@@ -1426,6 +1463,8 @@ class NodeBackend(Protocol):
 
     def get_principal(self, caller: CallerAuth) -> PrincipalResponse | Awaitable[PrincipalResponse]: ...
 
+    def list_peers(self, caller: CallerAuth) -> PeersResponse | Awaitable[PeersResponse]: ...
+
     def get_balances(self, caller: CallerAuth) -> BalancesResponse | Awaitable[BalancesResponse]: ...
 
     def get_earnings(self, caller: CallerAuth) -> EarningsResponse | Awaitable[EarningsResponse]: ...
@@ -1635,6 +1674,9 @@ class UnimplementedNodeBackend:
     def authenticate(self, token: str) -> CallerAuth | None:
         return self._tokens.get(token)
 
+    def list_peers(self, caller: CallerAuth) -> PeersResponse:
+        raise NotImplementedError("list_peers")
+
     def __getattr__(self, name: str) -> Callable[..., Any]:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -1831,6 +1873,17 @@ def create_agent_api_router(backend: NodeBackend) -> APIRouter:
     )
     async def get_principal(caller: CallerAuth = Depends(read_auth)) -> PrincipalResponse:
         return await _invoke(backend.get_principal, caller)
+
+    @router.get(
+        "/peers",
+        operation_id="list_peers",
+        response_model=PeersResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def list_peers(caller: CallerAuth = Depends(read_auth)) -> PeersResponse:
+        """Genesis owner accounts that have a node, excluding the caller."""
+        return await _invoke(backend.list_peers, caller)
 
     @router.get(
         "/balances",
