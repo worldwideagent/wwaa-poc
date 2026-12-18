@@ -67,10 +67,6 @@ def _obs_statement_payload(term_cid: str | None = None) -> dict[str, object]:
 
 @pytest.mark.unit
 @pytest.mark.broker
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ruling 19: EFFECT_SPECS[ActionKind.OBSERVE] currently uses AudienceRule.RECIPIENT with obs.cosigned override instead of AudienceRule.LEDGER",
-)
 def test_ruling_19_observe_effect_table_audience_is_ledger() -> None:
     """Ruling 19: OBSERVE maps both obs.statement and obs.cosigned to AudienceRule.LEDGER with no override."""
     spec = EFFECT_SPECS[ActionKind.OBSERVE]
@@ -83,10 +79,6 @@ def test_ruling_19_observe_effect_table_audience_is_ledger() -> None:
 @pytest.mark.broker
 @pytest.mark.crypto
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ruling 19: gate currently accepts counterparty as obs.statement audience and refuses ledger issuer",
-)
 def test_ruling_19_observe_obs_statement_audience_enforcement_in_gate(
     keyring: GateKeyRing,
 ) -> None:
@@ -156,10 +148,6 @@ def test_ruling_19_observe_obs_statement_audience_enforcement_in_gate(
 @pytest.mark.broker
 @pytest.mark.crypto
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ruling 19 / stateless hardening: recheck_gated_send does not yet compare LEDGER-rule audience to supplied ledger_issuer",
-)
 def test_ruling_19_recheck_gated_send_compares_ledger_rule_audience_to_ledger_issuer(
     keyring: GateKeyRing,
 ) -> None:
@@ -216,7 +204,7 @@ def test_ruling_19_recheck_gated_send_compares_ledger_rule_audience_to_ledger_is
             cold_root_key_id=keyring.cold_key_id,
             signer_delegate_key_id=keyring.delegate_key_id,
             signer_policy_epoch=1,
-            ledger_issuer="ledger-genesis-1",  # type: ignore[call-arg]
+            ledger_issuer="ledger-genesis-1",
         )
         == []
     )
@@ -233,7 +221,7 @@ def test_ruling_19_recheck_gated_send_compares_ledger_rule_audience_to_ledger_is
         cold_root_key_id=keyring.cold_key_id,
         signer_delegate_key_id=keyring.delegate_key_id,
         signer_policy_epoch=1,
-        ledger_issuer="ledger-other",  # type: ignore[call-arg]
+        ledger_issuer="ledger-other",
     )
     assert ReasonCode.RECIPIENT_NOT_ALLOWED in r_mismatch
 
@@ -249,7 +237,7 @@ def test_ruling_19_recheck_gated_send_compares_ledger_rule_audience_to_ledger_is
         cold_root_key_id=keyring.cold_key_id,
         signer_delegate_key_id=keyring.delegate_key_id,
         signer_policy_epoch=1,
-        ledger_issuer="",  # type: ignore[call-arg]
+        ledger_issuer="",
     )
     assert ReasonCode.VERIFICATION_UNAVAILABLE in r_empty
 
@@ -257,10 +245,6 @@ def test_ruling_19_recheck_gated_send_compares_ledger_rule_audience_to_ledger_is
 @pytest.mark.broker
 @pytest.mark.crypto
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="CR-MANDATES-01 / Ruling 16: build_root_mandate, build_child_mandate, and verify_mandate_chain do not yet wire delegate_key_id",
-)
 def test_cr_mandates_01_root_and_child_mandate_delegate_key_id(
     keyring: GateKeyRing,
 ) -> None:
@@ -271,7 +255,7 @@ def test_cr_mandates_01_root_and_child_mandate_delegate_key_id(
             mandate_id="mandate-bad-dkid",
             principal_id="acct-owner",
             delegate_id="delegate-custom",
-            delegate_key_id="not-a-digest",  # type: ignore[call-arg]
+            delegate_key_id="not-a-digest",
             audience="aud:market",
             policy_digest=POLICY_ROOT_E1,
             allowed_actions=[ActionKind.OBSERVE],
@@ -292,7 +276,7 @@ def test_cr_mandates_01_root_and_child_mandate_delegate_key_id(
         mandate_id="mandate-dkid-1",
         principal_id="acct-owner",
         delegate_id="delegate-custom-label",
-        delegate_key_id=keyring.delegate_key_id,  # type: ignore[call-arg]
+        delegate_key_id=keyring.delegate_key_id,
         audience="aud:market",
         policy_digest=POLICY_ROOT_E1,
         allowed_actions=[ActionKind.OBSERVE, ActionKind.DISCOVER],
@@ -397,7 +381,7 @@ def test_cr_mandates_01_root_and_child_mandate_delegate_key_id(
         root_body,
         mandate_id="child-sub-dkid",
         delegate_id="delegate-sub-custom",
-        delegate_key_id=keyring.sub_key_id,  # type: ignore[call-arg]
+        delegate_key_id=keyring.sub_key_id,
         issuer_key_id=keyring.delegate_key_id,
         allowed_actions=[ActionKind.OBSERVE],
         depth_remaining=1,
@@ -429,6 +413,41 @@ def test_cr_mandates_01_root_and_child_mandate_delegate_key_id(
     )
     assert res_chain.valid is True
     assert res_chain.leaf_delegate_key_id == keyring.sub_key_id
+
+    # Child signed by a different enrolled key (sub_kp != parent.delegate_key_id) -> KEY_NOT_IN_KEYSET
+    child_wrong_signer = build_child_mandate(
+        root_body,
+        mandate_id="child-wrong-parent-key",
+        delegate_id="delegate-sub-custom",
+        delegate_key_id=keyring.sub_key_id,
+        issuer_key_id=keyring.sub_key_id,
+        allowed_actions=[ActionKind.OBSERVE],
+        depth_remaining=1,
+    )
+    wrong_ctx = build_mandate_signed_context(
+        child_wrong_signer,
+        execution_domain_digest=EXECUTION_DOMAIN,
+        policy_epoch="1",
+        authority_id="delegate-custom-label",
+        operation_id="op-child-wrong-key",
+        nonce=NONCE_2,
+        not_before="0",
+        expires_at=child_wrong_signer["expires_at"],
+        keyset_commitment_digest=keyring.keyset_e1_commitment,
+    )
+    wrong_sig = sign_context_block(
+        ctx=wrong_ctx,
+        suite_id=SUITE_SLH_DSA_128F,
+        key_id=keyring.sub_key_id,
+        secret_key=keyring.sub_kp.secret_key,
+    )
+    res_wrong_parent = verify_mandate_chain(
+        (signed_root, SignedMandate(body=child_wrong_signer, signature=wrong_sig)),
+        no_bindings_acct,
+        ledger_epoch=10,
+    )
+    assert res_wrong_parent.valid is False
+    assert ReasonCode.KEY_NOT_IN_KEYSET in res_wrong_parent.reason_codes
 
     # 7. Child mandate for different delegate_id with omitted delegate_key_id does NOT copy parent's key
     child_diff_omitted = build_child_mandate(

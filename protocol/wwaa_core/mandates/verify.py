@@ -334,13 +334,20 @@ def resolve_delegate_binding(
     delegate_id: str,
     delegate_bindings: Mapping[str, str | frozenset[str]],
     known_keys: Mapping[str, Mapping[str, Any]],
+    *,
+    delegate_key_id: str | None = None,
 ) -> str | frozenset[str] | None:
-    """Resolve ``delegate_id`` to bound key id(s).
+    """Resolve a mandate's delegate to bound key id(s) (Ruling 16 / Finding 20).
 
-    Checks ``delegate_bindings[delegate_id]`` first, then accepts a direct
-    128-hex digest ``delegate_id`` when ``s512:<delegate_id>`` is in
-    ``known_keys``. Returns ``None`` for any unbound label (Finding 20).
+    Checks, in order:
+    1. Explicit ``delegate_key_id`` carried on the mandate body (Ruling 16).
+    2. ``delegate_bindings[delegate_id]`` from the attested account snapshot.
+    3. Direct 128-hex digest ``delegate_id`` when ``s512:<delegate_id>`` is in
+       ``known_keys``.
+    Returns ``None`` for any unbound label.
     """
+    if isinstance(delegate_key_id, str) and delegate_key_id:
+        return delegate_key_id
     binding = delegate_bindings.get(delegate_id)
     if binding is not None:
         return binding
@@ -515,7 +522,10 @@ def verify_mandate_chain(
     leaf = validated_bodies[-1]
     leaf_delegate_key_id: str | None = None
     leaf_binding = resolve_delegate_binding(
-        leaf["delegate_id"], snapshot.delegate_bindings, snapshot.keys
+        leaf["delegate_id"],
+        snapshot.delegate_bindings,
+        snapshot.keys,
+        delegate_key_id=leaf.get("delegate_key_id"),
     )
     if leaf_binding is None:
         _append_unique(
@@ -625,7 +635,10 @@ def _verify_child_link(
         _append_unique(reasons, ReasonCode.PRINCIPAL_MISMATCH)
 
     parent_binding = resolve_delegate_binding(
-        parent_body["delegate_id"], snapshot.delegate_bindings, snapshot.keys
+        parent_body["delegate_id"],
+        snapshot.delegate_bindings,
+        snapshot.keys,
+        delegate_key_id=parent_body.get("delegate_key_id"),
     )
     if parent_binding is None:
         _append_unique(

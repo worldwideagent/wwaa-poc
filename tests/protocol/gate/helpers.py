@@ -330,7 +330,7 @@ def make_effect_for_draft(
                 "observation_slot": slot,
             },
         )
-        return ProposedEffect(payload_type="obs.statement", payload=payload, audience=recipient)
+        return ProposedEffect(payload_type="obs.statement", payload=payload, audience=ledger_issuer)
 
     if kind is ActionKind.DISPUTE_SUBMIT:
         assert terms is not None and term_cid is not None and terms["holds"]
