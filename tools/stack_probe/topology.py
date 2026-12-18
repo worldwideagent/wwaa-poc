@@ -84,7 +84,10 @@ def networks(access: StackAccess, manifest: Dict, options: Optional[StackProbeOp
             if bool(inspection.get("Internal")) != bool(expected.get("internal")):
                 problems.append("network %s internal=%r != declared %r" % (
                     actual_name, inspection.get("Internal"), expected.get("internal")))
-            if logical != "edge" and not inspection.get("Internal"):
+            if logical == "llm-out" and not inspection.get("Internal"):
+                if "ollama-gateway" not in running:
+                    problems.append("network %s is present without the ollama profile running" % actual_name)
+            elif logical != "edge" and not inspection.get("Internal"):
                 problems.append("network %s is not internal" % actual_name)
     return failures(7, "topology.networks", problems, "%d attached networks are declared and closed" % len(seen), opts)
 

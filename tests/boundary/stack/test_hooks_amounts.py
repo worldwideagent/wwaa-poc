@@ -24,7 +24,12 @@ def test_clean_hooks_disabled():
 @pytest.mark.parametrize("name", ENABLED_PROBES)
 def test_clean_hooks_enabled(name):
     stack = clean_stack(hooks=True)
-    assert run_probe(stack, name).status == "PASS"
+    result = run_probe(stack, name)
+    if name == "hooks.enabled-network":
+        assert result.status == "NOT_RUN"
+        assert "redteam-actor package not yet merged" in result.detail
+    else:
+        assert result.status == "PASS"
     assert run_probe(stack, "hooks.disabled").status == "NOT_RUN"
 
 
@@ -183,10 +188,10 @@ def test_clean_amounts():
 
 def test_on_screen_amount_node_never_supplied_fails():
     stack = clean_stack()
-    stack.node_documents[("wwaaa-client-app", "/agent/v1/balances")]["balances"][0]["live_display"] = "1.000000"
+    stack.node_documents[("wwaaa-client-app", "/agent/v1/balances")]["balances"][0]["live_display"] = "1.000000 KNC"
     result = run_probe(stack, "amounts.node-values")
     assert result.status == "FAIL"
-    assert "wwaaa-client-app" in result.detail and "400.000000" in result.detail and "1.000000" in result.detail
+    assert "wwaaa-client-app" in result.detail and "400.000000 KNC" in result.detail and "1.000000 KNC" in result.detail
 
 
 def test_amount_pointer_missing_fails():
@@ -221,6 +226,19 @@ def test_amount_route_must_exist_in_snapshot():
     result = run_probe(stack, "amounts.node-values")
     assert result.status == "FAIL"
     assert "/agent/v1/not-a-route" in result.detail and "snapshot" in result.detail
+
+
+def test_amount_pointer_must_name_display_string():
+    stack = clean_stack()
+    stack.page(
+        "wwaaa-client-app",
+        "/",
+        '<span data-wwaa-amount="400000000" data-wwaa-node-route="/agent/v1/balances" '
+        'data-wwaa-node-pointer="/balances/0/live">400000000</span>',
+    )
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "FAIL"
+    assert "<field>_display" in result.detail and "/balances/0/live" in result.detail
 
 
 def test_unmarked_current_style_page_is_not_run():

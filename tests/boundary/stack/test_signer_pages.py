@@ -46,6 +46,24 @@ def test_missing_action_intent_field_is_not_run():
     assert "action_intent_digest" in result.detail
 
 
+def test_missing_mandate_field_is_not_run():
+    stack = clean_stack()
+    del stack.audits["sam-signer"][0]["mandate_digest"]
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "NOT_RUN"
+    assert "mandate_digest" in result.detail
+
+
+def test_audit_fixture_uses_real_signer_format():
+    stack = clean_stack()
+    entry = stack.audits["sam-signer"][0]
+    assert entry["op"] == "SIGN_WWAP_ENVELOPE"
+    assert entry["action_intent_digest"].startswith("s512:")
+    assert entry["mandate_digest"].startswith("s512:")
+    assert entry["entry_digest"].startswith("s512:")
+    assert entry["payload_digest"] != entry["action_intent_digest"]
+
+
 def test_unknown_delegate_operation_fails():
     stack = clean_stack()
     stack.audits["sam-signer"].append({"seq": 2, "socket": "delegate", "op": "READ_KEY", "result": "SIGNED"})
@@ -86,6 +104,49 @@ def test_script_on_approval_page_fails():
     result = run_probe(stack, "pages.trusted-content")
     assert result.status == "FAIL"
     assert "<script" in result.detail and "/approve/" in result.detail
+
+
+def test_vendored_same_origin_htmx_passes_on_inspector():
+    stack = clean_stack()
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "PASS", result.detail
+    assert run_probe(stack, "pages.security-headers").status == "PASS"
+
+
+def test_vendored_htmx_still_fails_on_console():
+    stack = clean_stack()
+    stack.page("owner-console", "/", "<html><script src='/static/vendor/htmx.min.js'></script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "forbidden <script" in result.detail
+
+
+def test_inline_script_on_inspector_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html><script>alert('bad')</script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "inline" in result.detail
+
+
+def test_other_script_on_inspector_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html><script src='https://evil.invalid/x.js'></script></html>")
+    result = run_probe(stack, "pages.trusted-content")
+    assert result.status == "FAIL"
+    assert "evil.invalid" in result.detail
+
+
+def test_inspector_csp_cannot_add_another_script_origin():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html>ok</html>", {
+        "content-type": "text/html",
+        "content-security-policy": "script-src 'self' https://evil.invalid; frame-ancestors 'none'",
+        "x-frame-options": "DENY",
+    })
+    result = run_probe(stack, "pages.security-headers")
+    assert result.status == "FAIL"
+    assert "script-src" in result.detail
 
 
 def test_inline_event_handler_fails():
