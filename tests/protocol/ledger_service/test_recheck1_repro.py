@@ -182,7 +182,7 @@ def _register_mandate(
         account_id=account_id,
         policy_epoch=st.policy_state["policy_epoch"],
         authority_id=account_id,
-        audience=ledger.genesis.ledger.issuer,
+        audience=audience,
         operation_id=resolved_op_id,
         nonce=secrets.token_bytes(16),
         not_before=0,

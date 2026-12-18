@@ -499,7 +499,10 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
         m_dig = register_account_mandate(crypto_rig, ledger, account_id="sam", operation_id="op-s6-m")
         rule_rel = digest_text(digest("wwaa-poc/v1/terms", b"default:release"))
 
-        # 1. Open hold-s6-victim with limit=2, claim_window=2 -> slice_limit=4, and freeze full principal.
+        # 1. Open hold-s6-victim (limit=2, claim_window=2 -> slice_limit=4) AND a decoy hold
+        # whose hold_id IS the exact 32-hex suffix of hold-s6-victim's slice-limit dispose key (T12).
+        target_slice_key = derive_system_tx_id("slice-limit-dispose-release", "hold-s6-victim", "4")
+        hex32_suffix = target_slice_key.rsplit(":", 1)[1]
         terms_v, cid_v = _make_terms(
             ledger.genesis,
             holds=[
@@ -512,7 +515,7 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
                     "claim_window_epochs": "2",
                 },
                 {
-                    "hold_id": "hold-s6-decoy",
+                    "hold_id": hex32_suffix,
                     "amount": "10000000",
                     "release_rule_digest": rule_rel,
                     "max_hold_epochs": "10",
@@ -540,7 +543,7 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
             ).status
             == "FINAL"
         )
-        for hid, cid in (("hold-s6-victim", "case-s6-v"), ("hold-s6-decoy", "case-s6-d")):
+        for hid, cid in (("hold-s6-victim", "case-s6-v"), (hex32_suffix, "case-s6-d")):
             freeze = validate(
                 "dispute.case_intent",
                 {
@@ -563,61 +566,29 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
             assert (
                 client.submit_ledger_op(
                     LedgerOpRequest(
-                        operation_id=f"op-s6-frz-{hid}",
+                        operation_id=f"op-s6-frz-{cid}",
                         envelope=sign_wwap_envelope(
                             crypto_rig,
                             ledger.genesis,
                             account_id="alex",
                             payload_type="dispute.case_intent",
                             payload=freeze,
-                            operation_id=f"op-s6-frz-{hid}",
+                            operation_id=f"op-s6-frz-{cid}",
                         ),
                     ),
-                    idempotency_key=f"idem-s6-frz-{hid}",
+                    idempotency_key=f"idem-s6-frz-{cid}",
                 ).status
                 == "FINAL"
             )
 
-        # 2. Target the exact derived idem_key of hold-s6-victim's slice-limit dispose at epoch 4!
-        target_slice_key = derive_system_tx_id("slice-limit-dispose-release", "hold-s6-victim", "4")
-        target_suffix = target_slice_key.removeprefix("sys:")
-
-        # Attack A: open a decoy hold with idempotency_key='sys' and hold_id=target_suffix.
-        terms_atk, _ = _make_terms(
-            ledger.genesis,
-            holds=[
-                {
-                    "hold_id": target_suffix,
-                    "amount": "5000000",
-                    "release_rule_digest": rule_rel,
-                    "max_hold_epochs": "10",
-                    "default_action": "release",
-                }
-            ],
-            tag="s6-atk",
-        )
-        atk_open = client.submit_ledger_op(
-            LedgerOpRequest(
-                operation_id="op-s6-atk-open",
-                envelope=sign_wwap_envelope(
-                    crypto_rig,
-                    ledger.genesis,
-                    account_id="sam",
-                    payload_type="terms",
-                    payload=terms_atk,
-                    operation_id="op-s6-atk-open",
-                    mandate_digest=m_dig,
-                ),
-            ),
-            idempotency_key="sys",
-        )
-        assert atk_open.status == "FINAL"
-
-        # Attack B: dispose hold-s6-decoy with Idempotency-Key starting with 'sys:'.
+        # 2. Real S6 collision shape (T12): bilaterally dispose the frozen hold whose hold_id is
+        # hex32_suffix with Idempotency-Key='sys:slice-limit-dispose-release'. On pre-Round-4 code,
+        # derive_line_id(idem, hold_id) built the EXACT target_slice_key under (LEDGER, HOLD_DISPOSE)
+        # and permanently stopped the clock at epoch 4.
         disp_env = _sign_bilateral_disposition(
             crypto_rig,
             ledger.genesis,
-            hold_id="hold-s6-decoy",
+            hold_id=hex32_suffix,
             term_cid=cid_v,
             held_amount=10_000_000,
             release_amount=10_000_000,
@@ -627,7 +598,7 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
         )
         disp_res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-s6-disp-decoy", envelope=disp_env),
-            idempotency_key=target_slice_key,
+            idempotency_key="sys:slice-limit-dispose-release",
         )
         assert disp_res.status == "FINAL"
         assert disp_res.tx_id is not None
@@ -723,7 +694,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             LedgerOpRequest(operation_id="reg-mandate-s7-1", envelope=mandate_env),
             idempotency_key="idem-s7-m1",
         )
-        assert r1.status in ("ACCEPTED", "FINAL")
+        assert r1.status == "FINAL"
         assert r1.checkpoint_seq is not None
 
         # 2. Re-submitting the EXACT same mandate under a DIFFERENT operation_id and Idempotency-Key
@@ -733,7 +704,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             LedgerOpRequest(operation_id="reg-mandate-s7-2", envelope=mandate_env),
             idempotency_key="idem-s7-m2",
         )
-        assert r2.status in ("ACCEPTED", "FINAL")
+        assert r2.status == "FINAL"
         assert r2.replayed is True
         assert _snapshot_state(ledger) == snap_after_first
 
@@ -770,7 +741,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
         assert open_res.status == "FINAL"
 
         # 4. Submitting a valid co-signed observation works without double-remember NONCE_REPLAY,
-        # while re-submitting a DIFFERENT observation reusing the same nonce IS rejected as NONCE_REPLAY.
+        # while submitting a DIFFERENT observation reusing one co-signer's nonce IS rejected with NONCE_REPLAY (T11).
         obs_env, _ = build_cosigned_observation_envelope(
             crypto_rig,
             ledger.genesis,
@@ -786,7 +757,76 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             LedgerOpRequest(operation_id="op-s7-obs", envelope=obs_env),
             idempotency_key="idem-s7-obs",
         )
-        assert obs_res.status in ("ACCEPTED", "FINAL")
+        assert obs_res.status == "FINAL"
+
+        # T11: build a DIFFERENT obs.statement reusing Sam's exact co-signature nonce from obs_env!
+        reused_sam_nonce = bytes.fromhex(obs_env["payload"]["att"][0]["ctx"]["nonce"])
+        diff_stmt = validate(
+            "obs.statement",
+            {
+                "schema": "wwaa-poc/obs.statement/1",
+                "subject_ref": term_cid,
+                "role": "poc:observer",
+                "kind": "poc:completion",
+                "observed_at": "0",
+                "measurements_digest": digest_text(digest("wwaa-poc/v1/obs.statement", b"s7-diff-body")),
+                "previous_digest": None,
+                "observation_slot": "poc:completion",
+            },
+        )
+        reused_att: list[dict[str, Any]] = []
+        for party, nonce_bytes in (("sam", reused_sam_nonce), ("alex", secrets.token_bytes(16))):
+            acct = ledger.genesis.account(party)
+            assert acct.keyset_commitment is not None
+            mat = prepare_signed_context(
+                suite_id=SUITE_SLH_DSA_128F,
+                execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
+                account_id=party,
+                policy_epoch=1,
+                authority_id=party,
+                audience=ledger.genesis.ledger.issuer,
+                operation_id=f"op-s7-reuse-{party}",
+                nonce=nonce_bytes,
+                not_before=0,
+                expires_at=10_000,
+                keyset_commitment=acct.keyset_commitment,
+                payload_type="obs.statement",
+                payload=diff_stmt,
+                purpose=SignPurpose.WWAP_ENVELOPE.value,
+            )
+            kid, sig = crypto_rig.sign_delegate_bytes(party, mat.canonical_bytes)
+            reused_att.append(
+                validate(
+                    "signature.block",
+                    {
+                        "schema": "wwaa-poc/signature.block/1",
+                        "alg": SUITE_SLH_DSA_128F,
+                        "key_id": kid,
+                        "sig": format_hex(sig),
+                        "ctx": mat.context,
+                    },
+                )
+            )
+        reused_cosigned = validate(
+            "obs.cosigned",
+            {"schema": "wwaa-poc/obs.cosigned/1", "statement": diff_stmt, "att": reused_att},
+        )
+        reused_carrier = sign_wwap_envelope(
+            crypto_rig,
+            ledger.genesis,
+            account_id="alex",
+            payload_type="obs.cosigned",
+            payload=reused_cosigned,
+            operation_id="op-s7-obs-nonce-replay",
+        )
+        snap_before_replay = _snapshot_state(ledger, holds=("hold-s7-ok",))
+        replay_res = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-s7-obs-nonce-replay", envelope=reused_carrier),
+            idempotency_key="idem-s7-obs-nonce-replay",
+        )
+        assert replay_res.status == "REJECTED"
+        assert ReasonCode.NONCE_REPLAY in replay_res.reason_codes
+        assert _snapshot_state(ledger, holds=("hold-s7-ok",)) == snap_before_replay
 
 
 def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
@@ -814,6 +854,8 @@ def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
             genesis_path.parent.mkdir(parents=True, exist_ok=True)
             genesis_path.write_bytes(crypto_rig.genesis_128f.canonical_bytes)
 
+            orig_bind = svc._vote_store.bind_identity  # noqa: SLF001
+
             def _bind_fail(*_args: Any, **_kwargs: Any) -> Any:
                 raise sqlite3.OperationalError("disk I/O error on bind_identity")
 
@@ -831,6 +873,12 @@ def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
             assert err.value.status_code == 503
             assert ReasonCode.VERIFICATION_UNAVAILABLE in err.value.reason_codes
             assert client.get_healthz().status == "degraded"
+
+            # Ruling 21 (T7): once the transient storage error clears, retry succeeds without restart!
+            svc._vote_store.bind_identity = orig_bind  # type: ignore[method-assign]  # noqa: SLF001
+            ok_resp = client.submit_validator_proposal(prop_req, idempotency_key="idem-s9-prop0-ok")
+            assert ok_resp.accepted is True
+            assert client.get_healthz().status == "ok"
         finally:
             client.close()
     finally:
@@ -855,9 +903,11 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
 
         v2._vote_store.head = _flaky_head  # type: ignore[method-assign]  # noqa: SLF001
         try:
-            # First health check sees transient error -> degraded (no HTTP 500).
-            h1 = ledger.validator_clients["validator-2"].get_healthz()
-            assert h1.status == "degraded"
+            # Ruling 21 (T4/S10): failed health read answers 503 (never fabricated head 0) without latching.
+            with pytest.raises(LedgerClientError) as vh_err:
+                ledger.validator_clients["validator-2"].get_healthz()
+            assert vh_err.value.status_code == 503
+            assert ReasonCode.VERIFICATION_UNAVAILABLE in vh_err.value.reason_codes
 
             # Second health check succeeds -> MUST return ok (not latched!).
             h2 = ledger.validator_clients["validator-2"].get_healthz()
@@ -874,7 +924,7 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
         cp1 = ledger.client.get_checkpoint("1")
         assert len(cp1.signatures) == 3
 
-        # Also check sequencer get_healthz() transient read error degrades once and recovers without 500.
+        # Sequencer get_healthz() transient read error answers 503 (never epoch 0) and recovers without latch.
         assert ledger._sequencer is not None  # noqa: SLF001
         orig_latest = ledger._sequencer._store.latest_checkpoint  # noqa: SLF001
         seq_calls = {"n": 0}
@@ -887,10 +937,13 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
 
         ledger._sequencer._store.latest_checkpoint = _flaky_latest  # type: ignore[method-assign]  # noqa: SLF001
         try:
-            sh1 = ledger.client.get_healthz()
-            assert sh1.status == "degraded"
+            with pytest.raises(LedgerClientError) as sh_err:
+                ledger.client.get_healthz()
+            assert sh_err.value.status_code == 503
+            assert ReasonCode.VERIFICATION_UNAVAILABLE in sh_err.value.reason_codes
             sh2 = ledger.client.get_healthz()
             assert sh2.status == "ok"
+            assert sh2.current_epoch == "1"
         finally:
             ledger._sequencer._store.latest_checkpoint = orig_latest  # type: ignore[method-assign]  # noqa: SLF001
 
@@ -947,12 +1000,12 @@ def test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unav
             assert ReasonCode.VERIFICATION_UNAVAILABLE in resp_p.reason_codes
             assert ledger.validator_clients["validator-2"].get_healthz().status == "degraded"
 
-        # Clear validator-2 storage error, let it vote on prop2, clear cache, then fail clone on final!
-        v2._storage_error = None  # noqa: SLF001
+        # Ruling 21 (T3): validator-2 recovers AUTOMATICALLY (no manual flag reset!) on next proposal!
         resp_p_ok = ledger.validator_clients["validator-2"].submit_validator_proposal(
             prop2, idempotency_key="idem-s11-prop2-ok"
         )
         assert resp_p_ok.accepted is True
+        assert ledger.validator_clients["validator-2"].get_healthz().status == "ok"
         v2._clear_staged_cache_locked()  # noqa: SLF001
 
         with monkeypatch.context() as mp:
@@ -1288,18 +1341,23 @@ def test_s16_halted_sequencer_health_and_op_status(
         assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in op_st.reason_codes
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="S16 blocked on 0S CR: SequencerHealthResponse (contract.py:446-456) lacks halted_sequence and halted_reason_codes fields",
-)
 def test_s16_halted_sequencer_health_response_wire_fields(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """S16 wire fields: SequencerHealthResponse exposes halted_sequence and halted_reason_codes once 0S adds them."""
+    """S16 / T15: SequencerHealthResponse exposes halted_sequence, halted_body_digest, and halted_reason_codes on the wire."""
     assert "halted_sequence" in SequencerHealthResponse.model_fields
+    assert "halted_body_digest" in SequencerHealthResponse.model_fields
     assert "halted_reason_codes" in SequencerHealthResponse.model_fields
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         assert ledger._sequencer is not None  # noqa: SLF001
+
+        # Healthy sequencer leaves halt fields None.
+        h_ok = ledger.client.get_healthz()
+        assert h_ok.status == "ok"
+        assert h_ok.halted_sequence is None
+        assert h_ok.halted_body_digest is None
+        assert h_ok.halted_reason_codes is None
+
         for vid in ("validator-1", "validator-2"):
             vclient = ledger._sequencer._validators[vid]  # noqa: SLF001
             vclient._http._transport = _InjectRejectTransport(vclient._http._transport)  # noqa: SLF001
@@ -1312,8 +1370,13 @@ def test_s16_halted_sequencer_health_response_wire_fields(
             )
         health = ledger.client.get_healthz()
         assert health.status == "degraded"
-        assert health.halted_sequence == "1"  # type: ignore[attr-defined]
-        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in health.halted_reason_codes  # type: ignore[attr-defined]
+        assert health.halted_sequence == "1"
+        assert health.halted_body_digest is not None
+        assert health.halted_body_digest.startswith("s512:")
+        assert ledger._sequencer.halted_state is not None  # noqa: SLF001
+        assert health.halted_body_digest == ledger._sequencer.halted_state["body_digest"]  # noqa: SLF001
+        assert health.halted_reason_codes is not None
+        assert ReasonCode.PAYLOAD_DIGEST_MISMATCH in health.halted_reason_codes
 
 
 def test_s17_validator_backup_failure_stays_degraded_across_reconcile(

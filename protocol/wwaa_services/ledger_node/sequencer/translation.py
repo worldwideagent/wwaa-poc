@@ -206,12 +206,21 @@ def extract_envelope_scope(envelope: Mapping[str, Any]) -> tuple[str, str | None
         return "unauthenticated", None
 
     if raw_type == "obs.statement" and len(raw_att) == 2 and isinstance(raw_payload, Mapping):
+        accts: list[str] = []
+        for blk in raw_att:
+            if isinstance(blk, Mapping) and isinstance(blk.get("ctx"), Mapping):
+                acct = blk["ctx"].get("account_id")
+                if isinstance(acct, str) and acct:
+                    accts.append(acct)
+        if len(accts) != 2:
+            return "unauthenticated", None
+        pair_scope = f"multi:obs.statement:{','.join(sorted(accts))}"
         try:
             validated = validate("obs.statement", dict(raw_payload))
             s_dig = digest_text(record_digest("obs.statement", validated))
-            return "multi:obs.statement", f"obs.statement:{s_dig}"
+            return pair_scope, f"obs.statement:{s_dig}"
         except (SchemaError, CanonicalError, ValueError):
-            return "multi:obs.statement", None
+            return pair_scope, None
 
     if raw_type == "dispute.disposition" and len(raw_att) == 2:
         accts: list[str] = []
@@ -1586,13 +1595,13 @@ def _verify_mandate_registration(
             "mandate execution_domain_digest mismatch",
             authenticated=False,
         )
-    # Ruling 20 (S7 / CR-LEDGER-01): cold-root-signed auth.mandate carries its delegate
-    # as audience (mandate["audience"]); also accept genesis.ledger.issuer for legacy callers.
+    # Ruling 21 (T10): signed context audience must equal mandate["audience"] as the
+    # builder sets it; the ledger issuer is NOT an accepted audience.
     mandate_audience = str(mandate["audience"])
-    if ctx["audience"] not in (mandate_audience, genesis.ledger.issuer):
+    if mandate_audience == genesis.ledger.issuer or ctx["audience"] != mandate_audience:
         raise TranslationRejected(
             ReasonCode.RECIPIENT_NOT_ALLOWED,
-            "mandate registration audience must match mandate.audience or ledger issuer",
+            "mandate registration audience must equal mandate.audience and must not be the ledger issuer",
             authenticated=False,
         )
     ctx_epoch = parse_index(ctx["policy_epoch"])
