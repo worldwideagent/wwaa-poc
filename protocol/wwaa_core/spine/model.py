@@ -26,6 +26,7 @@ class MemoryClass(Enum):
 class RevisionStatus(Enum):
     """A read-time result of folding memory events, never a database column."""
 
+    GENESIS_SEEDED = "GENESIS_SEEDED"
     CAPTURED = "CAPTURED"
     PROMOTION_REQUESTED = "PROMOTION_REQUESTED"
     PROMOTED = "PROMOTED"

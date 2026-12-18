@@ -148,11 +148,10 @@ EFFECT_SPECS: Mapping[ActionKind, EffectSpec] = {
     ActionKind.OBSERVE: EffectSpec(
         action_kind=ActionKind.OBSERVE,
         allowed_payload_types=("obs.statement", "obs.cosigned"),
-        audience_rule=AudienceRule.RECIPIENT,
+        audience_rule=AudienceRule.LEDGER,
         carries_value=False,
         sends_outbound=True,
         requires_pinned_terms=False,
-        payload_audience_overrides={"obs.cosigned": AudienceRule.LEDGER},
     ),
     ActionKind.DELIVER_SEALED: EffectSpec(
         action_kind=ActionKind.DELIVER_SEALED,
