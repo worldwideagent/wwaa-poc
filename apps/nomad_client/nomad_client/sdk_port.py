@@ -33,6 +33,7 @@ from wwaa_app_sdk import (
 from wwaa_app_sdk import MandateRequestInput as SdkMandateRequestInput
 
 from nomad_client.port import (
+    AmountView,
     ApprovalHandoff,
     BalanceView,
     BundleImportView,
@@ -46,6 +47,7 @@ from nomad_client.port import (
     OfferView,
     OperationView,
     PrincipalState,
+    ReceiptLineItem,
     ReceiptView,
     SealedDeliveryRef,
     SealedPlaintext,
@@ -56,6 +58,7 @@ from nomad_client.port import (
     TermsDraftResult,
 )
 from nomad_client.sdk_translate import (
+    EVENTS_ROUTE,
     PRINCIPAL_ROUTE,
     TERMS_ROUTE,
     amount_view,
@@ -438,6 +441,19 @@ class SdkNomadPort:
         )
         return list(page.events)
 
+    def _event_amount(self, event: AgentEvent, index: int, field: str) -> AmountView | None:
+        """Read one event display twin and preserve its exact response pointer."""
+        amount = event.payload.get(field)
+        display = event.payload.get(f"{field}_display")
+        if not isinstance(amount, str) or not isinstance(display, str):
+            return None
+        return amount_view(
+            amount,
+            display,
+            EVENTS_ROUTE,
+            f"/events/{index}/payload/{field}_display",
+        )
+
     def _find_offer(self, offer_id: str) -> OfferView | None:
         offers = self._call(
             "offer lookup",
@@ -622,15 +638,53 @@ class SdkNomadPort:
                     "receipt terms",
                     lambda digest=accepted_contract_digest: self._client.get_terms(digest),
                 )
-                principal = self._call("receipt budget", self._client.get_principal)
-                if not principal.budgets:
-                    continue
-                net_cost = amount_view(
-                    principal.budgets[0].spent_amount,
-                    principal.budgets[0].spent_amount_display,
-                    PRINCIPAL_ROUTE,
-                    "/budgets/0/spent_amount_display",
+                events = self._all_events()
+                operation_events = [
+                    (index, item)
+                    for index, item in enumerate(events)
+                    if item.operation_id == operation.operation_id
+                ]
+                final = next(
+                    (item for item in operation_events if item[1].kind == "receipt.final"),
+                    None,
                 )
+                net_cost = None
+                payout = None
+                if final is not None:
+                    final_index, final_event = final
+                    net_cost = self._event_amount(final_event, final_index, "payer_net_cost")
+                    payout = self._event_amount(final_event, final_index, "payee_amount")
+                if net_cost is None:
+                    principal = self._call("receipt budget", self._client.get_principal)
+                    if not principal.budgets:
+                        continue
+                    net_cost = amount_view(
+                        principal.budgets[0].spent_amount,
+                        principal.budgets[0].spent_amount_display,
+                        PRINCIPAL_ROUTE,
+                        "/budgets/0/spent_amount_display",
+                    )
+                refund = None
+                line_items = []
+                for event_index, event in operation_events:
+                    if event.kind != "hold.updated":
+                        continue
+                    if payout is None:
+                        payout = self._event_amount(event, event_index, "payee_amount")
+                    if refund is None:
+                        refund = self._event_amount(event, event_index, "returned")
+                    for field in ("payee_amount", "demurrage", "rebate", "returned"):
+                        amount = self._event_amount(event, event_index, field)
+                        if amount is not None:
+                            line_items.append(
+                                ReceiptLineItem(
+                                    label=field,
+                                    party=event.verification.sender_authority_id or "",
+                                    amount_micro=amount,
+                                    asset_id=terms.all_in_total.asset_id,
+                                    exponent=terms.all_in_total.exponent,
+                                )
+                            )
                 return ReceiptView(
                     receipt_id=receipt.receipt_digest,
                     stay_id=None,
@@ -646,11 +700,11 @@ class SdkNomadPort:
                         TERMS_ROUTE,
                         "/all_in_total/amount_display",
                     ),
-                    payout_to_host_micro=None,
-                    refund_to_guest_micro=None,
+                    payout_to_host_micro=payout,
+                    refund_to_guest_micro=refund,
                     demurrage_to_commons_micro=None,
                     net_guest_cost_micro=net_cost,
-                    line_items=[],
+                    line_items=line_items,
                     bom=bom,
                 )
         return None
