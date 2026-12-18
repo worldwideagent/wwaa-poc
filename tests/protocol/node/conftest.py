@@ -787,12 +787,14 @@ class NodeTestCluster:
         alex_signer_override: SignerHandle | None = None,
         use_real_ledger: bool = False,
         shared_inproc_ledger: InProcessLedger | None = None,
+        ledger_wait_ms: int | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.crypto = crypto
         self.signing_profile = signing_profile
         self.use_real_ledger = use_real_ledger or (shared_inproc_ledger is not None)
         self.demo_hooks = demo_hooks
+        self.ledger_wait_ms = ledger_wait_ms
         self.inproc_ledger: InProcessLedger | None = None
         self._owns_inproc_ledger = False
         self.ledger_backend: Any = None
@@ -983,24 +985,27 @@ class NodeTestCluster:
     ) -> NodeHandle:
         data_dir = self.tmp_path / f"{node_id}-data"
         token_file = self.tmp_path / f"{node_id}-tokens" / "app.token"
-        cfg = AgentNodeConfig(
-            runtime_id=runtime_id,
-            node_id=node_id,
-            account_id=account_id,
-            app_id=f"{runtime_id}-app",
-            genesis_path=self.genesis_path,
-            data_dir=data_dir,
-            signer_sock_dir=signer.socket_dir,
-            ledger_url="http://ledger-sequencer:7200",
-            console_origin="http://owner.localhost:8088",
-            api_bind=BindEndpoint("127.0.0.1", 7100),
-            border_bind=BindEndpoint("127.0.0.1", 7000),
-            hooks_bind=BindEndpoint("127.0.0.1", 7900),
-            app_token_file=token_file,
-            demo_hooks_enabled=demo_hooks,
-            hooks_token=self.hooks_token,
-            max_status_age=24,
-        )
+        cfg_kwargs: dict[str, Any] = {
+            "runtime_id": runtime_id,
+            "node_id": node_id,
+            "account_id": account_id,
+            "app_id": f"{runtime_id}-app",
+            "genesis_path": self.genesis_path,
+            "data_dir": data_dir,
+            "signer_sock_dir": signer.socket_dir,
+            "ledger_url": "http://ledger-sequencer:7200",
+            "console_origin": "http://owner.localhost:8088",
+            "api_bind": BindEndpoint("127.0.0.1", 7100),
+            "border_bind": BindEndpoint("127.0.0.1", 7000),
+            "hooks_bind": BindEndpoint("127.0.0.1", 7900),
+            "app_token_file": token_file,
+            "demo_hooks_enabled": demo_hooks,
+            "hooks_token": self.hooks_token,
+            "max_status_age": 24,
+        }
+        if self.ledger_wait_ms is not None:
+            cfg_kwargs["ledger_wait_ms"] = self.ledger_wait_ms
+        cfg = AgentNodeConfig(**cfg_kwargs)
         ledger_client = SequencerClient(
             base_url="http://ledger-sequencer:7200",
             transport=self._ledger_transport,

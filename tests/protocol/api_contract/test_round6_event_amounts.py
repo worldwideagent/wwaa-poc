@@ -33,6 +33,7 @@ _HOLD_AMOUNTS = (
     "demurrage",
     "rebate",
     "returned",
+    "bond_lien_released",
 )
 _RECEIPT_AMOUNTS = ("payer_net_cost", "payee_amount")
 _NOTICE_AMOUNTS = ("max_total",)

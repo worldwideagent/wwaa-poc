@@ -13,6 +13,9 @@ Environment variables (Reference C1 section 6 and package CTRL brief):
   (e.g. ``http://redteam-actor:7700``).
 - ``WWAA_DEMO_FIXTURE_STATE``: fixture preset used in standalone mode
   (default ``on``).
+- ``WWAA_CONTROL_TIMEOUT_SECONDS``: hook client timeout. Unset means 45s.
+  The clock-advance read never goes below that, even when this is lower:
+  the deployed quorum is 20s, and a clock click may wait for two of them.
 
 This page belongs to the demo harness, never to the protocol plane and never to
 any application. It holds no application token and never talks to an app.
@@ -28,6 +31,12 @@ from urllib.parse import urlsplit
 DEFAULT_UI_BIND = "127.0.0.1:8084"
 DEFAULT_PUBLIC_ORIGIN = "http://control.localhost:8084"
 DEFAULT_FIXTURE_STATE = "on"
+
+# Deployed sequencer quorum is WWAA_QUORUM_TIMEOUT_MS=20000. A clock ticket
+# waits one quorum, and a frozen pending block is re-offered for another
+# before the new block. Two waits plus a 5s margin. One validator signature
+# is 2.8s idle and up to 6.5s under load; a block needs 2 of 3.
+CLOCK_READ_TIMEOUT_SECONDS = 45.0
 
 
 def parse_bind(bind_value: str) -> tuple[str, int]:
@@ -81,7 +90,7 @@ class ControlSettings:
     control_token: str | None = None
     endpoints: ControlEndpoints = ControlEndpoints()
     fixture_state: str = DEFAULT_FIXTURE_STATE
-    http_timeout_seconds: float = 15.0
+    http_timeout_seconds: float = CLOCK_READ_TIMEOUT_SECONDS
 
     @property
     def bind_host(self) -> str:
@@ -129,7 +138,7 @@ class ControlSettings:
         fixture_state = (source.get("WWAA_DEMO_FIXTURE_STATE") or DEFAULT_FIXTURE_STATE).strip() or DEFAULT_FIXTURE_STATE
 
         raw_timeout = (source.get("WWAA_CONTROL_TIMEOUT_SECONDS") or "").strip()
-        timeout = float(raw_timeout) if raw_timeout else 15.0
+        timeout = float(raw_timeout) if raw_timeout else CLOCK_READ_TIMEOUT_SECONDS
         if timeout <= 0:
             raise ValueError("WWAA_CONTROL_TIMEOUT_SECONDS must be positive")
 

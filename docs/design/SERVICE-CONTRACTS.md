@@ -100,7 +100,7 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 | `GET` | `/ledger/v1/checkpoints/{seq}` | `mesh:7200` | Agent nodes, `inspector`, `watchtower` | — | `FinalizedCheckpointView` | M1 |
 | `GET` | `/ledger/v1/proofs/{leaf_digest}` | `mesh:7200` | Agent nodes, `inspector` | — | `InclusionProofResponse` (`checkpoint_seq`, `history_root`, `MerkleProofView`) | M1 |
 | `GET` | `/ledger/v1/accounts/{account_id}` | `mesh:7200` | Agent nodes, `inspector` | — | `LedgerAccountResponse` (`accounts[]` with `booked`, `ref_epoch`, `live`) | M1 |
-| `GET` | `/ledger/v1/holds/{hold_id}` | `mesh:7200` | Agent nodes, `inspector` | — | `LedgerHoldResponse` (hold amounts, `booked`/`ref_epoch`/`live_amount`, `state`, `frozen_slices[]`) | M1 |
+| `GET` | `/ledger/v1/holds/{hold_id}` | `mesh:7200` | Agent nodes, `inspector` | — | `LedgerHoldResponse` (hold amounts, `booked`/`ref_epoch`/`live_amount`, `state`, `frozen_slices[]`, optional `bond_lien_released`) | M1 |
 | `GET` | `/ledger/v1/journal` | `mesh:7200` | `inspector` | Query: `after_seq`, `limit`, `op` (`LedgerOp`) | `LedgerJournalPageResponse` (`entries[]` with validated `ledger.transaction`, `sum_zero_verified`) | M1 |
 | `GET` | `/ledger/v1/stream` | `mesh:7200` | Agent nodes, `watchtower`, `inspector` | Query: `cursor`, `wait_ms`, `limit` | `LedgerStreamResponse` (`events[]`, `next_cursor`, `has_more`) | M1 |
 
@@ -300,10 +300,38 @@ Both additions are strictly **additive**. The real engines are proved by NODE, n
 
 `TermsHoldLine` gains optional `default_action` (`release` or `settle`), `claim_window_epochs`, and `settle_slot`. `TermsHoldLineView` inherits them. Omitted fields stay omitted, so an existing terms digest does not change. They mirror the frozen core hold line.
 
-`ProtocolTermsInput.bond_ref` is unchanged in shape. Null means the node binds the caller's own genesis bond (the `BOND_POST` whose principal is this account). Any other digest is refused with 422.
+`ProtocolTermsInput.bond_ref` is unchanged in shape. A null `bond_ref` binds the caller's own genesis bond (the `BOND_POST` whose principal is this account) only when the account has exactly one such bond. A digest that is not one of this account's genesis bonds is refused with 422.
 
 ### 14b. Peer directory
 
 `GET /agent/v1/peers` (`list_peers`, capability `read`) returns `PeersResponse`: the caller's `account_id` and `peers`, each a `PeerEntry` of `account_id` and `node_id` only. It lists genesis owner accounts that have a node, excluding the caller. Mesh addresses stay inside the node.
 
 The recorded stub's `fresh` start mode serves this route with the frozen account ids and starts with no mandate, terms, or episodes. `legacy` recordings stay pre-loaded so current application tests still run. The stub is a recording, not the proof.
+
+---
+
+## 15. Additions in round 10
+
+Both additions are strictly **additive**. The real engines are proved by NODE, not by this contract snapshot.
+
+### 15a. Bond lien released on `hold.updated`
+
+`HoldUpdatedPayload` gains optional `bond_lien_released` (`AmountStr`) and its display twin `bond_lien_released_display`. The pair is in the display-twin map: an event that sets the amount must set the twin. Omitted, both stay omitted. The figure is the bond lien returned to free bond when the primary hold settles (golden Act 1 primary `313418`, displayed `0.313418 KNC`).
+
+### 15b. Reconcile and the first OPEN hold
+
+`operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED.
+
+`hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN.
+
+No new field is added for `reconciled` or for `OPEN`: both already fit the existing payload and `HoldStateName`.
+
+---
+
+## 16. Additions in round 11
+
+The addition is strictly **additive**. The ledger journal computes the figure; this contract only carries it.
+
+### 16a. Bond lien released on the hold read
+
+`LedgerHoldResponse` (`GET /ledger/v1/holds/{hold_id}`) gains optional `bond_lien_released` (`AmountStr | None`, default null). It is the amount of the payee's bond lien released when this hold reached a terminal state (`HOLD_SETTLE`, `HOLD_RELEASE` or the time-limit default), as the ledger journal computed it (`wwaa_ledger` `HoldResult.bond_release`). It is null while the hold is open or when the hold carried no lien. A payload that omits the field still validates. The model stays strict (`extra=forbid`).

@@ -4,16 +4,17 @@ This is a local demonstration that must not be used to protect anything of value
 
 ## Scope today
 
-The current branch contains cryptographic primitives, independent verification primitives, integer money arithmetic, core contracts, static boundary checks, and three standalone applications plus a demo control page. Its meaningful protocol attacker cases are malformed keys and signatures, modified messages or ciphertext, wrong binding context, unsupported suites, non-canonical verification inputs, and arithmetic conservation or rounding errors. Package tests exercise these cases locally without network access.
+The current branch contains cryptographic primitives, independent verification primitives, integer money arithmetic, core contracts, static boundary checks, the generated SDK (`sdk/wwaa_app_sdk/`), four node-connected applications (`apps/`), a demo control page (`scenarios/control/`), and the compose protocol and ledger services (`protocol/wwaa_services/`, `protocol/wwaa_ledger/`, `docker-compose.yml`). Meaningful protocol attacker cases tested in package suites include malformed keys and signatures, modified messages or ciphertext, wrong binding context, unsupported suites, non-canonical verification inputs, arithmetic conservation or rounding errors, and gate/node/ledger boundary refusals.
 
-The tree also contains in-progress agent node, isolated signer, ledger, cold-device, owner-console and inspector services, the generated SDK and the compose files. They pass their package tests but have not been verified together as a running stack, are not covered by the evidence below, and must not hold anything of value. The applications and demo control page have been tested on built-in sample data and against a recorded stub node, not yet against a running node. Their fixture outcomes are not protocol attack results, and threats to node-connected components remain design inputs for later milestones.
+The compose stack runs on this branch, and real-node tests (such as `tests/protocol/node/test_r11_act1_app_shapes.py`) exercise exact guest and host app mandate and draft shapes against the node and signing ledger. However, Act 1 end-to-end acceptance has not yet passed on the running stack, later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, the stack has not been audited, and it must not hold anything of value. Under `make web`, the demo control page runs `HttpControlPort` (`scenarios/control/__main__.py`) with a live per-run hooks bearer token (`WWAA_HOOKS_TOKEN` / `WWAA_CONTROL_TOKEN`) that can advance ledger time and drop acknowledgements on nodes; under plain `make up`, hooks are off and the token is empty so the control page fails closed. Each application and the control page also retain standalone sample-data modes for local unit tests, whose fixture outcomes are not protocol attack results.
 
-## Assets and planned trust boundaries
+## Assets and trust boundaries
 
-The design identifies cold-root keys, validator keys, hot delegate and adjudicator keys, KEM secrets, mandate budgets, journal integrity, governed memory, sealed access codes, and private operation details as assets. The following boundaries are planned for M1 to M4:
+The design identifies cold-root keys, validator keys, hot delegate and adjudicator keys, KEM secrets, mandate budgets, journal integrity, governed memory, sealed access codes, private operation details, and (under `make web`) the demo-hooks bearer token as assets. The following boundaries apply across the compose stack (Act 1 runtime acceptance and M2–M4 gates remain pending):
 
-- Browser to app or owner console: loopback HTTP, session cookie, Origin and Host checks, and CSRF token.
+- Browser to app, demo control, or owner console: loopback HTTP via `edge-proxy`, session cookie, Origin and Host checks, and CSRF token.
 - App to its own node: an app-scoped bearer capability on a private two-member network.
+- Demo control page to hooked nodes and ledger sequencer (`make web` only): an ephemeral per-run bearer token (`WWAA_HOOKS_TOKEN` / `WWAA_CONTROL_TOKEN`) over the internal `hooks` network, capable of advancing ledger time and dropping acknowledgements; disabled under plain `make up`.
 - Node to signer: exact canonical bytes over a Unix socket with peer-user checks and stateless signer rechecks.
 - Node to peers: signed envelopes on an internal plaintext mesh.
 - Sequencer to validators: proposed checkpoint bytes, with validators re-executing journal transactions before signing.
@@ -22,7 +23,7 @@ The design identifies cold-root keys, validator keys, hot delegate and adjudicat
 
 ## Attacker model
 
-### In scope for the planned stack
+### In scope for the stack
 
 - Hostile application text that steers a proposer toward an out-of-mandate draft.
 - A compromised application or model that can draft and read within its capability but has no key material.
@@ -32,16 +33,18 @@ The design identifies cold-root keys, validator keys, hot delegate and adjudicat
 - One malicious validator or a malicious keyless sequencer.
 - Replay, audience confusion, suite substitution, CSRF, DNS rebinding, and modified export bundles.
 - Malformed or oversized primitive inputs at the current API boundary.
+- Unauthorised calls to demo hook routes when hooks are disabled (`make up`) or without the per-run hooks bearer token (`make web`).
 
 ### Out of scope or unmitigated
 
 - Two colluding validators, the single operator, a compromised Docker daemon, kernel, or host user.
+- Under `make web`, exposure of the per-run hooks bearer token (`WWAA_HOOKS_TOKEN` / `WWAA_CONTROL_TOKEN`) via container environment variables (visible to `docker inspect` on the host) or compromise of the demo control container; any holder of that live bearer token can advance ledger time and drop acknowledgements on every hooked node (ruling 22). Plain `make up` avoids this exposure by keeping hooks off and the token empty.
 - Hardware key protection, trusted execution, side-channel resistance, and qualification of the container isolation boundary.
 - Independent organisations, WAN operation, public-network consensus, sequencer failover, and censorship resistance.
 - Real payments, real locks or sensors, person-bound physical access, and protection of valuable secrets.
 - Harmful choices that remain inside an over-broad mandate (DEC-110, v5.3 p.62).
 - Physical-world truth, cross-organisation atomicity, universal Sybil resistance, and recovery beyond finite pledged cover.
-- End-to-end post-quantum transport: build-time classical TLS and planned plaintext HTTP remain (p.444).
+- End-to-end post-quantum transport: build-time classical TLS and plaintext inter-container HTTP remain (p.444).
 - Forward secrecy for captured plaintext container traffic and confidentiality from other mesh members.
 - A second independent protocol runtime. The verify-only package currently covers primitives only, leaving CLI-020 and CLI-024 unmet (pp.370-371).
 
@@ -56,7 +59,7 @@ Each row is limited to the named code and tests. `make wp WP=P1`, `make wp WP=Y1
 | The pinned liboqs self-test checks mechanism names, version, and exact sizes | `deploy/base/selftest_oqs.py`; `protocol/wwaa_core/crypto_pq/selftest.py`; `tests/protocol/crypto/test_selftest_and_hygiene.py`; `make smoke` | Availability and shape checks, not algorithm validation |
 | An independent standard-library verifier accepts selected NIST FIPS 205 known answers | `protocol/wwaa_verify2/slhdsa.py`; `tests/verify2/test_slhdsa.py`; `protocol/schemas/vectors/` | Verify-side subset only; no module validation or independent runtime claim |
 | Independent JCS, digest, Merkle, and canonical report checks reject invalid forms and modifications | `tests/verify2/test_jcs.py`; `tests/verify2/test_digest.py`; `tests/verify2/test_merkle.py`; `tests/verify2/test_report.py` | Primitives, not a complete block or bundle verifier |
-| The app base image contains no protocol crypto modules or liboqs files | `make smoke`; `deploy/base/Dockerfile` | Base image only; no application service image exists |
+| The app base image and built per-app service images contain no protocol crypto modules or liboqs files | `make smoke`; `make images`; `make images-check`; `deploy/base/Dockerfile`; `deploy/images/Dockerfile.app`; `deploy/images/contents.lock.json`; `tools/image_check.py` | Offline image-content and lock checks; runtime stack boundary probes (`make boundaries-stack`) and Act 1 acceptance remain pending |
 | Integer index, hold, bond, dispute, and allocation operations preserve their tested arithmetic invariants | `tests/protocol/money/`; `tests/fixtures/contract/golden_numbers.json`; `make golden-check` | Pure functions, not a durable or authorised ledger |
 | Document paths, cited decisions, command targets, affiliation wording, and generated register content are checked | `tools/docs_check.py`; `tests/docs/`; `make docs-check` | Textual consistency checks, not proof of the underlying claims |
 

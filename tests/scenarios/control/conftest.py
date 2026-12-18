@@ -32,9 +32,28 @@ class SpyControlPort:
     def get_snapshot(self) -> ControlSnapshot:
         return self.inner.get_snapshot()
 
-    def advance_clock(self, hours: int, *, reason: str = "") -> ClockAdvanceResult:
-        self.calls.append(("advance_clock", {"hours": hours, "reason": reason}))
-        return self.inner.advance_clock(hours, reason=reason)
+    def advance_clock(
+        self,
+        hours: int,
+        *,
+        reason: str = "",
+        step: str = "",
+        basis_epoch: int | None = None,
+    ) -> ClockAdvanceResult:
+        self.calls.append(
+            (
+                "advance_clock",
+                {
+                    "hours": hours,
+                    "reason": reason,
+                    "step": step,
+                    "basis_epoch": basis_epoch,
+                },
+            )
+        )
+        return self.inner.advance_clock(
+            hours, reason=reason, step=step, basis_epoch=basis_epoch
+        )
 
     def inject_drop_ack_once(self, target_node: FaultTarget = "sam-node") -> FaultResult:
         self.calls.append(("inject_drop_ack_once", {"target_node": target_node}))
