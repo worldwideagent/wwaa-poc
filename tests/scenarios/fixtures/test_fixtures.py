@@ -167,3 +167,27 @@ def test_print_control_has_one_hold_and_conserved_settlement() -> None:
     assert micro(control, "locked") == micro(control, "principal") + micro(control, "carry")
     assert micro(control, "payee_amount") + micro(control, "hold_decay") + micro(control, "payer_rebate") == micro(control, "locked")
     assert micro(control, "payer_net_cost") == micro(control, "principal") + micro(control, "hold_decay")
+
+
+def test_act1_hold_release_actor_is_primary_hold_payee() -> None:
+    """Rulings 15 and 23: only the payee drafts HOLD_RELEASE for the refundable hold."""
+    cast = {person["id"]: person for person in load_fixture("cast")["cast"]}
+    act1 = next(act for act in load_fixture("acts")["acts"] if act["id"] == "act1")
+    settle_steps = [
+        step for step in act1["steps"] if "primary_payee_amount" in step.get("amount_keys", ())
+    ]
+    assert len(settle_steps) == 1
+    primary_payee = settle_steps[0]["actor"]
+    assert cast[primary_payee]["role"] == "host"
+
+    release_steps = [
+        step for step in act1["steps"] if "HOLD_RELEASE" in step.get("action_kinds", ())
+    ]
+    assert [step["id"] for step in release_steps] == ["a1-secondary-release"]
+    release = release_steps[0]
+    assert release["actor"] == primary_payee
+    assert release["actor"] not in {mandate["owner"] for mandate in act1["mandates"]}
+    assert "host" in release["expected"].lower()
+    assert "refundable" in release["expected"].lower()
+    assert "claim window" in release["expected"].lower()
+    assert act1["operation_id"] == "op-1"

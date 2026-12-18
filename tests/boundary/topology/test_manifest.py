@@ -327,5 +327,37 @@ def test_signers_require_genesis_path_and_standby_nomad_omits_account_id():
     assert any("WWAA_ALLOW_UNSIGNED_ACCEPTANCES" in e for e in checker.validate_manifest(doc4))
 
 
+def test_guest_app_declares_inspector_origin_and_runner_resolves_inspector_via_harness():
+    checker = load_checker()
+    expected = "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}"
+
+    doc = manifest()
+    guest = doc["services"]["wwaaa-client-app"]
+    assert guest["environment"].get("WWAA_INSPECTOR_ORIGIN") == expected
+    # Plain navigation link only (RELEASE-14): guest app must not join ui-inspector or mesh.
+    guest_nets = {ep["network"] for ep in guest["endpoints"]}
+    assert "ui-inspector" not in guest_nets
+    assert "mesh" not in guest_nets
+
+    # scenario-runner already resolves inspector.localhost via edge-proxy's harness alias.
+    harness_ep = endpoint(doc, "edge-proxy", "harness")
+    assert "inspector.localhost" in (harness_ep.get("aliases") or [])
+
+    # Missing or drifted WWAA_INSPECTOR_ORIGIN on wwaaa-client-app is rejected.
+    doc_missing = manifest()
+    doc_missing["services"]["wwaaa-client-app"]["environment"].pop("WWAA_INSPECTOR_ORIGIN", None)
+    assert any("WWAA_INSPECTOR_ORIGIN" in e for e in checker.validate_manifest(doc_missing))
+
+    for bad_origin in (
+        "http://inspector.localhost:8080",
+        "http://127.0.0.1:${WWAA_PORT_INSPECTOR:-8080}",
+        "http://evil.invalid:${WWAA_PORT_INSPECTOR:-8080}",
+    ):
+        doc_bad = manifest()
+        doc_bad["services"]["wwaaa-client-app"]["environment"]["WWAA_INSPECTOR_ORIGIN"] = bad_origin
+        assert any("WWAA_INSPECTOR_ORIGIN" in e for e in checker.validate_manifest(doc_bad))
+
+
+
 
 
