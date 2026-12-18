@@ -153,6 +153,26 @@ class GateRunner:
             "body": body.app_terms.body,
         }
         proto_wire = body.protocol_terms.model_dump(mode="json")
+        proto_wire["holds"] = [
+            {
+                k: v
+                for k, v in h.items()
+                if k not in {"default_action", "claim_window_epochs", "settle_slot"} or v is not None
+            }
+            for h in proto_wire.get("holds", [])
+        ]
+        own_bonds = self._own_genesis_bond_digests()
+        supplied_bond_ref = proto_wire.get("bond_ref")
+        if supplied_bond_ref is None:
+            if len(own_bonds) == 1:
+                proto_wire["bond_ref"] = own_bonds[0]
+        elif supplied_bond_ref not in own_bonds:
+            raise ApiProblemError(
+                code="SCHEMA_INVALID",
+                status=422,
+                title="Schema Invalid",
+                detail=f"bond_ref {supplied_bond_ref} does not match this account's genesis bond",
+            )
         proto_wire.setdefault("hash_suite", HASH_SUITE)
         try:
             pinned = pin_terms(proto_wire, app_terms_wire)
@@ -256,6 +276,9 @@ class GateRunner:
                     amount_display=display_amount(h["amount"], asset_id),
                     release_rule_digest=h["release_rule_digest"],
                     max_hold_epochs=h["max_hold_epochs"],
+                    default_action=h.get("default_action"),
+                    claim_window_epochs=h.get("claim_window_epochs"),
+                    settle_slot=h.get("settle_slot"),
                 )
                 for h in terms.get("holds", [])
             ],
@@ -358,6 +381,16 @@ class GateRunner:
                 "source_manifest_digest": self._source_manifest_digest(app_id),
             },
         )
+
+    def _own_genesis_bond_digests(self) -> list[str]:
+        """Return genesis ``BOND_POST`` ``bond_terms_digest`` values whose principal is this account."""
+        digests: list[str] = []
+        for init_op in self._engine.genesis.initial_ledger_ops:
+            if init_op.op is LedgerOp.BOND_POST and init_op.principal_id == self._engine.account_id:
+                bond_digest = init_op.payload.get("bond_terms_digest")
+                if isinstance(bond_digest, str) and bond_digest:
+                    digests.append(bond_digest)
+        return digests
 
     def _resolve_bond_payee(self, terms: Mapping[str, Any]) -> str | None:
         """Resolve the attested payee account id from genesis posted bond terms (Finding 9 / Ruling 14)."""

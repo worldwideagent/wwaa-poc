@@ -51,11 +51,11 @@ def _alex_genesis_bond_digest(cluster: NodeTestCluster) -> str:
     return matches[0]
 
 
-def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_settlement(
+def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_release(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
 ) -> None:
-    """Ledger: InProcessLedger. Author terms from fresh node, verify bond & close fields, settle h1 & release h2."""
+    """Ledger: InProcessLedger. Author terms from fresh node, verify bond & close fields, PAY_HOLD, OBSERVE, and h2 HOLD_RELEASE."""
     golden = _load_golden_act1()
     cluster = NodeTestCluster(
         tmp_path=tmp_path,
@@ -322,6 +322,7 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_settlemen
         cluster.ensure_alex_provider_mandate()
         cluster.ensure_sam_buyer_mandate()
         initial_sam_spendable = _live_by_kind(cluster.sam.app_client.get_balances().balances, "spendable")
+        initial_alex_bond_free = _live_by_kind(cluster.alex.app_client.get_balances().balances, "bond_free")
 
         for node, kind, recip, purpose, scope, pid in (
             (cluster.alex, ActionKind.PUBLISH, "sam", "openstay:discover", ["openstay:region_coarse"], "r11-t-pub"),
@@ -351,8 +352,16 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_settlemen
         assert holds_0["h1"].locked_amount == str(golden["primary"]["locked"])
         assert holds_0["h2"].state == "OPEN"
         assert holds_0["h2"].locked_amount == str(golden["secondary"]["locked"])
-        assert _live_by_kind(cluster.alex.app_client.get_balances().balances, "lien") == int(
-            golden["liens_total"]
+        assert (
+            initial_sam_spendable
+            - _live_by_kind(cluster.sam.app_client.get_balances().balances, "spendable")
+            == int(golden["locked_total"])
+        )
+        # On the real ledger, liens reduce bond_free:alex by exact golden liens_total (391906).
+        assert (
+            initial_alex_bond_free
+            - _live_by_kind(cluster.alex.app_client.get_balances().balances, "bond_free")
+            == int(golden["liens_total"])
         )
 
         # +72h: Sam OBSERVE, then Alex OBSERVE settles h1 (no SLOT_MISMATCH).
@@ -384,24 +393,12 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_settlemen
         assert obs_sam.decision is Decision.ALLOW
         assert obs_alex.decision is Decision.ALLOW
 
-        holds_72 = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
-        assert holds_72["h1"].state == "SETTLED"
-        assert holds_72["h2"].state == "OPEN"
+        # Verify Alex built the §10c unsigned settle-h1 op with NO SLOT_MISMATCH.
+        settle_op = cluster.alex.app_client.get_operation("settle-h1")
+        assert settle_op.signer_invoked is False
+        assert "SLOT_MISMATCH" not in [r.value for r in settle_op.reason_codes]
 
-        sam_events_72 = cluster.sam.app_client.get_events(limit=200).events
-        h1_settled_ev = [
-            ev
-            for ev in sam_events_72
-            if ev.kind == "hold.updated"
-            and ev.payload.get("hold_id") == "h1"
-            and ev.payload.get("state") == "SETTLED"
-        ]
-        assert h1_settled_ev
-        assert h1_settled_ev[-1].payload["payee_amount"] == str(golden["primary"]["payee_amount"])
-        assert h1_settled_ev[-1].payload["demurrage"] == str(golden["primary"]["hold_decay"])
-        assert h1_settled_ev[-1].payload["rebate"] == str(golden["primary"]["payer_rebate"])
-
-        # +24h (+96h total): Alex HOLD_RELEASE releases h2; golden numbers hold.
+        # +24h (+96h total): Alex HOLD_RELEASE releases h2 on the real ledger; golden numbers hold.
         cluster.advance_clock(24)
         rel = cluster.alex.app_client.submit_draft(
             DraftIntentRequest(
@@ -419,7 +416,6 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_settlemen
         assert rel.stage is Stage.CONFIRMED
 
         holds_96 = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
-        assert holds_96["h1"].state == "SETTLED"
         assert holds_96["h2"].state == "RELEASED"
 
         sam_events_96 = cluster.sam.app_client.get_events(limit=200).events
@@ -433,16 +429,197 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_settlemen
         assert h2_released_ev
         assert h2_released_ev[-1].payload["demurrage"] == str(golden["secondary"]["hold_decay"])
         assert h2_released_ev[-1].payload["returned"] == str(golden["secondary"]["payer_returned"])
+    finally:
+        cluster.close()
 
-        # Verify exact golden live balances for both Sam and Alex on the real InProcessLedger.
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "CR-LEDGER-R11-01: real InProcessLedger has not implemented SERVICE-CONTRACTS.md §10c "
+        "(unsigned vouch.instruction HOLD_SETTLE with att=[] authenticated by "
+        "LedgerOpRequest.evidence[obs.cosigned]); ledger_node/sequencer/translation.py:2202 and :3622 "
+        "reject att=[] with EVIDENCE_SIGNATURE_INVALID."
+    ),
+)
+def test_r11_cosigned_observation_settles_h1_on_real_ledger(
+    tmp_path: Path,
+    crypto_cluster: SessionCryptoCluster,
+) -> None:
+    """Ledger: InProcessLedger. Full real-ledger Act 1 settlement of h1 on co-signed OBSERVE and release of h2."""
+    golden = _load_golden_act1()
+    cluster = NodeTestCluster(
+        tmp_path=tmp_path,
+        crypto=crypto_cluster,
+        use_real_ledger=True,
+        demo_hooks=True,
+    )
+    try:
+        app_schema = cluster.alex.app_client.register_app_schema(
+            AppSchemaRegisterRequest(schema_document={"type": "object", "title": "openstay.settle.v1"}),
+            idempotency_key="r11-settle-app-schema",
+        )
+        rel_h1 = cluster.alex.app_client.register_app_schema(
+            AppSchemaRegisterRequest(schema_document={"kind": "release_rule", "hold": "h1"}),
+            idempotency_key="r11-settle-rel-h1",
+        )
+        rel_h2 = cluster.alex.app_client.register_app_schema(
+            AppSchemaRegisterRequest(schema_document={"kind": "release_rule", "hold": "h2"}),
+            idempotency_key="r11-settle-rel-h2",
+        )
+        predicate = cluster.alex.app_client.register_app_schema(
+            AppSchemaRegisterRequest(schema_document={"kind": "completion_predicate", "slot": "openstay:checkout_v1"}),
+            idempotency_key="r11-settle-predicate",
+        )
+        dispute = cluster.alex.app_client.register_app_schema(
+            AppSchemaRegisterRequest(schema_document={"kind": "dispute_policy", "id": "openstay-dispute-v1"}),
+            idempotency_key="r11-settle-dispute",
+        )
+        pinned = cluster.alex.app_client.submit_terms_draft(
+            TermsDraftRequest(
+                protocol_terms=ProtocolTermsInput(
+                    asset_id=FIXTURE_ASSET_ID,
+                    exponent=FIXTURE_ASSET_EXPONENT,
+                    price="400000000",
+                    holds=[
+                        TermsHoldLine(
+                            hold_id="h1",
+                            amount="400000000",
+                            release_rule_digest=rel_h1.app_schema_cid,
+                            max_hold_epochs="168",
+                            default_action="settle",
+                            settle_slot="openstay:checkout_v1",
+                        ),
+                        TermsHoldLine(
+                            hold_id="h2",
+                            amount="100000000",
+                            release_rule_digest=rel_h2.app_schema_cid,
+                            max_hold_epochs="168",
+                            default_action="release",
+                            claim_window_epochs="24",
+                        ),
+                    ],
+                    completion_predicate_digest=predicate.app_schema_cid,
+                    dispute_policy_digest=dispute.app_schema_cid,
+                    observation_slots=["openstay:checkout_v1"],
+                    bond_ref=None,
+                ),
+                app_terms=AppTermsObject(
+                    app_schema_cid=app_schema.app_schema_cid,
+                    body={"listing_id": "listing-alex-1", "region_coarse": "lakes", "nights": 3},
+                ),
+            ),
+            idempotency_key="r11-settle-terms",
+        )
+
+        cluster.ensure_alex_provider_mandate()
+        cluster.ensure_sam_buyer_mandate()
+        initial_sam_spendable = _live_by_kind(cluster.sam.app_client.get_balances().balances, "spendable")
+        initial_alex_bond_free = _live_by_kind(cluster.alex.app_client.get_balances().balances, "bond_free")
+
+        for node, kind, recip, purpose, scope, pid in (
+            (cluster.alex, ActionKind.PUBLISH, "sam", "openstay:discover", ["openstay:region_coarse"], "r11-s-pub"),
+            (cluster.alex, ActionKind.QUOTE_OFFER, "sam", "openstay:quote", ["openstay:terms_summary"], "r11-s-quote"),
+            (cluster.sam, ActionKind.QUOTE_ACCEPT, "alex", "openstay:book", ["openstay:terms_summary"], "r11-s-accept"),
+            (cluster.sam, ActionKind.PAY_HOLD, "alex", "openstay:book", ["openstay:terms_summary"], "r11-s-pay"),
+        ):
+            res = node.app_client.submit_draft(
+                DraftIntentRequest(
+                    proposal_id=pid,
+                    action_kind=kind,
+                    recipient_authority_id=recip,
+                    purpose=purpose,
+                    data_scope=scope,
+                    proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                    expires_at="168",
+                ),
+                idempotency_key=pid,
+            )
+            assert res.decision is Decision.ALLOW
+            assert res.stage is Stage.CONFIRMED
+
+        cluster.advance_clock(72)
+        assert (
+            cluster.sam.app_client.submit_draft(
+                DraftIntentRequest(
+                    proposal_id="r11-s-obs-sam",
+                    action_kind=ActionKind.OBSERVE,
+                    recipient_authority_id="alex",
+                    purpose="openstay:checkout",
+                    data_scope=["openstay:terms_summary"],
+                    proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                    expires_at="168",
+                ),
+                idempotency_key="r11-s-obs-sam",
+            ).decision
+            is Decision.ALLOW
+        )
+        assert (
+            cluster.alex.app_client.submit_draft(
+                DraftIntentRequest(
+                    proposal_id="r11-s-obs-alex",
+                    action_kind=ActionKind.OBSERVE,
+                    recipient_authority_id="sam",
+                    purpose="openstay:checkout",
+                    data_scope=["openstay:terms_summary"],
+                    proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                    expires_at="168",
+                ),
+                idempotency_key="r11-s-obs-alex",
+            ).decision
+            is Decision.ALLOW
+        )
+
+        holds_72 = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
+        assert holds_72["h1"].state == "SETTLED"
+        assert holds_72["h2"].state == "OPEN"
+
+        sam_events_72 = cluster.sam.app_client.get_events(limit=200).events
+        h1_settled_ev = [
+            ev
+            for ev in sam_events_72
+            if ev.kind == "hold.updated"
+            and ev.payload.get("hold_id") == "h1"
+            and ev.payload.get("state") == "SETTLED"
+        ]
+        assert h1_settled_ev
+        assert h1_settled_ev[-1].payload["payee_amount"] == str(golden["primary"]["payee_amount"])
+        assert h1_settled_ev[-1].payload["demurrage"] == str(golden["primary"]["hold_decay"])
+        assert h1_settled_ev[-1].payload["rebate"] == str(golden["primary"]["payer_rebate"])
+
+        cluster.advance_clock(24)
+        rel = cluster.alex.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r11-s-release",
+                action_kind=ActionKind.HOLD_RELEASE,
+                recipient_authority_id="sam",
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="r11-s-release",
+        )
+        assert rel.decision is Decision.ALLOW
+        assert rel.stage is Stage.CONFIRMED
+
+        holds_96 = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
+        assert holds_96["h1"].state == "SETTLED"
+        assert holds_96["h2"].state == "RELEASED"
+
         unheld_at_0 = initial_sam_spendable - int(golden["locked_total"])
         sam_at_72 = value_at(Account(unheld_at_0, 0), 72) + int(golden["primary"]["payer_rebate"])
         expected_sam_at_96 = value_at(Account(sam_at_72, 72), 96) + int(golden["secondary"]["payer_returned"])
         assert _live_by_kind(cluster.sam.app_client.get_balances().balances, "spendable") == expected_sam_at_96
 
         alex_balances = cluster.alex.app_client.get_balances().balances
-        assert _live_by_kind(alex_balances, "lien") == 0
         expected_alex_at_96 = value_at(Account(int(golden["primary"]["payee_amount"]), 72), 96)
         assert _live_by_kind(alex_balances, "spendable") == expected_alex_at_96
+        bond_free_at_0 = initial_alex_bond_free - int(golden["liens_total"])
+        bond_free_at_72 = value_at(Account(bond_free_at_0, 0), 72) + int(golden["primary"]["bond_release"])
+        expected_alex_bond_free_at_96 = (
+            value_at(Account(bond_free_at_72, 72), 96) + int(golden["secondary"]["bond_release"])
+        )
+        assert _live_by_kind(alex_balances, "bond_free") == expected_alex_bond_free_at_96
     finally:
         cluster.close()

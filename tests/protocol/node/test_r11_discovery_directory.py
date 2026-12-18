@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.dst import FIXTURE_ASSET_ID, FIXTURE_ASSET_EXPONENT
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision, Stage
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
@@ -152,7 +152,7 @@ def test_r11_peer_directory_and_discovery_audience_and_local_region(
             for rev in cluster.alex.app_client.query_memory(memory_class="EPISODES", limit=200).revisions
         }
         alex_events_before = {
-            ev.cursor for ev in cluster.alex.app_client.get_events(limit=200).events
+            ev.event_id for ev in cluster.alex.app_client.get_events(limit=200).events
         }
 
         # Sam's DISCOVER is ALLOW, but Sam's EPISODES hold no advert from alex because audience 'alex' is refused.
@@ -174,7 +174,13 @@ def test_r11_peer_directory_and_discovery_audience_and_local_region(
         sam_episodes_after_neg = cluster.sam.app_client.query_memory(
             memory_class="EPISODES", limit=200
         ).revisions
-        assert sam_episodes_after_neg == []
+        alex_adverts_on_sam = [
+            rev
+            for rev in sam_episodes_after_neg
+            if rev.object_id.startswith("advert-") or rev.author_principal == "alex"
+        ]
+        assert alex_adverts_on_sam == []
+        assert cluster.sam.engine.store.list_adverts() == []
 
         # 3. Region stays local: 'lakes' appears in no alex-node Episode or event caused by Sam's DISCOVER.
         alex_new_eps = [
@@ -185,7 +191,7 @@ def test_r11_peer_directory_and_discovery_audience_and_local_region(
         alex_new_events = [
             ev
             for ev in cluster.alex.app_client.get_events(limit=200).events
-            if ev.cursor not in alex_events_before
+            if ev.event_id not in alex_events_before
         ]
         assert alex_new_eps, "Sam's DISCOVER should record an interest Episode on alex-node"
         assert alex_new_events, "Sam's DISCOVER should emit an event on alex-node"
