@@ -84,7 +84,13 @@ class _ServiceErrorListBackend(FakeOwnerBackend):
         status: ApprovalStatusName | None = None,
     ) -> ApprovalRequestsListResponse:
         _ = status
-        raise ServiceProblemError.service_unavailable("node temporarily unavailable")
+        raise ServiceProblemError(
+            code="INDETERMINATE",
+            status=503,
+            title="Service Unavailable",
+            detail="node temporarily unavailable",
+            retryable=True,
+        )
 
 
 def _build_console_with_clients(
