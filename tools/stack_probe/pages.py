@@ -21,6 +21,7 @@ from tools.stack_probe.core import (
 from tools.stack_probe.html import Crawl, FormMarker, PageParser, crawl, crawl_issues
 
 TRUSTED_BACKENDS = ("owner-console", "inspector")
+INSPECTOR_HTMX = "/static/vendor/htmx.min.js"
 NON_GET_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD")
 
 
@@ -64,12 +65,14 @@ def trusted_content(access: StackAccess, manifest: Dict, options: Optional[Stack
             unavailable.append("%s start page is unpublished" % backend)
             continue
         count += len(result.pages)
-        problems.extend(crawl_issues(result))
+        allowed = INSPECTOR_HTMX if backend == "inspector" else None
+        problems.extend(crawl_issues(result, allowed_script=allowed))
     if problems:
         return failures(11, "pages.trusted-content", problems, "", opts)
     if unavailable:
         return outcome(11, "pages.trusted-content", NOT_RUN, "; ".join(unavailable), opts)
-    return outcome(11, "pages.trusted-content", "PASS", "%d trusted pages have no script/handler/javascript URL" % count, opts)
+    return outcome(11, "pages.trusted-content", "PASS", (
+        "%d trusted pages: console script-free; inspector limited to vendored htmx" % count), opts)
 
 
 def same_origin(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
@@ -83,7 +86,7 @@ def same_origin(access: StackAccess, manifest: Dict, options: Optional[StackProb
             unavailable.append("%s start page is unpublished" % backend)
             continue
         count += len(result.pages)
-        problems.extend(crawl_issues(result))
+        problems.extend(crawl_issues(result, check_scripts=False))
     if problems:
         return failures(11, "pages.same-origin", problems, "", opts)
     if unavailable:
@@ -107,8 +110,10 @@ def security_headers(access: StackAccess, manifest: Dict, options: Optional[Stac
             checked += 1
             headers = page.response.headers
             csp = headers.get("content-security-policy", "").lower().replace(" ", "")
-            if "script-src'none'" not in csp:
-                problems.append("%s %s CSP does not set script-src 'none'" % (backend, path))
+            required_script = "script-src'self'" if backend == "inspector" else "script-src'none'"
+            directives = [item.strip() for item in csp.split(";")]
+            if required_script not in directives:
+                problems.append("%s %s CSP does not set exactly %s" % (backend, path, required_script))
             if "frame-ancestors'none'" not in csp or headers.get("x-frame-options", "").upper() != "DENY":
                 problems.append("%s %s does not forbid framing" % (backend, path))
     if problems:
