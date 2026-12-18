@@ -121,9 +121,7 @@ def test_observation_is_an_unsigned_observe_draft(client_factory: ClientFactory)
     assert operation_key == "observe-key"
     assert draft.action_kind == "OBSERVE"
     assert draft.in_reply_to == "episode-sealed-1"
-    assert draft.app_terms.body["observation_slot"] == "fixture:observation:end-of-stay"
-    assert draft.app_terms.body["summary"] == "Stay ended; no damage observed."
-    assert draft.app_terms.body["outcome"] == "co_signature_requested"
+    assert draft.app_terms is None
     assert draft.recipient_authority_id == "fixture:authority:sam"
 
 
@@ -145,10 +143,7 @@ def test_hold_release_is_a_hold_instruction_not_a_ledger_write(client_factory: C
     assert operation_key == "release-key"
     assert draft.action_kind == "HOLD_RELEASE"
     assert draft.in_reply_to == "episode-observation-1"
-    assert draft.app_terms.body == {
-        "kind": "refundable_hold_release",
-        "hold_id": "hold-act1-refundable",
-    }
+    assert draft.app_terms is None
     assert draft.recipient_authority_id == "fixture:authority:sam"
 
 

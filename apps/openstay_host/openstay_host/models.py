@@ -128,12 +128,16 @@ class ApprovalCard:
 
 @dataclass(frozen=True, slots=True)
 class DraftIntent:
-    """The application-authored subset of an unsigned Local Agent API draft."""
+    """The application-authored subset of an unsigned Local Agent API draft.
+
+    Term-bound drafts send ``app_terms`` null, or the pinned terms verbatim.
+    Any other body is refused by the gate with ``TERM_CID_MISMATCH`` (ruling 23).
+    """
 
     action_kind: str
     term_cid: str
     in_reply_to: str | None
-    app_terms: AppTerms
+    app_terms: AppTerms | None = None
     recipient_authority_id: str | None = None
     expires_at: str | None = None
 
@@ -168,6 +172,19 @@ class Operation:
 
 
 @dataclass(frozen=True, slots=True)
+class PageNotice:
+    """Words for one node result. ``lines`` is always a tuple, including when empty."""
+
+    stage: str
+    decision: str
+    operation_id: str
+    sub_state: str | None
+    reason_codes: tuple[str, ...]
+    heading: str | None = None
+    lines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class EventFigure:
     """A labelled display string from one event payload."""
 
@@ -189,6 +206,8 @@ class Event:
     deadline: str | None
     counterparty_authority_id: str | None
     counterparty_text: str
+    sender_authority_id: str | None = None
+    verified: bool = False
     term_cid: str | None = None
     sealed_id: str | None = None
     payload: Mapping[str, Any] = field(default_factory=dict)
@@ -232,6 +251,7 @@ class HoldView:
     amount: DisplayAmount
     state: str
     release_label: str
+    role_label: str = "Hold"
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +271,55 @@ class PostingView:
     label: str
     amount: DisplayAmount
     state: str
+    audience: str = "payee"
+
+
+EVENT_LABELS = {
+    "request.quote": "Quote request received",
+    "request.sealed_delivery": "Sealed-delivery request received",
+    "request.observation": "Observation request received",
+    "notice.acceptance": "Accepted quote",
+    "hold.updated": "Hold update",
+    "operation.updated": "Operation update",
+    "receipt.final": "Final receipt",
+    "sealed.received": "Sealed delivery received",
+}
+
+EVENT_DISPLAY_LABELS = {
+    "principal_amount_display": "Hold principal",
+    "locked_amount_display": "Locked total",
+    "max_total_display": "Accepted maximum total",
+    "payee_amount_display": "Stay settlement to Alex",
+    "demurrage_display": "Demurrage to commons",
+    "returned_display": "Refundable hold returned",
+    "rebate_display": "Carry returned to guest",
+    "bond_lien_released_display": "Bond lien released",
+    "payer_net_cost_display": "Payer net cost",
+}
+
+# (payload field, label, audience). One posting is kept per hold and field.
+POSTING_FIELDS = (
+    ("payee_amount", "Stay settlement to Alex", "payee"),
+    ("demurrage", "Demurrage to commons", "payee"),
+    ("rebate", "Carry returned to guest", "guest"),
+    ("returned", "Refundable hold returned", "guest"),
+    ("payer_net_cost", "Payer net cost", "guest"),
+    ("bond_lien_released", "Bond lien released", "bond"),
+)
+
+
+def event_label(kind: str) -> str:
+    """Map a feed kind to the words the stay inbox shows."""
+    return EVENT_LABELS.get(kind, "Node event")
+
+
+def hold_role(default_action: str | None, settle_slot: str | None) -> str:
+    """Name a pinned hold line for the earnings page."""
+    if settle_slot:
+        return "Stay hold"
+    if default_action == "release" and not settle_slot:
+        return "Refundable hold"
+    return "Hold"
 
 
 @dataclass(frozen=True, slots=True)

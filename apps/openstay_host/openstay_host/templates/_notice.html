@@ -1,8 +1,17 @@
-{% if notice %}
-  <section class="notice" aria-label="Operation result">
-    <strong>{{ notice.stage }}</strong> · {{ notice.decision }}
-    <span>Operation {{ notice.operation_id }}</span>
-    {% if notice.sub_state %}<span>Sub-state {{ notice.sub_state }}</span>{% endif %}
-    {% if notice.reason_codes %}<span>Reasons: {{ notice.reason_codes|join(", ") }}</span>{% endif %}
-  </section>
-{% endif %}
+<section id="operation-notice" class="notice" aria-label="Operation result"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {% if notice %}
+    {% if notice.heading %}<h2>{{ notice.heading }}</h2>{% endif %}
+    <p><strong>{{ notice.stage }}</strong> · {{ notice.decision }}</p>
+    {% if notice.sub_state %}<p>Sub-state {{ notice.sub_state }}</p>{% endif %}
+    {% for line in notice.lines %}<p>{{ line }}</p>{% endfor %}
+    {% for code in notice.reason_codes %}
+      <p>{{ reason_line(code) }} <span>{{ code }}</span></p>
+    {% endfor %}
+    {% if notice.operation_id %}
+      <details>
+        <summary>Details</summary>
+        <p>Operation <code>{{ notice.operation_id }}</code></p>
+      </details>
+    {% endif %}
+  {% endif %}
+</section>
