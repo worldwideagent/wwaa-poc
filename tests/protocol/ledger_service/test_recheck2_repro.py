@@ -983,6 +983,7 @@ def test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unav
 
         # 1a. Validator submit_validator_proposal clone failure (send next height 2 proposal).
         # Build a height-2 proposal by stopping validator-2, advancing to height 2, then re-enabling validator-2.
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         ledger.stop_validator("validator-2")
         clk2 = ledger.hooks_client.advance_clock(
             ClockAdvanceRequest(hours=1, reason="s11 height 2"),
@@ -1242,7 +1243,8 @@ def test_s15_validator_refuses_proposal_with_altered_caller_tx_id_or_idem_key(
             tag="s15",
         )
 
-        # Stop validator-3 before cutting the hold-open block so validator-3 stays at height 1.
+        # Stop validator-3 before cutting the hold-open block so validator-3 remains at height 1.
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         ledger.stop_validator("validator-3")
         open_res = client.submit_ledger_op(
             LedgerOpRequest(
