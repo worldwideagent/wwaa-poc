@@ -27,12 +27,20 @@ def _options(options: Optional[StackProbeOptions]) -> StackProbeOptions:
 
 
 def parse_node_route(value: str) -> Tuple[Optional[Tuple[str, str]], Optional[str]]:
-    parts = value.split(" ")
-    if len(parts) != 2 or not all(parts):
-        return None, "expected exactly '<METHOD> <path>' with one space"
-    method, path = parts
-    if method != "GET":
-        return None, "amount route method must be uppercase GET"
+    """Split an amount marker route into GET and a concrete path.
+
+    Apps set ``data-wwaa-node-route`` to ``GET /path``. Markers that still
+    carry only the path stay valid and are read with GET. Any other method
+    is not a balance read.
+    """
+    if " " in value:
+        method, path = value.split(" ", 1)
+        if not method or not path or " " in path or path[:1].isspace():
+            return None, "expected '<METHOD> <path>' with one space, or an absolute path"
+        if method != "GET":
+            return None, "amount route method must be uppercase GET"
+    else:
+        method, path = "GET", value
     if not path.startswith("/") or any(char.isspace() for char in path):
         return None, "amount route path must be absolute and contain no whitespace"
     if "?" in path or "#" in path:
