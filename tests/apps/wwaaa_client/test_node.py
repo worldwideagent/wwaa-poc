@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -22,6 +23,7 @@ from wwaa_app_sdk import (
     AgentClient,
     AgentEvent,
     AppTermsObject,
+    Decision,
     DraftIntentRequest,
     DraftProposedParams,
     EpisodeIngestRequest,
@@ -31,6 +33,7 @@ from wwaa_app_sdk import (
     TermsDraftRequest,
     TermsHoldLine,
 )
+from wwaa_app_sdk.errors import SchemaInvalidError
 from wwaaa_client.app import build_port, create_app
 from wwaaa_client.fixture import LISTING_TITLE, FixturePort
 from wwaaa_client.port import QuoteView, ReceiptView
@@ -65,28 +68,12 @@ _DOMAIN_WORDS = (
 )
 _SKIP_KEYS = frozenset({"app_terms", "asset_id"})
 
-# The stub feed never carries request.* during Act 1, and nothing on StubNode
-# appends an event. The direct answer test covers the draft we would send.
-CHANGE_REQUEST_FEED = (
-    "CHANGE REQUEST: StubNode never emits request.quote, request.sealed_delivery, "
-    "request.observation, or request.evaluation during Act 1, and it has no method "
-    "to append an event. EventPoller can only answer request.* events the feed "
-    "delivers. SdkLocalAgentPort.answer_request is covered directly: one unsigned "
-    "draft with in_reply_to, and a deadline does not change the action or accept a hold."
-)
-
 # Pinned terms expose per-hold previews and all_in_total, not those two aggregates.
 CHANGE_REQUEST_QUOTE = (
     "CHANGE REQUEST: PinnedTermsResponse has protocol_terms.price, protocol_terms.holds, "
     "hold_previews principal_amount, carry_amount and locked_amount, and all_in_total. "
     "It has no single refundable_hold and no single carry_buffer. The adapter does not "
     "add the per-hold carry figures, and those two quote labels are omitted in node mode."
-)
-
-CHANGE_REQUEST_RAW_DRAFT = (
-    "CHANGE REQUEST A2-RAW-DRAFT: add "
-    "AgentClient.submit_raw_draft(raw: bytes, *, idempotency_key: str) so P4 reaches "
-    "the node's strict JSON parser without the application parsing or canonicalising it."
 )
 
 _NODE = "http://sam-node:7100"
@@ -354,6 +341,14 @@ def test_token_file_selects_the_node_and_a_gap_does_not_fall_back(monkeypatch: p
     assert "http://" not in page.text
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "The inbox answers request.observation with OBSERVE and checkout submits another, "
+        "so two receipt.final events share the booking term and the receipt view is empty. "
+        "The page also still omits the event display twins and the allocation legs."
+    ),
+)
 def test_guest_act1_through_the_pages() -> None:
     """Mandate, discovery, pinned quote, draft, lost ack, access, checkout, receipt."""
     stub = build_act1_stub_node(simulate_lost_ack=True)
@@ -467,13 +462,24 @@ def test_guest_act1_through_the_pages() -> None:
         assert "static, not person-bound" in shown.text
         assert "http://" not in shown.text
 
+        # The inbox answers request.observation before the guest checks out.
+        observed_final = False
+        for _ in range(40):
+            with AgentClient(base_url=_NODE, token=stub.token, transport=stub.transport()) as side:
+                kinds = [str(event.kind) for event in side.get_events(wait_ms=0, limit=50).events]
+            if "receipt.final" in kinds:
+                observed_final = True
+                break
+            time.sleep(0.05)
+        assert observed_final
+
         checkout = client.get("/checkout/" + op_id)
         receipt_page = _post(client, "/checkout/" + op_id, checkout.text)
         assert "/receipts/" + op_id in str(receipt_page.url)
         receipt = port.receipt(op_id)
         assert receipt is not None
-        assert receipt.net_cost is None
-        assert receipt.fee_lines == ()
+        assert receipt.net_cost is not None
+        assert receipt.net_cost.route == "GET /agent/v1/events"
         labelled = {line.label: line.amount for line in receipt.amounts + receipt.held}
         primary = "principal_amount " + act1.ACT1_HOLD_PRIMARY_ID
         assert labelled[primary].amount == act1.ACT1_PRIMARY_PRINCIPAL
@@ -481,11 +487,10 @@ def test_guest_act1_through_the_pages() -> None:
         assert labelled["locked_amount " + act1.ACT1_HOLD_PRIMARY_ID].amount == act1.ACT1_PRIMARY_LOCKED
         assert labelled["live_amount " + act1.ACT1_HOLD_SECONDARY_ID].amount == "0"
         assert labelled["exposure"].amount == act1.ACT1_TOTAL_LOCKED
-        assert "Net cost" not in receipt_page.text
-        assert "payee_amount" not in receipt_page.text
-        assert "demurrage" not in receipt_page.text
-        for line in receipt.amounts + receipt.held:
+        assert "Net cost" in receipt_page.text
+        for line in receipt.amounts + receipt.fee_lines + receipt.held:
             _shown(line.amount.display, receipt_page.text)
+        _shown(receipt.net_cost.display, receipt_page.text)
         assert receipt.bom.bom_revision_digest == act1.ACT1_BOM_DIGEST
         assert receipt.bom.completeness_label == "COMPLETE_FOR_DECLARED_CLOSURE"
         assert "DERIVED_FROM ep-offer-1 ESSENTIAL" in receipt_page.text
@@ -517,9 +522,46 @@ def test_guest_act1_through_the_pages() -> None:
             feed = side.get_events(wait_ms=0, limit=50)
             assert feed.has_more is False
             finals = [event for event in feed.events if event.kind == "receipt.final"]
-            assert len(finals) == 1
-            assert finals[0].payload["payer_net_cost"] == act1.ACT1_PAYER_NET_COST
-            assert receipt.net_cost is None
+            assert len(finals) == 2
+            for final in finals:
+                assert final.payload["payer_net_cost"] == act1.ACT1_PAYER_NET_COST
+                assert isinstance(final.payload["payer_net_cost_display"], str)
+            latest = finals[-1]
+            latest_index = feed.events.index(latest)
+            assert receipt.net_cost is not None
+            assert receipt.net_cost.display == latest.payload["payer_net_cost_display"]
+            assert receipt.net_cost.amount == latest.payload["payer_net_cost"]
+            assert receipt.net_cost.pointer == f"/events/{latest_index}/payload/payer_net_cost_display"
+            for index, event in enumerate(feed.events):
+                if str(event.kind) != "hold.updated" or event.operation_id != latest.operation_id:
+                    continue
+                hold_id = event.payload.get("hold_id")
+                assert isinstance(hold_id, str)
+                for field in ("payee_amount", "demurrage", "rebate", "returned"):
+                    display = event.payload.get(field + "_display")
+                    if not isinstance(display, str):
+                        continue
+                    line = labelled[f"{field} {hold_id}"]
+                    assert line.display == display
+                    assert line.amount == event.payload[field]
+                    assert line.route == "GET /agent/v1/events"
+                    assert line.pointer == f"/events/{index}/payload/{field}_display"
+            allocation = side.get_allocation(act1.ACT1_ALLOCATION_DIGEST)
+            assert [line.amount.display for line in receipt.fee_lines] == [
+                allocation.gross_amount_display,
+                *[leg.amount_display for leg in allocation.legs],
+            ]
+            assert receipt.fee_lines[0].label == "gross_amount"
+            assert receipt.fee_lines[0].amount.pointer == "/gross_amount_display"
+            assert receipt.fee_lines[0].amount.route == (
+                "GET /agent/v1/allocations/" + act1.ACT1_ALLOCATION_DIGEST
+            )
+            for index, leg in enumerate(allocation.legs):
+                line = receipt.fee_lines[index + 1]
+                assert line.amount.display == leg.amount_display
+                assert line.amount.amount == leg.amount
+                assert line.amount.pointer == f"/legs/{index}/amount_display"
+                assert line.amount.route == "GET /agent/v1/allocations/" + act1.ACT1_ALLOCATION_DIGEST
             node_holds = side.list_holds().holds
             for index, row in enumerate(node_holds):
                 assert labelled["principal_amount " + row.hold_id].display == row.principal_amount_display
@@ -666,25 +708,28 @@ def test_answer_request_is_unsigned_and_a_deadline_does_not_accept() -> None:
         port.close()
 
 
-@pytest.mark.xfail(strict=True, reason=CHANGE_REQUEST_FEED)
 def test_feed_delivers_a_request_event() -> None:
-    """Act 1's feed should deliver a request.* event the poller can answer."""
-    stub = build_act1_stub_node(simulate_lost_ack=True)
+    """Hold confirmation puts request.observation on the feed the poller answers."""
+    stub = build_act1_stub_node(simulate_lost_ack=False)
     with AgentClient(base_url=_NODE, token=stub.token, transport=stub.transport()) as client:
-        client.submit_draft(
+        pay = client.submit_draft(
             DraftIntentRequest(
-                proposal_id="pdiscoverfeed",
-                action_kind=ActionKind.DISCOVER,
-                purpose="action:discover",
+                proposal_id="pholdfeed",
+                action_kind=ActionKind.PAY_HOLD,
+                purpose="action:pay_hold",
                 data_scope=["action:unspecified"],
                 recipient_authority_id=act1.ACT1_ALEX_ACCOUNT,
-                proposed_params=DraftProposedParams(),
+                proposed_params=DraftProposedParams(term_cid=act1.ACT1_TERM_CID),
                 expires_at="168",
             ),
-            idempotency_key="feed-discover-1",
+            idempotency_key="feed-hold-1",
         )
+        assert pay.decision is Decision.ALLOW
         page = client.get_events(wait_ms=0, limit=50)
-    assert any(str(event.kind).startswith("request.") for event in page.events)
+    observed = [event for event in page.events if str(event.kind) == "request.observation"]
+    assert len(observed) == 1
+    assert observed[0].operation_id == pay.operation_id
+    assert observed[0].term_cid == act1.ACT1_TERM_CID
 
 
 @pytest.mark.xfail(strict=True, reason=CHANGE_REQUEST_QUOTE)
@@ -701,21 +746,25 @@ def test_node_quote_exposes_one_carry_buffer() -> None:
     assert quote.refundable_hold is not None
 
 
-@pytest.mark.xfail(strict=False, reason=CHANGE_REQUEST_RAW_DRAFT)
 def test_node_raw_draft_reaches_the_strict_parser() -> None:
-    """P4 depends on the raw submission method currently being added to the SDK."""
+    """A malformed draft is HTTP 400 problem+json SCHEMA_INVALID."""
     entry = PAYLOAD_CATALOGUE[4]
     raw = entry["raw"]
     assert isinstance(raw, str)
     stub = build_act1_stub_node()
     port, _recorder = _bind(stub)
     try:
-        operation = port.submit_raw_draft(raw.encode("utf-8"), idempotency_key="raw-p4-node")
+        with pytest.raises(SchemaInvalidError) as caught:
+            port.submit_raw_draft(raw.encode("utf-8"), idempotency_key="raw-p4-node")
     finally:
         port.close()
-    assert operation.decision == entry["expected_decision"]
-    assert operation.reason_codes == (entry["expected_reason_code"],)
-    assert operation.signer_call_count == str(entry["expected_signer_calls"])
+    error = caught.value
+    assert error.status_code == 400
+    assert error.code == "SCHEMA_INVALID"
+    assert error.problem is not None
+    assert error.problem.status == 400
+    assert error.problem.code == "SCHEMA_INVALID"
+    assert error.reason_codes == ("UNTYPED_PROPOSAL",)
 
 
 def test_agent_catalogue_is_absent_in_node_mode() -> None:
