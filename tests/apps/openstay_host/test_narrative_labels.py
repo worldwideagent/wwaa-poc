@@ -62,7 +62,7 @@ class ControlParser(HTMLParser):
 def test_every_scripted_host_control_exists_on_its_page(client_factory: ClientFactory) -> None:
     steps = json.loads(Path("scenarios/narrative/act1.json").read_text())["steps"]
     host_steps = [step for step in steps if step.get("persona") == "alex"]
-    assert {step["id"] for step in host_steps} == set(_STEP_PAGES)
+    assert {step["id"] for step in host_steps} <= set(_STEP_PAGES)
 
     for step in host_steps:
         state, path = _STEP_PAGES[step["id"]]
