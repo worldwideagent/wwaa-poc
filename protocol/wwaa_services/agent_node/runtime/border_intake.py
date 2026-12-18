@@ -534,14 +534,16 @@ class BorderIntake:
         term_holds = pinned_terms.get("holds") or []
         if not term_holds:
             return None
-        # Bind explicitly by settle_slot when declared; otherwise strictly to the first (primary) hold line.
+        # Bind explicitly by settle_slot when any hold line declares one; otherwise fall back
+        # strictly to the first (primary) hold line for legacy fixtures that omit settle_slot.
         bound_hold_id: str | None = None
+        any_explicit_settle_slot = any(line.get("settle_slot") is not None for line in term_holds)
         for line in term_holds:
             if line.get("settle_slot") == slot:
                 bound_hold_id = str(line["hold_id"])
                 break
         if bound_hold_id is None:
-            if slot != declared_slots[0]:
+            if any_explicit_settle_slot or slot != declared_slots[0]:
                 return None
             bound_hold_id = str(term_holds[0]["hold_id"])
 
