@@ -40,7 +40,7 @@ from wwaa_services.agent_node.runtime import sealed as sealed_mod
 from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
 from wwaa_services.bootstrap import load as load_genesis
 
-from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster
+from tests.protocol.node.conftest import LocalApiError, NodeTestCluster, SessionCryptoCluster
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
     ACT1_DEFAULT_PROTOCOL_TERMS,
@@ -248,13 +248,67 @@ def test_r3_item1_tampered_effect_after_gate_refused_by_real_signer(real_cluster
 
 
 def test_r3_item2_payee_from_attested_bond_and_no_zero_value_shim(cluster: NodeTestCluster) -> None:
-    """Ledger: FakeLedgerSequencer. Unattested bond_ref -> RECIPIENT_NOT_ALLOWED; zero-value shim removed."""
+    """Ledger: FakeLedgerSequencer. Unattested bond_ref -> 422 on author, RECIPIENT_NOT_ALLOWED on buyer gate."""
+    from wwaa_core.dst import HASH_SUITE
+    from wwaa_core.wwap import pin as pin_terms
+    from wwaa_services.agent_node.runtime.border_intake import compute_terms_previews
+
     assert not hasattr(gate_runner_mod, "_ZERO_VALUE_OPTIONAL_TERMS_ACTIONS")
     cluster.ensure_alex_provider_mandate()
     cluster.ensure_sam_buyer_mandate()
 
     fake_bond_ref = "s512:" + ("aa" * 64)
-    pinned_bad = _pin_and_quote_terms(cluster, suffix="i2-badbond", bond_ref_override=fake_bond_ref)
+    # Round 11: authoring with a non-genesis bond_ref is refused at POST /terms-drafts with 422.
+    with pytest.raises(LocalApiError) as exc_bad:
+        _pin_and_quote_terms(cluster, suffix="i2-badbond", bond_ref_override=fake_bond_ref)
+    assert exc_bad.value.status_code == 422
+
+    # Defense in depth: if a malicious peer bypasses its own API and advertises/quotes terms with
+    # an unattested bond_ref, Sam's gate still refuses PAY_HOLD with RECIPIENT_NOT_ALLOWED.
+    schema = cluster.alex.app_client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"type": "object"}),
+        idempotency_key="r3-schema-i2-forged",
+    )
+    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto["bond_ref"] = fake_bond_ref
+    proto["hash_suite"] = HASH_SUITE
+    app_terms_wire = {
+        "schema": "wwaa-poc/app_terms/1",
+        "app_schema_cid": schema.app_schema_cid,
+        "body": copy.deepcopy(ACT1_DEFAULT_APP_TERMS["body"]),
+    }
+    pinned_bad = pin_terms(proto, app_terms_wire)
+    previews, all_in_total, carry_total = compute_terms_previews(pinned_bad.terms, opened_epoch=0)
+    cluster.alex.engine.store.save_pinned_terms(
+        term_cid=pinned_bad.term_cid,
+        terms=pinned_bad.terms,
+        protocol_view=pinned_bad.protocol_view,
+        all_in_total=str(all_in_total),
+        carry_total=str(carry_total),
+        hold_previews=previews,
+        signed=True,
+        source_account_id="alex",
+        epoch=0,
+    )
+    for kind, pid, purpose, scope in (
+        (ActionKind.PUBLISH, "r3-pub-i2-forged", "openstay:discover", ["openstay:region_coarse"]),
+        (ActionKind.QUOTE_OFFER, "r3-quote-i2-forged", "openstay:quote", ["openstay:terms_summary"]),
+    ):
+        assert (
+            cluster.alex.app_client.submit_draft(
+                DraftIntentRequest(
+                    proposal_id=pid,
+                    action_kind=kind,
+                    recipient_authority_id="sam",
+                    purpose=purpose,
+                    data_scope=scope,
+                    proposed_params=DraftProposedParams(term_cid=pinned_bad.term_cid),
+                    expires_at="200",
+                ),
+                idempotency_key=pid,
+            ).decision
+            is Decision.ALLOW
+        )
     acc = cluster.sam.app_client.submit_draft(
         DraftIntentRequest(
             proposal_id="r3-i2-acc-bad",

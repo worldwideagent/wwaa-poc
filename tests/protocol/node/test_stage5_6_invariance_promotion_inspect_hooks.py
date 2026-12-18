@@ -388,9 +388,11 @@ def test_stage5_procedures_commit_via_real_owner_console(cluster: NodeTestCluste
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
+    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto["bond_ref"] = None
     pinned = cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(
-            protocol_terms=ProtocolTermsInput.model_validate(copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)),
+            protocol_terms=ProtocolTermsInput.model_validate(proto),
             app_terms=AppTermsObject.model_validate(app_terms),
         ),
         idempotency_key="s5c-terms",
