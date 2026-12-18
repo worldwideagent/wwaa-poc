@@ -149,8 +149,11 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
         app_terms["app_schema_cid"] = schema.app_schema_cid
         proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
-        if cluster.genesis.initial_bond_terms:
-            proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
+        proto_terms["bond_ref"] = None
+        proto_terms["holds"][0]["default_action"] = "settle"
+        proto_terms["holds"][0]["settle_slot"] = "openstay:checkout_v1"
+        proto_terms["holds"][1]["default_action"] = "release"
+        proto_terms["holds"][1]["claim_window_epochs"] = "24"
         pinned = cluster.alex.app_client.submit_terms_draft(
             TermsDraftRequest(
                 protocol_terms=ProtocolTermsInput.model_validate(proto_terms),
@@ -159,6 +162,14 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
             idempotency_key="act1-alex-terms",
         )
         assert pinned.signed is True
+        if cluster.genesis.initial_bond_terms:
+            assert pinned.protocol_terms.bond_ref == next(iter(cluster.genesis.initial_bond_terms))
+        assert pinned.protocol_terms.holds[0].default_action == "settle"
+        assert pinned.protocol_terms.holds[0].settle_slot == "openstay:checkout_v1"
+        assert pinned.protocol_terms.holds[0].claim_window_epochs is None
+        assert pinned.protocol_terms.holds[1].default_action == "release"
+        assert pinned.protocol_terms.holds[1].claim_window_epochs == "24"
+        assert pinned.protocol_terms.holds[1].settle_slot is None
         assert pinned.all_in_total.amount == str(golden["locked_total"])
         assert len(pinned.hold_previews) == 2
         assert pinned.hold_previews[0].principal_amount == str(golden["primary"]["principal"])
