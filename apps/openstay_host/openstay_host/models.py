@@ -156,6 +156,14 @@ class Operation:
 
 
 @dataclass(frozen=True, slots=True)
+class EventFigure:
+    """A labelled display string from one event payload."""
+
+    label: str
+    amount: DisplayAmount
+
+
+@dataclass(frozen=True, slots=True)
 class Event:
     """One durable event-feed entry with application-safe display data."""
 
@@ -172,6 +180,8 @@ class Event:
     term_cid: str | None = None
     sealed_id: str | None = None
     payload: Mapping[str, Any] = field(default_factory=dict)
+    response_index: int = 0
+    display_amounts: tuple[EventFigure, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,10 +234,10 @@ class LienView:
 
 @dataclass(frozen=True, slots=True)
 class PostingView:
-    """A labelled amount, or a visible gap where the node supplies no display string."""
+    """A labelled display string supplied by the node's event feed."""
 
     label: str
-    amount: DisplayAmount | None
+    amount: DisplayAmount
     state: str
 
 
