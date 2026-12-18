@@ -431,6 +431,86 @@ class NodeStore:
                 for r in rows
             ]
 
+    def _load_policy_update_registrations_unlocked(self) -> dict[str, dict[str, Any]]:
+        row = self._conn.execute(
+            "SELECT value FROM node_meta WHERE key = ?",
+            ("policy_update_registrations",),
+        ).fetchone()
+        if row is None:
+            return {}
+        data = json.loads(str(row["value"]))
+        return data if isinstance(data, dict) else {}
+
+    def _save_policy_update_registrations_unlocked(self, records: Mapping[str, Any]) -> None:
+        self._conn.execute(
+            "INSERT INTO node_meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("policy_update_registrations", json.dumps(dict(records), sort_keys=True)),
+        )
+
+    def save_policy_update_registration(
+        self,
+        *,
+        update_digest: str,
+        record_type: str,
+        expected_policy_epoch: str,
+        policy_epoch: str,
+        ledger_registration_status: str = "UNKNOWN",
+        ledger_registration_reasons: Sequence[str] = (),
+    ) -> None:
+        """Persist ledger registration status for a cold-root policy update."""
+        with self.write_tx():
+            records = self._load_policy_update_registrations_unlocked()
+            records[update_digest] = {
+                "update_digest": update_digest,
+                "record_type": record_type,
+                "expected_policy_epoch": expected_policy_epoch,
+                "policy_epoch": policy_epoch,
+                "ledger_registration_status": ledger_registration_status,
+                "ledger_registration_reasons": list(ledger_registration_reasons),
+            }
+            self._save_policy_update_registrations_unlocked(records)
+
+    def update_policy_update_registration(
+        self,
+        *,
+        update_digest: str,
+        ledger_registration_status: str,
+        ledger_registration_reasons: Sequence[str] = (),
+    ) -> None:
+        """Update the stored ledger registration status for an existing policy update."""
+        with self.write_tx():
+            records = self._load_policy_update_registrations_unlocked()
+            existing = records.get(update_digest)
+            if existing is None:
+                return
+            existing = dict(existing)
+            existing["ledger_registration_status"] = ledger_registration_status
+            existing["ledger_registration_reasons"] = list(ledger_registration_reasons)
+            records[update_digest] = existing
+            self._save_policy_update_registrations_unlocked(records)
+
+    def get_policy_update_registration(self, update_digest: str) -> dict[str, Any] | None:
+        """Return the tracked policy update registration entry, if present."""
+        with self._lock:
+            records = self._load_policy_update_registrations_unlocked()
+            entry = records.get(update_digest)
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def list_policy_update_registrations(self, *, pending_only: bool = False) -> list[dict[str, Any]]:
+        """List tracked policy update registration entries."""
+        with self._lock:
+            records = self._load_policy_update_registrations_unlocked()
+            out: list[dict[str, Any]] = []
+            for key in sorted(records):
+                entry = records[key]
+                if not isinstance(entry, dict):
+                    continue
+                if pending_only and entry.get("ledger_registration_status") not in {"UNKNOWN", "ACCEPTED"}:
+                    continue
+                out.append(dict(entry))
+            return out
+
     def save_approval_request(
         self,
         *,

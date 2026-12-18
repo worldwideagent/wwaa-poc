@@ -19,6 +19,17 @@
     {% endfor %}
   </nav>
 
+  {% if status_notice or unreached_nodes %}
+    <div class="alert-box alert-warn" role="status">
+      {% if status_notice %}
+        <p>{{ status_notice }}</p>
+      {% endif %}
+      {% for node_id in unreached_nodes %}
+        <p>Could not reach <bdi>{{ node_id }}</bdi>.</p>
+      {% endfor %}
+    </div>
+  {% endif %}
+
   {% if pending_items %}
     <div class="inbox-list">
       {% for item in pending_items %}
@@ -59,7 +70,7 @@
         </article>
       {% endfor %}
     </div>
-  {% else %}
+  {% elif not inbox_unavailable %}
     <p class="muted">No pending approval requests tracked in this inbox yet.</p>
   {% endif %}
 </section>

@@ -665,3 +665,25 @@ def test_ledger_op_request_evidence_validation_and_unsigned_observation_settleme
             )
             assert resp.status_code == 400, f"expected 400 for bad evidence #{idx}"
             assert resp.json()["code"] == "SCHEMA_INVALID"
+
+
+@pytest.mark.unit
+def test_ledger_hold_response_bond_lien_released_is_optional_integer_string() -> None:
+    """A hold payload validates with or without bond_lien_released; a non-integer string does not."""
+    from pydantic import ValidationError
+
+    payload = _MockSequencerBackend().get_ledger_hold("hold-1").model_dump(mode="json")
+    payload.pop("bond_lien_released")
+
+    omitted = LedgerHoldResponse.model_validate(payload)
+    assert omitted.bond_lien_released is None
+
+    released = LedgerHoldResponse.model_validate({**payload, "bond_lien_released": "313418"})
+    assert released.bond_lien_released == "313418"
+
+    explicit_null = LedgerHoldResponse.model_validate({**payload, "bond_lien_released": None})
+    assert explicit_null.bond_lien_released is None
+
+    with pytest.raises(ValidationError) as exc_info:
+        LedgerHoldResponse.model_validate({**payload, "bond_lien_released": "1.5"})
+    assert any(err["loc"] == ("bond_lien_released",) for err in exc_info.value.errors())

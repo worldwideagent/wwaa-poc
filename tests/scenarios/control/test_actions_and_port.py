@@ -35,7 +35,6 @@ pytestmark = [pytest.mark.unit]
 # A POST without a valid Idempotency-Key answers 400. 401 and 404 are
 # application/problem+json ServiceProblemDetail, as the snapshots declare.
 _IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-_CLOCK_KEY_RE = re.compile(r"^ctrl-clock-[0-9a-f]{32}$")
 _CLOCK_FIELDS = frozenset(
     {"recorded_seq", "previous_epoch", "new_epoch", "hours_advanced", "tx_id", "checkpoint_seq"}
 )
@@ -582,7 +581,8 @@ def test_http_control_port_reads_the_frozen_hook_fields() -> None:
     clock_calls = [call for call in hooks.seen if call.path == "/demo/v1/clock/advance"]
     assert len(clock_calls) == 1
     assert clock_calls[0].body == {"hours": 24, "reason": "Advance +24 h"}
-    assert _CLOCK_KEY_RE.fullmatch(clock_calls[0].idempotency_key or "")
+    # The snapshot read above is epoch 72, and this call names no step.
+    assert clock_calls[0].idempotency_key == "ctrl-clock-72-h24"
     assert clock_calls[0].authorization == f"Bearer {_HOOK_TOKEN}"
     fault_calls = [call for call in hooks.seen if call.path == "/demo/v1/faults"]
     assert len(fault_calls) == 1

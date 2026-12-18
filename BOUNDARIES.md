@@ -3,8 +3,9 @@
 This is an independent, unofficial PoC. The process and bridge separation follows the public
 draft's CLI-001 and CLI-003 ideas (p.366); opaque application terms follow CLI-015 (p.369).
 The plane map, rule IDs, lints and canaries are design-brief mechanisms, not specification
-requirements or a conformance claim. Static lints are conservative tripwires: image, network and
-runtime checks in later milestones are the backstops.
+requirements or a conformance claim. Static lints are conservative tripwires. Runtime rules
+7-11, 14 and 15 are `make boundaries-stack` against a stack that is already running. Built-image
+locks are `make images-check`. A check that is not on this branch stays marked `(planned; milestone)`.
 
 Run all checks owned by this milestone:
 
@@ -30,7 +31,7 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `.dockerignore` | deployment | present |
 | `.DS_Store` | tooling | ignored local metadata (not in repository) |
 | `.env` | deployment | optional local secrets; never read by these checks (not in repository) |
-| `.env.example` | deployment | deployment template (planned; M1) |
+| `.env.example` | deployment | present |
 | `.gitignore` | tooling | present |
 | `.import_linter_cache/` | tooling | optional cache (not in repository) |
 | `.importlinter` | tooling | present generated snapshot |
@@ -47,19 +48,19 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `mk/` | tooling | work-package make targets |
 | `README.md` | docs | present |
 | `SECURITY.md` | docs | present |
-| `apps/` | application | three application roots present; guest app planned separately below |
+| `apps/` | application | four application roots present |
 | `build/` | tooling | optional build output (not in repository) |
 | `deploy/` | deployment | present |
 | `dist/` | tooling | optional build output (not in repository) |
 | `docker-compose.override.yml` | deployment | prohibited by rule 3 (not in repository) |
-| `docker-compose.yml` | deployment | include-only stack file (planned; M1) |
+| `docker-compose.yml` | deployment | present; include-only stack file |
 | `docs/` | docs | present |
 | `protocol/` | protocol | present |
 | `pyproject.toml` | tooling | root tool configuration |
 | `run/` | deployment | optional local sockets (not in repository) |
 | `scenarios/` | harness | control and fixture code present |
 | `scripts/` | tooling | demo shim (planned; M1) |
-| `sdk/` | bridge | Local Agent API SDK (planned; M1) |
+| `sdk/` | bridge | present |
 | `tests/` | test | per-plane tests and fixtures |
 | `third_party/` | tooling | vendored browser asset |
 | `tools/` | tooling | Python 3.9 standard-library host checks |
@@ -72,9 +73,9 @@ Declared import roots:
 | `wwaa_ledger` | `protocol/wwaa_ledger` | protocol | itself and `wwaa_core` |
 | `wwaa_services` | `protocol/wwaa_services` | protocol | itself, `wwaa_ledger`, `wwaa_core` |
 | `wwaa_verify2` | `protocol/wwaa_verify2` | protocol | itself only; otherwise standard library only |
-| `wwaa_app_sdk` | `sdk/wwaa_app_sdk` (planned; M1) | bridge | itself only |
+| `wwaa_app_sdk` | `sdk/wwaa_app_sdk` | bridge | itself only |
 | `openstay_host` | `apps/openstay_host/openstay_host` | application | itself and `wwaa_app_sdk` |
-| `wwaaa_client` | `apps/wwaaa_client/wwaaa_client` (planned; M1) | application | itself and `wwaa_app_sdk` |
+| `wwaaa_client` | `apps/wwaaa_client/wwaaa_client` | application | itself and `wwaa_app_sdk` |
 | `nomad_client` | `apps/nomad_client/nomad_client` | application | itself and `wwaa_app_sdk` |
 | `turnover_oracle` | `apps/turnover_oracle/turnover_oracle` | application | itself and `wwaa_app_sdk` |
 | `scenarios` | `scenarios` | harness | narrative/control: no protocol; redteam rules are separate |
@@ -91,36 +92,38 @@ manifests, 12 import contracts and their 12 canaries, AST/template checks, vocab
 
 | # | Rule and exact check command | Enforcement |
 |---|---|---|
-| 1 | Separate distributions with locked dependencies. Current static check: `python3 tools/boundary_static.py --only dependencies`. Per-image lock comparison through `make smoke` (planned; M1). | Current: the three existing application manifests are allowlisted. Built-image `pip freeze` and importable-name locks (planned; M1). |
-| 2 | Import contracts, application independence, `oqs` confinement, secret-operation isolation, core web-library ban and harness isolation: `python3 tools/boundary_static.py --only imports`. | Current: 12 contracts pass and 12 planted violations fail. Configuration regenerates for existing roots; the narrative contract (planned; M1) joins automatically. |
-| 3 | No image contains both planes; forbidden modules and `liboqs*` are absent; no bind mounts or override. Current base-image probe: `make smoke`. Full check: `make boundaries-stack` (planned; M1). | Current: the base-image probe checks protocol material in `app-base`. Full runtime-image and compose inspection (planned; M1). |
-| 4 | Applications do not hash, canonicalise, sign, seal or perform money arithmetic. Current AST/template check: `python3 tools/boundary_static.py --only ast`. Node content-ID check: `make test-protocol K=content_id` (planned; M1). | Current: AST and template lint. Node-issued content-ID rejection (planned; M1). |
-| 5 | No application-domain vocabulary in protocol source, strings, comments, schemas, registries, SQL or templates: `python3 tools/boundary_static.py --only vocab`. Second domain on unchanged images: `make test-stack K=second_domain` (planned; M1). | Current: token lint and frozen core action contracts. The unchanged-image second-domain demonstration (planned; M1). |
+| 1 | Separate distributions with locked dependencies. Current static check: `python3 tools/boundary_static.py --only dependencies`. Per-image lock comparison: `make images-check`. | Current: the four existing application manifests are allowlisted. Built-image `pip freeze` and importable-name locks: `make images-check`. |
+| 2 | Import contracts, application independence, `oqs` confinement, secret-operation isolation, core web-library ban and harness isolation: `python3 tools/boundary_static.py --only imports`. | Current: 12 contracts pass and 12 planted violations fail. Configuration regenerates for existing roots, including the narrative and control harness contracts. |
+| 3 | No image contains both planes; forbidden modules and `liboqs*` are absent; no bind mounts or override. Current base-image probe: `make smoke`. Built-image check: `make images-check`. Running bind mounts: `make boundaries-stack RULE=7`. | Current: `make smoke` checks protocol material in `app-base`. `make images-check` checks built-image packages and `liboqs*`. `make boundaries-stack RULE=7` checks mounts on the running project. The override file is prohibited and is not in the repository. |
+| 4 | Applications do not hash, canonicalise, sign, seal or perform money arithmetic. Current AST/template check: `python3 tools/boundary_static.py --only ast`. Node-issued content-id rejection (planned; M1). | Current: AST and template lint over `apps/` and `sdk/`. Node-issued content-ID rejection (planned; M1). |
+| 5 | No application-domain vocabulary in protocol source, strings, comments, schemas, registries, SQL or templates: `python3 tools/boundary_static.py --only vocab`. Second domain on unchanged images (planned; M1). | Current: token lint and frozen core action contracts. The unchanged-image second-domain demonstration (planned; M1). |
 | 6 | Decisions depend only on typed protocol terms; opaque application terms change only their digest. Current gate mutation test: `make wp WP=GATE K=app_terms_mutation`. | Current: gate decisions and signed contexts are mutation-tested. Full signer-request and ledger-posting non-interference (planned; M1). |
-| 7 | Declared closed topology, signer networking, volume holders and loopback publication: `make boundaries-stack` (planned; M1). | Compose and container inspection (planned; M1). |
-| 8 | Runtime TCP/DNS reachability equals the allow-matrix and workloads have no internet: `make boundaries-stack` (planned; M1). | Probes from every workload (planned; M1). |
-| 9 | Local Agent API and WWAP border are separate authenticated listeners with scoped capabilities: `make boundaries-stack` (planned; M1). | Cross-network and token probes (planned; M1). |
-| 10 | Signer socket accepts only after ALLOW and audit entries join one-to-one: `make test-stack K=signer` (planned; M1). | Runtime counters and the audit join (planned; M1). |
-| 11 | Trusted pages render validated bytes; untrusted text stays data; writes require Origin/CSRF/code: `make test-stack K=trusted_pages` (planned; M1). | Hostile-text and request tests against trusted protocol pages (planned; M1). |
+| 7 | Declared closed topology, signer networking, volume holders and loopback publication: `make boundaries-stack RULE=7`. | Current: compose declaration and running-container inspection. |
+| 8 | Runtime TCP/DNS reachability equals the allow-matrix and workloads have no internet: `make boundaries-stack RULE=8`. | Current: probes from every workload. |
+| 9 | Local Agent API and WWAP border are separate authenticated listeners with scoped capabilities: `make boundaries-stack RULE=9`. | Current: cross-network and token probes. |
+| 10 | Signer socket accepts only after ALLOW and audit entries join one-to-one: `make boundaries-stack RULE=10`. | Current: runtime counters and the audit join. |
+| 11 | Trusted pages render validated bytes; untrusted text stays data; writes require Origin/CSRF/code: `make boundaries-stack RULE=11`. | Current: hostile-text, same-origin sha384 script, header and write-guard probes against trusted pages. |
 | 12 | Committed schemas are drift-checked with `make contracts-check`. Live OpenAPI route/SDK equality and additive-freeze checks (planned; M1). | Current: generated wire and registry schema bytes are checked. Live route and generated-SDK checks (planned; M1). |
-| 13 | Application layer is replaceable; Nomad completes Act 3 and guest implementations share no code: `make test-stack K=client_parity` (planned; M3). | Nomad exists; the guest application and Act 3 parity check (planned; M3). |
-| 14 | Demo controls are governed, authenticated, forward-only, journaled and absent when disabled. Current unit suite: `make ctrl-test`. Runtime check: `make test-stack K=demo_controls` (planned; M1). | Current: control implementation unit tests exist. Full listener, journal and disabled-state runtime governance (planned; M1). |
-| 15 | Every amount shown by an app equals its node's API value: `make test-stack K=amounts` (planned; M1). | Stack comparison (planned; M1). |
+| 13 | Application layer is replaceable; Nomad completes Act 3 and guest implementations share no code. Current separate roots: `apps/wwaaa_client` and `apps/nomad_client`. Act 3 parity check (planned; M3). | Current: Nomad and the guest application exist. The Act 3 parity check (planned; M3). |
+| 14 | Demo controls are governed, authenticated, forward-only, journaled and absent when disabled. Current unit suite: `make ctrl-test`. Runtime check: `make boundaries-stack RULE=14`. | Current: control implementation unit tests, and the hooks listener, journal and disabled-state probes. |
+| 15 | Every amount shown by an app equals its node's API value: `make boundaries-stack RULE=15`. | Current: stack comparison of marked amounts with the node display string. |
 
-The integrator-owned aggregate `make boundaries` (planned; M1) will combine static and stack tiers.
+The integrator-owned aggregate `make boundaries` runs `boundaries-static`, `manifest-check`,
+`render-compose` and `images-check`. Folding `boundaries-stack` into that aggregate remains
+(planned; M1). Run the runtime rules directly with `make boundaries-stack`.
 Rules 6 and 12 have current checks owned by other packages; those checks are not part of 0C's
 `boundaries-static` target.
 
 ## Rule 1 manifest scope
 
-The three existing `apps/<app>/pyproject.toml` manifests are checked. The distribution manifests
-`protocol/pyproject.toml` (planned; M0) and `sdk/pyproject.toml` (planned; M0) will join the same
-check when they appear. The check parses `[project] dependencies` and
+The four existing `apps/<app>/pyproject.toml` manifests are checked, and so is the present
+`sdk/pyproject.toml`. `protocol/pyproject.toml` (planned; M0) joins the same
+check when it appears. The check parses `[project] dependencies` and
 `[project.optional-dependencies]`. Protocol permits its pinned image libraries; SDK permits `httpx`
 and `pydantic`; each app permits `wwaa-app-sdk` and the approved application web stack. Unknown
 dependencies and malformed dependency arrays fail. The Python 3.9 host parser accepts the
-string-array TOML subset used by these manifests. Built-image locks and installed-distribution
-comparison (planned; M1) require runtime images.
+string-array TOML subset used by these manifests. Built-image locks are `make images-check`
+and require the built runtime images.
 
 ## Rule 2 generated contracts
 
@@ -140,7 +143,7 @@ On Python 3.9 hosts, standard-library discovery combines builtins, pure-Python m
 
 ## Rule 4 heuristic and limits
 
-Python below `apps/` and the SDK source directory `sdk/` (planned; M1) rejects imports of
+Python below `apps/` and the SDK source directory `sdk/` rejects imports of
 `hashlib`, `hmac`, `oqs`, `cryptography`, `nacl`, `rfc8785` and `importlib`; `zlib.crc32`; `uuid.uuid3/uuid5`; `AF_UNIX`; `__import__`,
 `eval`, `exec`; direct common hash/sign/verify/key-generation calls; and sorted-key JSON
 canonicalisation. Aliased imports are resolved for the named operations.

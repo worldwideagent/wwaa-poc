@@ -9,6 +9,7 @@ from .models import (
     DraftIntent,
     Earnings,
     EventFeed,
+    HoldView,
     Listing,
     Operation,
     SealedDeliveryRequest,
@@ -70,4 +71,8 @@ class HostDataPort(Protocol):
 
     def get_earnings(self) -> Earnings:
         """Read all balances, holds, liens and settled amounts for display."""
+        ...
+
+    def list_holds(self) -> tuple[HoldView, ...]:
+        """Read hold rows, including state, for the stay inbox."""
         ...
