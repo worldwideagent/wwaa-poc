@@ -147,7 +147,6 @@ def _sample_royalty(tag: bytes) -> dict[str, Any]:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="T1: finalized registrations currently answer ACCEPTED instead of FINAL")
 def test_t1_finalized_registrations_return_final_with_checkpoint(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -213,10 +212,6 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
         assert o_res.checkpoint_seq is not None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T2/T9: unscoped get_ledger_operation returns another account's newer row instead of 409, and lacks account_id param",
-)
 def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguous(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -239,10 +234,11 @@ def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguou
             LedgerOpRequest(operation_id="shared-op-t2", envelope=sam_env),
             idempotency_key="idem-t2-sam",
         )
-        assert sam_res.status in ("ACCEPTED", "FINAL")
+        assert sam_res.status == "FINAL"
 
-        # 2. Alex submits a signed envelope with the SAME operation_id "shared-op-t2" that is
-        # refused AFTER authentication (terms with undeclared settle_slot -> SLOT_MISMATCH, persisted REJECTED).
+        # 2. Alex submits a valid schema signed envelope with the SAME operation_id "shared-op-t2"
+        # that is refused AFTER authentication (Alex opening a hold against own bond -> PRINCIPAL_MISMATCH,
+        # persisted REJECTED under acct:alex).
         rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
         bad_terms, _ = _make_terms(
             ledger.genesis,
@@ -253,7 +249,7 @@ def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguou
                     "release_rule_digest": rule_set,
                     "max_hold_epochs": "24",
                     "default_action": "settle",
-                    "settle_slot": "poc:undeclared_slot",
+                    "settle_slot": "poc:completion",
                 }
             ],
             tag="t2-bad",
@@ -316,10 +312,6 @@ def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguou
         assert getattr(nf_sam_pend.value, "status", None) == 404
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T3: transient journal clone failure on validator proposal latches _storage_error until restart",
-)
 def test_t3_validator_transient_proposal_clone_failure_recovers_without_restart(
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
@@ -361,10 +353,6 @@ def test_t3_validator_transient_proposal_clone_failure_recovers_without_restart(
         assert ledger.validator_clients["validator-2"].get_healthz().status == "ok"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T4: sequencer get_healthz answers HTTP 200 with fabricated current_epoch='0' on read error instead of 503",
-)
 def test_t4_sequencer_healthz_read_error_returns_503_never_epoch_zero(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -427,10 +415,6 @@ def test_t4_sequencer_healthz_read_error_returns_503_never_epoch_zero(
             ledger._sequencer._journal.clock = orig_clock  # type: ignore[method-assign]  # noqa: SLF001
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T5: commit-time clone_journal_in_memory in _try_finalize_pending_locked escapes as HTTP 500 and hangs co-batched callers",
-)
 def test_t5_sequencer_commit_clone_failure_returns_503_immediately_and_recovers(
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
@@ -547,10 +531,6 @@ def test_t5_sequencer_commit_clone_failure_returns_503_immediately_and_recovers(
         assert client.get_healthz().status == "ok"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T6: validator vote-store get_vote read error escapes as HTTP 500 while /healthz stays ok",
-)
 def test_t6_validator_vote_store_read_error_returns_unavailable_degraded_and_recovers(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -601,10 +581,6 @@ def test_t6_validator_vote_store_read_error_returns_unavailable_degraded_and_rec
             v2._vote_store.get_vote = orig_get_vote  # type: ignore[method-assign]  # noqa: SLF001
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T7: transient OSError on late genesis.json read latches _replica_error permanently until restart",
-)
 def test_t7_late_genesis_transient_read_error_recovers_without_restart(
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
@@ -666,10 +642,6 @@ def test_t7_late_genesis_transient_read_error_recovers_without_restart(
         svc.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T8: two-sig obs.statement registrations share one global multi:obs.statement scope and conflict across pairs",
-)
 def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -693,7 +665,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
             LedgerOpRequest(operation_id="obs-h1", envelope=env_ms),
             idempotency_key="idem-obs-h1",
         )
-        assert r1.status in ("ACCEPTED", "FINAL")
+        assert r1.status == "FINAL"
 
         # Pair 2: (alex, sam) co-sign DIFFERENT statement S2 with the EXACT SAME wrapper id AND Idempotency-Key!
         subj2 = digest_text(digest("wwaa-poc/v1/terms", b"t8-pair2"))
@@ -745,10 +717,6 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
         assert _snapshot_state(ledger) == snap_after
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="T10: _verify_mandate_registration still accepts genesis.ledger.issuer as audience",
-)
 def test_t10_mandate_registration_refuses_ledger_issuer_audience(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -807,7 +775,7 @@ def test_t10_mandate_registration_refuses_ledger_issuer_audience(
             LedgerOpRequest(operation_id="reg-t10-ok", envelope=env_ok),
             idempotency_key="idem-t10-ok",
         )
-        assert r_ok.status in ("ACCEPTED", "FINAL")
+        assert r_ok.status == "FINAL"
         assert r_ok.checkpoint_seq is not None
 
 

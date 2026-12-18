@@ -304,7 +304,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
             LedgerOpRequest(operation_id="op-prop-session-mandate", envelope=mandate_env),
             idempotency_key="idem-prop-session-mandate",
         )
-        assert reg_m.status in ("ACCEPTED", "FINAL")
+        assert reg_m.status == "FINAL"
         _assert_replicas_and_conservation(ledger)
 
         # Track opened holds and per-account used operation ids (T13: never mask S14 409s on first use).
@@ -545,7 +545,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             LedgerOpRequest(operation_id=f"op-p-cosign-{step_idx}", envelope=obs_env),
                             idempotency_key=f"idem-p-cosign-{step_idx}",
                         )
-                        assert obs_r.status in ("ACCEPTED", "FINAL")
+                        assert obs_r.status == "FINAL"
                         inst = validate(
                             "vouch.instruction",
                             {

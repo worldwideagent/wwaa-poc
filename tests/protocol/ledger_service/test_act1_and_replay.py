@@ -182,7 +182,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             ),
             idempotency_key="idem-act1-cosign",
         )
-        assert cosign_res.status == "ACCEPTED"
+        assert cosign_res.status == "FINAL"
 
         # Payer (Sam) attempting to instruct HOLD_SETTLE is REFUSED (only payee may instruct).
         sam_settle_payload = validate(

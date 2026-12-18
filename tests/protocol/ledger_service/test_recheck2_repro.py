@@ -694,7 +694,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             LedgerOpRequest(operation_id="reg-mandate-s7-1", envelope=mandate_env),
             idempotency_key="idem-s7-m1",
         )
-        assert r1.status in ("ACCEPTED", "FINAL")
+        assert r1.status == "FINAL"
         assert r1.checkpoint_seq is not None
 
         # 2. Re-submitting the EXACT same mandate under a DIFFERENT operation_id and Idempotency-Key
@@ -704,7 +704,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             LedgerOpRequest(operation_id="reg-mandate-s7-2", envelope=mandate_env),
             idempotency_key="idem-s7-m2",
         )
-        assert r2.status in ("ACCEPTED", "FINAL")
+        assert r2.status == "FINAL"
         assert r2.replayed is True
         assert _snapshot_state(ledger) == snap_after_first
 
@@ -757,7 +757,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             LedgerOpRequest(operation_id="op-s7-obs", envelope=obs_env),
             idempotency_key="idem-s7-obs",
         )
-        assert obs_res.status in ("ACCEPTED", "FINAL")
+        assert obs_res.status == "FINAL"
 
         # T11: build a DIFFERENT obs.statement reusing Sam's exact co-signature nonce from obs_env!
         reused_sam_nonce = bytes.fromhex(obs_env["payload"]["att"][0]["ctx"]["nonce"])
@@ -854,6 +854,8 @@ def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
             genesis_path.parent.mkdir(parents=True, exist_ok=True)
             genesis_path.write_bytes(crypto_rig.genesis_128f.canonical_bytes)
 
+            orig_bind = svc._vote_store.bind_identity  # noqa: SLF001
+
             def _bind_fail(*_args: Any, **_kwargs: Any) -> Any:
                 raise sqlite3.OperationalError("disk I/O error on bind_identity")
 
@@ -871,6 +873,12 @@ def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
             assert err.value.status_code == 503
             assert ReasonCode.VERIFICATION_UNAVAILABLE in err.value.reason_codes
             assert client.get_healthz().status == "degraded"
+
+            # Ruling 21 (T7): once the transient storage error clears, retry succeeds without restart!
+            svc._vote_store.bind_identity = orig_bind  # type: ignore[method-assign]  # noqa: SLF001
+            ok_resp = client.submit_validator_proposal(prop_req, idempotency_key="idem-s9-prop0-ok")
+            assert ok_resp.accepted is True
+            assert client.get_healthz().status == "ok"
         finally:
             client.close()
     finally:
@@ -895,9 +903,11 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
 
         v2._vote_store.head = _flaky_head  # type: ignore[method-assign]  # noqa: SLF001
         try:
-            # First health check sees transient error -> degraded (no HTTP 500).
-            h1 = ledger.validator_clients["validator-2"].get_healthz()
-            assert h1.status == "degraded"
+            # Ruling 21 (T4/S10): failed health read answers 503 (never fabricated head 0) without latching.
+            with pytest.raises(LedgerClientError) as vh_err:
+                ledger.validator_clients["validator-2"].get_healthz()
+            assert vh_err.value.status_code == 503
+            assert ReasonCode.VERIFICATION_UNAVAILABLE in vh_err.value.reason_codes
 
             # Second health check succeeds -> MUST return ok (not latched!).
             h2 = ledger.validator_clients["validator-2"].get_healthz()
@@ -914,7 +924,7 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
         cp1 = ledger.client.get_checkpoint("1")
         assert len(cp1.signatures) == 3
 
-        # Also check sequencer get_healthz() transient read error degrades once and recovers without 500.
+        # Sequencer get_healthz() transient read error answers 503 (never epoch 0) and recovers without latch.
         assert ledger._sequencer is not None  # noqa: SLF001
         orig_latest = ledger._sequencer._store.latest_checkpoint  # noqa: SLF001
         seq_calls = {"n": 0}
@@ -927,10 +937,13 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
 
         ledger._sequencer._store.latest_checkpoint = _flaky_latest  # type: ignore[method-assign]  # noqa: SLF001
         try:
-            sh1 = ledger.client.get_healthz()
-            assert sh1.status == "degraded"
+            with pytest.raises(LedgerClientError) as sh_err:
+                ledger.client.get_healthz()
+            assert sh_err.value.status_code == 503
+            assert ReasonCode.VERIFICATION_UNAVAILABLE in sh_err.value.reason_codes
             sh2 = ledger.client.get_healthz()
             assert sh2.status == "ok"
+            assert sh2.current_epoch == "1"
         finally:
             ledger._sequencer._store.latest_checkpoint = orig_latest  # type: ignore[method-assign]  # noqa: SLF001
 
@@ -987,12 +1000,12 @@ def test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unav
             assert ReasonCode.VERIFICATION_UNAVAILABLE in resp_p.reason_codes
             assert ledger.validator_clients["validator-2"].get_healthz().status == "degraded"
 
-        # Clear validator-2 storage error, let it vote on prop2, clear cache, then fail clone on final!
-        v2._storage_error = None  # noqa: SLF001
+        # Ruling 21 (T3): validator-2 recovers AUTOMATICALLY (no manual flag reset!) on next proposal!
         resp_p_ok = ledger.validator_clients["validator-2"].submit_validator_proposal(
             prop2, idempotency_key="idem-s11-prop2-ok"
         )
         assert resp_p_ok.accepted is True
+        assert ledger.validator_clients["validator-2"].get_healthz().status == "ok"
         v2._clear_staged_cache_locked()  # noqa: SLF001
 
         with monkeypatch.context() as mp:
