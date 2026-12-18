@@ -262,7 +262,7 @@
         {
           "id": "a1-secondary-release",
           "hour_offset": 96,
-          "actor": "sam",
+          "actor": "alex",
           "action_kinds": [
             "HOLD_RELEASE"
           ],
@@ -272,7 +272,7 @@
             "secondary_hold_decay",
             "secondary_bond_release"
           ],
-          "expected": "secondary hold released after its unclaimed window"
+          "expected": "host releases the refundable hold after the claim window"
         }
       ]
     },
