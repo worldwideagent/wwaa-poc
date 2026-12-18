@@ -14,9 +14,11 @@ from tools.stack_probe.core import (
     endpoint_address,
     exec_json,
     failures,
+    is_stub,
     listener_port,
     outcome,
     running_containers,
+    stub_reasons,
 )
 
 API_HEALTH = "/agent/v1/health"
@@ -47,7 +49,7 @@ def separation(access: StackAccess, manifest: Dict, options: Optional[StackProbe
     opts = _options(options)
     running = running_containers(access)
     problems = []
-    unavailable = []
+    unavailable = stub_reasons(manifest, running)
     checked = 0
     pairs = app_pairs(manifest)
     for _volume, _runtime, node, app in pairs:
@@ -70,6 +72,8 @@ def separation(access: StackAccess, manifest: Dict, options: Optional[StackProbe
             if answer.get("tcp"):
                 problems.append("%s reaches its node %s border %s:%d" % (app, node, border_address, border_port))
         for mesh_name, mesh_doc in sorted(running.items()):
+            if is_stub(manifest, mesh_name):
+                continue
             mesh_networks = {
                 item["network"] for item in (manifest["services"].get(mesh_name, {}).get("endpoints") or [])
             }
