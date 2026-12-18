@@ -8,6 +8,17 @@ from fastapi.testclient import TestClient
 from wwaa_services.inspector import create_app
 
 
+def test_block_page_names_what_each_tamper_check_changes(client: TestClient) -> None:
+    """The block page says what each tamper link changes before a reviewer follows it."""
+    response = client.get("/blocks/1")
+    assert response.status_code == 200
+    text = response.text
+    body_at = text.index('href="/blocks/1/verify?tampered=true&mode=body"')
+    vote_at = text.index('href="/blocks/1/verify?tampered=true&mode=vote"')
+    assert "Check an altered copy (one byte of the body changed)" in text[body_at : body_at + 220]
+    assert "Check a copy with one vote corrupted" in text[vote_at : vote_at + 180]
+
+
 def test_block_view_reverifies_real_signatures_and_chain_link(client: TestClient) -> None:
     response = client.get("/blocks/1")
     assert response.status_code == 200
@@ -36,6 +47,45 @@ def test_tampered_copy_fails_with_two_signatures_and_names_body_digest(client: T
     assert "checkpoint body digest" in response.text
     assert "declared body_digest does not match recomputed checkpoint body digest" in response.text
     assert "previous checkpoint chain link" in response.text
+
+
+def _verify_result(html: str) -> str:
+    return html.split('id="verify-result"', 1)[1].split("</section>", 1)[0]
+
+
+def test_vote_tamper_below_threshold_says_not_final_and_fails(client: TestClient) -> None:
+    """Two signatures at threshold 2: corrupting one leaves the block short, so it fails."""
+    response = client.get("/blocks/1/verify?tampered=true&mode=vote")
+    assert response.status_code == 200
+    text = response.text
+    assert "Verify a tampered copy" in text
+    assert "1 vote rejected:" in text
+    name = text.split("1 vote rejected:", 1)[1].split(",", 1)[0].strip()
+    sentence = (
+        "Not final: 1 of 2 valid votes do not meet the threshold of 2; "
+        f"the corrupted vote from {name} was rejected."
+    )
+    result = _verify_result(text)
+    assert sentence in result
+    assert "FAIL · at least one named check failed" in result
+    assert result.index(sentence) < result.index("FAIL · at least one named check failed")
+    assert "PASS · checkpoint and chain link verified" not in text
+    assert "<table>" in result
+
+
+def test_body_tamper_says_the_altered_copy_is_rejected(client: TestClient) -> None:
+    """A reviewer sees why the altered body fails before reading the check table."""
+    response = client.get("/blocks/1/verify?tampered=true&mode=body")
+    assert response.status_code == 200
+    sentence = "The altered copy does not match what the validators signed, so it is rejected."
+    text = response.text
+    assert "FAIL · at least one named check failed" in text
+    assert "checkpoint body digest" in text
+    assert "<table>" in text
+    result = _verify_result(text)
+    assert sentence in result
+    assert result.index(sentence) < result.index("FAIL · at least one named check failed")
+    assert sentence not in client.get("/blocks/1/verify").text
 
 
 @pytest.mark.slow

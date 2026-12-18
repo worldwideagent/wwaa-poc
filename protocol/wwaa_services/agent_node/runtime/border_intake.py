@@ -40,11 +40,65 @@ from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 from wwaa_services.ledger_node.contract import (
     LedgerClientError,
     LedgerEvidenceItem,
+    LedgerHoldResponse,
     LedgerOpRequest,
+    LedgerProblemError,
 )
+
+_STATEMENT_DIGEST_PREFIX = "s512:"
+_HEX_DIGITS = frozenset("0123456789abcdef")
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
+
+
+def _evidence_settlement_operation_id(statement_digest: str) -> str | None:
+    """Operation id and Idempotency-Key for an evidence settlement.
+
+    The ``s512:`` prefix does not fit an ident, so the 128 hex digits are the
+    id (the same shape as ``operation_id_for_draft``). A predictable
+    ``settle-<hold_id>`` is not used.
+    """
+    if not statement_digest.startswith(_STATEMENT_DIGEST_PREFIX):
+        return None
+    hex_id = statement_digest[len(_STATEMENT_DIGEST_PREFIX) :]
+    if len(hex_id) != 128 or any(ch not in _HEX_DIGITS for ch in hex_id):
+        return None
+    return hex_id
+
+
+def _ledger_error_status(exc: LedgerClientError | LedgerProblemError) -> int:
+    if isinstance(exc, LedgerClientError):
+        return exc.status_code
+    return int(exc.status)
+
+
+def _frozen_slice_total(ledger_hold: LedgerHoldResponse) -> int:
+    return sum(parse_amount(str(item.amount)) for item in ledger_hold.frozen_slices)
+
+
+def _undisputed_settle_amount(ledger_hold: LedgerHoldResponse) -> str | None:
+    """Principal minus frozen slices, or None when that remainder is not positive."""
+    try:
+        principal = parse_amount(str(ledger_hold.principal_amount))
+        frozen = _frozen_slice_total(ledger_hold)
+    except (ValueError, ArithmeticError):
+        return None
+    undisputed = principal - frozen
+    if undisputed <= 0:
+        return None
+    return str(undisputed)
+
+
+def _submitted_instruction_amount(op_record: Mapping[str, Any]) -> str:
+    envelope = op_record.get("dispatched_envelope")
+    if not isinstance(envelope, Mapping):
+        return "0"
+    payload = envelope.get("payload")
+    if not isinstance(payload, Mapping):
+        return "0"
+    amount = payload.get("amount")
+    return str(amount) if amount is not None else "0"
 
 
 def _reason_from_str(code: str | None) -> ReasonCode:
@@ -527,7 +581,11 @@ class BorderIntake:
         slot: str,
         pinned_terms: dict[str, Any],
     ) -> dict[str, Any] | None:
-        """Select the exact OPEN payee hold bound to ``slot``; never fall through to another hold line."""
+        """Select the OPEN or FROZEN payee hold bound to ``slot``; never another hold line.
+
+        A frozen slice leaves the hold open on the ledger, which reports state
+        FROZEN. The undisputed remainder is still settleable by evidence.
+        """
         declared_slots = pinned_terms.get("observation_slots") or []
         if slot not in declared_slots:
             return None
@@ -552,7 +610,7 @@ class BorderIntake:
             return None
         if known["term_cid"] != term_cid or known["payee_account_id"] != self._engine.account_id:
             return None
-        if known["state"] != "OPEN":
+        if known["state"] not in ("OPEN", "FROZEN"):
             return None
         return known
 
@@ -667,12 +725,28 @@ class BorderIntake:
             },
         )
         cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned_payload))
+        op_id = _evidence_settlement_operation_id(statement_digest)
+        if op_id is None:
+            return
+        # Amount is the ledger's undisputed principal (principal minus frozen slices).
+        # A failed read must not fall back to the original store principal.
+        try:
+            open_hold_view = self._engine.ledger.get_ledger_hold(target_hold["hold_id"])
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "ledger hold read failed before evidence settlement of %s",
+                target_hold["hold_id"],
+            )
+            return
+        settle_amount = _undisputed_settle_amount(open_hold_view)
+        if settle_amount is None:
+            return
         # Unsigned vouch.instruction (HOLD_SETTLE, att=[]) accompanied by self-authenticating
         # obs.cosigned evidence per SERVICE-CONTRACTS.md §10c & Ruling 15 (ZERO delegate signer calls).
         settle_env = build_hold_instruction_env(
             hold_id=target_hold["hold_id"],
             op="HOLD_SETTLE",
-            amount=target_hold["principal_amount"],
+            amount=settle_amount,
             basis_digest=cosigned_digest,
             asset_id=target_hold["asset_id"],
             exponent=int(target_hold["exponent"]),
@@ -680,7 +754,6 @@ class BorderIntake:
         evidence_items = [
             LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_payload),
         ]
-        op_id = f"settle-{target_hold['hold_id']}"
         existing_op = self._engine.store.get_operation(op_id)
         if existing_op is not None:
             # Never regress or overwrite an existing settlement operation row (CONFIRMED, SETTLED, DENIED, UNKNOWN, DISPATCHED).
@@ -720,15 +793,31 @@ class BorderIntake:
                     await_finality=True,
                     wait_ms=self._engine.config.ledger_wait_ms,
                 ),
-                idempotency_key=f"idem-{op_id[:64]}",
+                idempotency_key=op_id,
             )
-        except LedgerClientError as exc:
-            is_reject = 400 <= exc.status_code < 500
+        except (LedgerClientError, LedgerProblemError) as exc:
+            if _ledger_error_status(exc) == 409:
+                # Do not trust a pre-planted operation row. Reconcile from the hold.
+                self._reconcile_evidence_settlement_conflict(
+                    op_record=op_record,
+                    hold_id=target_hold["hold_id"],
+                    obs_key=obs_key,
+                    term_cid=term_cid,
+                    slot=slot,
+                    statement=statement,
+                    statement_digest=statement_digest,
+                    sigs=sigs,
+                    epoch=epoch,
+                )
+                return
+            status_code = _ledger_error_status(exc)
+            is_reject = 400 <= status_code < 500
             op_record["stage"] = Stage.DENIED.value if is_reject else Stage.UNKNOWN.value
             op_record["decision"] = Decision.DENY.value if is_reject else Decision.INDETERMINATE.value
             op_record["sub_state"] = None if is_reject else SubState.PENDING.value
+            reason_codes = list(exc.reason_codes)
             op_record["reason_codes"] = (
-                [r.value for r in exc.reason_codes] if exc.reason_codes else [ReasonCode.EFFECT_UNKNOWN.value]
+                [r.value for r in reason_codes] if reason_codes else [ReasonCode.EFFECT_UNKNOWN.value]
             )
             self._engine.store.save_operation(op_record)
             return
@@ -760,21 +849,18 @@ class BorderIntake:
             self._engine.store.save_operation(op_record)
             return
 
-        # FINAL from ledger: verify the hold actually settled (not just observation registered).
-        hold_settled = False
+        # FINAL from ledger: verify the hold shows the effect (full close, or remainder around a slice).
         try:
             lh = self._engine.ledger.get_ledger_hold(target_hold["hold_id"])
-            hold_settled = lh.state == "SETTLED"
+            hold_settled = self._evidence_settlement_applied(
+                lh, str(settle_env["payload"]["amount"])
+            )
         except Exception:
             hold_settled = ledger_resp.tx_id is not None
 
         if not hold_settled:
             # Ledger accepted the observation record without settling the hold: leave hold OPEN.
-            op_record["stage"] = Stage.UNKNOWN.value
-            op_record["decision"] = Decision.INDETERMINATE.value
-            op_record["sub_state"] = SubState.PENDING.value
-            op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
-            self._engine.store.save_operation(op_record)
+            self._park_evidence_settlement_unknown(op_record)
             return
 
         receipts: list[dict[str, Any]] = []
@@ -799,6 +885,84 @@ class BorderIntake:
         self._engine.store.mark_observation_consumed(
             statement_digest=statement_digest,
             hold_id=target_hold["hold_id"],
+            term_cid=term_cid,
+            slot=slot,
+            epoch=epoch,
+        )
+        self._engine.store.upsert_observation(
+            obs_key=obs_key,
+            term_cid=term_cid,
+            slot=slot,
+            statement=statement,
+            statement_digest=statement_digest,
+            signatures=sigs,
+            settled=True,
+            epoch=epoch,
+        )
+        self._engine.status.sync_holds_and_clock()
+
+    def _evidence_settlement_applied(
+        self,
+        ledger_hold: LedgerHoldResponse,
+        submitted_amount: str,
+    ) -> bool:
+        """True when the ledger hold shows the evidence settlement took effect.
+
+        A full settlement closes the hold (SETTLED). Settling around a frozen
+        slice leaves the hold open with principal equal to that slice, which
+        the ledger still reports as FROZEN.
+        """
+        if ledger_hold.state == "SETTLED":
+            return True
+        try:
+            principal = parse_amount(str(ledger_hold.principal_amount))
+            frozen = _frozen_slice_total(ledger_hold)
+            submitted = parse_amount(submitted_amount)
+        except (ValueError, ArithmeticError):
+            return False
+        return frozen > 0 and principal == frozen and submitted > 0
+
+    def _park_evidence_settlement_unknown(self, op_record: dict[str, Any]) -> None:
+        op_record["stage"] = Stage.UNKNOWN.value
+        op_record["decision"] = Decision.INDETERMINATE.value
+        op_record["sub_state"] = SubState.PENDING.value
+        op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
+        self._engine.store.save_operation(op_record)
+
+    def _reconcile_evidence_settlement_conflict(
+        self,
+        *,
+        op_record: dict[str, Any],
+        hold_id: str,
+        obs_key: str,
+        term_cid: str,
+        slot: str,
+        statement: dict[str, Any],
+        statement_digest: str,
+        sigs: list[dict[str, Any]],
+        epoch: int,
+    ) -> None:
+        """A 409 is not a denial. Confirm only when the hold itself shows the effect."""
+        applied = False
+        try:
+            applied = self._evidence_settlement_applied(
+                self._engine.ledger.get_ledger_hold(hold_id),
+                _submitted_instruction_amount(op_record),
+            )
+        except Exception:
+            applied = False
+        if not applied:
+            self._park_evidence_settlement_unknown(op_record)
+            return
+        op_record["stage"] = Stage.CONFIRMED.value
+        op_record["decision"] = Decision.ALLOW.value
+        op_record["sub_state"] = None
+        op_record["reason_codes"] = []
+        op_record["receipts"] = []
+        self._engine.store.save_operation(op_record)
+        self._engine.store.mark_observation_consumed(
+            statement_digest=statement_digest,
+            hold_id=hold_id,
             term_cid=term_cid,
             slot=slot,
             epoch=epoch,

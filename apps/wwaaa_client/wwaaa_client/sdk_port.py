@@ -391,6 +391,16 @@ def _role_word(object_id: str, purpose: str, revision_id: str) -> str:
     return revision_id
 
 
+def _reliance_kind(object_id: str, purpose: str, revision_id: str) -> str:
+    """offer, quote, or mandate when the node named one of those. Otherwise empty."""
+    word = _role_word(object_id, purpose, revision_id)
+    if word in {"offer", "quote", "mandate"}:
+        return word
+    if "offer" in " ".join((object_id, purpose, revision_id)).lower():
+        return "offer"
+    return ""
+
+
 def _plain_disclosure(raw: str) -> str:
     """The disclosure word the node stored, or the known phrase for that token."""
     return _DISCLOSURE_WORDS.get(raw, raw)
@@ -832,17 +842,46 @@ class SdkLocalAgentPort:
         return tuple(found)
 
     def _events(self, cursor: str | None) -> EventPage:
-        rows = self._raw_events(cursor)
-        if not rows:
+        # The amount pointer is an index in one events page. Act 1 fits in one page.
+        client = self._api()
+        views: list[EventView] = []
+        current = cursor or None
+        last = cursor or ""
+        while True:
+            page = client.get_events(cursor=current, wait_ms=0, limit=50)
+            for index, row in enumerate(page.events):
+                views.append(self._event_view(row, index))
+                last = row.seq
+            if not page.has_more or not page.events or page.next_cursor == current:
+                break
+            current = page.next_cursor
+        if not views:
             return EventPage((), cursor or "")
-        return EventPage(tuple(self._event_view(row) for row in rows), rows[-1].seq)
+        return EventPage(tuple(views), last)
 
-    def _event_view(self, event: AgentEvent) -> EventView:
+    def _event_view(self, event: AgentEvent, index: int) -> EventView:
         payload = event.payload if isinstance(event.payload, dict) else {}
         stage = payload.get("stage")
         stage_text = stage if isinstance(stage, str) else None
         reason = payload.get("reason")
         summary = stage_text or (reason if isinstance(reason, str) else "")
+        action = payload.get("action_kind")
+        hold_state = None
+        payee_display = ""
+        payee_pointer = ""
+        returned_display = ""
+        returned_pointer = ""
+        if str(event.kind) == "hold.updated":
+            state = payload.get("state")
+            hold_state = state if isinstance(state, str) else None
+            payee = payload.get("payee_amount_display")
+            if isinstance(payee, str) and payee:
+                payee_display = payee
+                payee_pointer = f"/events/{index}/payload/payee_amount_display"
+            returned = payload.get("returned_display")
+            if isinstance(returned, str) and returned:
+                returned_display = returned
+                returned_pointer = f"/events/{index}/payload/returned_display"
         return EventView(
             seq_label=event.seq,
             event_id=event.event_id,
@@ -853,6 +892,12 @@ class SdkLocalAgentPort:
             sealed_id=event.sealed_id,
             summary=summary,
             term_cid=event.term_cid if isinstance(event.term_cid, str) else None,
+            action=action if isinstance(action, str) else None,
+            hold_state=hold_state,
+            payee_display=payee_display,
+            payee_pointer=payee_pointer,
+            returned_display=returned_display,
+            returned_pointer=returned_pointer,
         )
 
     def _offers(self) -> tuple[OfferView, ...]:
@@ -1606,14 +1651,26 @@ class SdkLocalAgentPort:
         for dep in bom.dependencies:
             memory_class = ""
             role = dep.ref.revision_id
+            object_id = ""
+            purpose = ""
             try:
                 revision = client.get_spine_revision(dep.ref.digest)
             except NotFoundError:
                 revision = None
             if revision is not None:
                 memory_class = _SPINE_WORDS.get(str(revision.spine_class), "")
-                role = _role_word(revision.object_id, revision.purpose, dep.ref.revision_id)
-            entries.append(MemoryEntry(memory_class, dep.ref.revision_id, role))
+                object_id = revision.object_id
+                purpose = revision.purpose
+                role = _role_word(object_id, purpose, dep.ref.revision_id)
+            entries.append(
+                MemoryEntry(
+                    memory_class,
+                    dep.ref.revision_id,
+                    role,
+                    issuer=dep.ref.issuer,
+                    kind=_reliance_kind(object_id, purpose, dep.ref.revision_id),
+                )
+            )
         term = operation.term_cid or bom.artifact.digest
         return BillOfMaterials(
             bom_revision_digest=bom.bom_revision_digest,

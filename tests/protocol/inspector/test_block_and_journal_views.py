@@ -386,7 +386,7 @@ def test_release_block_page_lists_hold_release_and_tx_root_note(
     assert response.status_code == 200
     text = response.text
     assert "VERIFIED" in text
-    assert "Tamper the checkpoint body" in text
+    assert "Check an altered copy (one byte of the body changed)" in text
     assert "HOLD_RELEASE" in text
     assert "acct-payee" in text
     assert "hold:hold-secondary" in text
@@ -533,7 +533,7 @@ def test_runner_beat5_strings_preserved(timeline_client: TestClient) -> None:
     block = timeline_client.get("/blocks/5")
     assert block.status_code == 200
     assert "VERIFIED" in block.text
-    assert "Tamper the checkpoint body" in block.text
+    assert "Check an altered copy (one byte of the body changed)" in block.text
 
     tampered = timeline_client.get("/blocks/5/verify?tampered=true&mode=body")
     assert tampered.status_code == 200

@@ -216,6 +216,8 @@ class _Event:
     sealed_id: str | None = None
     summary: str = ""
     term_cid: str | None = None
+    action: str | None = None
+    hold_state: str | None = None
 
 
 @dataclass
@@ -561,7 +563,14 @@ class FixturePort:
             return _operation_view(existing)
         op = self._make(draft, "op-checkout", "ALLOW", None, (), "CONFIRMED", True)
         booking.stage = "SETTLED"
-        self._event("operation.updated", operation_id="op-checkout", stage="CONFIRMED", summary="CONFIRMED")
+        self._event(
+            "operation.updated",
+            operation_id="op-checkout",
+            stage="CONFIRMED",
+            summary="CONFIRMED",
+            term_cid=TERM_CID,
+            action="OBSERVE",
+        )
         self._event("operation.updated", operation_id=OPERATION_ID, stage="SETTLED", summary="SETTLED")
         self.world.holds = _story_holds("settled", "settled", "open", "still held", LOCK_REFUNDABLE_U)
         self.world.receipts[OPERATION_ID] = _receipt_checked_out()
@@ -646,6 +655,8 @@ class FixturePort:
         sealed_id: str | None = None,
         summary: str = "",
         term_cid: str | None = None,
+        action: str | None = None,
+        hold_state: str | None = None,
     ) -> None:
         seq = str(len(self.world.events) + 1)
         self.world.events.append(
@@ -659,6 +670,8 @@ class FixturePort:
                 sealed_id=sealed_id,
                 summary=summary,
                 term_cid=term_cid,
+                action=action,
+                hold_state=hold_state,
             )
         )
 
@@ -694,7 +707,13 @@ class FixturePort:
         self.world.remaining_u = REMAINING_DONE_U
         self.world.holds = _story_holds("settled", "settled", "released", "returned", REFUND_U)
         self.world.receipts[OPERATION_ID] = _receipt_settled()
-        self._event("hold.updated", operation_id=OPERATION_ID, summary="refundable hold returned")
+        self._event(
+            "hold.updated",
+            operation_id=OPERATION_ID,
+            summary="refundable hold returned",
+            term_cid=TERM_CID,
+            hold_state="RELEASED",
+        )
         self._event("receipt.final", operation_id=OPERATION_ID, summary="settled")
 
 
@@ -787,9 +806,9 @@ def _bom() -> BillOfMaterials:
         bom_revision_digest=BOM_ID,
         completeness_label="COMPLETE_FOR_DECLARED_CLOSURE",
         memory_entries=(
-            MemoryEntry("Episodes", "ep-offer-act1", "offer"),
-            MemoryEntry("Episodes", "ep-quote-act1", "quote"),
-            MemoryEntry("State", MANDATE_ID, "mandate"),
+            MemoryEntry("Episodes", "ep-offer-act1", "offer", issuer=RECIPIENT, kind="offer"),
+            MemoryEntry("Episodes", "ep-quote-act1", "quote", issuer=RECIPIENT, kind="quote"),
+            MemoryEntry("State", MANDATE_ID, "mandate", issuer=ACCOUNT_ID, kind="mandate"),
         ),
         term_cid=TERM_CID,
         mandate_id=MANDATE_ID,
@@ -965,6 +984,8 @@ def _event_view(row: _Event) -> EventView:
         sealed_id=row.sealed_id,
         summary=row.summary,
         term_cid=row.term_cid,
+        action=row.action,
+        hold_state=row.hold_state,
     )
 
 

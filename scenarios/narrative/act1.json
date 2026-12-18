@@ -1,10 +1,33 @@
 {
   "format": "wwaa-poc/narrative-steps/v1",
   "act": "act1",
-  "source": "PoC story sequence from PLAN.md and ACT-WALK.md; page labels describe this PoC UI.",
+  "source": "Act 1 page script for the real stack order in rulings 22 and 23. Labels are the host and guest page strings.",
   "steps": [
     {
       "id": "host-open-listing",
+      "persona": "alex",
+      "page": "host",
+      "action": "open",
+      "expectation": ["Listing editor"]
+    },
+    {
+      "id": "alex-request-mandate",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Request provider mandate",
+      "expectation": ["Approval requested"]
+    },
+    {
+      "id": "alex-approve-mandate",
+      "persona": "alex",
+      "page": "owner",
+      "action": "approve",
+      "within": "alex",
+      "expectation": ["Issue Root Mandate", "APPROVED"]
+    },
+    {
+      "id": "alex-reopen-listing",
       "persona": "alex",
       "page": "host",
       "action": "open",
@@ -16,7 +39,11 @@
       "page": "host",
       "action": "fill_submit",
       "button": "Publish offer as unsigned draft",
-      "fields": {"Title": "{listing_title}", "Coarse region": "{region}"},
+      "fields": {
+        "Title": "{listing_title}",
+        "Description": "Timber and brick character, with a static access code.",
+        "Coarse region": "{region}"
+      },
       "expectation": ["Published ·", "{listing_title}", "{primary_principal}", "{secondary_principal}", "{locked_total}"]
     },
     {
@@ -55,7 +82,8 @@
       "persona": "sam",
       "page": "owner",
       "action": "approve",
-      "expectation": ["Mandate approved"]
+      "within": "sam",
+      "expectation": ["Issue Root Mandate", "APPROVED"]
     },
     {
       "id": "guest-verify-mandate",
@@ -73,22 +101,6 @@
       "expectation": ["Limit {mandate_limit}", "AI training denied", "DISCOVER", "QUOTE_ACCEPT", "PAY_HOLD", "OBSERVE"]
     },
     {
-      "id": "control-arm-lost-ack",
-      "persona": "demo",
-      "page": "control",
-      "action": "open",
-      "expectation": ["DEMO CONTROLS: ON"]
-    },
-    {
-      "id": "control-drop-ack",
-      "persona": "demo",
-      "page": "control",
-      "action": "fill_submit",
-      "button": "Drop next acknowledgement once",
-      "fields": {"Target node": "sam-node"},
-      "expectation": ["Armed one-shot acknowledgement drop"]
-    },
-    {
       "id": "guest-open-search",
       "persona": "sam",
       "page": "guest",
@@ -102,7 +114,23 @@
       "action": "fill_submit",
       "button": "Search this region",
       "fields": {"Coarse region": "{region}"},
-      "expectation": ["{listing_title}", "Total to be locked {locked_total}"]
+      "expectation": ["{listing_title}", "from host, unverified"]
+    },
+    {
+      "id": "alex-open-stays-for-quote",
+      "persona": "alex",
+      "page": "host",
+      "action": "click",
+      "label": "Stays",
+      "expectation": ["Stay inbox"]
+    },
+    {
+      "id": "alex-issue-quote",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Issue quote with pinned terms",
+      "expectation": ["ALLOW"]
     },
     {
       "id": "guest-open-listing",
@@ -122,12 +150,36 @@
       "expectation": ["Pinned quote", "Price {primary_principal}", "Refundable hold {secondary_principal}", "Total to be locked {locked_total}"]
     },
     {
+      "id": "guest-accept-quote",
+      "persona": "sam",
+      "page": "guest",
+      "action": "fill_submit",
+      "button": "Accept quote",
+      "expectation": ["Decision ALLOW", "Stage CONFIRMED"]
+    },
+    {
+      "id": "control-arm-lost-ack",
+      "persona": "demo",
+      "page": "control",
+      "action": "open",
+      "expectation": ["DEMO CONTROLS: ON"]
+    },
+    {
+      "id": "control-drop-ack",
+      "persona": "demo",
+      "page": "control",
+      "action": "fill_submit",
+      "button": "Drop next acknowledgement once",
+      "fields": {"Target node": "sam-node"},
+      "expectation": ["Armed one-shot acknowledgement drop"]
+    },
+    {
       "id": "guest-ask-agent-book",
       "persona": "sam",
       "page": "guest",
       "action": "fill_submit",
       "button": "Ask my agent to book",
-      "expectation": ["Unsigned draft", "UNSIGNED", "Decision ALLOW", "Stage UNKNOWN", "Signer calls 1"]
+      "expectation": ["Unsigned draft", "UNSIGNED", "Decision INDETERMINATE", "Sub-state PENDING", "Stage UNKNOWN", "Signer calls 1", "The gate allowed this draft"]
     },
     {
       "id": "guest-see-lost-ack",
@@ -172,8 +224,11 @@
       "id": "guest-open-trip",
       "persona": "sam",
       "page": "guest",
-      "action": "expect",
-      "expectation": ["{operation_id}"]
+      "action": "poll",
+      "attempts": 10,
+      "interval": 0.5,
+      "timeout": 6,
+      "expectation": ["Booked once", "Access code"]
     },
     {
       "id": "guest-access-page",
@@ -181,7 +236,7 @@
       "page": "guest",
       "action": "click",
       "label": "Access code",
-      "expectation": ["{access_code_label}", "Open sealed delivery"]
+      "expectation": ["From alex", "{listing_title}", "Open sealed delivery"]
     },
     {
       "id": "guest-open-access",
@@ -189,7 +244,7 @@
       "page": "guest",
       "action": "fill_submit",
       "button": "Open sealed delivery",
-      "expectation": ["{access_code_label}", "Access"]
+      "expectation": ["Door code", "{access_code_label}"]
     },
     {
       "id": "control-open-checkout-clock",
@@ -207,14 +262,6 @@
       "expectation": ["Demo clock advanced forward", "Epoch 72"]
     },
     {
-      "id": "alex-submit-observation",
-      "persona": "alex",
-      "page": "host",
-      "action": "fill_submit",
-      "button": "Draft observation co-signature",
-      "expectation": ["End-of-stay observation co-signature recorded", "SETTLED"]
-    },
-    {
       "id": "guest-open-trips-for-checkout",
       "persona": "sam",
       "page": "guest",
@@ -227,7 +274,8 @@
       "persona": "sam",
       "page": "guest",
       "action": "click",
-      "label": "{operation_id}",
+      "label": "Open booking",
+      "within": "{listing_title}",
       "expectation": ["Booked once", "Checkout"]
     },
     {
@@ -244,7 +292,23 @@
       "page": "guest",
       "action": "fill_submit",
       "button": "Check out",
-      "expectation": ["Receipt", "counterparty proceeds {primary_payee_amount}", "refundable hold still held {secondary_locked}", "Bill of materials"]
+      "expectation": ["Decision ALLOW", "Checkout signed; waiting for the host to co-sign"]
+    },
+    {
+      "id": "alex-open-stays-for-checkout",
+      "persona": "alex",
+      "page": "host",
+      "action": "click",
+      "label": "Stays",
+      "expectation": ["Observation request received"]
+    },
+    {
+      "id": "alex-submit-observation",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Draft observation co-signature",
+      "expectation": ["End-of-stay observation co-signature recorded"]
     },
     {
       "id": "alex-verify-settlement",
@@ -252,7 +316,27 @@
       "page": "host",
       "action": "click",
       "label": "Earnings",
-      "expectation": ["Stay settlement to Alex", "{primary_payee_amount}", "Demurrage to commons", "{primary_hold_decay}"]
+      "expectation": ["Bond"]
+    },
+    {
+      "id": "alex-await-settlement",
+      "persona": "alex",
+      "page": "host",
+      "action": "poll",
+      "attempts": 30,
+      "interval": 1.0,
+      "timeout": 30,
+      "expectation": ["Stay settlement to Alex", "SETTLED", "{primary_payee_amount}", "Demurrage to commons", "{primary_hold_decay}"]
+    },
+    {
+      "id": "guest-await-interim-receipt",
+      "persona": "sam",
+      "page": "guest",
+      "action": "poll",
+      "attempts": 30,
+      "interval": 1.0,
+      "timeout": 30,
+      "expectation": ["counterparty proceeds {primary_payee_amount}", "refundable hold still held {secondary_locked}", "Bill of materials"]
     },
     {
       "id": "control-open-release-clock",
@@ -266,17 +350,33 @@
       "persona": "demo",
       "page": "control",
       "action": "fill_submit",
-      "button": "+24 hours Move to epoch 96",
+      "button": "+24 hours +24 h (24 h after check-out). Next: the host releases the refundable hold. Nothing is returned automatically before the 168 h limit.",
       "expectation": ["Demo clock advanced forward", "Epoch 96"]
+    },
+    {
+      "id": "alex-open-stays-for-release",
+      "persona": "alex",
+      "page": "host",
+      "action": "click",
+      "label": "Stays",
+      "expectation": ["Stay inbox"]
+    },
+    {
+      "id": "alex-release-hold",
+      "persona": "alex",
+      "page": "host",
+      "action": "fill_submit",
+      "button": "Draft refundable-hold release",
+      "expectation": ["Refundable hold returned to sam"]
     },
     {
       "id": "guest-await-release-receipt",
       "persona": "sam",
       "page": "guest",
       "action": "poll",
-      "attempts": 4,
-      "interval": 0.25,
-      "timeout": 1.0,
+      "attempts": 30,
+      "interval": 1.0,
+      "timeout": 30,
       "expectation": ["refundable hold returned {secondary_payer_returned}", "Net cost {payer_net_cost}"]
     },
     {
@@ -285,6 +385,29 @@
       "page": "guest",
       "action": "expect",
       "expectation": ["counterparty proceeds {primary_payee_amount}", "Bill of materials", "Terms id", "Mandate", "COMPLETE_FOR_DECLARED_CLOSURE", "Episodes", "offer", "quote"]
+    },
+    {
+      "id": "reviewer-open-inspector",
+      "persona": "reviewer",
+      "page": "inspector",
+      "action": "open",
+      "expectation": ["Latest finalized checkpoint"]
+    },
+    {
+      "id": "reviewer-inspect-block",
+      "persona": "reviewer",
+      "page": "inspector",
+      "action": "click",
+      "label": "Inspect block",
+      "expectation": ["VERIFIED", "HOLD_RELEASE"]
+    },
+    {
+      "id": "reviewer-tamper-check",
+      "persona": "reviewer",
+      "page": "inspector",
+      "action": "click",
+      "label": "Check an altered copy (one byte of the body changed)",
+      "expectation": ["FAIL · at least one named check failed", "The altered copy does not match what the validators signed, so it is rejected."]
     }
   ]
 }

@@ -24,6 +24,11 @@ class CheckResult:
     detail: str
 
 
+_BODY_PLAIN_RESULT = (
+    "The altered copy does not match what the validators signed, so it is rejected."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class VerificationReport:
     """Complete local verification outcome for an original or altered copy."""
@@ -34,6 +39,7 @@ class VerificationReport:
     checks: tuple[CheckResult, ...]
     tamper_kind: str = "none"
     rejected_votes: tuple[str, ...] = ()
+    plain_result: str | None = None
 
 
 def tampered_checkpoint(block: Mapping[str, Any]) -> dict[str, Any]:
@@ -67,17 +73,68 @@ def _failure_name(reason: str) -> str:
     return "validator signatures and quorum"
 
 
-def _rejected_vote_details(candidate: Mapping[str, Any], result: Any) -> tuple[str, ...]:
+def _rejected_vote_rows(candidate: Mapping[str, Any], result: Any) -> tuple[tuple[str, str], ...]:
     if result.quorum is None:
         return ()
-    details: list[str] = []
+    rows: list[tuple[str, str]] = []
     signatures = candidate.get("signatures", [])
     for rejection in result.quorum.rejected:
         validator = rejection.key_id or "unknown validator"
         if 0 <= rejection.index < len(signatures):
             validator = signatures[rejection.index]["signature"]["ctx"]["account_id"]
-        details.append(f"{validator}, {rejection.reason}")
-    return tuple(details)
+        rows.append((str(validator), str(rejection.reason)))
+    return tuple(rows)
+
+
+def _join_names(names: tuple[str, ...]) -> str:
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return ", ".join(names[:-1]) + f", and {names[-1]}"
+
+
+def _plain_vote_result(
+    *,
+    valid_count: int,
+    vote_total: int,
+    threshold: int,
+    rejected_validators: tuple[str, ...],
+) -> str:
+    """One sentence for a corrupted-vote copy, using the report's own counts and names."""
+    meets = valid_count >= threshold
+    head = "Still final" if meets else "Not final"
+    relation = "meet" if meets else "do not meet"
+    sentence = (
+        f"{head}: {valid_count} of {vote_total} valid votes {relation} "
+        f"the threshold of {threshold}"
+    )
+    names = tuple(dict.fromkeys(name for name in rejected_validators if name))
+    if len(names) == 1:
+        sentence += f"; the corrupted vote from {names[0]} was rejected"
+    elif names:
+        sentence += f"; the corrupted votes from {_join_names(names)} were rejected"
+    return f"{sentence}."
+
+
+def _report(
+    valid: bool,
+    mode: str,
+    profile: str,
+    checks: tuple[CheckResult, ...],
+    *,
+    rejected_votes: tuple[str, ...] = (),
+    plain_result: str | None = None,
+) -> VerificationReport:
+    if mode == "body":
+        plain_result = _BODY_PLAIN_RESULT
+    return VerificationReport(
+        valid,
+        mode != "none",
+        profile,
+        checks,
+        tamper_kind=mode,
+        rejected_votes=rejected_votes,
+        plain_result=plain_result,
+    )
 
 
 def verify_block(
@@ -104,18 +161,17 @@ def verify_block(
         candidate = copy.deepcopy(dict(block))
     profile = str(candidate.get("signing_profile", "unknown"))
     if anchors is None:
-        return VerificationReport(
-            valid=False,
-            tampered=mode != "none",
-            profile=profile,
-            checks=(
+        return _report(
+            False,
+            mode,
+            profile,
+            (
                 CheckResult(
                     "public verification anchors",
                     False,
                     "INDETERMINATE: public genesis anchors are unavailable",
                 ),
             ),
-            tamper_kind=mode,
         )
 
     checks: list[CheckResult] = []
@@ -123,7 +179,7 @@ def verify_block(
         expected_profile = SigningProfile.parse(profile)
     except ValueError:
         checks.append(CheckResult("finalized checkpoint profile", False, "unknown signing profile"))
-        return VerificationReport(False, mode != "none", profile, tuple(checks), tamper_kind=mode)
+        return _report(False, mode, profile, tuple(checks))
 
     result = verify_checkpoint(
         candidate,
@@ -133,7 +189,18 @@ def verify_block(
         expected_execution_domain_digest=anchors.execution_domain_digest,
         verify_fn=public_verify,
     )
-    rejected_votes = _rejected_vote_details(candidate, result)
+    rejected_rows = _rejected_vote_rows(candidate, result)
+    rejected_votes = tuple(f"{name}, {reason}" for name, reason in rejected_rows)
+    plain_result = None
+    quorum = result.quorum
+    if mode == "vote" and quorum is not None:
+        signatures = candidate.get("signatures") or ()
+        plain_result = _plain_vote_result(
+            valid_count=quorum.valid_count,
+            vote_total=len(signatures),
+            threshold=quorum.threshold,
+            rejected_validators=tuple(name for name, _reason in rejected_rows),
+        )
     signature_name = "validator signatures and quorum"
     if result.valid:
         detail = (
@@ -181,13 +248,15 @@ def verify_block(
         pass
     checks.append(CheckResult("previous checkpoint chain link", link_passed, link_detail))
     valid = all(check.passed for check in checks)
-    return VerificationReport(
+    if quorum is not None and quorum.valid_count < quorum.threshold:
+        valid = False
+    return _report(
         valid,
-        mode != "none",
+        mode,
         profile,
         tuple(checks),
-        tamper_kind=mode,
         rejected_votes=rejected_votes,
+        plain_result=plain_result,
     )
 
 

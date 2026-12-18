@@ -269,8 +269,12 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
             idempotency_key="r13-wait-obs-alex",
         )
         assert alex_obs.stage is Stage.CONFIRMED
+        slot = pinned.protocol_terms.observation_slots[0]
+        obs = cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+        assert obs is not None
+        settle_id = str(obs["statement_digest"])[5:]
         assert any(
-            op_id.startswith("settle-") and env_type == "vouch.instruction"
+            op_id == settle_id and env_type == "vouch.instruction"
             for op_id, env_type, _ in cluster.ledger_backend.recorded_op_requests
         ), "expected evidence settlement LedgerOpRequest"
 
