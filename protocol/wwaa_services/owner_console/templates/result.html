@@ -13,6 +13,10 @@
     <div class="alert-box alert-ok" role="status">
       <strong>Signed and delivered:</strong> the cold device signed the verified canonical bytes and the owner node accepted the result.
     </div>
+  {% elif outcome.outcome == "UNCONFIRMED" %}
+    <div class="alert-box alert-warn" role="status">
+      <strong>Signed by the cold device; the node has not confirmed yet</strong>
+    </div>
   {% else %}
     <div class="alert-box alert-warn" role="status">
       <strong>Declined:</strong> the cold device was not invoked and the refusal was delivered to the owner node.
