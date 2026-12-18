@@ -133,9 +133,11 @@ def _payload_text(payload: dict[str, Any], key: str) -> str | None:
 
 
 _EVENT_ROUTE = "GET /agent/v1/events"
+# Principal and locked on hold.updated are the same figures as the hold row
+# from GET /agent/v1/holds. The receipt shows each once, from that row, so
+# the marker keeps the hold route and pointer. Payee, demurrage, rebate and
+# returned exist only on the event.
 _HOLD_EVENT_FIELDS = (
-    "principal_amount",
-    "locked_amount",
     "payee_amount",
     "demurrage",
     "rebate",
