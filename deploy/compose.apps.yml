@@ -51,6 +51,7 @@
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_APP_TOKEN_FILE": "/run/wwaa-token/app.token",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.83:${WWAA_PORT_GUEST:-8081}/healthz",
+        "WWAA_INSPECTOR_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}",
         "WWAA_NODE_URL": "http://sam-node:7100",
         "WWAA_PUBLIC_ORIGIN": "http://guest.localhost:${WWAA_PORT_GUEST:-8081}",
         "WWAA_SERVICE": "wwaaa-client-app",
