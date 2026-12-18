@@ -29,6 +29,9 @@ INSPECTOR_HEADERS = {
     "content-type": "text/html; charset=utf-8",
 }
 HTMX_PATH = "/static/vendor/htmx.min.js"
+HTMX_BODY = "/* vendored htmx */"
+# Recorded sha384 of HTMX_BODY. The clean inspector page has to satisfy the rule-11 asset check.
+HTMX_INTEGRITY = "sha384-/W8kUj8gKvrCUoypGRpAvQ5O8nM3zuWJJynMZy+r7gM7ORL2KsCRQYXdqhcIsosf"
 
 
 def load_manifest() -> Dict:
@@ -241,7 +244,10 @@ class FakeStack:
                 body = '<html><a href="/approve/%s">Approval</a></html>' % APPROVAL_DIGEST
             elif backend == "inspector":
                 banner = '<div data-wwaa-demo-hooks="on">Demo hooks enabled</div>' if self.hooks else ""
-                body = '<html><script src="%s" defer></script>%s</html>' % (HTMX_PATH, banner)
+                body = (
+                    '<html><meta name="htmx-config" content=\'{"includeIndicatorStyles":false}\'>'
+                    '<script src="%s" integrity="%s" defer></script>%s</html>'
+                ) % (HTMX_PATH, HTMX_INTEGRITY, banner)
             elif any(backend == pair[3] for pair in app_pairs(self.manifest)):
                 body = (
                     '<html><span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="GET /agent/v1/balances" '
@@ -260,7 +266,7 @@ class FakeStack:
         self.access.pages[owner_port][("ANY", "/approve/" + APPROVAL_DIGEST)] = self._owner_post
         inspector_port = self.ports["inspector"]
         self.access.pages[inspector_port][HTMX_PATH] = (
-            200, dict(INSPECTOR_HEADERS, **{"content-type": "application/javascript"}), "/* vendored htmx */"
+            200, dict(INSPECTOR_HEADERS, **{"content-type": "application/javascript"}), HTMX_BODY
         )
         for path in routes(self.options.snapshots["inspect"], "get"):
             self.access.pages[inspector_port][("ANY", path)] = lambda method, headers, body: HTTPResult(
