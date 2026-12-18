@@ -12,7 +12,7 @@ import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker import BudgetLedger, GateSnapshot, PinnedTermsEntry, ProposedEffect, evaluate
 from wwaa_core.canonical import dumps, format_hex, loads_strict
-from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, HASH_SUITE, digest_text
 from wwaa_core.errors import Decision, ReasonCode, SubState
@@ -28,8 +28,8 @@ from wwaa_core.types.signing import SignerResult
 from wwaa_core.wwap import (
     AccountSnapshot,
     MemoryNonceStore,
+    SigningMaterial,
     attach_signature,
-    prepare_signed_context,
     unsigned_envelope,
     verify_envelope,
 )
@@ -49,8 +49,13 @@ from wwaa_services.bootstrap import (
     load,
     validate_genesis,
 )
+from wwaa_services.cold_device.client import build_approval_binding
 
 from tests.protocol.bootstrap.conftest import VALIDATOR_IDS, HolderCluster
+from tests.protocol.bootstrap.helpers import (
+    build_signed_test_genesis,
+    sign_cold_acceptances_in_process,
+)
 
 
 def _build_dummy_terms() -> tuple[dict[str, Any], str]:
@@ -275,12 +280,95 @@ def test_quorum_verification_with_loaded_genesis_production_128s(
     assert quorum.valid_count == 2
 
 
+@pytest.fixture(scope="module")
+def owner_root_mandates(
+    bootstrapped_genesis_128s: Path,
+    holder_cluster: HolderCluster,
+) -> dict[str, tuple[SignedMandate, str]]:
+    """Sign one real 128s root mandate per owner via cold-device with approval_binding."""
+    genesis = load(bootstrapped_genesis_128s)
+
+    def _issue_for_owner(owner: Any) -> tuple[str, tuple[SignedMandate, str]]:
+        snap = genesis.gate_snapshot(owner.account_id)
+        assert owner.cold_root_key is not None
+        assert owner.runtime_id is not None
+        assert owner.node_id is not None
+        counterparty = "alex" if owner.account_id != "alex" else "sam"
+        delegate_kid = genesis.delegate_key_id(owner.account_id, owner.runtime_id)
+
+        mandate = build_root_mandate(
+            mandate_id=f"mandate-{owner.account_id}",
+            principal_id=owner.account_id,
+            delegate_id=owner.runtime_id,
+            delegate_key_id=delegate_kid,
+            audience=counterparty,
+            policy_digest=snap.policy_state["active_policy_root"],
+            allowed_actions=[ActionKind.DISCOVER, ActionKind.PAY_HOLD],
+            recipient_rules=[counterparty],
+            purpose_rules=["poc:commerce", "poc:discover"],
+            data_scope=["poc:summary"],
+            per_asset_limits={FIXTURE_ASSET_ID: 50_000_000},
+            fee_limits={FIXTURE_ASSET_ID: 1_000_000},
+            window_epochs=168,
+            budget_authority_id=f"budget-{owner.account_id}",
+            expires_at=200,
+            issuer_key_id=owner.cold_root_key.key_id,
+            depth_remaining=1,
+        )
+        m_ctx = build_mandate_signed_context(
+            mandate,
+            execution_domain_digest=genesis.ledger.execution_domain_digest,
+            policy_epoch=snap.policy_state["policy_epoch"],
+            authority_id=owner.account_id,
+            operation_id=f"op-issue-{owner.account_id}",
+            nonce=secrets.token_hex(16),
+            not_before=0,
+            expires_at=200,
+            keyset_commitment_digest=snap.policy_state["keyset_commitment"],
+        )
+        approval_code = f"approve-{owner.account_id}-{secrets.token_hex(6)}"
+        mandate_digest_str = digest_text(record_digest("auth.mandate", mandate))
+        cold_res = holder_cluster.cold.client.sign_root_mandate(
+            account_id=owner.account_id,
+            m=m_ctx,
+            payload=mandate,
+            approval_code=approval_code,
+            approval_binding=build_approval_binding(
+                approval_code=approval_code,
+                account_id=owner.account_id,
+                node_id=owner.node_id,
+                kind="MANDATE_ISSUE",
+                payload_digest=mandate_digest_str,
+            ),
+        )
+        assert cold_res.result is SignerResult.SIGNED, (
+            f"cold device refused {owner.account_id}: {cold_res}"
+        )
+        assert cold_res.signature is not None and cold_res.key_id is not None
+        sig_block = validate(
+            "signature.block",
+            {
+                "schema": "wwaa-poc/signature.block/1",
+                "alg": SUITE_SLH_DSA_128S,
+                "key_id": cold_res.key_id,
+                "sig": format_hex(cold_res.signature),
+                "ctx": m_ctx,
+            },
+        )
+        return owner.account_id, (SignedMandate(body=mandate, signature=sig_block), counterparty)
+
+    owners = genesis.owner_accounts()
+    with ThreadPoolExecutor(max_workers=len(owners)) as pool:
+        return dict(pool.map(_issue_for_owner, owners))
+
+
 @pytest.mark.crypto
 def test_envelope_snapshot_verifies_real_signer_envelope_for_every_owner(
     bootstrapped_genesis_128s: Path,
     holder_cluster: HolderCluster,
+    owner_root_mandates: dict[str, tuple[SignedMandate, str]],
 ) -> None:
-    """Build wwaa_core.wwap.AccountSnapshot for every owner and verify a real signer-signed envelope."""
+    """Build wwaa_core.wwap.AccountSnapshot for every owner and verify a real gate->sign_gated_send envelope."""
     genesis = load(bootstrapped_genesis_128s)
     nonce_store = MemoryNonceStore()
     payload = validate(
@@ -288,44 +376,74 @@ def test_envelope_snapshot_verifies_real_signer_envelope_for_every_owner(
         {
             "schema": "wwaa-poc/route.interest/1",
             "topic_prefix": "poc",
-            "coarse_scope": "poc:summary",
+            "coarse_scope": "poc:discover",
             "max_results": "10",
         },
     )
 
     for owner in genesis.owner_accounts():
         snap = genesis.envelope_snapshot(owner.account_id)
+        gate_acct_snap = genesis.gate_snapshot(owner.account_id)
         assert isinstance(snap, AccountSnapshot)
         assert owner.runtime_id is not None
         rt = genesis.runtime(owner.runtime_id)
         signer_client = holder_cluster.signers[rt.signer_id].client
+        signed_mandate, counterparty = owner_root_mandates[owner.account_id]
 
-        env = unsigned_envelope("route.interest", payload)
-        material = prepare_signed_context(
-            suite_id=SUITE_SLH_DSA_128F,
-            execution_domain_digest=genesis.ledger.execution_domain_digest,
-            account_id=owner.account_id,
-            policy_epoch=snap.policy_state["policy_epoch"],
-            authority_id=owner.account_id,
-            audience="alex" if owner.account_id != "alex" else "sam",
-            operation_id=f"op-env-{owner.account_id}",
-            nonce=secrets.token_bytes(16),
-            not_before=0,
-            expires_at=100,
-            keyset_commitment=snap.policy_state["keyset_commitment"],
-            payload_type="route.interest",
-            payload=payload,
+        draft = validate(
+            "draft_intent",
+            {
+                "schema": "wwaa-poc/draft_intent/1",
+                "proposal_id": f"prop-env-{owner.account_id}",
+                "action_kind": ActionKind.DISCOVER.value,
+                "purpose": "poc:discover",
+                "data_scope": ["poc:summary"],
+                "recipient_authority_id": counterparty,
+                "proposed_params": {"term_cid": None, "in_reply_to": None, "app_terms": None},
+                "expires_at": "100",
+                "source_manifest_digest": "s512:" + ("77" * 64),
+            },
         )
-        sign_res = signer_client.sign_wwap_envelope(
+        ev = evaluate(
+            draft,
+            GateSnapshot(
+                account_state=gate_acct_snap,
+                current_epoch=1,
+                watermark=PolicyWatermark(
+                    observed_epoch=1,
+                    max_status_age=10,
+                    checkpoint_digest=genesis.ledger.genesis_checkpoint_digest,
+                ),
+                mandate_chain=(signed_mandate,),
+                budget_ledger=BudgetLedger(),
+                execution_domain_digest=genesis.ledger.execution_domain_digest,
+                audience=counterparty,
+                operation_id=f"op-env-{owner.account_id}",
+                ledger_issuer=genesis.ledger_issuer(),
+            ),
+            proposed_effect=ProposedEffect(
+                payload_type="route.interest",
+                payload=payload,
+                audience=counterparty,
+            ),
+        )
+        assert ev.decision is Decision.ALLOW, f"gate denied {owner.account_id}: {ev.reason_codes}"
+        assert ev.signed_context is not None and ev.signed_context_bytes is not None
+
+        sign_res = signer_client.sign_gated_send(
+            ev,
             account_id=owner.account_id,
-            m=material.context,
-            payload_type="route.interest",
-            payload=payload,
+            policy_head_digest=genesis.ledger.genesis_checkpoint_digest,
         )
         assert sign_res.result is SignerResult.SIGNED, f"signer refused for {owner.account_id}: {sign_res}"
         assert sign_res.signature is not None
         assert sign_res.key_id == rt.delegate_key.key_id
 
+        env = unsigned_envelope("route.interest", payload)
+        material = SigningMaterial(
+            context=ev.signed_context,
+            canonical_bytes=ev.signed_context_bytes,
+        )
         signed_env = attach_signature(
             env,
             material,
@@ -335,7 +453,7 @@ def test_envelope_snapshot_verifies_real_signer_envelope_for_every_owner(
         border = verify_envelope(
             dumps(signed_env),
             snapshot=snap,
-            audience=material.context["audience"],
+            audience=ev.signed_context["audience"],
             ledger_epoch=1,
             nonce_store=nonce_store,
         )
@@ -346,7 +464,7 @@ def test_envelope_snapshot_verifies_real_signer_envelope_for_every_owner(
         stale_res = verify_envelope(
             dumps(signed_env),
             snapshot=stale_snap,
-            audience=material.context["audience"],
+            audience=ev.signed_context["audience"],
             ledger_epoch=1,
             nonce_store=MemoryNonceStore(),
         )
@@ -429,65 +547,15 @@ def test_gate_snapshot_builds_for_every_owner_and_payee(
 @pytest.mark.slow
 def test_gate_allows_real_cold_signed_mandate_for_every_owner(
     bootstrapped_genesis_128s: Path,
-    holder_cluster: HolderCluster,
+    owner_root_mandates: dict[str, tuple[SignedMandate, str]],
 ) -> None:
-    """Sign a real 128s root mandate via cold-device for every owner and pass the broker gate."""
+    """Real 128s root mandate via cold-device (with approval_binding) passes the broker gate for every owner."""
     genesis = load(bootstrapped_genesis_128s)
     terms, term_cid = _build_dummy_terms()
 
     for owner in genesis.owner_accounts():
         snap = genesis.gate_snapshot(owner.account_id)
-        assert owner.cold_root_key is not None
-        assert owner.runtime_id is not None
-        counterparty = "alex" if owner.account_id != "alex" else "sam"
-
-        mandate = build_root_mandate(
-            mandate_id=f"mandate-{owner.account_id}",
-            principal_id=owner.account_id,
-            delegate_id=owner.runtime_id,
-            audience=f"aud-{owner.account_id}",
-            policy_digest=snap.policy_state["active_policy_root"],
-            allowed_actions=[ActionKind.DISCOVER, ActionKind.PAY_HOLD],
-            recipient_rules=[counterparty],
-            purpose_rules=["poc:commerce"],
-            data_scope=["poc:summary"],
-            per_asset_limits={FIXTURE_ASSET_ID: 50_000_000},
-            fee_limits={FIXTURE_ASSET_ID: 1_000_000},
-            window_epochs=168,
-            budget_authority_id=f"budget-{owner.account_id}",
-            expires_at=200,
-            issuer_key_id=owner.cold_root_key.key_id,
-            depth_remaining=1,
-        )
-        m_ctx = build_mandate_signed_context(
-            mandate,
-            execution_domain_digest=genesis.ledger.execution_domain_digest,
-            policy_epoch=snap.policy_state["policy_epoch"],
-            authority_id=owner.account_id,
-            operation_id=f"op-issue-{owner.account_id}",
-            nonce=secrets.token_hex(16),
-            not_before=0,
-            expires_at=200,
-            keyset_commitment_digest=snap.policy_state["keyset_commitment"],
-        )
-        cold_res = holder_cluster.cold.client.sign_root_mandate(
-            account_id=owner.account_id,
-            m=m_ctx,
-            payload=mandate,
-            approval_code=f"approve-{owner.account_id}-{secrets.token_hex(6)}",
-        )
-        assert cold_res.result is SignerResult.SIGNED, f"cold device refused {owner.account_id}: {cold_res}"
-        assert cold_res.signature is not None
-        sig_block = validate(
-            "signature.block",
-            {
-                "schema": "wwaa-poc/signature.block/1",
-                "alg": SUITE_SLH_DSA_128S,
-                "key_id": cold_res.key_id,
-                "sig": format_hex(cold_res.signature),
-                "ctx": m_ctx,
-            },
-        )
+        signed_mandate, counterparty = owner_root_mandates[owner.account_id]
 
         draft = validate(
             "draft_intent",
@@ -517,7 +585,7 @@ def test_gate_allows_real_cold_signed_mandate_for_every_owner(
                     max_status_age=10,
                     checkpoint_digest=genesis.ledger.genesis_checkpoint_digest,
                 ),
-                mandate_chain=(SignedMandate(body=mandate, signature=sig_block),),
+                mandate_chain=(signed_mandate,),
                 budget_ledger=BudgetLedger(),
                 execution_domain_digest=genesis.ledger.execution_domain_digest,
                 pinned_terms={
@@ -527,7 +595,7 @@ def test_gate_allows_real_cold_signed_mandate_for_every_owner(
                         payee_account_id=counterparty,
                     )
                 },
-                audience=mandate["audience"],
+                audience=counterparty,
                 operation_id=f"op-gate-{owner.account_id}",
                 proposed_effect=ProposedEffect(
                     payload_type="terms",
@@ -541,6 +609,32 @@ def test_gate_allows_real_cold_signed_mandate_for_every_owner(
             f"gate did not allow {owner.account_id}: {evaluation.reason_codes}"
         )
         assert evaluation.signed_context_bytes is not None
+
+
+@pytest.mark.crypto
+def test_signed_test_genesis_helpers_produce_strictly_valid_genesis(tmp_path: Path) -> None:
+    """Shared helpers in tests.protocol.bootstrap.helpers build real cold-root-signed genesis."""
+    built = build_signed_test_genesis(
+        signing_profile=SigningProfile.TEST_128F,
+        demo_hooks=True,
+        include_redteam=True,
+    )
+    out = tmp_path / "genesis.json"
+    out.write_bytes(built.genesis.canonical_bytes)
+    loaded = load(out)
+    assert loaded.digest_text == built.genesis.digest_text
+    assert loaded.demo_flags.unsigned_acceptances_allowed is False
+    assert len(loaded.initial_acceptances) == 2
+    assert all(acc.signed and acc.signature_block is not None for acc in loaded.initial_acceptances)
+    assert built.redteam_keypair is not None
+
+    # sign_cold_acceptances_in_process works directly on an unsigned ColdDevicePublicRecord
+    resigned = sign_cold_acceptances_in_process(
+        built.seed,
+        built.public_bundle.cold_device,
+        built.cold_keypairs,
+    )
+    assert set(resigned.acceptances) == {acc.acceptance_id for acc in loaded.initial_acceptances}
 
 
 @pytest.mark.crypto
