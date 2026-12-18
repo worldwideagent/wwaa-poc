@@ -270,6 +270,9 @@ def _next_hold(row: HoldDraft, result: HoldResult, payee: str | None) -> HoldDra
         term_cid=row.term_cid,
         dispatch_digest=row.dispatch_digest,
         budget_authority_id=row.budget_authority_id,
+        bond_lien_released=(
+            result.bond_release if result.hold.status != "open" else row.bond_lien_released
+        ),
     )
 
 
@@ -772,6 +775,7 @@ def apply_freeze(payload: Mapping[str, Any]) -> Effect:
         term_cid=row.term_cid,
         dispatch_digest=row.dispatch_digest,
         budget_authority_id=row.budget_authority_id,
+        bond_lien_released=row.bond_lien_released,
     )
     return Effect(books.postings(), books.accounts(), {"frozen_slice": amount}, hold=draft)
 

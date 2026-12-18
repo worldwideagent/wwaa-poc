@@ -759,3 +759,190 @@ def test_tmo07_async_event_loop_serves_reads_and_batches_during_inflight_block(
         assert resp_a.status_code == 200
         assert resp_b.status_code == 200
         assert resp_a.json()["checkpoint_seq"] == resp_b.json()["checkpoint_seq"]
+
+
+def test_cr_ledger_r12_01_hold_records_bond_lien_released_on_terminal_close(
+    crypto_rig: SessionCryptoRig,
+    golden: dict[str, Any],
+) -> None:
+    """CR-LEDGER-R12-01: terminal HOLD_SETTLE, HOLD_RELEASE, and limit default persist bond_lien_released."""
+    act1 = golden["act1"]
+    primary = act1["primary"]
+    secondary = act1["secondary"]
+
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
+        seq_svc = ledger._sequencer  # noqa: SLF001
+        assert seq_svc is not None
+
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-cr12-mandate"
+        )
+
+        # Open 3 holds: one settled by co-signed observation, one released by payee, one closed at limit.
+        t_settle, cid_settle = _hold_terms(
+            ledger.genesis,
+            hold_id="cr12-settle",
+            amount=primary["principal"],
+            max_hold_epochs=primary["time_limit"],
+            default_action="settle",
+            settle_slot="poc:completion",
+        )
+        t_release, _ = _hold_terms(
+            ledger.genesis,
+            hold_id="cr12-release",
+            amount=secondary["principal"],
+            max_hold_epochs=secondary["time_limit"],
+            default_action="release",
+        )
+        t_limit, _ = _hold_terms(
+            ledger.genesis,
+            hold_id="cr12-limit",
+            amount=10_000_000,
+            max_hold_epochs=72,
+            default_action="release",
+        )
+        for idx, (terms_obj, op_id) in enumerate(
+            [(t_settle, "op-cr12-open-1"), (t_release, "op-cr12-open-2"), (t_limit, "op-cr12-open-3")]
+        ):
+            assert (
+                client.submit_ledger_op(
+                    LedgerOpRequest(
+                        operation_id=op_id,
+                        envelope=sign_wwap_envelope(
+                            crypto_rig,
+                            ledger.genesis,
+                            account_id="sam",
+                            payload_type="terms",
+                            payload=terms_obj,
+                            operation_id=op_id,
+                            mandate_digest=mandate_digest,
+                        ),
+                        wait_ms=0,
+                    ),
+                    idempotency_key=f"idem-cr12-open-{idx}",
+                ).status
+                == "FINAL"
+            )
+
+        # Open holds must report bond_lien_released = None.
+        for hid in ("cr12-settle", "cr12-release", "cr12-limit"):
+            row = seq_svc._journal.hold(hid)  # noqa: SLF001
+            assert row is not None
+            assert row.bond_lien_released is None
+
+        # Advance to epoch 72: cr12-limit closes by limit default; cr12-settle settles via observation.
+        hooks.advance_clock(
+            ClockAdvanceRequest(hours=72, reason="cr12 epoch 72"),
+            idempotency_key="clk-cr12-72",
+        )
+        lim_row = seq_svc._journal.hold("cr12-limit")  # noqa: SLF001
+        assert lim_row is not None
+        assert lim_row.status == "released"
+        assert lim_row.bond_lien_released is not None and lim_row.bond_lien_released > 0
+
+        stmt = validate(
+            "obs.statement",
+            {
+                "schema": "wwaa-poc/obs.statement/1",
+                "subject_ref": cid_settle,
+                "role": "poc:observer",
+                "kind": "poc:completion",
+                "observed_at": "72",
+                "measurements_digest": digest_text(digest("wwaa-poc/v1/obs.statement", b"cr12")),
+                "previous_digest": None,
+                "observation_slot": "poc:completion",
+            },
+        )
+        blk_alex = _sign_obs_block(
+            crypto_rig, ledger, account_id="alex", statement=stmt,
+            operation_id="op-cr12-obs-a", nonce=b"cr12-alex-000001",
+        )
+        blk_sam = _sign_obs_block(
+            crypto_rig, ledger, account_id="sam", statement=stmt,
+            operation_id="op-cr12-obs-s", nonce=b"cr12-sam-0000001",
+        )
+        cosigned = validate(
+            "obs.cosigned",
+            {"schema": "wwaa-poc/obs.cosigned/1", "statement": stmt, "att": [blk_alex, blk_sam]},
+        )
+        settle_inst = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "cr12-settle",
+                "op": "HOLD_SETTLE",
+                "amount": str(primary["principal"]),
+                "basis_digest": digest_text(record_digest("obs.statement", stmt)),
+            },
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-cr12-settle",
+                    envelope=unsigned_envelope("vouch.instruction", settle_inst),
+                    evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+                    wait_ms=0,
+                ),
+                idempotency_key="idem-cr12-settle",
+            ).status
+            == "FINAL"
+        )
+        settle_row = seq_svc._journal.hold("cr12-settle")  # noqa: SLF001
+        assert settle_row is not None
+        assert settle_row.status == "settled"
+        assert settle_row.bond_lien_released == primary["bond_release"]
+
+        # Advance to epoch 96 and have payee (Alex) release cr12-release.
+        hooks.advance_clock(
+            ClockAdvanceRequest(hours=24, reason="cr12 epoch 96"),
+            idempotency_key="clk-cr12-96",
+        )
+        rel_inst = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "cr12-release",
+                "op": "HOLD_RELEASE",
+                "amount": str(secondary["payer_returned"]),
+                "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"cr12")),
+            },
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-cr12-release",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="alex",
+                        payload_type="vouch.instruction",
+                        payload=rel_inst,
+                        operation_id="op-cr12-release",
+                    ),
+                    wait_ms=0,
+                ),
+                idempotency_key="idem-cr12-release",
+            ).status
+            == "FINAL"
+        )
+        rel_row = seq_svc._journal.hold("cr12-release")  # noqa: SLF001
+        assert rel_row is not None
+        assert rel_row.status == "released"
+        assert rel_row.bond_lien_released == secondary["bond_release"]
+
+        # Validators must persist identical bond_lien_released values in their replicas.
+        assert ledger.wait_for_final_delivery(timeout=15.0)
+        for vsvc in ledger._validators.values():  # noqa: SLF001
+            v_settle = vsvc._journal.hold("cr12-settle")  # noqa: SLF001
+            v_rel = vsvc._journal.hold("cr12-release")  # noqa: SLF001
+            v_lim = vsvc._journal.hold("cr12-limit")  # noqa: SLF001
+            assert v_settle is not None and v_settle.bond_lien_released == primary["bond_release"]
+            assert v_rel is not None and v_rel.bond_lien_released == secondary["bond_release"]
+            assert v_lim is not None and v_lim.bond_lien_released == lim_row.bond_lien_released

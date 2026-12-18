@@ -3067,6 +3067,13 @@ class SequencerService:
                         amount=format_amount(row.frozen_slice),
                     )
                 )
+            extra_hold_fields: dict[str, Any] = {}
+            if "bond_lien_released" in LedgerHoldResponse.model_fields:
+                extra_hold_fields["bond_lien_released"] = (
+                    None
+                    if row.bond_lien_released is None
+                    else format_amount(row.bond_lien_released)
+                )
             return LedgerHoldResponse(
                 hold_id=row.hold_id,
                 term_cid=row.term_cid,
@@ -3083,6 +3090,7 @@ class SequencerService:
                 state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
                 frozen_slices=frozen_slices,
+                **extra_hold_fields,
             )
 
     def get_ledger_journal(
