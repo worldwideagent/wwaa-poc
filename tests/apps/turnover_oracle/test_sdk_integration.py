@@ -19,7 +19,6 @@ import pytest
 from fastapi.testclient import TestClient
 from turnover_oracle.app import create_app
 from turnover_oracle.config import AppSettings
-from turnover_oracle.formatting import format_micro_knc
 from turnover_oracle.handler import ConsultationHandlerLoop, publish_module_to_node
 from turnover_oracle.port import PublisherDataPort
 from turnover_oracle.sdk_port import SdkPublisherDataPort
@@ -158,8 +157,10 @@ def _build_publisher_stub(*, seeded_settled: bool = False, with_unknown_op: bool
                 "asset_id": act1.FIXTURE_ASSET_ID,
                 "exponent": act1.FIXTURE_ASSET_EXPONENT,
                 "booked": "7000000",
+                "booked_display": act1.format_stub_display("7000000"),
                 "ref_epoch": "72",
                 "live": "7000000",
+                "live_display": act1.format_stub_display("7000000"),
             },
             {
                 "account_ref": "commons:reserve",
@@ -167,8 +168,10 @@ def _build_publisher_stub(*, seeded_settled: bool = False, with_unknown_op: bool
                 "asset_id": act1.FIXTURE_ASSET_ID,
                 "exponent": act1.FIXTURE_ASSET_EXPONENT,
                 "booked": "62350",
+                "booked_display": act1.format_stub_display("62350"),
                 "ref_epoch": "72",
                 "live": "62350",
+                "live_display": act1.format_stub_display("62350"),
             },
         ]
         stub._boms[bom_digest] = {
@@ -228,18 +231,20 @@ def _build_publisher_stub(*, seeded_settled: bool = False, with_unknown_op: bool
         stub._terms[term_cid] = {
             "term_cid": term_cid,
             "hash_suite": "shake256-512",
-            "protocol_terms": {
-                "asset_id": act1.FIXTURE_ASSET_ID,
-                "exponent": act1.FIXTURE_ASSET_EXPONENT,
-                "price": "10000000",
-                "fees": [],
-                "holds": [],
-                "completion_predicate_digest": bom_digest,
-                "dispute_policy_digest": act1.ACT1_DISPUTE_POLICY,
-                "rights_dependencies": [],
-                "observation_slots": ["slot:eval_v1"],
-                "bond_ref": None,
-            },
+            "protocol_terms": act1.pinned_protocol_terms_view(
+                {
+                    "asset_id": act1.FIXTURE_ASSET_ID,
+                    "exponent": act1.FIXTURE_ASSET_EXPONENT,
+                    "price": "10000000",
+                    "fees": [],
+                    "holds": [],
+                    "completion_predicate_digest": bom_digest,
+                    "dispute_policy_digest": act1.ACT1_DISPUTE_POLICY,
+                    "rights_dependencies": [],
+                    "observation_slots": ["slot:eval_v1"],
+                    "bond_ref": None,
+                }
+            ),
             "app_terms": {
                 "app_schema_cid": act1.ACT1_APP_SCHEMA_CID,
                 "body": {
@@ -252,6 +257,7 @@ def _build_publisher_stub(*, seeded_settled: bool = False, with_unknown_op: bool
                 "asset_id": act1.FIXTURE_ASSET_ID,
                 "exponent": act1.FIXTURE_ASSET_EXPONENT,
                 "amount": "10000000",
+                "amount_display": act1.format_stub_display("10000000"),
             },
             "hold_previews": [],
             "signed": True,
@@ -562,7 +568,7 @@ def test_node_mode_page_shows_node_amounts_uses_and_no_standalone_banner() -> No
         # No external URLs on the rendered page in node mode.
         assert EXTERNAL_URL_RE.findall(body) == []
 
-        # Compare EVERY amount on screen against the node's raw integer micro-unit strings.
+        # Compare EVERY amount on screen against the node's verbatim _display strings.
         node_balances = port.get_balances()
         spendable = next(b for b in node_balances if b.kind == "spendable")
         commons = next(b for b in node_balances if b.kind == "commons")
@@ -573,9 +579,13 @@ def test_node_mode_page_shows_node_amounts_uses_and_no_standalone_banner() -> No
         assert commons.live.amount == "62350"
         assert snapshot.consultation_fee.amount == "10000000"
 
-        assert f"{format_micro_knc(spendable.live.amount)} KNC" in body
-        assert f"{format_micro_knc(commons.live.amount)} KNC" in body
-        assert f"{format_micro_knc(snapshot.consultation_fee.amount)} KNC" in body
+        assert spendable.live.display == "7.000000 KNC"
+        assert commons.live.display == "0.062350 KNC"
+        assert snapshot.consultation_fee.display == "10.000000 KNC"
+
+        assert spendable.live.display in body
+        assert commons.live.display in body
+        assert snapshot.consultation_fee.display in body
 
         # Uses, receipts, BOM, royalty policy weights, allocation legs, and SPINE status appear verbatim.
         assert "op-attest-maya-1" in body

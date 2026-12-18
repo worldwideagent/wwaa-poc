@@ -716,3 +716,202 @@ def test_act1_provider_persona_script_and_custom_personas() -> None:
         assert p_cust.account_id == "acct-custom"
         assert p_cust.node_id == "custom-node"
         assert p_cust.mandates[0].allowed_actions == [ActionKind.PUBLISH]
+
+
+_DISPLAY_AMOUNT_RE_STR = r"^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$"
+_STUB_AMOUNT_KEYS = frozenset(
+    {
+        "amount",
+        "price",
+        "fee",
+        "principal_amount",
+        "carry_amount",
+        "locked_amount",
+        "live_amount",
+        "max_amount",
+        "limit_amount",
+        "spent_amount",
+        "held_amount",
+        "unknown_amount",
+        "remaining_amount",
+        "booked",
+        "live",
+        "disputed_amount",
+        "gross_amount",
+    }
+)
+
+
+def _assert_all_amounts_have_exact_display_twins(
+    payload: object,
+    *,
+    path: str,
+    checked: list[tuple[str, str, str]],
+) -> None:
+    import re
+
+    pattern = re.compile(_DISPLAY_AMOUNT_RE_STR)
+    if isinstance(payload, dict):
+        # Skip opaque app_terms.body / payload maps where protocol does not interpret keys.
+        for key, value in payload.items():
+            if key == "app_terms":
+                continue
+            child_path = f"{path}.{key}"
+            if key in _STUB_AMOUNT_KEYS and isinstance(value, str):
+                display_key = f"{key}_display"
+                assert display_key in payload, f"missing {display_key} next to {child_path}"
+                disp = payload[display_key]
+                assert isinstance(disp, str), f"{child_path}_display must be str"
+                assert pattern.fullmatch(disp) is not None, (
+                    f"{child_path}_display={disp!r} does not match documented format"
+                )
+                num_part, label = disp.split(" ", 1)
+                assert label == "KNC", f"{child_path}_display unexpected label {label!r}"
+                whole, frac = num_part.split(".", 1)
+                reconstructed = int(whole) * 1_000_000 + int(frac)
+                assert reconstructed == int(value), (
+                    f"{child_path}_display={disp!r} disagrees with {value!r}"
+                )
+                checked.append((child_path, value, disp))
+            else:
+                _assert_all_amounts_have_exact_display_twins(value, path=child_path, checked=checked)
+    elif isinstance(payload, list):
+        for idx, item in enumerate(payload):
+            _assert_all_amounts_have_exact_display_twins(item, path=f"{path}[{idx}]", checked=checked)
+
+
+@pytest.mark.unit
+def test_every_recorded_stub_response_carries_exact_display_twins() -> None:
+    """Ruling 17: every amount field in every recorded stub response has an exact <f>_display twin."""
+    import json
+
+    import httpx
+
+    captured: list[tuple[str, dict[str, object]]] = []
+
+    class _CapturingTransport(httpx.BaseTransport):
+        def __init__(self, inner: httpx.BaseTransport) -> None:
+            self._inner = inner
+
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            resp = self._inner.handle_request(request)
+            if 200 <= resp.status_code < 300:
+                captured.append((f"{request.method} {request.url.path}", json.loads(resp.content.decode("utf-8"))))
+            return resp
+
+    # 1. Payer persona full Act 1 + dispute + allocation.
+    payer_stub = build_act1_stub_node(simulate_lost_ack=True)
+    with AgentClient(
+        "http://sam-node:7100",
+        payer_stub.token,
+        transport=_CapturingTransport(payer_stub.transport()),
+    ) as client:
+        client.get_principal()
+        client.get_balances()
+        client.list_holds()
+        pinned = client.submit_terms_draft(
+            TermsDraftRequest(
+                protocol_terms=ProtocolTermsInput(
+                    asset_id=act1.FIXTURE_ASSET_ID,
+                    exponent=act1.FIXTURE_ASSET_EXPONENT,
+                    price=act1.ACT1_PRIMARY_PRINCIPAL,
+                    holds=[
+                        TermsHoldLine(
+                            hold_id=act1.ACT1_HOLD_PRIMARY_ID,
+                            amount=act1.ACT1_PRIMARY_PRINCIPAL,
+                            release_rule_digest=act1.ACT1_RELEASE_RULE_PRIMARY,
+                            max_hold_epochs="168",
+                        ),
+                        TermsHoldLine(
+                            hold_id=act1.ACT1_HOLD_SECONDARY_ID,
+                            amount=act1.ACT1_SECONDARY_PRINCIPAL,
+                            release_rule_digest=act1.ACT1_RELEASE_RULE_SECONDARY,
+                            max_hold_epochs="168",
+                        ),
+                    ],
+                    completion_predicate_digest=act1.ACT1_COMPLETION_PREDICATE,
+                    dispute_policy_digest=act1.ACT1_DISPUTE_POLICY,
+                    observation_slots=["openstay:checkout_v1"],
+                ),
+                app_terms=AppTermsObject(
+                    app_schema_cid=act1.ACT1_APP_SCHEMA_CID,
+                    body=act1.ACT1_DEFAULT_APP_TERMS["body"],
+                ),
+            ),
+            idempotency_key="disp-terms-1",
+        )
+        assert pinned.all_in_total.amount_display == "500.391598 KNC"
+        assert pinned.protocol_terms.price_display == "400.000000 KNC"
+
+        pay = client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-disp-hold",
+                action_kind=ActionKind.PAY_HOLD,
+                purpose="openstay:book",
+                data_scope=["openstay:terms_summary"],
+                recipient_authority_id=act1.ACT1_ALEX_ACCOUNT,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="disp-hold-1",
+        )
+        client.get_operation(pay.operation_id)
+        client.get_principal()
+        client.reconcile_operation(pay.operation_id, idempotency_key="disp-rec-1")
+        client.list_holds()
+        client.get_balances()
+        client.get_allocation(act1.ACT2_ALLOCATION_DIGEST)
+
+        payer_stub.push_event(
+            "notice.dispute",
+            dispute={
+                "case_id": "case-disp-1",
+                "hold_id": act1.ACT1_HOLD_SECONDARY_ID,
+                "disputed_amount": "50000000",
+                "asset_id": act1.FIXTURE_ASSET_ID,
+                "exponent": act1.FIXTURE_ASSET_EXPONENT,
+                "state": "OPEN",
+                "deadline_epoch": "120",
+                "disposition_digest": None,
+            },
+        )
+        client.get_events(wait_ms=0, kinds=["notice.dispute"])
+
+        client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="prop-disp-obs",
+                action_kind=ActionKind.OBSERVE,
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                recipient_authority_id=act1.ACT1_ALEX_ACCOUNT,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="168",
+            ),
+            idempotency_key="disp-obs-1",
+        )
+        client.get_principal()
+        client.get_balances()
+        client.list_holds()
+        client.list_operations()
+
+    # 2. Provider persona Act 1 responses.
+    prov_stub = build_act1_provider_stub_node()
+    with AgentClient(
+        "http://alex-node:7100",
+        prov_stub.token,
+        transport=_CapturingTransport(prov_stub.transport()),
+    ) as client:
+        client.get_principal()
+        client.get_balances()
+        client.get_terms(act1.ACT1_TERM_CID)
+
+    checked: list[tuple[str, str, str]] = []
+    for label, body in captured:
+        _assert_all_amounts_have_exact_display_twins(body, path=label, checked=checked)
+    assert len(checked) >= 40
+    # Verify exact zero and non-zero golden display formatting.
+    displays = {disp for _, _, disp in checked}
+    assert "0.000000 KNC" in displays
+    assert "500.391598 KNC" in displays
+    assert "400.000000 KNC" in displays
+    assert "7.000000 KNC" in displays

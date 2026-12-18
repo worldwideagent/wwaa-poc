@@ -19,6 +19,11 @@ from wwaa_core.types import SchemaError
 from wwaa_core.types.signing import SignerOp, SignerResult
 
 from wwaa_services.cold_device.daemon._pending_contract import (
+    APPROVAL_BINDING_DOMAIN_TAG,
+    APPROVAL_CODE_DOMAIN_TAG,
+    APPROVAL_KINDS,
+    build_approval_binding,
+    compute_approval_binding_digest,
     encode_cold_request_pending,
 )
 from wwaa_services.cold_device.protocol import COLD_SOCKET, decode_response
@@ -177,6 +182,7 @@ class ColdDeviceClient:
         m: Mapping[str, Any],
         payload: Mapping[str, Any],
         approval_code: str,
+        approval_binding: Mapping[str, Any],
         evidence: Mapping[str, Any] | None = None,
         req_id: str | None = None,
     ) -> ColdCallResult:
@@ -191,6 +197,7 @@ class ColdDeviceClient:
             "kem_ciphertext": None,
             "evidence": _normalize_evidence(evidence),
             "approval_code": approval_code,
+            "approval_binding": dict(approval_binding),
             "payload_type": "auth.mandate",
             "payload": dict(payload),
         }
@@ -203,6 +210,7 @@ class ColdDeviceClient:
         m: Mapping[str, Any],
         payload: Mapping[str, Any],
         approval_code: str,
+        approval_binding: Mapping[str, Any],
         payload_type: str = "auth.policy_update",
         evidence: Mapping[str, Any] | None = None,
         req_id: str | None = None,
@@ -218,6 +226,7 @@ class ColdDeviceClient:
             "kem_ciphertext": None,
             "evidence": _normalize_evidence(evidence),
             "approval_code": approval_code,
+            "approval_binding": dict(approval_binding),
             "payload_type": payload_type,
             "payload": dict(payload),
         }
@@ -230,6 +239,7 @@ class ColdDeviceClient:
         m: Mapping[str, Any],
         payload: Mapping[str, Any],
         approval_code: str,
+        approval_binding: Mapping[str, Any],
         evidence: Mapping[str, Any] | None = None,
         req_id: str | None = None,
     ) -> ColdCallResult:
@@ -244,6 +254,7 @@ class ColdDeviceClient:
             "kem_ciphertext": None,
             "evidence": _normalize_evidence(evidence),
             "approval_code": approval_code,
+            "approval_binding": dict(approval_binding),
             "payload_type": "spine.owner_approval",
             "payload": dict(payload),
         }
@@ -251,7 +262,12 @@ class ColdDeviceClient:
 
 
 __all__ = [
+    "APPROVAL_BINDING_DOMAIN_TAG",
+    "APPROVAL_CODE_DOMAIN_TAG",
+    "APPROVAL_KINDS",
     "ColdCallResult",
     "ColdDeviceClient",
     "ColdDeviceClientError",
+    "build_approval_binding",
+    "compute_approval_binding_digest",
 ]

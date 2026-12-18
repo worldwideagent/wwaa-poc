@@ -23,7 +23,7 @@ from wwaa_core.types.signing import (
     SignerResult,
     SignPurpose,
 )
-from wwaa_services.cold_device.client import ColdDeviceClient
+from wwaa_services.cold_device.client import ColdDeviceClient, build_approval_binding
 from wwaa_services.isolated_signer.daemon.audit import verify_audit_log
 from wwaa_services.isolated_signer.daemon.keystore import compute_key_id
 
@@ -146,6 +146,13 @@ def test_cold_refuses_bad_approval_code_purpose_digest_and_noncanonical(
         m=ctx,
         payload=mandate,
         approval_code="CODE-POLICY-0001",
+        approval_binding=build_approval_binding(
+            approval_code="CODE-POLICY-0001",
+            account_id=OWNER_A,
+            node_id="node-alpha",
+            kind="MANDATE_ISSUE",
+            payload_digest=mandate_digest,
+        ),
     )
     assert res_replay.result is SignerResult.REFUSED
     assert res_replay.code is ReasonCode.APPROVAL_REQUIRED
@@ -173,6 +180,13 @@ def test_cold_refuses_bad_approval_code_purpose_digest_and_noncanonical(
         m=wrong_suite_ctx,
         payload=mandate,
         approval_code="CODE-NEW-0002",
+        approval_binding=build_approval_binding(
+            approval_code="CODE-NEW-0002",
+            account_id=OWNER_A,
+            node_id="node-alpha",
+            kind="MANDATE_ISSUE",
+            payload_digest=mandate_digest,
+        ),
     )
     assert res_suite.result is SignerResult.REFUSED
     assert res_suite.code is ReasonCode.GRANT_RESTRICTED
@@ -186,6 +200,13 @@ def test_cold_refuses_bad_approval_code_purpose_digest_and_noncanonical(
         m=ctx,
         payload=altered,
         approval_code="CODE-NEW-0003",
+        approval_binding=build_approval_binding(
+            approval_code="CODE-NEW-0003",
+            account_id=OWNER_A,
+            node_id="node-alpha",
+            kind="MANDATE_ISSUE",
+            payload_digest=mandate_digest,
+        ),
     )
     assert res_mismatch.result is SignerResult.REFUSED
     assert res_mismatch.code is ReasonCode.UNTYPED_PROPOSAL
@@ -278,11 +299,21 @@ def test_cold_restart_persistence_peer_uid_and_selftest_failure(
         assert stats.stats["signatures_by_owner"][OWNER_B] == 1
 
         # Replaying pre-restart approval code is still refused.
+        approval_digest = digest_text(
+            record_digest("spine.owner_approval", cold_device.approval_payload)
+        )
         replay = rst_client.sign_approval(
             account_id=OWNER_A,
             m=cold_device.approval_ctx,
             payload=cold_device.approval_payload,
             approval_code="CODE-APPROVAL-0001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-APPROVAL-0001",
+                account_id=OWNER_A,
+                node_id=cold_device.approval_payload["node_id"],
+                kind=cold_device.approval_payload["kind"],
+                payload_digest=approval_digest,
+            ),
         )
         assert replay.result is SignerResult.REFUSED
         assert replay.code is ReasonCode.APPROVAL_REQUIRED

@@ -12,9 +12,10 @@ Exports every non-Local-Agent-API service OpenAPI schema inside the existing
 - ``protocol/schemas/openapi/hooks_sequencer.v1.openapi.json``
 - ``protocol/schemas/openapi/ledger_sequencer.v1.openapi.json``
 - ``protocol/schemas/openapi/ledger_validator.v1.openapi.json``
+- ``protocol/schemas/openapi/inspector_pages.v1.routes.json`` (published HTML/JSON routes of the inspector app)
 
 Use ``--check`` to fail non-zero if any committed snapshot drifts from the
-live contract routers.
+live contract routers or inspector route table.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ SNAPSHOT_DIR_REL = os.path.join("protocol", "schemas", "openapi")
 EXPORTER_SNIPPET = """
 import contextlib, io, json, sys
 with contextlib.redirect_stdout(io.StringIO()):
+    from fastapi.routing import APIRoute
+    from starlette.routing import Mount
     from wwaa_services.agent_node.border_contract import export_border_openapi
     from wwaa_services.agent_node.hooks_contract import (
         export_node_hooks_openapi,
@@ -42,10 +45,71 @@ with contextlib.redirect_stdout(io.StringIO()):
         export_inspect_openapi,
         export_owner_openapi,
     )
+    from wwaa_services.inspector.anchors import VerificationAnchors
+    from wwaa_services.inspector.app import create_app as create_inspector_app
     from wwaa_services.ledger_node.contract import (
+        SequencerClient,
         export_sequencer_openapi,
         export_validator_openapi,
     )
+
+
+def _export_inspector_routes():
+    ledger = SequencerClient("http://ledger-sequencer:7200")
+    try:
+        anchors = VerificationAnchors(
+            validator_set={},
+            key_records={},
+            execution_domain_digest="",
+            genesis_digest="",
+            validator_set_digest="",
+            node_urls={},
+            ledger_url="http://ledger-sequencer:7200",
+            demo_hooks_enabled=False,
+        )
+        app = create_inspector_app(ledger=ledger, nodes={}, anchors=anchors)
+    finally:
+        ledger.close()
+
+    routes = []
+    mounts = []
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            ret = str(route.endpoint.__annotations__.get("return", ""))
+            if "dict" in ret:
+                content_type = "application/json"
+            elif "FileResponse" in ret:
+                content_type = "text/javascript" if route.path.endswith(".js") else "application/octet-stream"
+            elif "RedirectResponse" in ret:
+                content_type = None
+            else:
+                content_type = "text/html; charset=utf-8"
+            for method in sorted(route.methods or ()):
+                if method in {"HEAD", "OPTIONS"}:
+                    continue
+                routes.append(
+                    {
+                        "content_type": content_type,
+                        "method": method,
+                        "name": route.name,
+                        "path": route.path,
+                    }
+                )
+        elif isinstance(route, Mount):
+            mounts.append({"name": route.name, "path": route.path})
+
+    routes.sort(key=lambda item: (item["path"], item["method"]))
+    mounts.sort(key=lambda item: item["path"])
+    return {
+        "docs_disabled": app.docs_url is None and app.redoc_url is None and app.openapi_url is None,
+        "mounts": mounts,
+        "network": "edge",
+        "port": 8080,
+        "routes": routes,
+        "schema": "wwaa-poc/inspector.routes/1",
+        "service": "inspector",
+    }
+
 
 bundle = {
     "wwap_border.v1.openapi.json": export_border_openapi(),
@@ -55,6 +119,7 @@ bundle = {
     "hooks_sequencer.v1.openapi.json": export_sequencer_hooks_openapi(),
     "ledger_sequencer.v1.openapi.json": export_sequencer_openapi(),
     "ledger_validator.v1.openapi.json": export_validator_openapi(),
+    "inspector_pages.v1.routes.json": _export_inspector_routes(),
 }
 sys.stdout.write(json.dumps(bundle, sort_keys=True, ensure_ascii=True))
 """.strip()

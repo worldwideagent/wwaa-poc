@@ -238,4 +238,25 @@ def test_real_agent_node_requires_explicit_config_and_hooks_off():
     assert any("WWAA_DEMO_HOOKS=0" in e for e in checker.validate_manifest(doc2))
 
 
+def test_signers_require_genesis_path_and_standby_nomad_omits_account_id():
+    checker = load_checker()
+
+    doc = manifest()
+    del doc["services"]["sam-signer"]["environment"]["WWAA_GENESIS_PATH"]
+    assert any("WWAA_GENESIS_PATH" in e for e in checker.validate_manifest(doc))
+
+    doc2 = manifest()
+    doc2["services"]["nomad-signer"]["environment"]["WWAA_ACCOUNT_ID"] = "sam"
+    assert any("standby nomad-signer must not set WWAA_ACCOUNT_ID" in e for e in checker.validate_manifest(doc2))
+
+    doc3 = manifest()
+    del doc3["services"]["cold-device"]["environment"]["WWAA_SEED_FILE"]
+    assert any("WWAA_SEED_FILE" in e for e in checker.validate_manifest(doc3))
+
+    doc4 = manifest()
+    doc4["services"]["bootstrap"]["environment"]["WWAA_ALLOW_UNSIGNED_ACCEPTANCES"] = "1"
+    assert any("WWAA_ALLOW_UNSIGNED_ACCEPTANCES" in e for e in checker.validate_manifest(doc4))
+
+
+
 

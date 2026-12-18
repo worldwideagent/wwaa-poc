@@ -27,7 +27,7 @@
       },
       "NodeFaultRequest": {
         "additionalProperties": false,
-        "description": "Request to toggle one closed demo fault on an agent node.",
+        "description": "Request to toggle one demo fault on an agent node (ruling 17).\n\nCarries ``fault`` as a plain identifier; the closed list of known node fault\nnames is ``drop_ack_once`` and ``pause_status_follower``. Any unknown fault\nidentifier is refused with HTTP 404 ``application/problem+json``\n(``code=\"NOT_FOUND\"``).",
         "properties": {
           "active": {
             "default": true,
@@ -35,10 +35,8 @@
             "type": "boolean"
           },
           "fault": {
-            "enum": [
-              "drop_ack_once",
-              "pause_status_follower"
-            ],
+            "description": "Demo fault identifier. Known names: 'drop_ack_once', 'pause_status_follower'. An unknown fault name answers HTTP 404 application/problem+json with code='NOT_FOUND' (ruling 17).",
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Fault",
             "type": "string"
           },
@@ -392,6 +390,16 @@
             },
             "description": "Unauthorized"
           },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Unknown demo hook fault name; answered with problem+json code='NOT_FOUND' (ruling 17)."
+          },
           "409": {
             "content": {
               "application/problem+json": {
@@ -459,6 +467,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Unknown demo hook fault name; answered with problem+json code='NOT_FOUND' (ruling 17)."
           },
           "409": {
             "content": {

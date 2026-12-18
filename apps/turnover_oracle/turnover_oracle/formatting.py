@@ -1,18 +1,16 @@
-"""Display formatting utilities with strictly zero arithmetic on money amounts.
+"""Display formatting utilities for non-monetary telemetry readings and labels.
 
-Boundary rule 4 (PLAN.md) forbids application code from performing arithmetic on
-money amounts. Amounts arrive from the owner's node as base-10 integer strings
-in micro-units (exponent 6; draft WWAA v5.3 p.463 / PoC frozen convention) and
-are formatted exclusively through string validation, padding and slicing.
-
-Physical telemetry measurements are stored as exact integers in fixed hundredth
-units (`*_x100`) and formatted for human display by string slicing only (never
-by floating-point division).
+Boundary rules 4 & 15 and Ruling 17:
+- This module contains NO amount formatting, parsing, or arithmetic helpers.
+  Every monetary amount shown by the app is a verbatim `<field>_display` string
+  written by the owner's node.
+- Physical telemetry measurements are stored as exact integers in fixed hundredth
+  units (`*_x100`) and formatted for human display by string slicing only (never
+  by floating-point division).
 """
 
 from __future__ import annotations
 
-_MICRO_EXPONENT = 6
 _BP_EXPONENT = 2
 _READING_SCALE_PLACES = 2
 
@@ -34,48 +32,6 @@ _BIDI_CONTROL_CHARS = frozenset(
         "\u2069",
     }
 )
-
-
-def format_micro_knc(micro_amount: str, exponent: int = _MICRO_EXPONENT) -> str:
-    """Format a base-10 micro-unit integer string as a decimal KNC string.
-
-    Uses string handling only: never converts the amount to int or float and
-    never applies numeric operators to the amount.
-    """
-    if not isinstance(micro_amount, str):
-        raise TypeError("micro_amount must be a base-10 integer string from the node")
-    raw = micro_amount.strip()
-    if not raw:
-        raise ValueError("micro_amount must not be empty")
-
-    sign = ""
-    if raw.startswith("-"):
-        sign = "-"
-        raw = raw[1:]
-    elif raw.startswith("+"):
-        raw = raw[1:]
-
-    if not raw or not raw.isascii() or not raw.isdigit():
-        raise ValueError(f"micro_amount must be a base-10 integer string, got {micro_amount!r}")
-
-    if not isinstance(exponent, int) or isinstance(exponent, bool) or exponent < 0:
-        raise ValueError(f"exponent must be a non-negative integer, got {exponent!r}")
-
-    digits = raw.lstrip("0") or "0"
-    if exponent == 0:
-        return "0" if digits == "0" else f"{sign}{digits}"
-
-    padded = digits.zfill(exponent + 1)
-    whole = padded[:-exponent]
-    frac = padded[-exponent:]
-    if whole == "0" and frac == "0" * exponent:
-        sign = ""
-    return f"{sign}{whole}.{frac}"
-
-
-def format_knc_display(micro_amount: str, exponent: int = _MICRO_EXPONENT) -> str:
-    """Format a micro-unit string with the valueless test-credit label."""
-    return f"{format_micro_knc(micro_amount, exponent=exponent)} KNC"
 
 
 def format_bp_percent(basis_points: str) -> str:

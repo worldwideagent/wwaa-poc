@@ -1,0 +1,111 @@
+{
+  "docs_disabled": true,
+  "mounts": [
+    {
+      "name": "static",
+      "path": "/static"
+    }
+  ],
+  "network": "edge",
+  "port": 8080,
+  "routes": [
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "home",
+      "path": "/"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "blocks",
+      "path": "/blocks"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "block_page",
+      "path": "/blocks/{seq}"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "block_verify",
+      "path": "/blocks/{seq}/verify"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "effects",
+      "path": "/effects"
+    },
+    {
+      "content_type": null,
+      "method": "GET",
+      "name": "favicon",
+      "path": "/favicon.ico"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "flow",
+      "path": "/flow/{node}"
+    },
+    {
+      "content_type": "application/json",
+      "method": "GET",
+      "name": "healthz",
+      "path": "/healthz"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "hooks",
+      "path": "/hooks"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "imports",
+      "path": "/imports/{bundle_id}"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "accounts",
+      "path": "/ledger/accounts"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "journal_page",
+      "path": "/ledger/journal"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "head_partial",
+      "path": "/partials/head"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "royalty",
+      "path": "/royalty/{utilization_event_id}"
+    },
+    {
+      "content_type": "text/html; charset=utf-8",
+      "method": "GET",
+      "name": "spine",
+      "path": "/spine/{node}"
+    },
+    {
+      "content_type": "text/javascript",
+      "method": "GET",
+      "name": "htmx",
+      "path": "/static/vendor/htmx.min.js"
+    }
+  ],
+  "schema": "wwaa-poc/inspector.routes/1",
+  "service": "inspector"
+}

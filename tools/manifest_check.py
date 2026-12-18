@@ -395,9 +395,20 @@ def validate_manifest(manifest):
             bad("socket path or peer uid on %s" % name)
         if described.get("image") != "wwaa-poc/stub:local":
             senv = described.get("environment") or {}
-            for req_key in ("WWAA_SOCKET_DIR", "WWAA_AUDIT_LOG", "WWAA_ALLOWED_UIDS", "WWAA_ACCOUNT_ID", "WWAA_READY_FILE"):
+            for req_key in (
+                "WWAA_SOCKET_DIR",
+                "WWAA_AUDIT_LOG",
+                "WWAA_ALLOWED_UIDS",
+                "WWAA_GENESIS_PATH",
+                "WWAA_READY_FILE",
+            ):
                 if not senv.get(req_key):
                     bad("%s missing required signer env %s" % (name, req_key))
+            if name == "nomad-signer":
+                if senv.get("WWAA_ACCOUNT_ID"):
+                    bad("standby nomad-signer must not set WWAA_ACCOUNT_ID (ruling 16)")
+            elif not senv.get("WWAA_ACCOUNT_ID"):
+                bad("%s missing required signer env WWAA_ACCOUNT_ID" % name)
     cold_svc = services.get("cold-device") or {}
     cold = [sock["path"] for sock in cold_svc.get("sockets") or []]
     if cold != ["/run/wwaa/cold.sock"]:
@@ -411,6 +422,7 @@ def validate_manifest(manifest):
             "WWAA_COLD_ALLOWED_UIDS",
             "WWAA_COLD_OWNERS",
             "WWAA_READY_FILE",
+            "WWAA_SEED_FILE",
         ):
             if not cenv.get(req_key):
                 bad("cold-device missing required env %s" % req_key)
@@ -428,6 +440,8 @@ def validate_manifest(manifest):
                 bad("bootstrap missing required env %s" % req_key)
         if benv.get("WWAA_SIGNING_PROFILE") != "production-128s":
             bad("bootstrap must use WWAA_SIGNING_PROFILE=production-128s in the stack")
+        if "WWAA_ALLOW_UNSIGNED_ACCEPTANCES" in benv:
+            bad("bootstrap must not set WWAA_ALLOW_UNSIGNED_ACCEPTANCES in the manifest")
     verify = [sock["path"] for sock in services.get("nomad-verify2", {}).get("sockets") or []]
     if verify != ["/run/wwaa-verify2/verify2.sock"]:
         bad("socket path on nomad-verify2")
