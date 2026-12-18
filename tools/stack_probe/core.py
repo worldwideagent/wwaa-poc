@@ -96,7 +96,18 @@ def expected_networks(service: Dict) -> List[str]:
 
 
 def actual_networks(document: Dict) -> Dict[str, Dict]:
-    return ((document.get("NetworkSettings") or {}).get("Networks") or {})
+    """Networks the container has joined.
+
+    Docker always reports one builtin null-driver endpoint named ``none`` when
+    ``HostConfig.NetworkMode`` is ``none``. That endpoint means no network, so
+    it is omitted. Any other key is a real attachment and still fails a
+    no-network service. The filter does not apply to any other network mode,
+    so a networked service that also carries a ``none`` key still fails.
+    """
+    networks = dict(((document.get("NetworkSettings") or {}).get("Networks") or {}))
+    if (document.get("HostConfig") or {}).get("NetworkMode") == "none":
+        networks.pop("none", None)
+    return networks
 
 
 def endpoint(service: Dict, network: str) -> Optional[Dict]:

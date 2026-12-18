@@ -60,6 +60,9 @@ def _container(manifest: Dict, name: str, hooks: bool) -> Dict:
             "IPAddress": "%s.%d" % (prefix, item["octet"]),
             "Aliases": [name] + list(item.get("aliases") or []),
         }
+    # Docker always reports one builtin null-driver endpoint for network_mode none.
+    if service.get("network_mode") == "none":
+        networks = {"none": {"NetworkID": "id-none", "IPAddress": "", "Aliases": None}}
     mounts = []
     for mount in service.get("volume_mounts") or []:
         volume = mount["volume"]

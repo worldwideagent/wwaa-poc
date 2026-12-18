@@ -46,6 +46,29 @@ def test_signer_attached_to_network_fails():
     assert "sam-signer" in result.detail
 
 
+def test_signer_network_mode_not_none_fails():
+    stack = clean_stack()
+    document = stack.document("sam-signer")
+    document["HostConfig"]["NetworkMode"] = "wwaa-poc_mesh"
+    document["NetworkSettings"]["Networks"] = {
+        "wwaa-poc_mesh": {"IPAddress": "10.213.77.2", "Aliases": ["sam-signer"]},
+    }
+    result = run_probe(stack, "topology.memberships")
+    assert result.status == "FAIL"
+    assert "sam-signer" in result.detail
+
+
+def test_networked_service_none_key_fails():
+    stack = clean_stack()
+    document = stack.document("sam-node")
+    document["NetworkSettings"]["Networks"]["none"] = {
+        "NetworkID": "id-none", "IPAddress": "", "Aliases": None,
+    }
+    result = run_probe(stack, "topology.memberships")
+    assert result.status == "FAIL"
+    assert "sam-node" in result.detail
+
+
 def test_wrong_application_network_fails():
     stack = clean_stack()
     document = stack.document("wwaaa-client-app")
