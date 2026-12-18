@@ -28,14 +28,15 @@ memory and exec stdin.
 ## Amount marker contract
 
 An amount element carries `data-wwaa-amount` (the node-supplied display string),
-`data-wwaa-node-route` (a concrete committed Local Agent API GET path), and
-`data-wwaa-node-pointer` (an RFC 6901 pointer to that display string in the route response).
+`data-wwaa-node-route` (exactly `GET ` and a concrete committed Local Agent API path, with no
+query string or fragment), and `data-wwaa-node-pointer` (an RFC 6901 pointer to that display
+string in the route response).
 Its exact visible text, after removing surrounding formatting whitespace, must equal both values.
 Example:
 
 ```html
 <span data-wwaa-amount="400.000000 KNC"
-      data-wwaa-node-route="/agent/v1/balances"
+      data-wwaa-node-route="GET /agent/v1/balances"
       data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span>
 ```
 
