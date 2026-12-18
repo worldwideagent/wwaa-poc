@@ -46,9 +46,18 @@ def build_port(settings: Settings) -> LocalAgentPort:
     """
     if settings.node_url == "" and settings.app_token == "":
         return FixturePort.at("ready")
+    mandate = {
+        "mandate_limit": settings.mandate_limit,
+        "mandate_duration_epochs": settings.mandate_duration_epochs,
+    }
     if settings.node_url == "" or settings.app_token == "":
-        return SdkLocalAgentPort(settings.node_url, settings.app_token, unconfigured=MISSING_CONFIG)
-    return SdkLocalAgentPort(settings.node_url, settings.app_token)
+        return SdkLocalAgentPort(
+            settings.node_url,
+            settings.app_token,
+            unconfigured=MISSING_CONFIG,
+            **mandate,
+        )
+    return SdkLocalAgentPort(settings.node_url, settings.app_token, **mandate)
 
 
 @asynccontextmanager

@@ -1,11 +1,14 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Mandate</h1>
+{% if principal.mandate_id %}
 <article class="card">
+  {% if principal.limit and principal.remaining %}
   <div class="figures">
     <p>Limit <span data-wwaa-amount="{{ principal.limit.display }}" data-wwaa-node-route="{{ principal.limit.route }}" data-wwaa-node-pointer="{{ principal.limit.pointer }}">{{ principal.limit.display }}</span></p>
     <p>Remaining budget <span data-wwaa-amount="{{ principal.remaining.display }}" data-wwaa-node-route="{{ principal.remaining.route }}" data-wwaa-node-pointer="{{ principal.remaining.pointer }}">{{ principal.remaining.display }}</span></p>
   </div>
+  {% endif %}
   <p>Expiry {{ principal.expiry_label }}</p>
   <p>AI training {{ principal.ai_training }}</p>
   <h2>Allowed actions</h2>
@@ -16,6 +19,9 @@
   </ul>
   <p>Mandate {{ principal.mandate_id }}</p>
 </article>
+{% else %}
+<p>No mandate yet</p>
+{% endif %}
 <form method="post" action="/mandate">
   <input type="hidden" name="csrf" value="{{ csrf_token }}">
   <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
