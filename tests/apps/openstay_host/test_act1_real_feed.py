@@ -19,6 +19,7 @@ from openstay_host import InMemoryHostDataPort, create_app
 from openstay_host.fixture import FixtureState
 from openstay_host.models import Decision, Listing, Operation, OperationStage, SealedDeliveryRequest
 from openstay_host.sdk_adapter import SdkHostDataPort
+
 from tests.stubnode import build_act1_provider_stub_node
 from tests.stubnode.act1 import FIXTURE_ASSET_ID, fixture_digest, format_stub_display
 

@@ -188,8 +188,11 @@ def test_release_figures_have_verbatim_event_provenance(client_factory: ClientFa
     assert response.status_code == 200
     assert "100.033558 KNC" in response.text
     assert "400.179054 KNC" in response.text
+    assert "Bond lien released" in response.text
+    assert "Carry returned to guest" in response.text
+    assert "Carry rebate" not in response.text
     assert "Display string not supplied by node" not in response.text
-    assert assert_provenance(response, stub) == 10
+    assert assert_provenance(response, stub) == 11
 
 
 def test_no_amount_formatting_or_arithmetic_helper_remains() -> None:

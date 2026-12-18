@@ -17,10 +17,14 @@
     {% if earnings.holds %}
       {% for hold in earnings.holds %}
         <article class="ledger-row">
-          <h3>{{ hold.hold_id }}</h3>
+          <h3>{{ hold.role_label }}</h3>
           <p class="amount">{{ amount(hold.amount) }}</p>
           <p>{{ hold.state }} · {{ hold.release_label }}</p>
-          <code>{{ hold.term_cid }}</code>
+          <details>
+            <summary>Details</summary>
+            <p><code>{{ hold.hold_id }}</code></p>
+            <p><code>{{ hold.term_cid }}</code></p>
+          </details>
         </article>
       {% endfor %}
     {% else %}<p>No holds reported in this state.</p>{% endif %}
@@ -30,16 +34,24 @@
     {% if earnings.liens %}
       <dl class="amount-list">
         {% for lien in earnings.liens %}
-          <div><dt>{{ lien.lien_id }} · {{ lien.state }}</dt><dd>{{ amount(lien.amount) }}</dd></div>
+          <div>
+            <dt>Bond lien · {{ lien.state }}</dt>
+            <dd>{{ amount(lien.amount) }}</dd>
+          </div>
+          <details>
+            <summary>Details</summary>
+            <p><code>{{ lien.lien_id }}</code></p>
+          </details>
         {% endfor %}
       </dl>
     {% else %}<p>No liens reported in this state.</p>{% endif %}
   </section>
   <section class="card" aria-labelledby="postings-title">
     <h2 id="postings-title">Settled amounts</h2>
-    {% if earnings.postings %}
+    {% set payee_postings = earnings.postings | selectattr("audience", "equalto", "payee") | list %}
+    {% if payee_postings %}
       <dl class="amount-list">
-        {% for posting in earnings.postings %}
+        {% for posting in payee_postings %}
           <div>
             <dt>{{ posting.label }} · {{ posting.state }}</dt>
             <dd>{{ amount(posting.amount) }}</dd>
@@ -47,5 +59,33 @@
         {% endfor %}
       </dl>
     {% else %}<p>No settled amounts yet.</p>{% endif %}
+  </section>
+  <section class="card" aria-labelledby="returned-title">
+    <h2 id="returned-title">Returned to the guest</h2>
+    {% set guest_postings = earnings.postings | selectattr("audience", "equalto", "guest") | list %}
+    {% if guest_postings %}
+      <dl class="amount-list">
+        {% for posting in guest_postings %}
+          <div>
+            <dt>{{ posting.label }} · {{ posting.state }}</dt>
+            <dd>{{ amount(posting.amount) }}</dd>
+          </div>
+        {% endfor %}
+      </dl>
+    {% else %}<p>Nothing returned to the guest yet.</p>{% endif %}
+  </section>
+  <section class="card" aria-labelledby="bond-posting-title">
+    <h2 id="bond-posting-title">Bond lien released</h2>
+    {% set bond_postings = earnings.postings | selectattr("audience", "equalto", "bond") | list %}
+    {% if bond_postings %}
+      <dl class="amount-list">
+        {% for posting in bond_postings %}
+          <div>
+            <dt>{{ posting.label }} · {{ posting.state }}</dt>
+            <dd>{{ amount(posting.amount) }}</dd>
+          </div>
+        {% endfor %}
+      </dl>
+    {% else %}<p>No bond lien release reported yet.</p>{% endif %}
   </section>
 {% endblock %}

@@ -92,7 +92,8 @@ def test_hostile_counterparty_text_is_escaped_and_inert(client: TestClient) -> N
     assert "<script>alert('host-xss')</script>" not in response.text
     assert "&lt;script&gt;alert(&#39;host-xss&#39;)&lt;/script&gt;" in response.text
     assert "<bdi hx-disable>" in response.text
-    assert "from guest, unverified" in response.text
+    assert "from guest, unverified" not in response.text
+    assert "from fixture:authority:sam, unverified" in response.text
 
 
 def test_documentation_routes_are_switched_off(client: TestClient) -> None:
