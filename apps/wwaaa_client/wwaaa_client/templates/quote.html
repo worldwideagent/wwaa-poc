@@ -24,7 +24,7 @@
     <div class="figures">
       <p>Price <span data-wwaa-amount="{{ quote.price.display }}" data-wwaa-node-route="{{ quote.price.route }}" data-wwaa-node-pointer="{{ quote.price.pointer }}">{{ quote.price.display }}</span></p>
       {% if quote.refundable_hold and quote.refundable_hold.display %}
-        <p data-wwaa-amount="{{ quote.refundable_hold.display }}" data-wwaa-node-route="{{ quote.refundable_hold.route }}" data-wwaa-node-pointer="{{ quote.refundable_hold.pointer }}">Refundable hold {{ quote.refundable_hold.display }}</p>
+        <p>Refundable hold <span data-wwaa-amount="{{ quote.refundable_hold.display }}" data-wwaa-node-route="{{ quote.refundable_hold.route }}" data-wwaa-node-pointer="{{ quote.refundable_hold.pointer }}">{{ quote.refundable_hold.display }}</span></p>
       {% endif %}
       {% if quote.carry_buffer and quote.carry_buffer.display %}
         <p>Carry buffer <span data-wwaa-amount="{{ quote.carry_buffer.display }}" data-wwaa-node-route="{{ quote.carry_buffer.route }}" data-wwaa-node-pointer="{{ quote.carry_buffer.pointer }}">{{ quote.carry_buffer.display }}</span></p>
