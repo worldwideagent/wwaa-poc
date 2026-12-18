@@ -375,6 +375,158 @@ def _check_addresses_and_paths(documents: Mapping[str, str], errors: List[str]) 
                 errors.append("%s:%d: absolute local path is not allowed: %s" % (name, line_number, local.group(0)))
 
 
+def _check_ruling_disclosures(
+    documents: Mapping[str, str], root: Path, errors: List[str]
+) -> None:
+    limitations = " ".join(documents.get("LIMITATIONS_AND_RECONCILIATION.md", "").split()).lower()
+    targets = _make_targets(root)
+    if "web" in targets:
+        if not ("make web" in limitations and "docker inspect" in limitations and "token" in limitations):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing disclosure that `make web` passes a per-run "
+                "hooks token as container environment visible to `docker inspect`"
+            )
+        if not ("make down volumes=1" in limitations and "genesis" in limitations):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing disclosure that resetting the demo or "
+                "changing the hooks switch needs `make down VOLUMES=1` because genesis records it"
+            )
+
+    has_live_stack = (
+        (root / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").is_file()
+        and (root / "protocol/wwaa_services/isolated_signer").is_dir()
+        and (root / "deploy/compose.apps.yml").is_file()
+    )
+    if has_live_stack:
+        stale_limitations = (
+            "not connected to a node",
+            "no gate or signer daemon exists",
+            "sql journal plus local two-of-three signed checkpoint blocks and issuer finality are planned",
+            "discovery, quote, gate, durable recovery, applications, and ledger integration are planned",
+        )
+        for phrase in stale_limitations:
+            if phrase in limitations:
+                errors.append(
+                    "LIMITATIONS_AND_RECONCILIATION.md: stale claim contradicted by the compose stack: %s"
+                    % phrase
+                )
+
+    rulings_path = root / "docs/design/RULINGS.md"
+    if not rulings_path.is_file():
+        return
+    rulings = " ".join(rulings_path.read_text(encoding="utf-8").split()).lower()
+    if "per-deal recipient" in rulings:
+        has_recipients = "per-deal" in limitations and (
+            "every genesis peer" in limitations or "all genesis peers" in limitations
+        )
+        has_discover = "discover" in limitations and (
+            "every peer" in limitations or "all peers" in limitations or "every genesis peer" in limitations
+        )
+        if not (has_recipients and has_discover):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that mandate requests "
+                "name every genesis peer with no per-deal rule and guest search sends DISCOVER to every peer"
+            )
+    if "refusing ids the node did not issue" in rulings:
+        needed = (
+            "release_rule_digest",
+            "completion_predicate_digest",
+            "dispute_policy_digest",
+        )
+        if not (
+            all(field in limitations for field in needed)
+            and ("node-issued" in limitations or "node did not issue" in limitations)
+        ):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that rule, predicate, "
+                "and dispute digests are not yet checked as node-issued"
+            )
+    if "nine blocks is a target" in rulings:
+        if not (
+            ("nine-block" in limitations or "nine blocks" in limitations)
+            and "target" in limitations
+            and ("counted" in limitations or "not an acceptance gate" in limitations or "not a gate" in limitations)
+        ):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that the nine-block "
+                "budget is a target, not a gate (blocks are counted)"
+            )
+    if "who releases the refundable hold" in rulings:
+        if not (
+            "payee" in limitations
+            and "hold_release" in limitations
+            and ("time limit" in limitations or "hold's time limit" in limitations)
+        ):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 23 disclosure that the payee alone "
+                "releases the refundable hold before its time limit"
+            )
+
+
+def _check_stack_consistency(
+    documents: Mapping[str, str], root: Path, errors: List[str]
+) -> None:
+    targets = _make_targets(root)
+    readme = " ".join(documents.get("README.md", "").split()).lower()
+    if {"images", "up", "web"}.issubset(targets) and (root / "deploy/compose.apps.yml").is_file():
+        for command in ("make images", "make up", "make web", "make down volumes=1"):
+            if command not in readme:
+                errors.append("README.md: missing stack command documentation: %s" % command)
+        stale_readme = (
+            "there is no node-connected application or ledger stack",
+            "not yet connected to a node",
+            "using `sdk/wwaa_app_sdk` (planned)",
+        )
+        for phrase in stale_readme:
+            if phrase in readme:
+                errors.append("README.md: stale claim contradicted by the compose stack: %s" % phrase)
+
+    architecture = " ".join(documents.get("ARCHITECTURE.md", "").split()).lower()
+    has_arch_services = (
+        (root / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").is_file()
+        and (root / "protocol/wwaa_services/owner_console").is_dir()
+        and (root / "deploy/compose.protocol.yml").is_file()
+        and (root / "sdk/wwaa_app_sdk").is_dir()
+    )
+    if has_arch_services:
+        stale_arch = (
+            "have not yet run together as a stack",
+            "there is no gate, node api, signer daemon, or owner console on this branch",
+            "none of these service containers is defined on this branch",
+            "`sdk/wwaa_app_sdk` (planned)",
+            "`cold-device` container (planned)",
+        )
+        for phrase in stale_arch:
+            if phrase in architecture:
+                errors.append(
+                    "ARCHITECTURE.md: stale claim contradicted by defined stack services: %s" % phrase
+                )
+
+    security = " ".join(documents.get("SECURITY.md", "").split()).lower()
+    if (root / "deploy/images/Dockerfile.app").is_file():
+        for phrase in ("no application service image exists", "not yet against a running node"):
+            if phrase in security:
+                errors.append("SECURITY.md: stale claim contradicted by built app images and node tests: %s" % phrase)
+    if "web" in targets:
+        if not (
+            "make web" in security
+            and "bearer token" in security
+            and "docker inspect" in security
+            and ("advance" in security or "drop" in security)
+        ):
+            errors.append(
+                "SECURITY.md: missing threat-model coverage for the live demo control hooks bearer token under `make web`"
+            )
+
+    protocol_dir = root / "protocol"
+    if protocol_dir.is_dir():
+        readme_raw = documents.get("README.md", "")
+        for htmx_file in sorted(protocol_dir.rglob("htmx.min.js")):
+            rel_dir = htmx_file.parent.relative_to(root).as_posix() + "/"
+            if rel_dir not in readme_raw:
+                errors.append("README.md: missing third-party htmx notice for %s" % rel_dir)
+
+
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""
     root = root.resolve()
@@ -396,6 +548,8 @@ def check_repository(root: Path) -> CheckReport:
     _check_overclaiming(documents, errors)
     _check_affiliation(documents, errors)
     _check_addresses_and_paths(documents, errors)
+    _check_ruling_disclosures(documents, root, errors)
+    _check_stack_consistency(documents, root, errors)
     return CheckReport(tuple(errors), planned_exemptions, not_in_repository_exemptions)
 
 

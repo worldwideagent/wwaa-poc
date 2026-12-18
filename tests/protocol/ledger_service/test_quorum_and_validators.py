@@ -109,7 +109,7 @@ def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
             operation_id="op-quorum-lost",
             mandate_digest=mandate_digest,
         )
-        req = LedgerOpRequest(operation_id="op-quorum-lost", envelope=env, wait_ms=500)
+        req = LedgerOpRequest(operation_id="op-quorum-lost", envelope=env, wait_ms=0)
         with pytest.raises(LedgerClientError) as exc_info:
             client.submit_ledger_op(req, idempotency_key="idem-quorum-lost")
         assert exc_info.value.status_code == 503
@@ -168,7 +168,7 @@ def test_validator_refuses_second_different_block_at_same_height(
         )
         with pytest.raises(LedgerClientError):
             ledger.client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-equiv-1", envelope=env, wait_ms=500),
+                LedgerOpRequest(operation_id="op-equiv-1", envelope=env, wait_ms=0),
                 idempotency_key="idem-equiv-1",
             )
 
@@ -248,14 +248,14 @@ def test_production_128s_block_finality_and_profile_separation(
     """Finalise real blocks with production SLH-DSA-SHAKE-128s (7,856-byte) validator signatures."""
     with crypto_rig.new_ledger(
         signing_profile=SigningProfile.PRODUCTION_128S,
-        quorum_timeout_ms=20_000,
+        quorum_timeout_ms=30_000,
     ) as ledger:
         client = ledger.client
         mandate_digest = register_account_mandate(
             crypto_rig,
             ledger,
             operation_id="op-prod-128s-mandate",
-            wait_ms=20_000,
+            wait_ms=0,
         )
         terms, _cid = build_act1_terms(ledger.genesis, golden)
         env = sign_wwap_envelope(
@@ -268,7 +268,7 @@ def test_production_128s_block_finality_and_profile_separation(
             mandate_digest=mandate_digest,
         )
         res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-prod-128s", envelope=env, wait_ms=20_000),
+            LedgerOpRequest(operation_id="op-prod-128s", envelope=env, wait_ms=0),
             idempotency_key="idem-prod-128s",
         )
         assert res.status == "FINAL"

@@ -30,6 +30,10 @@ DEFAULT_PUBLIC_ORIGIN = "http://owner.localhost:8088"
 DEFAULT_LEDGER_URL = "http://ledger-sequencer:7200"
 DEFAULT_GENESIS_FILE = "/etc/wwaa/genesis/genesis.json"
 DEFAULT_DATA_DIR = "/var/lib/wwaa/data"
+# Reads use http_timeout. Signed deliveries wait for ledger finality:
+# the node blocks on WWAA_LEDGER_WAIT_MS while each validator signs.
+DEFAULT_HTTP_TIMEOUT = 15.0
+DEFAULT_SIGNED_DELIVERY_TIMEOUT = 45.0
 
 _WILDCARD_ADDRESSES: frozenset[str] = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
 
@@ -65,6 +69,20 @@ def parse_bind_address(bind: str) -> tuple[str, int]:
     return cleaned_addr, port
 
 
+def parse_timeout_seconds(raw: object, *, name: str) -> float:
+    """Parse a positive finite number of seconds or raise ``ValueError``."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ValueError(f"{name} must be a positive number of seconds")
+    text = raw.strip() if isinstance(raw, str) else raw
+    try:
+        value = float(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive number of seconds") from exc
+    if value != value or value == float("inf") or value <= 0:
+        raise ValueError(f"{name} must be a positive number of seconds")
+    return value
+
+
 def parse_node_urls_json(raw: str | None) -> dict[str, str]:
     """Parse an optional JSON object mapping ``node_id -> mesh base URL``."""
     if not raw or not raw.strip():
@@ -98,7 +116,11 @@ class OwnerConsoleConfig:
     node_urls: dict[str, str] = field(default_factory=dict)
     max_status_age: int = 24
     cold_timeout: float = 30.0
-    http_timeout: float = 15.0
+    http_timeout: float = DEFAULT_HTTP_TIMEOUT
+    # POST /owner/v1/approvals and policy-update delivery. Not read from
+    # deploy/services.manifest.json until package 0D adds
+    # WWAA_SIGNED_DELIVERY_TIMEOUT_S; the default applies until then.
+    signed_delivery_timeout: float = DEFAULT_SIGNED_DELIVERY_TIMEOUT
 
     def __post_init__(self) -> None:
         parse_bind_address(self.ui_bind)
@@ -115,6 +137,16 @@ class OwnerConsoleConfig:
                 object.__setattr__(self, "ledger_url", None)
         if self.max_status_age < 0:
             raise ValueError("max_status_age must be non-negative")
+        object.__setattr__(
+            self,
+            "http_timeout",
+            parse_timeout_seconds(self.http_timeout, name="http_timeout"),
+        )
+        object.__setattr__(
+            self,
+            "signed_delivery_timeout",
+            parse_timeout_seconds(self.signed_delivery_timeout, name="signed_delivery_timeout"),
+        )
 
     @property
     def bind_address(self) -> str:
@@ -148,6 +180,10 @@ class OwnerConsoleConfig:
             ledger_url=ledger_url,
             node_urls=parse_node_urls_json(source.get("WWAA_NODE_URLS")),
             max_status_age=int(source.get("WWAA_MAX_STATUS_AGE", "24")),
+            signed_delivery_timeout=parse_timeout_seconds(
+                source.get("WWAA_SIGNED_DELIVERY_TIMEOUT_S", str(int(DEFAULT_SIGNED_DELIVERY_TIMEOUT))),
+                name="WWAA_SIGNED_DELIVERY_TIMEOUT_S",
+            ),
         )
 
 
@@ -200,6 +236,19 @@ def build_arg_parser(env: Mapping[str, str] | None = None) -> argparse.ArgumentP
         help="Maximum acceptable ledger status age in epochs (env: WWAA_MAX_STATUS_AGE).",
     )
     parser.add_argument(
+        "--signed-delivery-timeout",
+        type=float,
+        default=parse_timeout_seconds(
+            source.get("WWAA_SIGNED_DELIVERY_TIMEOUT_S", str(int(DEFAULT_SIGNED_DELIVERY_TIMEOUT))),
+            name="WWAA_SIGNED_DELIVERY_TIMEOUT_S",
+        ),
+        help=(
+            "Seconds to wait when delivering a signed decision "
+            "(POST /owner/v1/approvals and policy-update delivery). "
+            "Reads keep the 15 s budget (env: WWAA_SIGNED_DELIVERY_TIMEOUT_S)."
+        ),
+    )
+    parser.add_argument(
         "--skip-selftest",
         action="store_true",
         default=False,
@@ -225,6 +274,7 @@ def config_from_cli(
         ledger_url=ledger_url,
         node_urls=parse_node_urls_json(args.node_urls),
         max_status_age=args.max_status_age,
+        signed_delivery_timeout=args.signed_delivery_timeout,
     )
     return cfg, bool(args.skip_selftest)
 
@@ -232,8 +282,10 @@ def config_from_cli(
 __all__ = [
     "DEFAULT_DATA_DIR",
     "DEFAULT_GENESIS_FILE",
+    "DEFAULT_HTTP_TIMEOUT",
     "DEFAULT_LEDGER_URL",
     "DEFAULT_PUBLIC_ORIGIN",
+    "DEFAULT_SIGNED_DELIVERY_TIMEOUT",
     "DEFAULT_UI_BIND",
     "OwnerConsoleConfig",
     "build_arg_parser",
@@ -241,4 +293,5 @@ __all__ = [
     "normalize_origin",
     "parse_bind_address",
     "parse_node_urls_json",
+    "parse_timeout_seconds",
 ]
