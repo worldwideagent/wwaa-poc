@@ -34,6 +34,10 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
 .stay-event { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
 .door-sent { font-weight: 650; overflow-wrap: anywhere; }
 .secondary-action { margin-top: 0.75rem; }
+.story { list-style: decimal; margin: 0.75rem 0 0; padding-left: 1.25rem; display: grid; gap: 0.55rem; }
+.story li { overflow-wrap: anywhere; }
+.node-activity { margin-top: 1rem; }
+.activity-item { padding: 0.65rem 0; border-top: 1px solid var(--line); }
 
 .skip-link { position: absolute; left: 0.5rem; top: -5rem; padding: 0.75rem; background: var(--card); }
 .skip-link:focus { top: 0.5rem; z-index: 20; }

@@ -1,0 +1,26 @@
+{% from "_amount.html" import display as amount %}
+{% if items %}
+  <details class="node-activity">
+    <summary>Node activity ({{ items|length }})</summary>
+    {% for item in items %}
+      <div class="activity-item">
+        <p><span class="event-kind">{{ item.label }}</span> · {{ item.provenance }}</p>
+        {% if item.decision %}<p>Decision {{ item.decision }}</p>{% endif %}
+        {% if item.stage %}<p>Stage {{ item.stage }}</p>{% endif %}
+        {% if item.status_missing %}
+          <p class="field-help">The node supplied no operation status for this event.</p>
+        {% endif %}
+        {% if item.untrusted %}
+          <p class="untrusted-text"><bdi hx-disable>{{ item.untrusted }}</bdi></p>
+        {% endif %}
+        {% if item.figures %}
+          <dl class="amount-list event-amounts">
+            {% for figure in item.figures %}
+              <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
+            {% endfor %}
+          </dl>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </details>
+{% endif %}

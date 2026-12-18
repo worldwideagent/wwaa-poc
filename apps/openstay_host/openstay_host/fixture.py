@@ -303,6 +303,11 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Quote issued with the pinned terms reference",
+                    payload={
+                        "action_kind": "QUOTE_OFFER",
+                        "stage": "CONFIRMED",
+                        "decision": "ALLOW",
+                    },
                 )
             )
         if self._at_least(FixtureState.ACCEPTED):
@@ -404,6 +409,27 @@ class InMemoryHostDataPort:
             events.append(
                 _event(
                     seq=9,
+                    event_id="event-observe-cosign-1",
+                    kind="operation.updated",
+                    operation_id="op-observation-1",
+                    episode_id="episode-observation-1",
+                    verification="FIXTURE_ONLY",
+                    app_schema_cid="fixture:app-schema:openstay-act1:v1",
+                    deadline="fixture:none",
+                    counterparty_authority_id="fixture:authority:sam",
+                    sender_authority_id=None,
+                    counterparty_text="Checkout co-signed",
+                    term_cid=_TERM_REFERENCE,
+                    payload={
+                        "action_kind": "OBSERVE",
+                        "stage": "CONFIRMED",
+                        "decision": "ALLOW",
+                    },
+                )
+            )
+            events.append(
+                _event(
+                    seq=10,
                     event_id="event-observation-1",
                     kind="hold.updated",
                     operation_id="op-observation-1",
@@ -429,7 +455,7 @@ class InMemoryHostDataPort:
         if self._at_least(FixtureState.SETTLED):
             events.append(
                 _event(
-                    seq=10,
+                    seq=11,
                     event_id="event-settled-1",
                     kind="receipt.final",
                     operation_id="op-hold-settle-1",
@@ -452,7 +478,7 @@ class InMemoryHostDataPort:
         if self._at_least(FixtureState.RELEASED):
             events.append(
                 _event(
-                    seq=11,
+                    seq=12,
                     event_id="event-released-1",
                     kind="hold.updated",
                     operation_id="op-hold-release-1",
