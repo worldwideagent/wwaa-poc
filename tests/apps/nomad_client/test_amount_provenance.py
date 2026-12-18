@@ -64,8 +64,8 @@ def _parse_page(response: httpx.Response) -> AmountPageParser:
     parser.feed(response.text)
     for marker in parser.markers:
         assert "".join(marker["text"]) == marker["display"]
-        assert marker["route"]
-        assert marker["pointer"]
+        assert marker["route"], marker
+        assert marker["pointer"], marker
     assert AMOUNT_TEXT.search("".join(parser.outside_text)) is None
     return parser
 
@@ -94,51 +94,72 @@ def _node_response(client: AgentClient, route: str) -> Any:
     return response.model_dump(mode="json")
 
 
-def _act1_amount_pages() -> tuple[dict[str, httpx.Response], StubNode]:
+def _act1_amount_pages() -> tuple[dict[str, httpx.Response], dict[str, dict[str, Any]]]:
+    pages: dict[str, httpx.Response] = {}
+    history: dict[str, dict[str, Any]] = {}
     with _node_client() as (client, _, stub, _):
-        pages = {
-            "welcome": client.get("/"),
-            "mandate": client.get("/mandate"),
-            "import": client.get("/import"),
-            "dispute": client.get("/stay/dispute"),
-        }
-        pages["search"] = _submit(
-            client,
-            "/search",
-            "/search",
-            {
-                "region_coarse": "metro:central",
-                "check_in": "2026-12-18",
-                "check_out": "2026-12-21",
-            },
-        )
-        pages["quote"] = client.get("/quote/offer-alex-flat-1")
-        pages["booking"] = _submit(
-            client,
-            "/quote/offer-alex-flat-1",
-            "/book/offer-alex-flat-1",
-            {"term_cid": act1.ACT1_TERM_CID},
-        )
-        stay = client.get("/stay")
-        pages["stay-unknown"] = stay
-        match = re.search(r'action="/operations/([^/]+)/reconcile"', stay.text)
-        assert match is not None
-        pages["stay"] = _submit(
-            client,
-            "/stay",
-            f"/operations/{match.group(1)}/reconcile",
-        )
-        pages["checkout"] = client.get("/stay/checkout")
-        pages["access"] = client.get("/stay/access")
-        pages["checkout-settled"] = _submit(client, "/stay/checkout", "/stay/checkout")
-        pages["receipt"] = client.get("/stay/receipt")
-        return pages, stub
+        with AgentClient("http://sam-node:7100", stub.token, transport=stub.transport()) as node:
+            def capture(name: str, page: httpx.Response) -> None:
+                pages[name] = page
+                history[name] = {
+                    route: _node_response(node, route)
+                    for route in (
+                        "GET /agent/v1/principal",
+                        "GET /agent/v1/balances",
+                        "GET /agent/v1/holds",
+                        "GET /agent/v1/terms/{term_cid}",
+                    )
+                }
+
+            capture("welcome", client.get("/"))
+            capture("mandate", client.get("/mandate"))
+            capture("import", client.get("/import"))
+            capture("dispute", client.get("/stay/dispute"))
+            capture(
+                "search",
+                _submit(
+                    client,
+                    "/search",
+                    "/search",
+                    {
+                        "region_coarse": "metro:central",
+                        "check_in": "2026-12-18",
+                        "check_out": "2026-12-21",
+                    },
+                ),
+            )
+            capture("quote", client.get("/quote/offer-alex-flat-1"))
+            capture(
+                "booking",
+                _submit(
+                    client,
+                    "/quote/offer-alex-flat-1",
+                    "/book/offer-alex-flat-1",
+                    {"term_cid": act1.ACT1_TERM_CID},
+                ),
+            )
+            stay = client.get("/stay")
+            capture("stay-unknown", stay)
+            match = re.search(r'action="/operations/([^/]+)/reconcile"', stay.text)
+            assert match is not None
+            capture(
+                "stay",
+                _submit(client, "/stay", f"/operations/{match.group(1)}/reconcile"),
+            )
+            capture("checkout", client.get("/stay/checkout"))
+            capture("access", client.get("/stay/access"))
+            capture("checkout-settled", _submit(client, "/stay/checkout", "/stay/checkout"))
+            capture("receipt", client.get("/stay/receipt"))
+            capture(
+                "import-post",
+                _submit(client, "/import", "/import", {"bundle_text": "opaque active state"}),
+            )
+    return pages, history
 
 
-@pytest.mark.xfail(strict=True, reason="round 6 failing test: amount markers are not implemented yet")
 def test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text() -> None:
     """Every marked string resolves through its route and pointer in the stub body."""
-    pages, stub = _act1_amount_pages()
+    pages, history = _act1_amount_pages()
     expected_counts = {
         "welcome": 2,
         "mandate": 6,
@@ -146,31 +167,28 @@ def test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text() -> None
         "dispute": 0,
         "search": 3,
         "quote": 3,
-        "booking": 0,
+        "booking": 3,
         "stay-unknown": 0,
         "stay": 1,
         "checkout": 2,
         "access": 0,
         "checkout-settled": 2,
         "receipt": 2,
+        "import-post": 10,
     }
     snapshot = load_openapi_snapshot()
-    response_cache: dict[str, Any] = {}
-    with AgentClient("http://sam-node:7100", stub.token, transport=stub.transport()) as node:
-        for page_name, page in pages.items():
-            parser = _parse_page(page)
-            assert len(parser.markers) == expected_counts[page_name], page_name
-            for marker in parser.markers:
-                route = marker["route"]
-                method, path = route.split(" ", 1)
-                assert path in snapshot["paths"]
-                assert method.lower() in snapshot["paths"][path]
-                if route not in response_cache:
-                    response_cache[route] = _node_response(node, route)
-                assert _resolve_pointer(response_cache[route], marker["pointer"]) == marker["display"]
+    for page_name, page in pages.items():
+        parser = _parse_page(page)
+        assert len(parser.markers) == expected_counts[page_name], page_name
+        for marker in parser.markers:
+            route = marker["route"]
+            method, path = route.split(" ", 1)
+            assert path in snapshot["paths"]
+            assert method.lower() in snapshot["paths"][path]
+            body = history[page_name][route]
+            assert _resolve_pointer(body, marker["pointer"]) == marker["display"]
 
 
-@pytest.mark.xfail(strict=True, reason="round 6 failing test: sample pages still format amounts locally")
 def test_sample_pages_wrap_every_amount_without_unmarked_amount_text() -> None:
     """The built-in sample screens obey the same one-element amount contract."""
     for scenario in ALL_SCENARIOS:
@@ -179,7 +197,6 @@ def test_sample_pages_wrap_every_amount_without_unmarked_amount_text() -> None:
             _parse_page(client.get(route))
 
 
-@pytest.mark.xfail(strict=True, reason="round 6 failing test: local micro-unit formatter still exists")
 def test_amount_formatting_helpers_and_template_filters_are_gone() -> None:
     """Nomad keeps text safety helpers only and has no amount display filters."""
     package = Path(__file__).resolve().parents[3] / "apps" / "nomad_client" / "nomad_client"
@@ -208,7 +225,6 @@ class EmptyPrincipalTransport(httpx.BaseTransport):
         return response
 
 
-@pytest.mark.xfail(strict=True, reason="CR-0D-NOMAD-01 failing test: empty budgets currently raise")
 def test_fresh_node_without_mandate_or_budget_renders_welcome_and_import() -> None:
     """A normal fresh node renders empty states instead of failing with HTTP 500."""
     stub = build_act1_stub_node()
@@ -224,7 +240,6 @@ def test_fresh_node_without_mandate_or_budget_renders_welcome_and_import() -> No
             assert "No mandate or budget reported by the node" in response.text
 
 
-@pytest.mark.xfail(strict=True, reason="round 6 failing test: fixture hold ids still contain capitals")
 def test_fixture_hold_identifiers_follow_frozen_lowercase_grammar() -> None:
     """Every fixture hold reference is a wire-safe lowercase identifier."""
     for scenario in ALL_SCENARIOS:

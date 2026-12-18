@@ -7,7 +7,7 @@ from nomad_client.fixture_port import (
     HOSTILE_SCRIPT_PAYLOAD,
     InMemoryNomadPort,
 )
-from nomad_client.formatting import cap_untrusted_text, format_micro_knc, shorten_digest
+from nomad_client.formatting import cap_untrusted_text, shorten_digest
 from nomad_client.port import NomadNodePort
 from nomad_client.sdk_port import NodeConnectionError, SdkNomadPort
 
@@ -22,6 +22,5 @@ __all__ = [
     "SdkNomadPort",
     "cap_untrusted_text",
     "create_app",
-    "format_micro_knc",
     "shorten_digest",
 ]

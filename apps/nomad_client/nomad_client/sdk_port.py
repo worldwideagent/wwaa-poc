@@ -2,8 +2,7 @@
 
 Application vocabulary is carried in registered ``app_terms`` bodies. The adapter
 performs no signing, hashing, identifier construction or monetary arithmetic.
-API v1 has no bundle-list operation, so latest-import resume lasts for this
-adapter instance only.
+Latest-import resume uses the node's newest-first bundle-import list.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from wwaa_app_sdk import (
     AppTermsObject,
     AssetLimitView,
     BundleImportRequest,
+    BundleResponse,
     DraftIntentRequest,
     DraftProposedParams,
     EventPoller,
@@ -46,7 +46,6 @@ from nomad_client.port import (
     OfferView,
     OperationView,
     PrincipalState,
-    ReceiptLineItem,
     ReceiptView,
     SealedDeliveryRef,
     SealedPlaintext,
@@ -57,10 +56,14 @@ from nomad_client.port import (
     TermsDraftResult,
 )
 from nomad_client.sdk_translate import (
+    PRINCIPAL_ROUTE,
+    TERMS_ROUTE,
+    amount_view,
     approval_view,
     balance_view,
     bom_view,
     bundle_view,
+    dispute_view,
     draft_view,
     event_view,
     hold_view,
@@ -82,7 +85,6 @@ _ACTION_ALIASES = {
     "SEALED_DELIVER": "DELIVER_SEALED",
     "HOLD_INSTRUCT": "HOLD_RELEASE",
 }
-_RECEIPT_AMOUNT_KEYS = ("payee_amount", "demurrage", "rebate", "returned")
 T = TypeVar("T")
 
 
@@ -117,7 +119,6 @@ class SdkNomadPort:
         self._poll_lock = threading.Lock()
         self._poller: EventPoller = self._client.poller(wait_ms=5000)
         self._poll_task: asyncio.Task[None] | None = None
-        self._latest_bundle_id: str | None = None
         self._offers: dict[str, OfferView] = {}
         self._receipt_final_seen = False
 
@@ -259,11 +260,11 @@ class SdkNomadPort:
 
     def get_balances(self) -> list[BalanceView]:
         response = self._call("balance lookup", self._client.get_balances)
-        return [balance_view(item) for item in response.balances]
+        return [balance_view(item, index) for index, item in enumerate(response.balances)]
 
     def list_holds(self) -> list[HoldView]:
         response = self._call("hold lookup", self._client.list_holds)
-        return [hold_view(item) for item in response.holds]
+        return [hold_view(item, index=index) for index, item in enumerate(response.holds)]
 
     def request_mandate(
         self, req: MandateRequestInput, *, idempotency_key: str
@@ -318,7 +319,12 @@ class SdkNomadPort:
         )
         return TermsDraftResult(
             term_cid=response.term_cid,
-            all_in_total_micro=response.all_in_total.amount,
+            all_in_total_micro=amount_view(
+                response.all_in_total.amount,
+                response.all_in_total.amount_display,
+                "POST /agent/v1/terms-drafts",
+                "/all_in_total/amount_display",
+            ),
             asset_id=response.all_in_total.asset_id,
             exponent=response.all_in_total.exponent,
         )
@@ -333,7 +339,7 @@ class SdkNomadPort:
 
     def list_operations(self) -> list[OperationView]:
         response = self._call("operation list", self._client.list_operations)
-        return [operation_view(item) for item in response.operations]
+        return [operation_view(item, index=index) for index, item in enumerate(response.operations)]
 
     def get_operation(self, operation_id: str) -> OperationView | None:
         try:
@@ -381,17 +387,25 @@ class SdkNomadPort:
                 idempotency_key=idempotency_key,
             ),
         )
-        self._latest_bundle_id = response.bundle_id
-        return bundle_view(response)
+        return self._bundle_import_view(response)
+
+    def _bundle_import_view(self, response: BundleResponse) -> BundleImportView:
+        view = bundle_view(response)
+        if view.state != "IMPORTED":
+            return view
+        return view.model_copy(
+            update={
+                "carried_budget": self.get_principal().budget,
+                "carried_holds": self.list_holds(),
+            }
+        )
 
     def get_latest_bundle_import(self) -> BundleImportView | None:
-        if self._latest_bundle_id is None:
-            return None
         response = self._call(
-            "bundle status",
-            lambda: self._client.get_bundle(self._latest_bundle_id),
+            "bundle import history",
+            lambda: self._client.list_bundle_imports(limit=1),
         )
-        return bundle_view(response)
+        return self._bundle_import_view(response.imports[0]) if response.imports else None
 
     def list_sealed_deliveries(self) -> list[SealedDeliveryRef]:
         events = self._all_events()
@@ -513,13 +527,38 @@ class SdkNomadPort:
         operation = candidates[-1]
         assert operation.term_cid is not None
         terms = self._call("terms lookup", lambda: self._client.get_terms(operation.term_cid))
-        holds = [
-            item
-            for item in self._call("hold lookup", self._client.list_holds).holds
+        matching_holds = [
+            (index, item)
+            for index, item in enumerate(self._call("hold lookup", self._client.list_holds).holds)
             if item.term_cid == operation.term_cid
         ]
-        hold = holds[0] if holds else None
+        hold_index, hold = matching_holds[0] if matching_holds else (0, None)
+        hold_projection = hold_view(hold, index=hold_index) if hold else None
         preview = terms.hold_previews[0] if terms.hold_previews else None
+        principal = (
+            hold_projection.principal_micro
+            if hold_projection
+            else amount_view(
+                terms.protocol_terms.price,
+                terms.protocol_terms.price_display,
+                TERMS_ROUTE,
+                "/protocol_terms/price_display",
+            )
+        )
+        carry = hold_projection.carry_buffer_micro if hold_projection else None
+        if carry is None and preview is not None:
+            carry = amount_view(
+                preview.carry_amount,
+                preview.carry_amount_display,
+                TERMS_ROUTE,
+                "/hold_previews/0/carry_amount_display",
+            )
+        total = hold_projection.total_locked_micro if hold_projection else amount_view(
+            terms.all_in_total.amount,
+            terms.all_in_total.amount_display,
+            TERMS_ROUTE,
+            "/all_in_total/amount_display",
+        )
         body = terms.app_terms.body
         events = self._all_events()
         sealed = next(
@@ -552,16 +591,19 @@ class SdkNomadPort:
             dispute_open=bool(hold and hold.frozen_slices),
             asset_id=terms.all_in_total.asset_id,
             exponent=terms.all_in_total.exponent,
-            principal_micro=hold.principal_amount if hold else terms.protocol_terms.price,
-            carry_buffer_micro=hold.carry_amount if hold else preview.carry_amount if preview else None,
-            total_locked_micro=hold.locked_amount if hold else terms.all_in_total.amount,
-            undisputed_micro=hold.principal_amount if hold and not hold.frozen_slices else None,
-            frozen_slice_micro=hold.frozen_slices[0].amount if hold and hold.frozen_slices else None,
+            principal_micro=principal,
+            carry_buffer_micro=carry,
+            total_locked_micro=total,
+            undisputed_micro=hold_projection.undisputed_micro if hold_projection else None,
+            frozen_slice_micro=hold_projection.frozen_slice_micro if hold_projection else None,
             sealed_id=sealed,
             receipt_id=operation.receipts[0].receipt_digest if operation.receipts else None,
         )
 
     def get_active_dispute(self) -> DisputeView | None:
+        for event in reversed(self._all_events()):
+            if event.kind == "notice.dispute" and event.dispute is not None:
+                return dispute_view(event)
         return None
 
     def get_receipt(self, receipt_id: str | None = None) -> ReceiptView | None:
@@ -580,46 +622,14 @@ class SdkNomadPort:
                     "receipt terms",
                     lambda digest=accepted_contract_digest: self._client.get_terms(digest),
                 )
-                events = self._all_events()
-                operation_events = [
-                    item for item in events if item.operation_id == operation.operation_id
-                ]
-                final = next(
-                    (item for item in operation_events if item.kind == "receipt.final"),
-                    None,
-                )
-                net_cost = final.payload.get("payer_net_cost") if final else None
-                if not isinstance(net_cost, str):
+                principal = self._call("receipt budget", self._client.get_principal)
+                if not principal.budgets:
                     continue
-                line_items = []
-                for event in operation_events:
-                    for key in _RECEIPT_AMOUNT_KEYS:
-                        amount = event.payload.get(key)
-                        if isinstance(amount, str):
-                            line_items.append(
-                                ReceiptLineItem(
-                                    label=key,
-                                    party=event.verification.sender_authority_id or "",
-                                    amount_micro=amount,
-                                    asset_id=terms.all_in_total.asset_id,
-                                    exponent=terms.all_in_total.exponent,
-                                )
-                            )
-                payout = next(
-                    (
-                        item.payload["payee_amount"]
-                        for item in operation_events
-                        if isinstance(item.payload.get("payee_amount"), str)
-                    ),
-                    None,
-                )
-                refund = next(
-                    (
-                        item.payload["returned"]
-                        for item in operation_events
-                        if isinstance(item.payload.get("returned"), str)
-                    ),
-                    None,
+                net_cost = amount_view(
+                    principal.budgets[0].spent_amount,
+                    principal.budgets[0].spent_amount_display,
+                    PRINCIPAL_ROUTE,
+                    "/budgets/0/spent_amount_display",
                 )
                 return ReceiptView(
                     receipt_id=receipt.receipt_digest,
@@ -630,12 +640,17 @@ class SdkNomadPort:
                     status_label=receipt.status,
                     asset_id=terms.all_in_total.asset_id,
                     exponent=terms.all_in_total.exponent,
-                    total_locked_micro=terms.all_in_total.amount,
-                    payout_to_host_micro=payout,
-                    refund_to_guest_micro=refund,
+                    total_locked_micro=amount_view(
+                        terms.all_in_total.amount,
+                        terms.all_in_total.amount_display,
+                        TERMS_ROUTE,
+                        "/all_in_total/amount_display",
+                    ),
+                    payout_to_host_micro=None,
+                    refund_to_guest_micro=None,
                     demurrage_to_commons_micro=None,
                     net_guest_cost_micro=net_cost,
-                    line_items=line_items,
+                    line_items=[],
                     bom=bom,
                 )
         return None
