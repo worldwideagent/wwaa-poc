@@ -23,6 +23,44 @@
 {% if validator_set %}<ul class="compact">{% for key_id in validator_set.key_ids %}<li class="mono">{{ key_id }}</li>{% endfor %}</ul>{% else %}<p class="warning-text">Public validator key ids unavailable; verification is indeterminate.</p>{% endif %}
 </section>
 </div>
+<section class="card">
+  <div class="section-heading"><h2>Transactions in this block</h2><span class="badge">{{ block_tx_count }} tx</span></div>
+  <p class="note">These postings are covered by this block's transaction root (<span class="mono">tx_root</span>): <span class="mono digest">{{ block.tx_root }}</span>.</p>
+  {% if scan_truncated %}<p class="warning-text">Journal scan bound reached (first {{ scan_max_rows }} rows scanned); transactions for this block may be incomplete.</p>{% endif %}
+  {% if block_items %}
+  <div class="tx-list">
+    {% for item in block_items %}
+      {% if item.kind == "clock_advance" %}
+      <article class="tx-card tx-clock">
+        <div class="section-heading"><h3>{{ item.label }}</h3><span class="badge">CLOCK_ADVANCE ×{{ item.count }}</span></div>
+        <p class="meta">principal <strong>{{ item.principal_id }}</strong> · journal {{ item.first_seq }}{% if item.first_seq != item.last_seq %}–{{ item.last_seq }}{% endif %} · zero postings</p>
+      </article>
+      {% else %}
+      <article class="tx-card">
+        <div class="section-heading"><h3><span class="badge">{{ item.entry.transaction.op }}</span></h3><span class="meta">epoch {{ item.entry.recorded_epoch }}</span></div>
+        <p class="meta">principal <strong>{{ item.entry.transaction.principal_id }}</strong> · journal {{ item.entry.seq }}</p>
+        <p class="meta">tx <span class="mono digest">{{ item.entry.transaction.tx_id }}</span></p>
+        {% if item.entry.transaction.postings %}
+        <ul class="posting-list">
+          {% for posting in item.entry.transaction.postings %}
+          <li class="posting-row">
+            <span class="badge posting-dir {{ 'ok' if posting.direction == 'CREDIT' else '' }}">{{ posting.direction }}</span>
+            <span class="mono posting-account">{{ posting.account_ref }}</span>
+            <span class="posting-amount">{{ money(posting.amount|int, posting.exponent) }} <span class="meta">{{ posting.asset_id }}</span></span>
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="meta">Zero-posting operation.</p>
+        {% endif %}
+      </article>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% elif not scan_truncated %}
+  <p class="empty">No journal transactions in this block.</p>
+  {% endif %}
+</section>
 <section class="card"><h2>Detached validator signatures</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Size</th><th>Vote profile marker</th><th>Key id</th></tr></thead><tbody>
 {% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }} bytes</td><td>{{ sig.profile_marker }}</td><td class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
 </tbody></table></div></section>

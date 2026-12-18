@@ -508,6 +508,22 @@ def test_journal_scan_stays_within_bound(recorded_timeline: RecordedTimeline) ->
 
 
 @pytest.mark.unit
+def test_earlier_block_stops_scan_early_and_shows_both_hold_opens(
+    timeline_client: TestClient,
+    timeline_ledger: TimelineLedger,
+) -> None:
+    timeline_ledger.journal_calls.clear()
+    response = timeline_client.get("/blocks/1")
+    assert response.status_code == 200
+    assert len(timeline_ledger.journal_calls) == 1
+    assert "tx-hold-open-1" in response.text
+    assert "tx-hold-open-2" in response.text
+    assert "hold:hold-primary" in response.text
+    assert "hold:hold-secondary" in response.text
+    assert "HOLD_RELEASE" not in response.text
+
+
+@pytest.mark.unit
 def test_runner_beat5_strings_preserved(timeline_client: TestClient) -> None:
     home = timeline_client.get("/")
     assert home.status_code == 200
