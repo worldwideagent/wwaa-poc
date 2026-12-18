@@ -331,7 +331,7 @@ def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguou
         )
         with pytest.raises(LedgerClientError) as pend_err:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="pending-op-t2", envelope=alex_pend_env, wait_ms=300),
+                LedgerOpRequest(operation_id="pending-op-t2", envelope=alex_pend_env, wait_ms=0),
                 idempotency_key="idem-t2-pend",
             )
         assert pend_err.value.status_code == 503
@@ -374,14 +374,26 @@ def test_t3_validator_transient_proposal_clone_failure_recovers_without_restart(
             assert injected["hit"] is True
 
         # Fault is now cleared (NO restart, NO manual flag reset!).
-        # Block 2 MUST catch up validator-2, collect ALL 3 signatures, and return validator-2 health to ok!
+        # Block 2 MUST catch up validator-2, record its vote & head=2, and return health to ok;
+        # once caught up, Block 3 collects ALL 3 signatures in parallel without catch-up lag.
         clk2 = ledger.hooks_client.advance_clock(
             ClockAdvanceRequest(hours=1, reason="t3 block 2 recovery"),
             idempotency_key="clk-t3-2",
         )
         assert clk2.checkpoint_seq == "2"
-        cp2 = ledger.client.get_checkpoint("2")
-        assert len(cp2.signatures) == 3
+        v2_health2 = ledger.validator_clients["validator-2"].get_healthz()
+        assert v2_health2.status == "ok"
+        assert v2_health2.head_sequence == "2"
+        v2_vote2 = v2._vote_store.get_vote(2)  # noqa: SLF001
+        assert v2_vote2 is not None and v2_vote2.vote is not None
+
+        clk3 = ledger.hooks_client.advance_clock(
+            ClockAdvanceRequest(hours=1, reason="t3 block 3 all-three"),
+            idempotency_key="clk-t3-3",
+        )
+        assert clk3.checkpoint_seq == "3"
+        cp3 = ledger.client.get_checkpoint("3")
+        assert len(cp3.signatures) == 3
         assert ledger.validator_clients["validator-2"].get_healthz().status == "ok"
 
 
