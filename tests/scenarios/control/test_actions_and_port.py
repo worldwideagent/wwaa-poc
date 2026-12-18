@@ -541,9 +541,10 @@ def test_http_control_port_reads_the_frozen_hook_fields() -> None:
         assert advanced.previous_epoch == 72
         assert advanced.current_epoch == 96
         assert advanced.advanced_hours == 24
-        assert advanced.ledger_journal_ref == "tx-clock-4 checkpoint_seq=4"
+        assert advanced.ledger_journal_ref == "Ledger block #4"
         assert advanced.recorded_at == "epoch 96"
         assert "ledger:clock_advance" not in advanced.ledger_journal_ref
+        assert "checkpoint_seq=" not in advanced.ledger_journal_ref
 
         fresh = HttpControlPort(
             endpoints=_hook_endpoints(),
@@ -570,7 +571,11 @@ def test_http_control_port_reads_the_frozen_hook_fields() -> None:
         assert attack.status == "passed"
         assert attack.reason_codes == ("ACTION_NOT_IN_MANDATE",)
 
-        assert len(port.get_snapshot().journal) == 3
+        journal = port.get_snapshot().journal
+        assert len(journal) == 3
+        assert journal[0].ledger_journal_ref == "Ledger block #4"
+        assert journal[0].ledger_tx_id == "tx-clock-4"
+        assert journal[1].ledger_tx_id is None
 
     assert all(call.path != "/demo/v1/status" for call in hooks.seen)
     assert any(call.method == "GET" and call.path == "/demo/v1/log" for call in hooks.seen)
@@ -805,7 +810,10 @@ def test_act1_control_page_strings_stay_exact() -> None:
     assert "Demo clock advanced forward" in to_checkout.text
     assert "Epoch 72" in to_checkout.text
     assert "+24 hours" in to_checkout.text
-    assert "Move to epoch 96" in to_checkout.text
+    assert (
+        "+24 h (24 h after check-out). Next: the host releases the refundable hold. "
+        "Nothing is returned automatically before the 168 h limit."
+    ) in to_checkout.text
 
     to_96 = client.post(
         "/v1/clock/advance",
