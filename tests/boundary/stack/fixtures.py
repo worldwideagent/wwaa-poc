@@ -98,7 +98,7 @@ def _container(manifest: Dict, name: str, hooks: bool) -> Dict:
             "ReadonlyRootfs": True,
             "CapDrop": ["ALL"],
             "CapAdd": list(service.get("cap_add") or []) or None,
-            "SecurityOpt": ["no-new-privileges"],
+            "SecurityOpt": ["no-new-privileges:true"],
             "Memory": int(service["mem_limit"][:-1]) * 1024 * 1024,
             "PidsLimit": service["pids_limit"],
             "Privileged": False,

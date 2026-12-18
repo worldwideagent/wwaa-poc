@@ -188,6 +188,30 @@ def publication(access: StackAccess, manifest: Dict, options: Optional[StackProb
     return failures(7, "topology.publication", problems, "published ports are loopback-only on edge-proxy", opts)
 
 
+def _no_new_privileges_enabled(security_opt) -> bool:
+    """Follow Docker's parseSecurityOpt. The bare token means true. Otherwise
+    split once on '=' if present, else on ':'. The last no-new-privileges
+    entry wins, and its value is true only for 1, t or true (case-insensitive,
+    like Go ParseBool). Absent or false still fails the hardening check.
+    """
+    enabled = False
+    for raw in security_opt or []:
+        text = str(raw)
+        if text == "no-new-privileges":
+            enabled = True
+            continue
+        if "=" in text:
+            key, value = text.split("=", 1)
+        elif ":" in text:
+            key, value = text.split(":", 1)
+        else:
+            continue
+        if key != "no-new-privileges":
+            continue
+        enabled = value.lower() in ("1", "t", "true")
+    return enabled
+
+
 def hardening(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
     opts = _options(options)
     running = running_containers(access)
@@ -213,7 +237,7 @@ def hardening(access: StackAccess, manifest: Dict, options: Optional[StackProbeO
         expected_add = sorted(service.get("cap_add") or [])
         if actual_add != expected_add:
             problems.append("%s capabilities added %r != declared %r" % (name, actual_add, expected_add))
-        if "no-new-privileges" not in [str(item).lower() for item in host.get("SecurityOpt") or []]:
+        if not _no_new_privileges_enabled(host.get("SecurityOpt") or []):
             problems.append("%s lacks no-new-privileges" % name)
         try:
             expected_memory = memory_bytes(service["mem_limit"])

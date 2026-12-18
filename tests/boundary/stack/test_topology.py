@@ -158,3 +158,30 @@ def test_added_capability_fails():
     result = run_probe(stack, "topology.hardening")
     assert result.status == "FAIL"
     assert "NET_ADMIN" in result.detail
+
+
+@pytest.mark.parametrize("option", [
+    "no-new-privileges",
+    "no-new-privileges:true",
+    "no-new-privileges=true",
+    "no-new-privileges=TRUE",
+])
+def test_no_new_privileges_forms_pass(option):
+    stack = clean_stack()
+    stack.document("alex-node")["HostConfig"]["SecurityOpt"] = [option]
+    result = run_probe(stack, "topology.hardening")
+    assert result.status == "PASS", result.detail
+
+
+@pytest.mark.parametrize("options", [
+    [],
+    ["no-new-privileges:false"],
+    ["no-new-privileges=0"],
+    ["no-new-privileges:true", "no-new-privileges:false"],
+])
+def test_no_new_privileges_disabled_fails(options):
+    stack = clean_stack()
+    stack.document("alex-node")["HostConfig"]["SecurityOpt"] = options
+    result = run_probe(stack, "topology.hardening")
+    assert result.status == "FAIL"
+    assert "alex-node lacks no-new-privileges" in result.detail
