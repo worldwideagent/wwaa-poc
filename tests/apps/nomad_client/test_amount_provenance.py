@@ -79,16 +79,36 @@ def _resolve_pointer(body: Any, pointer: str) -> Any:
     return current
 
 
+def _concrete_route_in_snapshot(snapshot: dict[str, Any], method: str, path: str) -> bool:
+    """Match a concrete path the way the stack probe matches committed templates.
+
+    ``{param}`` becomes ``[^/]+``, the same substitution as
+    ``tools/stack_probe/contracts.concrete_route_exists``.
+    """
+    concrete = path.split("?", 1)[0]
+    for template, operations in (snapshot.get("paths") or {}).items():
+        if method.lower() not in operations:
+            continue
+        pattern = "^" + re.sub(r"\{[^/]+\}", "[^/]+", template) + "$"
+        if re.match(pattern, concrete):
+            return True
+    return False
+
+
+_TERMS_CONCRETE = re.compile(r"^/agent/v1/terms/([^/]+)$")
+
+
 def _node_response(client: AgentClient, route: str) -> Any:
     method, path = route.split(" ", 1)
+    terms = _TERMS_CONCRETE.fullmatch(path)
     if (method, path) == ("GET", "/agent/v1/principal"):
         response = client.get_principal()
     elif (method, path) == ("GET", "/agent/v1/balances"):
         response = client.get_balances()
     elif (method, path) == ("GET", "/agent/v1/holds"):
         response = client.list_holds()
-    elif (method, path) == ("GET", "/agent/v1/terms/{term_cid}"):
-        response = client.get_terms(act1.ACT1_TERM_CID)
+    elif method == "GET" and terms is not None and "{" not in terms.group(1):
+        response = client.get_terms(terms.group(1))
     elif (method, path) == ("GET", "/agent/v1/events"):
         response = client.get_events(wait_ms=0)
     else:
@@ -103,16 +123,19 @@ def _act1_amount_pages() -> tuple[dict[str, httpx.Response], dict[str, dict[str,
         with AgentClient("http://sam-node:7100", stub.token, transport=stub.transport()) as node:
             def capture(name: str, page: httpx.Response) -> None:
                 pages[name] = page
-                history[name] = {
-                    route: _node_response(node, route)
-                    for route in (
-                        "GET /agent/v1/principal",
-                        "GET /agent/v1/balances",
-                        "GET /agent/v1/holds",
-                        "GET /agent/v1/terms/{term_cid}",
-                        "GET /agent/v1/events",
-                    )
-                }
+                parsed = AmountPageParser()
+                parsed.feed(page.text)
+                routes = [
+                    "GET /agent/v1/principal",
+                    "GET /agent/v1/balances",
+                    "GET /agent/v1/holds",
+                    "GET /agent/v1/events",
+                ]
+                for marker in parsed.markers:
+                    route = marker["route"]
+                    if isinstance(route, str) and "{" not in route and route not in routes:
+                        routes.append(route)
+                history[name] = {route: _node_response(node, route) for route in routes}
 
             capture("welcome", client.get("/"))
             capture("mandate", client.get("/mandate"))
@@ -185,9 +208,9 @@ def test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text() -> None
         assert len(parser.markers) == expected_counts[page_name], page_name
         for marker in parser.markers:
             route = marker["route"]
+            assert "{" not in route, route
             method, path = route.split(" ", 1)
-            assert path in snapshot["paths"]
-            assert method.lower() in snapshot["paths"][path]
+            assert _concrete_route_in_snapshot(snapshot, method, path), route
             body = history[page_name][route]
             assert _resolve_pointer(body, marker["pointer"]) == marker["display"]
 
