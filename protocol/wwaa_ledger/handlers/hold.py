@@ -273,14 +273,25 @@ def _next_hold(row: HoldDraft, result: HoldResult, payee: str | None) -> HoldDra
     )
 
 
-def _finish(books: Books, row: HoldDraft, result: HoldResult, credits: list[tuple[str, int]], payee: str | None) -> Effect:
+def _finish(
+    books: Books,
+    row: HoldDraft,
+    result: HoldResult,
+    credits: list[tuple[str, int]],
+    payee: str | None,
+    *,
+    extra_effects: Mapping[str, int] | None = None,
+) -> Effect:
     journal = books.journal
     bond = _move(books, row, result, credits)
     budget = _budget_terminal(journal, row, result)
+    effects = _numbers(result)
+    if extra_effects:
+        effects.update(extra_effects)
     return Effect(
         books.postings(),
         books.accounts(),
-        _numbers(result),
+        effects,
         hold=_next_hold(row, result, payee),
         bond=bond,
         budget=budget,
@@ -430,18 +441,83 @@ def _settle_frozen_only_slice(
     *,
     payee: str,
     supplement: Mapping[str, Any],
-) -> tuple[HoldResult, list[tuple[str, int]]]:
-    """Settle a frozen-only slice at its slice limit with optional fee split (R1)."""
+) -> tuple[HoldResult, list[tuple[str, int]], int]:
+    """Settle a frozen-only slice at its slice limit with optional fee split (R1/S12/S18).
+
+    At or before ``hold.limit_epoch``, behaves identically to standard settlement.
+    Past ``hold.limit_epoch``, the payer's rebate is fixed at what it would have
+    been at ``hold.limit_epoch`` (carry surplus plus commons offset on decay up
+    to the limit); any post-limit decay reduces the slice payout to the payee
+    (after any post-limit commons offset) and returns the explicit shortfall
+    against ``hold.frozen_slice - commons_share``.
+    """
     live = value_at(hold.account, epoch)
     hold_decay = hold.account.booked - live
     lien_live = value_at(hold.lien, epoch)
     lien_decay = hold.lien.booked - lien_live
     settle_basis = min(hold.frozen_slice, live)
-    commons_share, credits = _fee_split(payee, settle_basis, supplement)
-    offset = min(commons_share, hold_decay)
-    net_fee = commons_share - offset
-    payee_total = settle_basis - commons_share
-    rebate = live - payee_total - net_fee
+
+    if epoch <= hold.limit_epoch:
+        commons_share, credits = _fee_split(payee, settle_basis, supplement)
+        offset = min(commons_share, hold_decay)
+        net_fee = commons_share - offset
+        payee_total = settle_basis - commons_share
+        rebate = live - payee_total - net_fee
+        shortfall = 0
+    else:
+        fee = int(supplement["fee"])
+        if fee > settle_basis:
+            raise JournalError("fee exceeds the principal being settled")
+        if kind_of(payee) != "spendable":
+            raise JournalError("payee must be a spendable account")
+        royalty_legs: list[tuple[str, int]] = []
+        commons_share = 0
+        if fee > 0:
+            try:
+                allocation = allocate(fee, RoyaltyPolicy(_weights(list(supplement["weights"]))))
+            except ValueError as exc:
+                raise JournalError(str(exc)) from exc
+            commons_share = allocation.amount_for("commons:reserve")
+            for share in allocation.shares:
+                if share.amount == 0 or share.beneficiary == "commons:reserve":
+                    continue
+                if kind_of(share.beneficiary) != "spendable":
+                    raise JournalError("a fee leaf must be a spendable account")
+                royalty_legs.append((share.beneficiary, share.amount))
+        offset = min(commons_share, hold_decay)
+        net_fee = commons_share - offset
+
+        # Fix payer rebate at limit_epoch (carry surplus at limit + offset of decay up to limit).
+        if hold.account.ref >= hold.limit_epoch:
+            live_at_limit = hold.account.booked
+            decay_at_limit = 0
+        else:
+            live_at_limit = value_at(hold.account, hold.limit_epoch)
+            decay_at_limit = max(0, hold.account.booked - live_at_limit)
+        offset_at_limit = min(commons_share, decay_at_limit)
+        carry_surplus_at_limit = max(0, live_at_limit - hold.frozen_slice)
+        rebate = min(carry_surplus_at_limit + offset_at_limit, max(0, live - net_fee))
+
+        # Remaining live value pays royalty beneficiaries + primary payee, so any post-limit
+        # commons offset returns to the payee who bore the decay.
+        payee_total = live - net_fee - rebate
+        royalty_spendable = sum(amt for _, amt in royalty_legs)
+        if payee_total < royalty_spendable:
+            deficit = royalty_spendable - payee_total
+            trim = min(deficit, rebate)
+            rebate -= trim
+            payee_total += trim
+        if payee_total < royalty_spendable:
+            raise JournalError("live balance cannot fund the fee split")
+        payee_net = payee_total - royalty_spendable
+        legs: dict[str, int] = {}
+        if payee_net:
+            legs[payee] = payee_net
+        for acct, amt in royalty_legs:
+            legs[acct] = legs.get(acct, 0) + amt
+        credits = list(legs.items())
+        shortfall = max(0, (hold.frozen_slice - commons_share) - payee_total)
+
     closed = Hold(
         principal=hold.principal,
         account=Account(0, epoch),
@@ -464,7 +540,7 @@ def _settle_frozen_only_slice(
         lien_decay=lien_decay,
         postings=(),
     )
-    return result, credits
+    return result, credits, shortfall
 
 
 def _dispose_partial_slice(
@@ -522,7 +598,13 @@ def _dispose_past_limit_slice(
     payer_principal: int,
     payee_principal: int,
 ) -> HoldResult:
-    """Dispose a frozen-only slice after ``limit_epoch`` (within claim window, R1)."""
+    """Dispose a frozen-only slice after ``limit_epoch`` (R1/S18).
+
+    Past the hold's time limit, post-limit decay reduces the live balance of the
+    frozen slice below the nominal awards: decay reduces the payer's award first
+    and then the payee's, and ``apply_dispose`` records the explicit shortfall
+    against the awards in the transaction's effects.
+    """
     if payer_principal < 0 or payee_principal < 0:
         raise ValueError("disposition amounts must be non-negative")
     if payer_principal + payee_principal != hold.frozen_slice:
@@ -575,7 +657,7 @@ def apply_settle(payload: Mapping[str, Any]) -> Effect:
         if parse_amount(payload["amount"]) != expected_amt:
             raise JournalError("settle amount is not the live frozen slice")
         try:
-            result, credits = _settle_frozen_only_slice(
+            result, credits, shortfall = _settle_frozen_only_slice(
                 _as_hold(row),
                 books.epoch,
                 payee=payee,
@@ -583,7 +665,8 @@ def apply_settle(payload: Mapping[str, Any]) -> Effect:
             )
         except (ValueError, ArithmeticError) as exc:
             raise JournalError(str(exc)) from exc
-        return _finish(books, row, result, credits, payee)
+        extra = {"shortfall": shortfall} if books.epoch > row.limit_epoch else None
+        return _finish(books, row, result, credits, payee, extra_effects=extra)
     exhausted = row.principal - row.frozen_slice
     if parse_amount(payload["amount"]) != exhausted:
         raise JournalError("settle amount is not the principal being exhausted")
@@ -694,7 +777,13 @@ def apply_freeze(payload: Mapping[str, Any]) -> Effect:
 
 
 def apply_dispose(payload: Mapping[str, Any]) -> Effect:
-    """Apply the two principal awards in the supplement to a frozen slice."""
+    """Apply the two principal awards in the supplement to a frozen slice.
+
+    At or before ``limit_epoch``, both awards are paid in full. Past ``limit_epoch``
+    (Ruling 20 S18), post-limit decay reduces the payer's award first and then the
+    payee's, and ``effects`` records ``shortfall``, ``payee_shortfall``, and
+    ``payer_shortfall`` explicitly.
+    """
     current = frame()
     books = current.books
     row = _load(current.journal, str(payload["hold_id"]))
@@ -707,6 +796,7 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
         raise JournalError("dispose amount is not the frozen slice")
     payer_principal = int(current.supplement["payer_principal"])
     payee_principal = int(current.supplement["payee_principal"])
+    past_limit = False
     try:
         if row.principal > row.frozen_slice:
             result = _dispose_partial_slice(
@@ -716,6 +806,7 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
                 payee_principal=payee_principal,
             )
         elif books.epoch > row.limit_epoch:
+            past_limit = True
             result = _dispose_past_limit_slice(
                 _as_hold(row),
                 books.epoch,
@@ -735,4 +826,16 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
         if kind_of(payee) != "spendable":
             raise JournalError("payee must be a spendable account")
         credits = [(payee, result.payee_amount)]
-    return _finish(books, row, result, credits, payee)
+    extra_effects: dict[str, int] | None = None
+    if past_limit:
+        payee_shortfall = max(0, payee_principal - result.payee_amount)
+        payer_shortfall = max(0, payer_principal - result.payer_amount)
+        shortfall = max(
+            0, (payer_principal + payee_principal) - (result.payer_amount + result.payee_amount)
+        )
+        extra_effects = {
+            "shortfall": shortfall,
+            "payee_shortfall": payee_shortfall,
+            "payer_shortfall": payer_shortfall,
+        }
+    return _finish(books, row, result, credits, payee, extra_effects=extra_effects)

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import secrets
-import time
 from typing import Any
 
 import pytest
@@ -1069,10 +1068,7 @@ def test_finding_15_two_policy_updates_including_rebind_in_one_block(
             f1 = pool.submit(client.submit_policy_update, maya_req, idempotency_key="idem-f15-maya")
             f2 = pool.submit(client.submit_policy_update, alex_req, idempotency_key="idem-f15-alex")
             try:
-                for _ in range(400):
-                    if ledger.batch_queue_size() >= 2:
-                        break
-                    time.sleep(0.005)
+                ledger.wait_for_batch_queue(2)
                 assert ledger.batch_queue_size() == 2
             finally:
                 ledger.release_batcher()
