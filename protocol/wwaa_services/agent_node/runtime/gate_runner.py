@@ -615,20 +615,21 @@ class GateRunner:
                 return None, "ledger"
             terms = pinned_entry.terms
             holds = self._engine.store.list_known_holds(term_cid=term_cid)
-            open_holds = [h for h in holds if h["state"] == "OPEN"]
-            target_hold = open_holds[-1] if open_holds else None
-            hold_id = target_hold["hold_id"] if target_hold else terms["holds"][-1]["hold_id"]
-            amount = target_hold["principal_amount"] if target_hold else terms["holds"][-1]["amount"]
-            basis = (
-                target_hold["release_rule_digest"]
-                if target_hold
-                else terms["holds"][-1]["release_rule_digest"]
-            )
+            # Ruling 23: only the payee releases a refundable hold before its time limit.
+            # Do not draft a payer-side release, and do not fall back to the terms line.
+            open_holds = [
+                h
+                for h in holds
+                if h["state"] == "OPEN" and h.get("payee_account_id") == self._engine.account_id
+            ]
+            if not open_holds:
+                return None, "ledger"
+            target_hold = open_holds[-1]
             payload = build_hold_instruction_env(
-                hold_id=hold_id,
+                hold_id=target_hold["hold_id"],
                 op="HOLD_RELEASE",
-                amount=amount,
-                basis_digest=basis,
+                amount=target_hold["principal_amount"],
+                basis_digest=target_hold["release_rule_digest"],
                 asset_id=terms["asset_id"],
                 exponent=int(terms["exponent"]),
             )["payload"]
