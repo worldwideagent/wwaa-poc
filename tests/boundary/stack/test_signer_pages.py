@@ -44,6 +44,14 @@ def _sam_allow(stack):
 
 def test_lost_ack_after_allow_passes():
     stack = clean_stack()
+    # Leave only Sam's envelope audit so the join detail is one to one.
+    for signer in list(stack.audits):
+        if signer != "sam-signer":
+            stack.audits[signer] = []
+    for node, flow in stack.flows.items():
+        if node == "sam-node":
+            continue
+        flow["entries"] = [item for item in flow["entries"] if item.get("decision") != "ALLOW"]
     entry = _sam_allow(stack)
     entry["decision"] = "INDETERMINATE"
     entry["sub_state"] = "PENDING"
@@ -52,6 +60,7 @@ def test_lost_ack_after_allow_passes():
     entry["signer_invoked"] = True
     result = run_probe(stack, "signer.allow-join")
     assert result.status == "PASS", result.detail
+    assert "1 envelope audits with mandate digests join 1 ALLOW decisions" in result.detail
     assert "0 ALLOW" not in result.detail
     assert "counts differ" not in result.detail
 
