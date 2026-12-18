@@ -14,6 +14,125 @@ the compose split and the token hand-off volumes come from the PoC brief
 
 ---
 
+## Round 5: `integ/trust` wiring (`WWAA_GENESIS_PATH`, standby `nomad-signer`, `WWAA_SEED_FILE`) & ledger warm-restart re-test
+
+Round 5 merges `integ/trust` (Signer round 4, Bootstrap round 2, Runtime Probes round 1)
+and updates `deploy/services.manifest.json`, `deploy/compose.protocol.yml`,
+`tools/manifest_check.py`, `deploy/smoke/topo_smoke.py`, and the topology unit tests:
+
+- **Signer genesis binding (Signer rounds 3 & 4)**: all four `*-signer` services
+  (`sam-signer`, `nomad-signer`, `alex-signer`, `maya-signer`) now set
+  `WWAA_GENESIS_PATH=/etc/wwaa/genesis/genesis.json` (reading from the existing
+  read-only `genesis` volume mount).
+- **Standby `nomad-signer` (Ruling 16)**: `WWAA_ACCOUNT_ID` is removed from
+  `nomad-signer` because genesis names no owner account for the standby runtime.
+  Enforced by `tools/manifest_check.py` and `tests/boundary/topology/`.
+- **Cold-device seed input (`CR-BOOT-07`)**: `cold-device` now sets
+  `WWAA_SEED_FILE=/etc/wwaa/seed/seed.v1.json`, reading the seed baked read-only
+  (`0 0 0o444`) into `wwaa-poc/signer:local` (read-only rootfs, no bind mount).
+- **Strict `bootstrap` default preserved**: `bootstrap` keeps strict signature
+  enforcement (no `WWAA_ALLOW_UNSIGNED_ACCEPTANCES` in the manifest; forbidden by
+  `tools/manifest_check.py`).
+- **Offline image rebuild & content lock**: all 10 images were rebuilt via `make images`,
+  refreshed via `python3 tools/image_check.py --write-lock`, and verified via
+  `make images-check` (9 locked images; 0 drift; both planted boundary-rule-3
+  violations caught).
+
+### Cold-start status on `integ/trust` (`CR-BOOT-07 / CR-0D-COLD-ACCEPT-01`)
+
+`cold-device` support for signing `initial_acceptances` from `WWAA_SEED_FILE` is being
+added in parallel by the `SIGNER` package. Until it lands, `bootstrap` refuses to write
+`genesis.json` under its strict default, blocking the 14 services that depend on
+`bootstrap` completing:
+
+- **Healthy from cold start (10 running + 1 exited 0, in 30.831 s)**:
+  `vol-init` (`exited 0`), `sam-signer`, `nomad-signer` (standby, no
+  `WWAA_ACCOUNT_ID`), `alex-signer`, `maya-signer`, `cold-device` (`WWAA_SEED_FILE`
+  verified `0 0 0o444`), `validator-1`, `validator-2`, `validator-3` (real
+  `production-128s` keys generated and exported, 367 B public key each),
+  `nomad-verify2`, `redteam-actor`.
+- **Expected refusal (1 exited 1)**: `bootstrap` (`exit=1`), gated behind
+  `ENFORCE_SIGNED_GENESIS_ACCEPTANCES = False` in `deploy/smoke/topo_smoke.py`
+  (`CR-BOOT-07 / CR-0D-COLD-ACCEPT-01`):
+  ```text
+  liboqs-python faulthandler is disabled
+  {"error":"genesis.initial_acceptances.royalty-accept-1:acoustic-lab: missing cold-root signature for account 'acoustic-lab' (refusing unsigned acceptance by default)","error_type":"GenesisError","event":"genesis_error","ok":false}
+  ```
+- **Not started (`status=created`, downstream of `bootstrap`, 14 services)**:
+  `ledger-sequencer`, `sam-node`, `alex-node`, `nomad-node`, `maya-node`,
+  `owner-console`, `inspector`, `wwaaa-client-app`, `openstay-host-app`,
+  `nomad-client-app`, `turnover-oracle-app`, `scenario-runner`, `watchtower`,
+  `edge-proxy`.
+- **Pre-bootstrap smoke checks still verified live (72/72 checks passed)**:
+  egress blocked (`ENETUNREACH` 101) and DNS blocked (`-3`) on all running pre-bootstrap
+  workloads; `netifs` loopback-only (`up=['lo']`, `eth=[]`, `routes=0`) on all four
+  signers and `cold-device`; `cold-device` sees `/etc/wwaa/seed/seed.v1.json` as
+  `0:0 0o444`; per-validator key volume isolation (`10003:10003 0o700`,
+  `validator_128s.key.json` `0o600`, `validator_public_key.json` 367 B); Ruling 10
+  45.01 s idle window (`audit_bytes=0` on all four signers and `cold-device`, self-UID
+  refused with `REFUSED / GRANT_RESTRICTED`); warm restart of all 7 supported
+  pre-bootstrap services plus `vol-init` (`warm_start_s=20.147 s`, all 5 public-key
+  files byte-for-byte unchanged).
+
+### Ledger warm-restart re-test (`CR-0D-LEDGER-01`)
+
+Flipping `ENFORCE_LEDGER_WARM_RESTART = True` and running `make topo-smoke` against
+`integ/trust` confirmed that `CR-0D-LEDGER-01` is **still open** on this branch
+(`LEDGER` round 2 is not yet merged into `integ/trust`): restarting `validator-1`,
+`validator-2`, and `validator-3` against existing volumes crashed in `21.418 s`
+(`exit=1`):
+
+```text
+liboqs-python faulthandler is disabled
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/opt/wwaa/protocol/wwaa_services/ledger_node/__main__.py", line 156, in <module>
+    raise SystemExit(main(sys.argv[1:]))
+                     ^^^^^^^^^^^^^^^^^^
+  File "/opt/wwaa/protocol/wwaa_services/ledger_node/__main__.py", line 150, in main
+    return _run_validator(args)
+           ^^^^^^^^^^^^^^^^^^^^
+  File "/opt/wwaa/protocol/wwaa_services/ledger_node/__main__.py", line 134, in _run_validator
+    service = ValidatorService(cfg)
+              ^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/wwaa/protocol/wwaa_services/ledger_node/validator/service.py", line 90, in __init__
+    self._journal = open_threadsafe_journal(config.data_dir / "replica.sqlite3")
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/wwaa/protocol/wwaa_services/ledger_node/sequencer/translation.py", line 342, in open_threadsafe_journal
+    connection.executescript(SCHEMA_SQL)
+sqlite3.OperationalError: table ledger_clock already exists
+```
+
+`ENFORCE_LEDGER_WARM_RESTART` was turned back to `False` and `CR-0D-LEDGER-01` remains
+open.
+
+### Cold start, warm start, idle memory, and image sizes (Round 5)
+
+| Metric | Round 4 (full stack) | Round 5 (`integ/trust`, pre-bootstrap tier healthy) |
+|---|---:|---:|
+| Cold start (`down -v` then `up -d --wait`) | 102.226 s (24 running) | 30.831 s (10 running + `vol-init` exited 0; `bootstrap` refused unsigned acceptances) |
+| Warm start (supported services, volumes kept) | 107.635 s (20 services) | 20.147 s (7 pre-bootstrap services + `vol-init`; keys byte-for-byte unchanged) |
+| Idle RSS (10 running pre-bootstrap containers) | 926.3 MiB (24 containers) | 287.2 MiB (301,180,383 B) |
+| `isolated_signer` (x4, incl. standby `nomad-signer`) | 20.8–21.5 MiB each | 25.2 MiB each (26,455,572–26,466,058 B; limit 128 MiB) |
+| `cold-device` idle RSS | 19.6 MiB | 19.7 MiB (20,646,461 B; limit 128 MiB) |
+| `validator-1..3` idle RSS | 52.0–52.6 MiB each | 49.5 MiB each (51,883,540 B; limit 256 MiB) |
+| Ruling 10 idle audit window | 224.5 s (0 bytes) | 45.01 s (0 audit bytes on all 4 signers + `cold-device`) |
+
+Image sizes (`make images`, offline legacy builder on `integ/trust`):
+- `wwaa-poc/signer:local`: 134.1 MiB (140,572,298 B)
+- `wwaa-poc/protocol:local`: 157.4 MiB (165,042,291 B)
+- `wwaa-poc/app-wwaaa-client:local`: 133.2 MiB (139,704,978 B)
+- `wwaa-poc/app-openstay-host:local`: 133.1 MiB (139,536,396 B)
+- `wwaa-poc/app-nomad-client:local`: 133.3 MiB (139,742,742 B)
+- `wwaa-poc/app-turnover-oracle:local`: 133.2 MiB (139,704,150 B)
+- `wwaa-poc/harness:local`: 132.7 MiB (139,156,740 B)
+- `wwaa-poc/edge:local`: 113.7 MiB (119,216,847 B)
+- `wwaa-poc/vol-init:local`: 113.7 MiB (119,205,240 B)
+- `wwaa-poc/stub:local`: 113.7 MiB (119,223,230 B)
+
+---
+
 ## Round 4: All M1 services (plus M2/M3 nodes & apps) on real images and commands
 
 Round 4 completes the switch of every Milestone 0 and Milestone 1 service — plus the M2

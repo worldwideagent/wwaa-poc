@@ -1,3 +1,7 @@
+{% macro render_amount(amt) -%}
+<span class="wwaa-amount" data-wwaa-amount="{{ amt.display }}" data-wwaa-node-route="{{ amt.node_route }}" data-wwaa-node-pointer="{{ amt.node_pointer }}">{{ amt.display }}</span>
+{%- endmacro %}
+
 {% if flash_message %}
 <div class="flash-banner" role="status">
   {{ flash_message }}
@@ -25,7 +29,7 @@
       <dt>Consultation Fee</dt>
       <dd class="amount-value">
         {% if snapshot.consultation_fee %}
-          {{ snapshot.consultation_fee.amount | knc_display }} (test credit) / consultation
+          {{ render_amount(snapshot.consultation_fee) }} (test credit) / consultation
         {% else %}
           <span class="muted">Not yet pinned by node</span>
         {% endif %}
@@ -218,7 +222,7 @@
         <div class="contributor-meta">
           <span>Account: <code>{{ contributor.contributor_id }}</code></span>
           {% if contributor.per_use_share %}
-            <span>Per consultation: <strong>{{ contributor.per_use_share.amount | knc_display }}</strong></span>
+            <span>Per consultation: <strong>{{ render_amount(contributor.per_use_share) }}</strong></span>
           {% endif %}
         </div>
         <div class="contributor-meta">
@@ -289,9 +293,9 @@
           <div class="kv-row">
             <dt>Fee / Maya Payout</dt>
             <dd>
-              {% if use.fee_charged %}{{ use.fee_charged.amount | knc_display }} fee{% endif %}
+              {% if use.fee_charged %}{{ render_amount(use.fee_charged) }} fee{% endif %}
               {% if use.fee_charged and use.publisher_payout %} · {% endif %}
-              {% if use.publisher_payout %}<strong>{{ use.publisher_payout.amount | knc_display }}</strong> to Maya{% endif %}
+              {% if use.publisher_payout %}<strong>{{ render_amount(use.publisher_payout) }}</strong> to Maya{% endif %}
             </dd>
           </div>
           {% endif %}
@@ -322,7 +326,7 @@
             {% for leg in use.payout_legs %}
             <li>
               <span>{{ leg.display_name }}</span>
-              <strong>{{ leg.amount.amount | knc_display }}</strong>
+              <strong>{{ render_amount(leg.amount) }}</strong>
             </li>
             {% endfor %}
           </ul>
@@ -391,59 +395,59 @@
   </div>
 
   <p class="helper-text">
-    Every figure below is read directly from the owner node in micro-units and formatted by string
-    slicing only (zero arithmetic in application code).
+    Every amount below is rendered verbatim as supplied by the owner node (zero formatting or
+    arithmetic in application code).
   </p>
 
   <dl class="kv-list">
     {% if snapshot.earnings.spendable_live %}
     <div class="kv-row highlight">
       <dt>Spendable Balance (live)</dt>
-      <dd class="amount-value">{{ snapshot.earnings.spendable_live.amount | knc_display }}</dd>
+      <dd class="amount-value">{{ render_amount(snapshot.earnings.spendable_live) }}</dd>
     </div>
     {% endif %}
     {% if snapshot.earnings.spendable_booked %}
     <div class="kv-row">
       <dt>Spendable Booked{% if snapshot.earnings.ref_epoch %} (ref epoch {{ snapshot.earnings.ref_epoch }}){% endif %}</dt>
-      <dd>{{ snapshot.earnings.spendable_booked.amount | knc_display }}</dd>
+      <dd>{{ render_amount(snapshot.earnings.spendable_booked) }}</dd>
     </div>
     {% endif %}
     {% for bal in snapshot.earnings.balances %}
       {% if bal.kind != "spendable" %}
       <div class="kv-row">
         <dt>{{ bal.account_ref }} ({{ bal.kind }}, ref epoch {{ bal.ref_epoch }})</dt>
-        <dd>Live {{ bal.live.amount | knc_display }} · Booked {{ bal.booked.amount | knc_display }}</dd>
+        <dd>Live {{ render_amount(bal.live) }} · Booked {{ render_amount(bal.booked) }}</dd>
       </div>
       {% endif %}
     {% endfor %}
     {% if snapshot.earnings.publisher_total_earned %}
     <div class="kv-row">
       <dt>Maya Module Earnings (70%)</dt>
-      <dd><strong>{{ snapshot.earnings.publisher_total_earned.amount | knc_display }}</strong></dd>
+      <dd><strong>{{ render_amount(snapshot.earnings.publisher_total_earned) }}</strong></dd>
     </div>
     {% endif %}
     {% if snapshot.earnings.upstream_acoustic_paid %}
     <div class="kv-row">
       <dt>Upstream_Acoustic_Rubric_Lab (60% of 28%)</dt>
-      <dd>{{ snapshot.earnings.upstream_acoustic_paid.amount | knc_display }}</dd>
+      <dd>{{ render_amount(snapshot.earnings.upstream_acoustic_paid) }}</dd>
     </div>
     {% endif %}
     {% if snapshot.earnings.upstream_hvac_paid %}
     <div class="kv-row">
       <dt>Upstream_ColdClimate_HVAC_Coop (40% of 28%)</dt>
-      <dd>{{ snapshot.earnings.upstream_hvac_paid.amount | knc_display }}</dd>
+      <dd>{{ render_amount(snapshot.earnings.upstream_hvac_paid) }}</dd>
     </div>
     {% endif %}
     {% if snapshot.earnings.commons_reserve_paid %}
     <div class="kv-row">
       <dt>VOUCH-COMMONS Reserve (net of demurrage)</dt>
-      <dd>{{ snapshot.earnings.commons_reserve_paid.amount | knc_display }}</dd>
+      <dd>{{ render_amount(snapshot.earnings.commons_reserve_paid) }}</dd>
     </div>
     {% endif %}
     {% if snapshot.earnings.commons_collector_demurrage %}
     <div class="kv-row">
       <dt>VOUCH-COMMONS Collector (demurrage)</dt>
-      <dd>{{ snapshot.earnings.commons_collector_demurrage.amount | knc_display }}</dd>
+      <dd>{{ render_amount(snapshot.earnings.commons_collector_demurrage) }}</dd>
     </div>
     {% endif %}
   </dl>

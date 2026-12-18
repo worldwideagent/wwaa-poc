@@ -59,6 +59,10 @@ def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackPro
                 problems.append("%s %s amount route %s is absent from the committed API snapshot" % (
                     app, marker.path, marker.node_route))
                 continue
+            if not marker.node_pointer.rsplit("/", 1)[-1].endswith("_display"):
+                problems.append("%s %s pointer %s does not name a <field>_display string" % (
+                    app, marker.path, marker.node_pointer))
+                continue
             if marker.node_route not in documents:
                 service = (manifest.get("services") or {}).get(node) or {}
                 port = None

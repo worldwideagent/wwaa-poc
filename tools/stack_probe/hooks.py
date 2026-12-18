@@ -14,10 +14,12 @@ from tools.stack_probe.core import (
     environment,
     exec_json,
     failures,
+    is_stub,
     listener_port,
     outcome,
     published_ports,
     running_containers,
+    stub_reasons,
 )
 from tools.stack_probe.html import PageParser
 
@@ -94,8 +96,11 @@ def enabled_network(access: StackAccess, manifest: Dict, options: Optional[Stack
     if not listeners:
         return outcome(14, "hooks.enabled-network", NOT_RUN, "no running hooks listeners", opts)
     problems = []
+    unavailable = stub_reasons(manifest, running)
     checked = 0
     for source, document in sorted(running.items()):
+        if is_stub(manifest, source):
+            continue
         source_networks = {
             item["network"] for item in (manifest["services"].get(source, {}).get("endpoints") or [])
         }
@@ -118,7 +123,11 @@ def enabled_network(access: StackAccess, manifest: Dict, options: Optional[Stack
         if error or not isinstance(answer, dict) or int(answer.get("status") or 0) == 0:
             problems.append("scenario-runner cannot reach hooks listener %s at %s:%d" % (target, address, port))
         checked += 1
-    return failures(14, "hooks.enabled-network", problems, "%d harness-only reachability cells" % checked, opts)
+    if problems:
+        return failures(14, "hooks.enabled-network", problems, "", opts)
+    if unavailable:
+        return outcome(14, "hooks.enabled-network", NOT_RUN, "; ".join(unavailable), opts)
+    return outcome(14, "hooks.enabled-network", "PASS", "%d harness-only reachability cells" % checked, opts)
 
 
 def _hooks_token(access: StackAccess, running: Dict, opts: StackProbeOptions) -> Tuple[Optional[str], Optional[str]]:
