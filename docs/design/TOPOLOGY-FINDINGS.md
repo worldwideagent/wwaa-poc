@@ -14,6 +14,120 @@ the compose split and the token hand-off volumes come from the PoC brief
 
 ---
 
+## Round 6: Signed genesis acceptances enforced, cold-device Ruling 10 seed-audit check, `CR-0D-NODE-02`, and published-page addressing
+
+Round 6 integrates `SIGNER` round 5 (seed-time `SIGN_GENESIS_ACCEPTANCE` signing in
+`cold-device`, `CR-BOOT-06`) and `A4` (`turnover-oracle-app`) round 5 (regenerated SDK
+requiring `<field>_display` strings per Ruling 17):
+
+- **Signed genesis acceptances enforced (`ENFORCE_SIGNED_GENESIS_ACCEPTANCES = True`)**:
+  `CR-BOOT-07 / CR-0D-COLD-ACCEPT-01` is resolved. `bootstrap` now completes strictly
+  without any unsigned-acceptance bypass (`bootstrap-exited` `exit=0`; `bootstrap-log-ok`:
+  `event=genesis_written`, `ok=True`, `unsigned_acceptances_allowed=False`, `197,906`
+  bytes). `genesis-signed-acceptances` verifies via `wwaa_services.bootstrap.genesis.load`
+  inside `ledger-sequencer` that `unsigned_acceptances_allowed=False`, the acceptance count
+  and owners match `/etc/wwaa/seed/seed.v1.json` baked into `cold-device`, and every
+  acceptance carries a verified `7,856`-byte `slh-dsa-shake-128s` signature bound to its
+  `cold_root_key_id` (`count=2`, `owners=[('acoustic-lab', 1), ('hvac-coop', 1)]`).
+- **Cold-device Ruling 10 audit & stats checks (`ruling10-audit-seed-only-cold`,
+  `ruling10-accepted-once-cold`)**: Ruling 10 (`docs/design/RULINGS.md`, item 10) forbids
+  health checks from connecting to a signer socket; it does not forbid `cold-device`'s
+  seed-time acceptance signing required by strict `bootstrap`. `deploy/smoke/topo_smoke.py`
+  now reads `/etc/wwaa/seed/seed.v1.json` from inside `cold-device` (never hard-coding `2`
+  or owner names), captures `cold_audit.jsonl` raw bytes before and after the Ruling 10
+  idle window (`198.12 s`), and enforces:
+  1. Byte-for-byte equality across the idle window (`1,614` bytes,
+     `sha256=6d167196744b1d4f...`, `idle_unchanged=True`).
+  2. Exactly one `SIGN_GENESIS_ACCEPTANCE` line per seed-declared `royalty_acceptances`
+     payee entry (`acoustic-lab`, `hvac-coop`), with `peer_uid=None`, `result="SIGNED"`,
+     `code=None`, and no other line of any op.
+  3. After the single allowed-peer `GET_STATS` call from `owner-console`: `audit_lines ==
+     seed_count + 1` (`3`), `accepted_connections == 1`, `op_connections == 0`,
+     `refused_count == 0`, `signed_count == seed_count` (`2`), `ops == {'GET_STATS': 1,
+     'SIGN_GENESIS_ACCEPTANCE': 2}`, and non-zero `signatures_by_owner` matching the
+     exact seed payees.
+  4. Planted unit tests in `tests/boundary/topology/test_smoke_checks.py` prove that an
+     extra audit line of any op (`GET_STATS`, `PEER_UID_REJECTED`, `SIGN_APPROVAL`,
+     duplicate `SIGN_GENESIS_ACCEPTANCE`), a missing acceptance, an acceptance for an
+     owner not declared in the seed, or any byte added during the idle window each fail.
+- **Publisher page `host-page-8085` root cause (`CR-0D-NODE-02`,
+  `ENFORCE_PUBLISHER_NODE_DISPLAY = False`)**: `GET http://127.0.0.1:8085/` returns HTTP
+  `502` (`Node Error · Turnover Oracle`) because `turnover-oracle-app` now uses the
+  regenerated SDK (Ruling 17) and calls `GET /agent/v1/balances` on `maya-node`, while
+  `agent_node` does not yet populate `booked_display` and `live_display` in
+  `format_account_balances` (`protocol/wwaa_services/agent_node/runtime/status.py:516`).
+  Exact container log lines captured during the smoke run:
+  - `turnover-oracle-app`:
+    ```text
+    INFO:     10.213.77.154:52400 - "GET / HTTP/1.1" 502 Bad Gateway
+    ```
+  - `maya-node`:
+    ```text
+    {"duration_ms":102.76,"event":"http_request","listener":"api","method":"GET","node_id":"maya-node","path":"/agent/v1/principal","status":200}
+    {"duration_ms":2172.07,"event":"http_request","listener":"api","method":"GET","node_id":"maya-node","path":"/agent/v1/meta","status":200}
+    ERROR:    Exception in ASGI application
+    ...
+      File "/opt/wwaa/protocol/wwaa_services/agent_node/api_contract.py", line 1510, in get_balances
+        return await _invoke(backend.get_balances, caller)
+      File "/opt/wwaa/protocol/wwaa_services/agent_node/runtime/engine.py", line 527, in get_balances
+        balances=[BalanceEntry.model_validate(r) for r in rows],
+    pydantic_core._pydantic_core.ValidationError: 2 validation errors for BalanceEntry
+    booked_display
+      Field required [type=missing, input_value={'account_ref': 'spendabl...poch': '0', 'live': '0'}, input_type=dict]
+    live_display
+      Field required [type=missing, input_value={'account_ref': 'spendabl...poch': '0', 'live': '0'}, input_type=dict]
+    ```
+  `deploy/smoke/topo_smoke.py` classifies `host-page-8085` as a `known-failure` behind
+  `ENFORCE_PUBLISHER_NODE_DISPLAY = False` **only** when HTTP 502 is corroborated by a
+  `ValidationError` for missing `*_display` fields in `maya-node`'s logs; any other failure
+  remains a hard `FAIL`.
+- **Unchanged switches**: `ENFORCE_LEDGER_WARM_RESTART = False` (`CR-0D-LEDGER-01`) and
+  `ENFORCE_NOMAD_EMPTY_NODE_PAGE = False` (`CR-0D-NOMAD-01`) remain unchanged while their
+  upstream fix rounds are in flight.
+
+### Published pages and host-resolver behaviour
+
+Every published page is bound on `127.0.0.1` only by `edge-proxy`. **The documented
+address for every page is `http://127.0.0.1:<port>`.** The `<name>.localhost` names are a
+convenience that depends on the browser's built-in `.localhost` handling and must not be
+assumed to resolve via the host OS resolver.
+
+| Service | Documented address | Browser convenience alias |
+|---|---|---|
+| `inspector` | `http://127.0.0.1:8080` | `http://inspector.localhost:8080` |
+| `wwaaa-client-app` | `http://127.0.0.1:8081` | `http://guest.localhost:8081` |
+| `openstay-host-app` | `http://127.0.0.1:8082` | `http://host.localhost:8082` |
+| `nomad-client-app` | `http://127.0.0.1:8083` | `http://nomad.localhost:8083` |
+| `scenario-runner` | `http://127.0.0.1:8084` | `http://control.localhost:8084` |
+| `turnover-oracle-app` | `http://127.0.0.1:8085` | `http://publisher.localhost:8085` |
+| `owner-console` | `http://127.0.0.1:8088` | `http://owner.localhost:8088` |
+
+Observed macOS OS-resolver records (`socket.getaddrinfo`) in Round 6:
+- Integrator smoke run (`0D.r6.smoke.log`): `host.localhost`, `nomad.localhost`, and
+  `publisher.localhost` failed (`[Errno 8] nodename nor servname provided, or not known`),
+  while `inspector.localhost`, `guest.localhost`, `control.localhost`, and
+  `owner.localhost` resolved to `127.0.0.1`.
+- Package 0D smoke run: `owner.localhost` failed (`[Errno 8] nodename nor servname
+  provided, or not known`), while the other six resolved to `127.0.0.1`.
+
+### Round 6 smoke summary (`make images`, `make images-check`, `make topo-smoke`)
+
+- `make images`: exit 0, 10 images built offline (`wwaa-poc/signer:local` 134.1 MiB,
+  `wwaa-poc/protocol:local` 157.5 MiB, apps 133.1–133.3 MiB, harness 132.7 MiB,
+  edge/vol-init/stub 113.7 MiB).
+- `make images-check`: exit 0 (`9 images locked, 2 planted violations caught`).
+- `make topo-smoke`: exit 0, **237/237 `ok`**, **0 `FAIL`**, **8 `known-failure`** lines
+  (`host-page-8083` `CR-0D-NOMAD-01`, `host-page-8085` `CR-0D-NODE-02`, and 6 warm-restart
+  services blocked by `CR-0D-LEDGER-01`).
+- Cold start: `87.856 s` (24 running + `vol-init` & `bootstrap` exited 0).
+- Warm start (20 supported services, volumes kept): `117.116 s` (all 5 public-key files and
+  all 4 app tokens unchanged).
+- Idle RSS (24 running containers): `944.8 MiB`.
+- Ruling 10 idle window: `198.12 s` (0 audit bytes on all 4 signers; byte-for-byte
+  unchanged `1,614`-byte seed-only audit on `cold-device`).
+
+---
+
 ## Round 5: `integ/trust` wiring (`WWAA_GENESIS_PATH`, standby `nomad-signer`, `WWAA_SEED_FILE`) & ledger warm-restart re-test
 
 Round 5 merges `integ/trust` (Signer round 4, Bootstrap round 2, Runtime Probes round 1)
