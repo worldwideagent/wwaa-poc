@@ -36,7 +36,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Build a post-quantum blockchain with three validators and two-of-three finalisation.
 - **Specification:** P0/P1 need no native chain (v5.3 p.71), the reference clearing design uses an ordinary SQL ledger (p.155), and a checkpoint sketch appears on p.464; common administrative control is discussed on p.241.
-- **Proof of concept:** A SQLite double-entry journal is the book of record, with hash-linked checkpoint blocks signed by three local SLH-DSA-SHAKE-128s validator processes and issuer finality at two signatures; Act 1 stack acceptance is still in progress.
+- **Proof of concept:** A SQLite double-entry journal is the book of record, with hash-linked checkpoint blocks signed by three local SLH-DSA-SHAKE-128s validator processes and issuer finality at two signatures. Act 1 runs end to end on the stack, scripted and by hand, and the M1 acceptance gate remains open.
 - **Why:** The blocks demonstrate batching and checkpoint verification without claiming a public or Byzantine-fault-tolerant network.
 - **Evidence:** protocol/wwaa_ledger/, protocol/wwaa_services/ledger_node/, tests/protocol/journal/, and tests/protocol/ledger_service/
 
@@ -126,7 +126,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Verify drafts against a mandate and active epoch, returning ALLOW, DENY, or INDETERMINATE.
 - **Specification:** The three-state result is borrowed from RGT-012 (v5.3 pp.110-111); process separation is a proposed qualification in CLI-001 and CLI-003 (p.366), not a completed profile here.
-- **Proof of concept:** The deterministic gate and isolated signer daemon exist and run in the compose stack so only ALLOW reaches the signer and uncertainty stops execution; Act 1 stack acceptance is still in progress.
+- **Proof of concept:** The deterministic gate and isolated signer daemon exist and run in the compose stack so only ALLOW reaches the signer and uncertainty stops execution. Act 1 runs end to end on the stack, and the M1 acceptance gate remains open.
 - **Why:** An explicit unknown state avoids turning missing policy or watermark evidence into permission.
 - **Evidence:** protocol/wwaa_core/broker/, protocol/wwaa_services/agent_node/runtime/gate_runner.py, protocol/wwaa_services/isolated_signer/, tests/protocol/gate/, and tests/protocol/signer/
 
@@ -155,7 +155,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Specification:** CLI-001 proposes process, credential, and IPC separation (v5.3 p.366); browser trust boundaries are discussed on p.330.
 - **Proof of concept:** Separate node, signer, and cold-device containers exist and run in compose; they still share one Docker daemon, kernel, and operator, with no hardware key store or qualified isolation boundary.
 - **Why:** Process and filesystem separation is inspectable in a local demo, but it does not remove common administrative control.
-- **Evidence:** deploy/compose.protocol.yml, deploy/images/, make smoke, and make images-check; runtime stack acceptance pending
+- **Evidence:** deploy/compose.protocol.yml, deploy/images/, make smoke, and make images-check; the M1 gate remains open
 
 ## POC-DEC-18 — The rival app demonstrates portability, not runtime independence
 
@@ -244,8 +244,8 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Design brief:** Run the fast tests and full demonstration offline, each in under sixty seconds.
 - **Specification:** The draft asks for measured scope and unresolved results to be reported (v5.3 p.438) and supplies no implementation benchmark (p.28).
 - **Proof of concept:** The target is planned only for the fast tier and the narrative on an already running stack; image builds, startup, and stack tests are reported separately.
-- **Why:** Compiling liboqs and starting containers are different operations, and no end-to-end timing has been measured on this branch.
-- **Evidence:** make bench measures primitives today; whole-run timing targets (planned; M1 and M5)
+- **Why:** Compiling liboqs and starting containers are different operations. A scripted Act 1 run measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026; that measurement is not an accepted sixty-second gate.
+- **Evidence:** README records the Act 1 timings; make bench measures primitives today; the sixty-second gate and four-act timing remain planned (planned; M1 and M5)
 
 ## POC-DEC-28 — A read-only inspector and separate control page replace one dashboard
 
@@ -261,7 +261,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Use a flat repository, one root Dockerfile and compose file, and bare host pytest.
 - **Specification:** The draft leaves deployment process separation to implementations (v5.3 p.366); no repository layout is prescribed.
-- **Proof of concept:** The protocol, bridge, application, and harness trees follow the approved plan; four applications, the SDK, the protocol services, per-plane images, and compose files exist, while Act 1 stack acceptance and later milestones remain in progress.
+- **Proof of concept:** The protocol, bridge, application, and harness trees follow the approved plan; four applications, the SDK, the protocol services, per-plane images, and compose files exist. Act 1 runs end to end on the stack and the M1 gate remains open; later milestones remain in progress.
 - **Why:** Separate distributions make imports and installed capabilities inspectable and keep application tests away from protocol code.
 - **Evidence:** Makefile, deploy/base/Dockerfile, deploy/images/, docker-compose.yml, sdk/wwaa_app_sdk/, apps/, protocol/, scenarios/, and tools/wp_check.py
 
