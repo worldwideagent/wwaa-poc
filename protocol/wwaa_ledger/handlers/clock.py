@@ -25,7 +25,14 @@ def apply_clock(payload: Mapping[str, Any]) -> Effect:
     end = parse_index(payload["to_epoch"])
     if start != current.books.epoch or end != start + 1:
         raise ClockRejected("clock advance must be the next epoch")
-    due = current.journal.due_holds()
+    # Ruling 18 (R1): a frozen-only slice (principal == frozen_slice > 0) does not stop
+    # the clock at limit_epoch; it waits until bilateral disposition or slice limit
+    # (limit_epoch + claim_window_epochs).
+    due = tuple(
+        hold
+        for hold in current.journal.due_holds()
+        if not (hold.frozen_slice > 0 and hold.principal == hold.frozen_slice)
+    )
     if due:
         hold = due[0]
         raise ClockRejected(

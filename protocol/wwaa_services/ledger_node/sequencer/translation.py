@@ -2,7 +2,7 @@
 
 Shared between the keyless sequencer and the three validators so every replica
 executes the exact same deterministic state transition and arrives at identical
-sub-state digests (``wwaa_ledger.state.substate_digests``) and checkpoint roots.
+sub-state digests (``replica_substates``) and checkpoint roots.
 
 Honesty note:
 - This module implements a local, permissioned chain operated by one operator
@@ -13,26 +13,12 @@ Honesty note:
   block-attested account snapshots (spec p. 576; review U-09), never reading
   policy epochs or keys from inbound envelopes.
 - Co-signed observations use ``wwaa_core.wwap.verify_cosigned`` (spec p. 497).
-- Documented PoC shims (listed under CHANGE REQUESTS):
-  1. ``BOND_POST`` claimant shim: ``deploy/seed/seed.v1.json`` sets
-     ``bond.terms.claimant = "commons:reserve"``, while
-     ``wwaa_ledger.handlers.bond.apply_post`` requires a ``spendable:`` ref.
-     Exempt claimant refs are mapped deterministically to
-     ``spendable:<ref-with-hyphens>``.
-  2. Hold ``default_action`` shim: ``terms.holds[]`` has no ``default_action``
-     field; lines whose ``release_rule_digest`` equals
-     ``DEFAULT_SETTLE_RULE_DIGEST`` default to ``"settle"``, others to
-     ``"release"``.
-  3. Initial policy epoch 1 shim: ``Genesis`` starts accounts at policy epoch
-     1, while ``wwaa_ledger.handlers.policy`` defaults missing rows to 0.
-     Genesis block 0 seeds epoch 0 -> 1 rows; the first post-genesis update
-     (1 -> 2) accepts ``predecessor_update_digest`` equal to either ``None``
-     or the genesis update digest.
-  4. Co-signed observation submission shim: ``vouch.instruction`` carries only
-     ``basis_digest``, so callers submit ``obs.cosigned`` as an envelope on
-     ``/ledger/v1/ops`` first; the sequencer verifies both signatures and
-     attaches that envelope to the consuming ``HOLD_SETTLE`` block so every
-     validator re-verifies it independently.
+- Contract Amendments 2 through 6 (Rulings 11, 14, 16, 18) are adopted in full:
+  frozen journal supplement records (``ledger.supplement.*``), explicit
+  ``default_action``, ``claim_window_epochs``, and ``settle_slot`` on
+  ``terms.holds[]``, ``signed.context.mandate_digest``,
+  ``auth.mandate.delegate_key_id``, ``LEDGER_PRINCIPAL``, inline equivocation
+  bodies, and ``OPERATION_ID_MISMATCH``. All prior stand-ins have been deleted.
 
 This module never imports ``wwaa_core.crypto_pq.secret``.
 """
@@ -40,12 +26,12 @@ This module never imports ``wwaa_core.crypto_pq.secret``.
 from __future__ import annotations
 
 import copy
-import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import (
     CanonicalError,
     dumps,
@@ -57,37 +43,194 @@ from wwaa_core.canonical import (
 )
 from wwaa_core.crypto_pq import SIG_SUITES
 from wwaa_core.crypto_pq.public import verify as pq_verify
-from wwaa_core.demurrage_q64 import Account
-from wwaa_core.dst import digest, digest_text, parse_digest_text
+from wwaa_core.demurrage_q64 import Account, value_at
+from wwaa_core.dst import digest, digest_text, parse_digest_text, tag_for
 from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.types import SchemaError, record_digest, validate
+from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_core.types.signing import SignPurpose
+from wwaa_core.vouch.bond import BondTerms, scheduled_loss
 from wwaa_core.vouch.holds import Hold, refund_on_breach
 from wwaa_core.vouch.holds import release as vouch_release
-from wwaa_core.wwap import AccountSnapshot, NonceStore, verify_cosigned, verify_envelope
+from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy
+from wwaa_core.wwap import (
+    AccountSnapshot,
+    MemoryNonceStore,
+    NonceStore,
+    verify_cosigned,
+    verify_envelope,
+)
 from wwaa_ledger.apply import ApplyResult
 from wwaa_ledger.checkpoint import canonical_leaf_bytes
 from wwaa_ledger.evidence import verify_equivocation_evidence
+from wwaa_ledger.handlers.books import kind_of
 from wwaa_ledger.journal import Journal, JournalError
-from wwaa_ledger.sql import SCHEMA_SQL
+from wwaa_ledger.quorum import SigningProfile
 from wwaa_ledger.sql.effects import HoldDraft
-from wwaa_ledger.txtypes import PAYLOAD_TYPE, LedgerOp, is_account_ref, is_exempt
+from wwaa_ledger.state import substate_digests
+from wwaa_ledger.txtypes import PAYLOAD_TYPE, LedgerOp, is_account_ref
 
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.contract import ValidatorProposalRequest
 
-# Well-known release_rule_digest marker selecting default_action="settle" on HOLD_OPEN.
-DEFAULT_SETTLE_RULE_DIGEST: str = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
-DEFAULT_RELEASE_RULE_DIGEST: str = digest_text(digest("wwaa-poc/v1/terms", b"default:release"))
+LEDGER_DERIVED_ID_PREFIX = "sys:"
+CALLER_DERIVED_ID_PREFIX = "op:"
 
 
 class TranslationRejected(Exception):
     """Deterministic domain or verification refusal with a frozen ``ReasonCode``."""
 
+    def __init__(
+        self,
+        reason: ReasonCode,
+        detail: str,
+        *,
+        authenticated: bool = False,
+    ) -> None:
+        self.reason = reason
+        self.detail = detail
+        self.authenticated = authenticated
+        super().__init__(detail)
+
+
+class TranslationIndeterminate(Exception):
+    """Non-final indeterminate verification outcome (e.g. stale watermark / future policy epoch)."""
+
     def __init__(self, reason: ReasonCode, detail: str) -> None:
         self.reason = reason
         self.detail = detail
         super().__init__(detail)
+
+
+def validate_caller_operation_id(operation_id: str) -> None:
+    """Refuse caller operation ids inside the reserved ledger-derived namespace (Ruling 18 R2)."""
+    if operation_id.lower().startswith(LEDGER_DERIVED_ID_PREFIX):
+        raise TranslationRejected(
+            ReasonCode.GRANT_RESTRICTED,
+            f"caller operation_id {operation_id!r} uses reserved prefix {LEDGER_DERIVED_ID_PREFIX!r}",
+            authenticated=False,
+        )
+
+
+def derive_system_tx_id(kind: str, *parts: str) -> str:
+    """Derive a collision-free ledger-derived tx id in the reserved ``sys:`` namespace (R2)."""
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps({"kind": kind, "parts": list(parts)}),
+    ).hex()
+    clean_kind = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in kind.lower())
+    return f"{LEDGER_DERIVED_ID_PREFIX}{clean_kind}:{raw[:32]}"
+
+
+def derive_caller_tx_id(
+    account_scope: str,
+    kind: str,
+    caller_op_id: str,
+    *parts: str,
+) -> str:
+    """Derive a collision-free ledger-owned tx id / idem key in the ``op:`` namespace (Ruling 20).
+
+    Scoped to ``account_scope`` and derived strictly from signed envelope fields
+    so callers can never collide with ``sys:`` ledger-derived ids and validators
+    independently re-derive every identifier without copying from the proposal.
+    """
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps(
+            {
+                "ns": "caller",
+                "account_scope": account_scope,
+                "kind": kind,
+                "caller_op_id": caller_op_id,
+                "parts": list(parts),
+            }
+        ),
+    ).hex()
+    clean_kind = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in kind.lower())
+    return f"{CALLER_DERIVED_ID_PREFIX}{clean_kind}:{raw[:32]}"
+
+
+def derive_op_store_key(account_scope: str, operation_id: str) -> str:
+    """Derive an account-scoped storage key for ``SequencerStore.operations`` (Ruling 20 S14)."""
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps({"ns": "op_store", "account_scope": account_scope, "operation_id": operation_id}),
+    ).hex()
+    return f"opk:{raw[:48]}"
+
+
+def derive_idem_store_key(account_scope: str, idempotency_key: str) -> str:
+    """Derive an account-scoped storage key for HTTP ``Idempotency-Key`` (Ruling 20 S14)."""
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps(
+            {
+                "ns": "idem_store",
+                "account_scope": account_scope,
+                "idempotency_key": idempotency_key,
+            }
+        ),
+    ).hex()
+    return f"idk:{raw[:48]}"
+
+
+def extract_envelope_scope(envelope: Mapping[str, Any]) -> tuple[str, str | None]:
+    """Return ``(account_scope, record_digest_key_seed)`` for an inbound envelope (Ruling 20 S7/S14).
+
+    - Single-signer envelopes scope to ``acct:<account_id>``.
+    - Cold-root-signed ``auth.mandate`` scopes to ``acct:<principal_id>`` with
+      record-digest seed ``mandate:<principal_id>:<mandate_digest>`` so
+      re-registration is idempotent by record digest scoped to that account.
+    - Multi-signature ``obs.statement`` (2 signatures) scopes to
+      ``multi:obs.statement`` with record-digest seed ``obs.statement:<stmt_digest>``.
+    - Bilateral ``dispute.disposition`` (2 signatures) scopes to the sorted signer pair.
+    - Malformed / unsigned envelopes return ``("unauthenticated", None)``.
+    """
+    if not isinstance(envelope, Mapping):
+        return "unauthenticated", None
+    raw_type = envelope.get("type")
+    raw_payload = envelope.get("payload")
+    raw_att = envelope.get("att")
+    if not isinstance(raw_type, str) or not isinstance(raw_att, list) or not raw_att:
+        return "unauthenticated", None
+
+    if raw_type == "auth.mandate" and isinstance(raw_payload, Mapping):
+        principal = raw_payload.get("principal_id")
+        if isinstance(principal, str) and principal:
+            try:
+                validated = validate("auth.mandate", dict(raw_payload))
+                m_dig = digest_text(record_digest("auth.mandate", validated))
+                return f"acct:{principal}", f"mandate:{principal}:{m_dig}"
+            except (SchemaError, CanonicalError, ValueError):
+                return f"acct:{principal}", None
+        return "unauthenticated", None
+
+    if raw_type == "obs.statement" and len(raw_att) == 2 and isinstance(raw_payload, Mapping):
+        try:
+            validated = validate("obs.statement", dict(raw_payload))
+            s_dig = digest_text(record_digest("obs.statement", validated))
+            return "multi:obs.statement", f"obs.statement:{s_dig}"
+        except (SchemaError, CanonicalError, ValueError):
+            return "multi:obs.statement", None
+
+    if raw_type == "dispute.disposition" and len(raw_att) == 2:
+        accts: list[str] = []
+        for blk in raw_att:
+            if isinstance(blk, Mapping) and isinstance(blk.get("ctx"), Mapping):
+                acct = blk["ctx"].get("account_id")
+                if isinstance(acct, str) and acct:
+                    accts.append(acct)
+        if len(accts) == 2:
+            return f"bilateral:{','.join(sorted(accts))}", None
+        return "unauthenticated", None
+
+    if len(raw_att) == 1:
+        blk = raw_att[0]
+        if isinstance(blk, Mapping) and isinstance(blk.get("ctx"), Mapping):
+            acct = blk["ctx"].get("account_id")
+            if isinstance(acct, str) and acct:
+                return f"acct:{acct}", None
+    return "unauthenticated", None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +281,7 @@ class VerifiedObservationRecord:
 
     cosigned_digest: str
     statement_digest: str
+    subject_ref: str
     slot: str
     kind: str
     account_ids: tuple[str, str]
@@ -148,6 +292,7 @@ class VerifiedObservationRecord:
         return {
             "cosigned_digest": self.cosigned_digest,
             "statement_digest": self.statement_digest,
+            "subject_ref": self.subject_ref,
             "slot": self.slot,
             "kind": self.kind,
             "account_ids": list(self.account_ids),
@@ -162,6 +307,7 @@ class VerifiedObservationRecord:
         return cls(
             cosigned_digest=str(data["cosigned_digest"]),
             statement_digest=str(data["statement_digest"]),
+            subject_ref=str(data["subject_ref"]),
             slot=str(data["slot"]),
             kind=str(data["kind"]),
             account_ids=(str(a0), str(a1)),
@@ -206,9 +352,14 @@ class ReplicaMetadata:
     pinned_terms: dict[str, PinnedTermsRecord] = field(default_factory=dict)
     hold_terms: dict[str, str] = field(default_factory=dict)
     verified_observations: dict[str, VerifiedObservationRecord] = field(default_factory=dict)
+    consumed_observations: set[str] = field(default_factory=set)
     royalty_policies: dict[str, dict[str, Any]] = field(default_factory=dict)
     use_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     used_utilization_events: set[str] = field(default_factory=set)
+    registered_mandates: dict[str, dict[str, Any]] = field(default_factory=dict)
+    signed_bodies: dict[str, dict[str, Any]] = field(default_factory=dict)
+    equivocation_findings: set[tuple[str, str, str]] = field(default_factory=set)
+    decision_holds: dict[str, str] = field(default_factory=dict)
     nonces: set[tuple[str, str]] = field(default_factory=set)
     history_leaves_hex: list[str] = field(default_factory=list)
 
@@ -255,12 +406,61 @@ class ReplicaMetadata:
             pinned_terms=dict(self.pinned_terms),
             hold_terms=dict(self.hold_terms),
             verified_observations=dict(self.verified_observations),
+            consumed_observations=set(self.consumed_observations),
             royalty_policies=copy.deepcopy(self.royalty_policies),
             use_receipts=copy.deepcopy(self.use_receipts),
             used_utilization_events=set(self.used_utilization_events),
+            registered_mandates=copy.deepcopy(self.registered_mandates),
+            signed_bodies=copy.deepcopy(self.signed_bodies),
+            equivocation_findings=set(self.equivocation_findings),
+            decision_holds=dict(self.decision_holds),
             nonces=set(self.nonces),
             history_leaves_hex=list(self.history_leaves_hex),
         )
+
+    def state_digest(self) -> str:
+        """Deterministic digest over all decision-relevant metadata (Ruling 12, findings 7/12/14).
+
+        Bound into the checkpoint's ``registry`` compartment so sequencer and
+        validators prove identical registration, key, mandate, nonce, and
+        consumption state at every block.
+        """
+        doc = {
+            "compartment": "registry",
+            "account_policy_states": self.account_policy_states,
+            "account_keysets": self.account_keysets,
+            "account_keys": self.account_keys,
+            "delegate_bindings": self.delegate_bindings,
+            "writer_fences": self.writer_fences,
+            "last_external_update": self.last_external_update,
+            "genesis_update_digests": self.genesis_update_digests,
+            "pinned_terms": {k: v.to_dict() for k, v in sorted(self.pinned_terms.items())},
+            "hold_terms": self.hold_terms,
+            "verified_observations": {
+                k: {
+                    "cosigned_digest": v.cosigned_digest,
+                    "statement_digest": v.statement_digest,
+                    "subject_ref": v.subject_ref,
+                    "slot": v.slot,
+                    "kind": v.kind,
+                    "account_ids": list(v.account_ids),
+                    "signer_key_ids": list(v.signer_key_ids),
+                }
+                for k, v in sorted(self.verified_observations.items())
+            },
+            "consumed_observations": sorted(self.consumed_observations),
+            "royalty_policies": self.royalty_policies,
+            "use_receipts": self.use_receipts,
+            "used_utilization_events": sorted(self.used_utilization_events),
+            "registered_mandates": self.registered_mandates,
+            "signed_bodies": self.signed_bodies,
+            "equivocation_findings": sorted(
+                [kid, d0, d1] for kid, d0, d1 in self.equivocation_findings
+            ),
+            "decision_holds": self.decision_holds,
+            "nonces": sorted([kid, nonce] for kid, nonce in self.nonces),
+        }
+        return digest_text(digest(tag_for("ledger.substate.root"), dumps(doc)))
 
     def nonce_store(self) -> NonceStore:
         return _SetNonceStore(self.nonces)
@@ -301,9 +501,16 @@ class ReplicaMetadata:
             "verified_observations": {
                 k: v.to_dict() for k, v in self.verified_observations.items()
             },
+            "consumed_observations": sorted(self.consumed_observations),
             "royalty_policies": copy.deepcopy(self.royalty_policies),
             "use_receipts": copy.deepcopy(self.use_receipts),
             "used_utilization_events": sorted(self.used_utilization_events),
+            "registered_mandates": copy.deepcopy(self.registered_mandates),
+            "signed_bodies": copy.deepcopy(self.signed_bodies),
+            "equivocation_findings": sorted(
+                [kid, d0, d1] for kid, d0, d1 in self.equivocation_findings
+            ),
+            "decision_holds": dict(self.decision_holds),
             "nonces": sorted([kid, nonce] for kid, nonce in self.nonces),
             "history_leaves_hex": list(self.history_leaves_hex),
         }
@@ -326,26 +533,41 @@ class ReplicaMetadata:
                 k: VerifiedObservationRecord.from_dict(v)
                 for k, v in data["verified_observations"].items()
             },
+            consumed_observations=set(data.get("consumed_observations", ())),
             royalty_policies=copy.deepcopy(dict(data["royalty_policies"])),
             use_receipts=copy.deepcopy(dict(data["use_receipts"])),
             used_utilization_events=set(data["used_utilization_events"]),
+            registered_mandates=copy.deepcopy(dict(data.get("registered_mandates", {}))),
+            signed_bodies=copy.deepcopy(dict(data.get("signed_bodies", {}))),
+            equivocation_findings={
+                (str(t[0]), str(t[1]), str(t[2]))
+                for t in data.get("equivocation_findings", ())
+            },
+            decision_holds=dict(data.get("decision_holds", {})),
             nonces={(str(pair[0]), str(pair[1])) for pair in data["nonces"]},
             history_leaves_hex=[str(h) for h in data["history_leaves_hex"]],
         )
 
 
-def open_threadsafe_journal(path: str | Path = ":memory:") -> Journal:
-    """Open a ``Journal`` with ``check_same_thread=False`` for mutex-guarded service threads."""
-    connection = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.executescript(SCHEMA_SQL)
-    return Journal(connection)
+def replica_substates(journal: Journal, meta: ReplicaMetadata) -> dict[str, str]:
+    """Return every journal sub-state digest plus the ``registry`` metadata digest."""
+    roots = substate_digests(journal)
+    roots["registry"] = meta.state_digest()
+    return roots
+
+
+def open_threadsafe_journal(
+    path: str | Path = ":memory:",
+    *,
+    ledger_principal: str | None = None,
+) -> Journal:
+    """Open a ``Journal`` with ``check_same_thread=False`` (safe on existing databases)."""
+    return Journal.open(path, check_same_thread=False, ledger_principal=ledger_principal)
 
 
 def clone_journal_in_memory(source: Journal) -> Journal:
     """Create a fast, isolated in-memory clone of ``source`` via SQLite backup."""
-    staged = open_threadsafe_journal(":memory:")
+    staged = open_threadsafe_journal(":memory:", ledger_principal=source.ledger_principal)
     source.connection.backup(staged.connection)
     return staged
 
@@ -358,7 +580,7 @@ def derive_line_id(prefix: str, suffix: str) -> str:
         cleaned = "x" + cleaned
     if len(cleaned) <= 128:
         return cleaned
-    tag = digest("wwaa-poc/v1/ledger.transaction", raw.encode("utf-8"))[:16].hex()
+    tag = digest(tag_for("ledger.transaction"), raw.encode("utf-8"))[:16].hex()
     return f"{cleaned[:95]}:{tag}"
 
 
@@ -380,27 +602,15 @@ def build_wire_tx(tx_header: Mapping[str, Any], result: ApplyResult) -> dict[str
     )
 
 
-def _shim_bond_claimant(raw_claimant: str) -> str:
-    """Map ``bond.terms.claimant`` to a ``spendable:`` ref accepted by ``wwaa_ledger``.
-
-    PoC shim (CHANGE REQUEST): ``seed.v1.json`` uses ``commons:reserve``, whereas
-    ``wwaa_ledger.handlers.bond.apply_post`` requires ``kind_of(claimant) == 'spendable'``.
-    """
-    if raw_claimant.startswith("spendable:"):
-        return raw_claimant
-    if is_exempt(raw_claimant):
-        return f"spendable:{raw_claimant.replace(':', '-')}"
-    if is_account_ref(raw_claimant):
-        return f"spendable:{raw_claimant.split(':', 1)[1]}"
-    return f"spendable:{raw_claimant}"
-
-
 def genesis_operations(genesis: Genesis, meta: ReplicaMetadata) -> list[PlannedTx]:
     """Build the deterministic height-zero transaction list from ``genesis``.
 
     Applies ``genesis.initial_ledger_ops`` (``ISSUE_FIXTURE`` then ``BOND_POST``)
     followed by deterministic ``0 -> initial_policy_epoch`` ``POLICY_UPDATE``
     rows so ``wwaa_ledger.handlers.policy`` matches genesis policy epoch 1.
+    Under Amendment 2, bond default beneficiaries may be commons accounts
+    directly (no claimant shim) and ``account.policy_state`` carries
+    ``update_digest``.
     """
     planned: list[PlannedTx] = []
     for idx, init_op in enumerate(genesis.initial_ledger_ops):
@@ -415,12 +625,18 @@ def genesis_operations(genesis: Genesis, meta: ReplicaMetadata) -> list[PlannedT
                     ReasonCode.TERMS_NOT_PINNED,
                     f"genesis bond terms missing for {terms_digest}",
                 )
-            supplement = {
-                "claimant_account": _shim_bond_claimant(str(bond_terms["claimant"])),
-                "loss_unit": str(bond_terms["base_amount"]),
-                "cap_amount": str(bond_terms["cap_amount"]),
-                "response_window_epochs": str(bond_terms["response_window_epochs"]),
-            }
+            raw_claimant = str(bond_terms["claimant"])
+            claimant_ref = raw_claimant if is_account_ref(raw_claimant) else f"spendable:{raw_claimant}"
+            supplement = validate(
+                "ledger.supplement.bond_post",
+                {
+                    "schema": "wwaa-poc/ledger.supplement.bond_post/1",
+                    "claimant_account": claimant_ref,
+                    "loss_unit": str(bond_terms["base_amount"]),
+                    "cap_amount": str(bond_terms["cap_amount"]),
+                    "response_window_epochs": str(bond_terms["response_window_epochs"]),
+                },
+            )
         planned.append(
             PlannedTx(
                 tx_header={
@@ -463,6 +679,10 @@ def genesis_operations(genesis: Genesis, meta: ReplicaMetadata) -> list[PlannedT
         )
         upd_digest = digest_text(record_digest("auth.policy_update", gen_update))
         meta.genesis_update_digests[acct_id] = upd_digest
+        if acct_id in meta.account_policy_states:
+            ps_with_digest = dict(meta.account_policy_states[acct_id])
+            ps_with_digest["update_digest"] = upd_digest
+            meta.account_policy_states[acct_id] = validate("account.policy_state", ps_with_digest)
         payload = validate(
             PAYLOAD_TYPE[LedgerOp.POLICY_UPDATE],
             {
@@ -471,6 +691,14 @@ def genesis_operations(genesis: Genesis, meta: ReplicaMetadata) -> list[PlannedT
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.POLICY_UPDATE], payload))
+        pol_supp = validate(
+            "ledger.supplement.policy_update",
+            {
+                "schema": "wwaa-poc/ledger.supplement.policy_update/1",
+                "policy_update": gen_update,
+                "checkpoint_digest": genesis.ledger.genesis_checkpoint_digest,
+            },
+        )
         planned.append(
             PlannedTx(
                 tx_header={
@@ -485,13 +713,548 @@ def genesis_operations(genesis: Genesis, meta: ReplicaMetadata) -> list[PlannedT
                     "postings": [],
                 },
                 payload=payload,
-                supplement={
-                    "policy_update": gen_update,
-                    "checkpoint_digest": genesis.ledger.genesis_checkpoint_digest,
-                },
+                supplement=pol_supp,
             )
         )
     return planned
+
+
+def _hold_line_for(pinned: PinnedTermsRecord, hold_id: str) -> dict[str, Any]:
+    """Return the ``terms.holds[]`` entry for ``hold_id``."""
+    for line in pinned.terms.get("holds", []):
+        if str(line["hold_id"]) == hold_id:
+            return line
+    raise TranslationRejected(
+        ReasonCode.TERMS_NOT_PINNED,
+        f"hold {hold_id!r} not found in pinned terms",
+    )
+
+
+def _slice_limit_epoch(hold_row: HoldDraft, hold_line: Mapping[str, Any]) -> int:
+    """Return the frozen slice's deadline: ``limit_epoch + claim_window_epochs`` (0 if absent, R1)."""
+    raw_cw = hold_line.get("claim_window_epochs")
+    claim_window = 0 if raw_cw is None else parse_index(raw_cw)
+    return hold_row.limit_epoch + claim_window
+
+
+def _find_unused_rights_split(
+    pinned: PinnedTermsRecord,
+    meta: ReplicaMetadata,
+    *,
+    consume: bool,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Resolve rights dependency split in canonical receipt-digest order (R3/R10).
+
+    Returns ``(rights_ok, supplement)``:
+    - When ``terms.rights_dependencies`` is empty: ``(True, None)``.
+    - When a rights dependency exists and a registered ``royalty_policy`` plus an
+      unused matching ``rights.use_receipt`` exist (smallest receipt digest first):
+      marks the utilization event used (if ``consume``) and returns ``(True, supplement)``.
+    - Otherwise returns ``(False, None)``.
+    """
+    rights_deps = pinned.terms.get("rights_dependencies", [])
+    if not rights_deps:
+        return True, None
+    dep = rights_deps[0]
+    rpol_digest = str(dep["royalty_policy_digest"])
+    bom_digest = str(dep["bom_revision_digest"])
+    policy = meta.royalty_policies.get(rpol_digest)
+    if policy is None:
+        return False, None
+    # R3: scan receipts in deterministic digest order, skipping already-consumed events.
+    for _rec_digest, receipt in sorted(meta.use_receipts.items(), key=lambda kv: kv[0]):
+        if (
+            receipt["royalty_policy_digest"] == rpol_digest
+            and receipt["bom_revision_digest"] == bom_digest
+        ):
+            util_id = str(receipt["utilization_event_digest"])
+            if util_id not in meta.used_utilization_events:
+                if consume:
+                    meta.used_utilization_events.add(util_id)
+                supp = validate(
+                    "ledger.supplement.hold_settle",
+                    {
+                        "schema": "wwaa-poc/ledger.supplement.hold_settle/1",
+                        "fee": str(dep["fee"]),
+                        "weights": _build_royalty_weights(policy),
+                    },
+                )
+                return True, supp
+    return False, None
+
+
+def _plan_due_hold_default(
+    hold_row: HoldDraft,
+    *,
+    epoch: int,
+    genesis: Genesis,
+    meta: ReplicaMetadata,
+    tx_id: str | None = None,
+    idem_key: str | None = None,
+) -> PlannedTx:
+    """Build the deterministic ledger-principal time-limit default tx for ``hold_row`` (R1/R2/R10).
+
+    Handles both unfrozen holds (``frozen_slice == 0``) and the undisputed
+    remainder of a partial-slice hold (``0 < frozen_slice < principal``).
+    For a rights-dependent ``settle`` default with no unused use receipt,
+    executes as ``release`` instead of failing or silently skipping the fee (R10).
+    """
+    pinned = meta.pinned_terms.get(hold_row.term_cid)
+    if pinned is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"pinned terms missing for due hold {hold_row.hold_id!r}",
+        )
+    ledger_id = LEDGER_PRINCIPAL
+    exhausted = hold_row.principal - hold_row.frozen_slice
+
+    if hold_row.default_action == "settle" and exhausted > 0:
+        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=False)
+        fee_fits = supplement is None or parse_amount(supplement["fee"]) <= exhausted
+        if rights_ok and fee_fits:
+            # Consume receipt now that we are committing to settle.
+            _, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+            derived_id = derive_system_tx_id("time-limit-settle", hold_row.hold_id, str(epoch))
+            final_tx_id = tx_id or derived_id
+            final_idem = idem_key or derived_id
+            basis = digest_text(
+                digest(
+                    tag_for("ledger.payload.hold_settle"),
+                    f"time-limit:{hold_row.hold_id}:{epoch}".encode("ascii"),
+                )
+            )
+            settle_payload = validate(
+                PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
+                {
+                    "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE]}/1",
+                    "asset_id": hold_row.asset_id,
+                    "exponent": genesis.ledger.exponent,
+                    "hold_id": hold_row.hold_id,
+                    "hold_account": hold_row.hold_account,
+                    "payee_account": f"spendable:{pinned.payee_id}",
+                    "amount": format_amount(exhausted),
+                    "basis_digest": basis,
+                },
+            )
+            p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
+            return PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": final_tx_id,
+                    "op": LedgerOp.HOLD_SETTLE.value,
+                    "idem_key": final_idem,
+                    "principal_id": ledger_id,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=settle_payload,
+                supplement=supplement,
+            )
+
+    # default_action == "release" OR R10 rights fallback to release.
+    if hold_row.frozen_slice > 0 and hold_row.principal > hold_row.frozen_slice:
+        live = value_at(Account(hold_row.booked, hold_row.ref_epoch), epoch)
+        payer_return = live - hold_row.frozen_slice
+    else:
+        computed = vouch_release(_as_vouch_hold(hold_row), epoch)
+        payer_return = computed.payer_amount
+    derived_id = derive_system_tx_id("time-limit-release", hold_row.hold_id, str(epoch))
+    final_tx_id = tx_id or derived_id
+    final_idem = idem_key or derived_id
+    basis = digest_text(
+        digest(
+            tag_for("ledger.payload.hold_release"),
+            f"time-limit:{hold_row.hold_id}:{epoch}".encode("ascii"),
+        )
+    )
+    rel_payload = validate(
+        PAYLOAD_TYPE[LedgerOp.HOLD_RELEASE],
+        {
+            "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_RELEASE]}/1",
+            "asset_id": hold_row.asset_id,
+            "exponent": genesis.ledger.exponent,
+            "hold_id": hold_row.hold_id,
+            "hold_account": hold_row.hold_account,
+            "payer_account": hold_row.payer_account,
+            "amount": format_amount(payer_return),
+            "basis_digest": basis,
+        },
+    )
+    p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_RELEASE], rel_payload))
+    return PlannedTx(
+        tx_header={
+            "schema": "wwaa-poc/ledger.transaction/1",
+            "tx_id": final_tx_id,
+            "op": LedgerOp.HOLD_RELEASE.value,
+            "idem_key": final_idem,
+            "principal_id": ledger_id,
+            "payload_digest": p_digest,
+            "reversal_of": None,
+            "decision_ref": None,
+            "postings": [],
+        },
+        payload=rel_payload,
+        supplement=None,
+    )
+
+
+def _plan_due_slice_default(
+    hold_row: HoldDraft,
+    *,
+    epoch: int,
+    genesis: Genesis,
+    meta: ReplicaMetadata,
+    tx_id: str | None = None,
+    idem_key: str | None = None,
+) -> PlannedTx:
+    """Build the ledger-principal default tx for a frozen-only slice at ``slice_limit`` (R1/R2/R10)."""
+    assert hold_row.frozen_slice > 0 and hold_row.principal == hold_row.frozen_slice
+    assert hold_row.frozen_account is not None
+    pinned = meta.pinned_terms.get(hold_row.term_cid)
+    if pinned is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"pinned terms missing for due frozen slice {hold_row.hold_id!r}",
+        )
+    ledger_id = LEDGER_PRINCIPAL
+    live = value_at(Account(hold_row.booked, hold_row.ref_epoch), epoch)
+
+    if hold_row.default_action == "settle":
+        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=False)
+        if rights_ok and supplement is not None:
+            settle_basis = min(hold_row.frozen_slice, live)
+            if parse_amount(supplement["fee"]) <= settle_basis:
+                _, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+                derived_id = derive_system_tx_id("slice-limit-settle", hold_row.hold_id, str(epoch))
+                final_tx_id = tx_id or derived_id
+                final_idem = idem_key or derived_id
+                basis = digest_text(
+                    digest(
+                        tag_for("ledger.payload.hold_settle"),
+                        f"slice-limit:{hold_row.hold_id}:{epoch}".encode("ascii"),
+                    )
+                )
+                settle_payload = validate(
+                    PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
+                    {
+                        "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE]}/1",
+                        "asset_id": hold_row.asset_id,
+                        "exponent": genesis.ledger.exponent,
+                        "hold_id": hold_row.hold_id,
+                        "hold_account": hold_row.hold_account,
+                        "payee_account": f"spendable:{pinned.payee_id}",
+                        "amount": format_amount(settle_basis),
+                        "basis_digest": basis,
+                    },
+                )
+                p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
+                return PlannedTx(
+                    tx_header={
+                        "schema": "wwaa-poc/ledger.transaction/1",
+                        "tx_id": final_tx_id,
+                        "op": LedgerOp.HOLD_SETTLE.value,
+                        "idem_key": final_idem,
+                        "principal_id": ledger_id,
+                        "payload_digest": p_digest,
+                        "reversal_of": None,
+                        "decision_ref": None,
+                        "postings": [],
+                    },
+                    payload=settle_payload,
+                    supplement=supplement,
+                )
+        elif rights_ok and supplement is None:
+            # Settle default with no rights dependency -> dispose full frozen slice to payee.
+            derived_id = derive_system_tx_id("slice-limit-dispose-settle", hold_row.hold_id, str(epoch))
+            final_tx_id = tx_id or derived_id
+            final_idem = idem_key or derived_id
+            disp_digest = digest_text(
+                digest(
+                    tag_for("ledger.payload.hold_dispose"),
+                    f"slice-limit-settle:{hold_row.hold_id}:{epoch}".encode("ascii"),
+                )
+            )
+            disp_payload = validate(
+                PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE],
+                {
+                    "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE]}/1",
+                    "asset_id": hold_row.asset_id,
+                    "exponent": genesis.ledger.exponent,
+                    "hold_id": hold_row.hold_id,
+                    "disposition_digest": disp_digest,
+                    "frozen_account": hold_row.frozen_account,
+                    "amount": format_amount(hold_row.frozen_slice),
+                },
+            )
+            supp = validate(
+                "ledger.supplement.hold_dispose",
+                {
+                    "schema": "wwaa-poc/ledger.supplement.hold_dispose/1",
+                    "payer_principal": "0",
+                    "payee_principal": format_amount(hold_row.frozen_slice),
+                    "payee_account": f"spendable:{pinned.payee_id}",
+                },
+            )
+            p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE], disp_payload))
+            return PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": final_tx_id,
+                    "op": LedgerOp.HOLD_DISPOSE.value,
+                    "idem_key": final_idem,
+                    "principal_id": ledger_id,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=disp_payload,
+                supplement=supp,
+            )
+
+    # default_action == "release" OR R10 rights fallback -> dispose full frozen slice to payer.
+    derived_id = derive_system_tx_id("slice-limit-dispose-release", hold_row.hold_id, str(epoch))
+    final_tx_id = tx_id or derived_id
+    final_idem = idem_key or derived_id
+    disp_digest = digest_text(
+        digest(
+            tag_for("ledger.payload.hold_dispose"),
+            f"slice-limit-release:{hold_row.hold_id}:{epoch}".encode("ascii"),
+        )
+    )
+    disp_payload = validate(
+        PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE],
+        {
+            "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE]}/1",
+            "asset_id": hold_row.asset_id,
+            "exponent": genesis.ledger.exponent,
+            "hold_id": hold_row.hold_id,
+            "disposition_digest": disp_digest,
+            "frozen_account": hold_row.frozen_account,
+            "amount": format_amount(hold_row.frozen_slice),
+        },
+    )
+    supp = validate(
+        "ledger.supplement.hold_dispose",
+        {
+            "schema": "wwaa-poc/ledger.supplement.hold_dispose/1",
+            "payer_principal": format_amount(hold_row.frozen_slice),
+            "payee_principal": "0",
+        },
+    )
+    p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE], disp_payload))
+    return PlannedTx(
+        tx_header={
+            "schema": "wwaa-poc/ledger.transaction/1",
+            "tx_id": final_tx_id,
+            "op": LedgerOp.HOLD_DISPOSE.value,
+            "idem_key": final_idem,
+            "principal_id": ledger_id,
+            "payload_digest": p_digest,
+            "reversal_of": None,
+            "decision_ref": None,
+            "postings": [],
+        },
+        payload=disp_payload,
+        supplement=supp,
+    )
+
+
+def _plan_due_bond_slash(
+    bond_row: Any,
+    *,
+    epoch: int,
+    genesis: Genesis,
+    tx_id: str | None = None,
+    idem_key: str | None = None,
+) -> PlannedTx:
+    """Build the deterministic ledger-principal ``BOND_SLASH`` after response window elapses (R2)."""
+    assert bond_row.freeze_decision is not None
+    findings = bond_row.slashed_findings + 1
+    claim = min(scheduled_loss(BondTerms(bond_row.loss_unit), findings), bond_row.cap_amount)
+    slash_payload = validate(
+        PAYLOAD_TYPE[LedgerOp.BOND_SLASH],
+        {
+            "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.BOND_SLASH]}/1",
+            "asset_id": genesis.ledger.asset_id,
+            "exponent": genesis.ledger.exponent,
+            "frozen_account": bond_row.frozen_account,
+            "payee_account": bond_row.claimant_account,
+            "amount": format_amount(claim),
+            "decision_digest": bond_row.freeze_decision,
+        },
+    )
+    p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.BOND_SLASH], slash_payload))
+    derived_id = derive_system_tx_id(
+        "bond-slash",
+        bond_row.bond_account,
+        str(epoch),
+        str(findings),
+    )
+    return PlannedTx(
+        tx_header={
+            "schema": "wwaa-poc/ledger.transaction/1",
+            "tx_id": tx_id or derived_id,
+            "op": LedgerOp.BOND_SLASH.value,
+            "idem_key": idem_key or derived_id,
+            "principal_id": LEDGER_PRINCIPAL,
+            "payload_digest": p_digest,
+            "reversal_of": None,
+            "decision_ref": bond_row.freeze_decision,
+            "postings": [],
+        },
+        payload=slash_payload,
+        supplement=None,
+    )
+
+
+def _step_due_at_current_epoch(
+    journal: Journal,
+    meta: ReplicaMetadata,
+    *,
+    genesis: Genesis,
+    apply_fn: Any,
+) -> None:
+    """Execute all due hold defaults, due frozen slices, and due bond slashes at ``journal.clock()``.
+
+    Shared by BOTH the sequencer (``plan_and_apply_clock_advance``) and every
+    validator (``reexecute_proposal_transactions``) so both derive the exact
+    same sequence of transactions in canonical order (R1, R3, R9, R10).
+    """
+    cur_ep = journal.clock()
+    # journal.holds() is ordered by hold_id (canonical order, R3).
+    for hold in journal.holds():
+        if hold.status != "open":
+            continue
+        # 1. At or past limit_epoch: close unfrozen hold OR undisputed remainder around slice.
+        if hold.limit_epoch <= cur_ep:
+            if hold.frozen_slice == 0 or hold.frozen_slice < hold.principal:
+                ptx = _plan_due_hold_default(hold, epoch=cur_ep, genesis=genesis, meta=meta)
+                apply_fn(ptx)
+        # 2. Re-read hold (may now be frozen-only after step 1); check slice_limit.
+        latest = journal.hold(hold.hold_id)
+        if (
+            latest is not None
+            and latest.status == "open"
+            and latest.frozen_slice > 0
+            and latest.principal == latest.frozen_slice
+        ):
+            pinned = meta.pinned_terms.get(latest.term_cid)
+            if pinned is not None:
+                hold_line = _hold_line_for(pinned, latest.hold_id)
+                if cur_ep >= _slice_limit_epoch(latest, hold_line):
+                    ptx_slice = _plan_due_slice_default(
+                        latest, epoch=cur_ep, genesis=genesis, meta=meta
+                    )
+                    apply_fn(ptx_slice)
+
+    # journal.bonds() is ordered by bond_account (canonical order, R3).
+    for bond in journal.bonds():
+        if (
+            bond.freeze_decision is not None
+            and bond.freeze_epoch is not None
+            and bond.frozen_booked > 0
+            and cur_ep >= bond.freeze_epoch + bond.response_window
+        ):
+            apply_fn(_plan_due_bond_slash(bond, epoch=cur_ep, genesis=genesis))
+
+
+def plan_and_apply_clock_advance(
+    journal: Journal,
+    meta: ReplicaMetadata,
+    *,
+    hours: int,
+    idempotency_key: str,
+    genesis: Genesis,
+) -> tuple[list[PlannedTx], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Execute ``hours`` clock ticks on ``journal`` and ``meta``, running pinned defaults.
+
+    Returns ``(planned_txs, wire_txs, journal_rows, clock_marker_envelopes)``.
+    Each 1-hour tick produces an unsigned ``ledger.payload.clock_advance``
+    marker envelope placed at exact arrival position in ``proposal.envelopes``
+    so validators execute registrations, operations, and clock advances in one
+    single canonical block order (Ruling 18 R1/R2/R3/R9/R10).
+    """
+    if type(hours) is not int or hours < 1:
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, "hours must be a positive integer")
+
+    from wwaa_core.merkle import hash_leaf
+
+    planned_all: list[PlannedTx] = []
+    wire_all: list[dict[str, Any]] = []
+    jrows_all: list[dict[str, Any]] = []
+    clock_envs: list[dict[str, Any]] = []
+
+    def _run_one(ptx: PlannedTx) -> None:
+        res = journal.apply(ptx.tx_header, ptx.payload, ptx.supplement)
+        if res.replayed:
+            raise TranslationRejected(ReasonCode.EFFECT_UNKNOWN, f"unexpected replay for {ptx.tx_header['tx_id']}")
+        wire = build_wire_tx(ptx.tx_header, res)
+        leaf_idx = meta.append_history_leaf(wire)
+        tx_dig = digest_text(record_digest("ledger.transaction", wire))
+        l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+        planned_all.append(ptx)
+        wire_all.append(wire)
+        jrows_all.append(
+            {
+                "tx_id": wire["tx_id"],
+                "tx_digest": tx_dig,
+                "leaf_hash": l_hash,
+                "leaf_index": leaf_idx,
+                "recorded_epoch": res.ledger_epoch,
+                "op": wire["op"],
+                "tx": wire,
+            }
+        )
+
+    for _step in range(hours):
+        _step_due_at_current_epoch(journal, meta, genesis=genesis, apply_fn=_run_one)
+        src = journal.clock()
+        dst = src + 1
+        clk_payload = validate(
+            PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE],
+            {
+                "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE]}/1",
+                "from_epoch": format_index(src),
+                "to_epoch": format_index(dst),
+            },
+        )
+        p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE], clk_payload))
+        tx_id = derive_system_tx_id("clock", str(src), str(dst))
+        _run_one(
+            PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": tx_id,
+                    "op": LedgerOp.CLOCK_ADVANCE.value,
+                    "idem_key": tx_id,
+                    "principal_id": LEDGER_PRINCIPAL,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=clk_payload,
+                supplement=None,
+            )
+        )
+        clock_envs.append(
+            validate(
+                "wwap.envelope",
+                {
+                    "schema": "wwaa-poc/wwap.envelope/1",
+                    "v": 1,
+                    "type": PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE],
+                    "payload": clk_payload,
+                    "att": [],
+                },
+            )
+        )
+        _step_due_at_current_epoch(journal, meta, genesis=genesis, apply_fn=_run_one)
+
+    return planned_all, wire_all, jrows_all, clock_envs
 
 
 def plan_clock_advance(
@@ -501,7 +1264,7 @@ def plan_clock_advance(
     idempotency_key: str,
     principal_id: str = "ledger-sequencer",
 ) -> list[PlannedTx]:
-    """Plan ``hours`` sequential ``CLOCK_ADVANCE`` transactions for one block (ruling 9)."""
+    """Plan ``hours`` bare ``CLOCK_ADVANCE`` transactions (helper kept for compatibility)."""
     if type(hours) is not int or hours < 1:
         raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, "hours must be a positive integer")
     base_epoch = journal.clock()
@@ -565,40 +1328,55 @@ def _reason_from_border(reason_str: str | None) -> ReasonCode:
 def _verify_inbound_wwap_envelope(
     envelope: Mapping[str, Any],
     *,
+    operation_id: str | None = None,
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """Verify one inbound ``wwap.envelope`` against block-attested state."""
+    """Verify one inbound ``wwap.envelope`` against block-attested state (TP8 / R2 / Part A.5)."""
+    if operation_id is not None:
+        validate_caller_operation_id(operation_id)
     try:
         validated_env = validate("wwap.envelope", dict(envelope))
     except (SchemaError, CanonicalError, ValueError) as exc:
-        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc)) from exc
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc), authenticated=False) from exc
 
     att = validated_env["att"]
     if len(att) != 1:
         raise TranslationRejected(
             ReasonCode.EVIDENCE_SIGNATURE_INVALID,
             "ledger operation envelope must carry exactly one signature block",
+            authenticated=False,
         )
     ctx = att[0]["ctx"]
+    signed_op_id = str(ctx["operation_id"])
+    validate_caller_operation_id(signed_op_id)
+    if operation_id is not None and signed_op_id != operation_id:
+        raise TranslationRejected(
+            ReasonCode.OPERATION_ID_MISMATCH,
+            f"wrapper operation_id {operation_id!r} does not match signed context operation_id {signed_op_id!r}",
+            authenticated=False,
+        )
     account_id = str(ctx["account_id"])
     if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
         raise TranslationRejected(
             ReasonCode.EVIDENCE_SIGNATURE_INVALID,
             "envelope execution_domain_digest does not match genesis",
+            authenticated=False,
         )
     snapshot = meta.envelope_snapshot(account_id)
     if snapshot is None:
         raise TranslationRejected(
             ReasonCode.PRINCIPAL_MISMATCH,
             f"unknown or unattested account {account_id!r}",
+            authenticated=False,
         )
     active_fence = meta.writer_fences.get(account_id)
     if active_fence is not None and ctx["validity_and_fence"]["writer_fence"] != active_fence:
         raise TranslationRejected(
             ReasonCode.WRITER_FENCED,
             "envelope writer_fence does not match active writer fence",
+            authenticated=False,
         )
 
     border = verify_envelope(
@@ -608,10 +1386,16 @@ def _verify_inbound_wwap_envelope(
         ledger_epoch=journal.clock(),
         nonce_store=meta.nonce_store(),
     )
+    if border.decision is Decision.INDETERMINATE:
+        raise TranslationIndeterminate(
+            _reason_from_border(border.reason_code),
+            f"envelope verification indeterminate: {border.reason_code}",
+        )
     if border.decision is not Decision.ALLOW or border.envelope is None:
         raise TranslationRejected(
             _reason_from_border(border.reason_code),
             f"envelope rejected by border check: {border.reason_code}",
+            authenticated=False,
         )
     return border.envelope, ctx, account_id
 
@@ -649,6 +1433,7 @@ def _verify_cosigned_observation(
 
     for block in blocks:
         ctx = block["ctx"]
+        validate_caller_operation_id(str(ctx["operation_id"]))
         acct_id = str(ctx["account_id"])
         kid = str(block["key_id"])
         if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
@@ -697,14 +1482,18 @@ def _verify_cosigned_observation(
             "co-signers must be two distinct accounts",
         )
 
-    # Call wwaa_core.wwap.verify_cosigned; while WWAP adopts amendment 1
-    # (observation_slot vs kind), pass kind_slot when they differ, and still
-    # enforce obs_slot against pinned terms' observation_slots.
+    # Call wwaa_core.wwap.verify_cosigned with the updated WWAP signature.
+    effective_verifier = check_audience if check_audience is not None else genesis.ledger.issuer
+    effective_epoch = ledger_epoch if ledger_epoch is not None else 0
+    nstore: NonceStore = meta.nonce_store() if check_nonces else MemoryNonceStore()
     report = verify_cosigned(
         cosigned,
-        slot=kind_slot,
+        slot=obs_slot,
         expected_key_ids=(signer_keys[0], signer_keys[1]),
         keys=attested_keys,
+        ledger_epoch=effective_epoch,
+        verifier_id=effective_verifier,
+        nonce_store=nstore,
     )
     if not report.ok:
         raise TranslationRejected(
@@ -712,22 +1501,398 @@ def _verify_cosigned_observation(
             f"co-signed observation verification failed: {report.reason_code}",
         )
 
-    if check_nonces:
-        nstore = meta.nonce_store()
-        for block in blocks:
-            if not nstore.remember(str(block["key_id"]), str(block["ctx"]["nonce"])):
-                raise TranslationRejected(ReasonCode.NONCE_REPLAY, "co-signature nonce replayed")
-
     cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned))
     statement_digest = digest_text(record_digest("obs.statement", statement))
     return VerifiedObservationRecord(
         cosigned_digest=cosigned_digest,
         statement_digest=statement_digest,
+        subject_ref=str(statement["subject_ref"]),
         slot=obs_slot,
         kind=kind_slot,
         account_ids=(signer_accounts[0], signer_accounts[1]),
         signer_key_ids=(signer_keys[0], signer_keys[1]),
         envelope=copy.deepcopy(dict(carrier_envelope)),
+    )
+
+
+def _verify_mandate_registration(
+    env: Mapping[str, Any],
+    *,
+    operation_id: str | None = None,
+    genesis: Genesis,
+    journal: Journal,
+    meta: ReplicaMetadata,
+) -> tuple[dict[str, Any], str]:
+    """Verify a cold-root-signed ``auth.mandate`` registration envelope (R4/R5/Ruling 16).
+
+    Returns ``(validated_mandate, mandate_digest)``.
+    """
+    if operation_id is not None:
+        validate_caller_operation_id(operation_id)
+    att = env["att"]
+    if len(att) != 1:
+        raise TranslationRejected(
+            ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            "mandate registration envelope must carry exactly one cold-root signature",
+            authenticated=False,
+        )
+    sig_block = att[0]
+    ctx = sig_block["ctx"]
+    signed_op_id = str(ctx["operation_id"])
+    validate_caller_operation_id(signed_op_id)
+    mandate = validate("auth.mandate", dict(env["payload"]))
+    account_id = str(mandate["principal_id"])
+
+    ps = meta.account_policy_states.get(account_id)
+    ks = meta.account_keysets.get(account_id)
+    acct_keys = meta.account_keys.get(account_id)
+    if ps is None or ks is None or acct_keys is None:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH,
+            f"unknown principal {account_id!r}",
+            authenticated=False,
+        )
+
+    cold_kid = str(ks["cold_root_key_id"])
+    if sig_block["key_id"] != cold_kid:
+        raise TranslationRejected(
+            ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+            "root mandate registration must be signed by the account's cold root key",
+            authenticated=False,
+        )
+    cold_key_rec = acct_keys.get(cold_kid)
+    if cold_key_rec is None:
+        raise TranslationRejected(
+            ReasonCode.KEY_NOT_IN_KEYSET,
+            "cold root key record missing",
+            authenticated=False,
+        )
+
+    if ctx["purpose"] != SignPurpose.ROOT_MANDATE.value:
+        raise TranslationRejected(
+            ReasonCode.GRANT_RESTRICTED,
+            "root mandate registration must use purpose ROOT_MANDATE",
+            authenticated=False,
+        )
+    if ctx["account_id"] != account_id:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH,
+            "mandate signed context account mismatch",
+            authenticated=False,
+        )
+    if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
+        raise TranslationRejected(
+            ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            "mandate execution_domain_digest mismatch",
+            authenticated=False,
+        )
+    # Ruling 20 (S7 / CR-LEDGER-01): cold-root-signed auth.mandate carries its delegate
+    # as audience (mandate["audience"]); also accept genesis.ledger.issuer for legacy callers.
+    mandate_audience = str(mandate["audience"])
+    if ctx["audience"] not in (mandate_audience, genesis.ledger.issuer):
+        raise TranslationRejected(
+            ReasonCode.RECIPIENT_NOT_ALLOWED,
+            "mandate registration audience must match mandate.audience or ledger issuer",
+            authenticated=False,
+        )
+    ctx_epoch = parse_index(ctx["policy_epoch"])
+    snap_epoch = parse_index(ps["policy_epoch"])
+    if ctx_epoch > snap_epoch:
+        raise TranslationIndeterminate(
+            ReasonCode.STATUS_WATERMARK_STALE,
+            "mandate signed under future policy epoch",
+        )
+    if ctx_epoch < snap_epoch:
+        raise TranslationRejected(
+            ReasonCode.POLICY_EPOCH_SUPERSEDED,
+            "mandate signed under stale policy epoch",
+            authenticated=False,
+        )
+    epoch = journal.clock()
+    win = ctx["validity_and_fence"]
+    if epoch < parse_index(win["not_before"]):
+        raise TranslationRejected(
+            ReasonCode.NOT_YET_VALID,
+            "mandate registration not yet valid",
+            authenticated=False,
+        )
+    if epoch > parse_index(win["expires_at"]) or epoch > parse_index(mandate["expires_at"]):
+        raise TranslationRejected(
+            ReasonCode.MANDATE_EXPIRED,
+            "mandate has expired",
+            authenticated=False,
+        )
+    if mandate["policy_digest"] != ps["active_policy_root"]:
+        raise TranslationRejected(
+            ReasonCode.POLICY_EPOCH_SUPERSEDED,
+            "mandate policy_digest does not match current active_policy_root",
+            authenticated=False,
+        )
+    if mandate["attenuation"]["issuer_key_id"] != cold_kid:
+        raise TranslationRejected(
+            ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+            "mandate attenuation issuer_key_id must equal enrolled cold_root_key_id",
+            authenticated=False,
+        )
+
+    body_digest = digest_text(record_digest("auth.mandate", mandate))
+    if ctx["payload_digest"] != body_digest:
+        raise TranslationRejected(
+            ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+            "mandate payload_digest mismatch",
+            authenticated=False,
+        )
+
+    suite_id = str(cold_key_rec["suite_id"])
+    if sig_block["alg"] != suite_id or ctx["suite_id"] != suite_id:
+        raise TranslationRejected(
+            ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            "mandate suite mismatch",
+            authenticated=False,
+        )
+    spec = SIG_SUITES.get(suite_id)
+    if spec is None:
+        raise TranslationRejected(
+            ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            "unsupported suite",
+            authenticated=False,
+        )
+    pk_bytes = parse_hex(cold_key_rec["public_key"])
+    sig_bytes = parse_hex(sig_block["sig"])
+    if len(pk_bytes) != spec.public_key_len or len(sig_bytes) != spec.signature_len:
+        raise TranslationRejected(
+            ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            "invalid key/signature length",
+            authenticated=False,
+        )
+    if not pq_verify(suite_id, pk_bytes, dumps(ctx), sig_bytes):
+        raise TranslationRejected(
+            ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+            "mandate cold-root signature verification failed",
+            authenticated=False,
+        )
+    # Amendment 6 / Ruling 16: mandate must bind to an enrolled delegate key id.
+    delegate_key_id = mandate.get("delegate_key_id")
+    if (
+        not isinstance(delegate_key_id, str)
+        or not delegate_key_id
+        or delegate_key_id not in ks["delegate_key_ids"]
+        or delegate_key_id not in acct_keys
+    ):
+        raise TranslationRejected(
+            ReasonCode.KEY_NOT_IN_KEYSET,
+            "auth.mandate must name an enrolled delegate_key_id for its principal",
+            authenticated=True,
+        )
+    # Ruling 20 (S7): mandate registration is idempotent by record digest scoped to principal_id.
+    if _mandate_storage_key(account_id, body_digest) in meta.registered_mandates:
+        return mandate, body_digest
+    if not meta.nonce_store().remember(cold_kid, str(ctx["nonce"])):
+        raise TranslationRejected(
+            ReasonCode.NONCE_REPLAY,
+            "mandate registration nonce replayed",
+            authenticated=True,
+        )
+    return mandate, body_digest
+
+
+def _plan_dispute_disposition(
+    env: Mapping[str, Any],
+    *,
+    operation_id: str | None,
+    idempotency_key: str,
+    genesis: Genesis,
+    journal: Journal,
+    meta: ReplicaMetadata,
+) -> EnvelopePlan:
+    """Verify a bilateral two-signature ``dispute.disposition`` and plan ``HOLD_DISPOSE`` (R8/TP8/S6/S15)."""
+    del idempotency_key
+    if operation_id is not None:
+        validate_caller_operation_id(operation_id)
+    blocks = env["att"]
+    if len(blocks) != 2:
+        raise TranslationRejected(
+            ReasonCode.COSIGN_MISSING,
+            "dispute.disposition requires signatures from both parties to the hold",
+            authenticated=False,
+        )
+    for block in blocks:
+        blk_op_id = str(block["ctx"]["operation_id"])
+        validate_caller_operation_id(blk_op_id)
+        if operation_id is not None and blk_op_id != operation_id:
+            raise TranslationRejected(
+                ReasonCode.OPERATION_ID_MISMATCH,
+                f"disposition signature operation_id {blk_op_id!r} does not match wrapper {operation_id!r}",
+                authenticated=False,
+            )
+    payload = validate("dispute.disposition", dict(env["payload"]))
+    hold_id = str(payload["hold_id"])
+    hold_row = journal.hold(hold_id)
+    if hold_row is None or hold_row.status != "open":
+        raise TranslationRejected(ReasonCode.TERMS_NOT_PINNED, f"hold {hold_id!r} is not open")
+    if hold_row.frozen_slice == 0 or hold_row.frozen_account is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"hold {hold_id!r} has no frozen slice to dispose",
+        )
+    pinned = meta.pinned_terms.get(hold_row.term_cid)
+    if pinned is None:
+        raise TranslationRejected(ReasonCode.TERMS_NOT_PINNED, f"pinned terms missing for {hold_id!r}")
+    if payload["term_cid"] != hold_row.term_cid:
+        raise TranslationRejected(ReasonCode.TERMS_NOT_PINNED, "disposition term_cid does not match hold")
+    if parse_amount(payload["held_amount"]) != hold_row.frozen_slice:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            "disposition held_amount does not match frozen slice",
+        )
+    if parse_amount(payload["case_cost"]) != 0:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            "case_cost must be zero for bilateral hold disposition",
+        )
+
+    disp_digest = digest_text(record_digest("dispute.disposition", payload))
+    epoch = journal.clock()
+    signer_accounts: list[str] = []
+    signer_keys: list[str] = []
+
+    for block in blocks:
+        ctx = block["ctx"]
+        validate_caller_operation_id(str(ctx["operation_id"]))
+        acct_id = str(ctx["account_id"])
+        kid = str(block["key_id"])
+        if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
+            raise TranslationRejected(ReasonCode.EVIDENCE_SIGNATURE_INVALID, "disposition domain mismatch")
+        if ctx["audience"] != genesis.ledger.issuer:
+            raise TranslationRejected(ReasonCode.RECIPIENT_NOT_ALLOWED, "disposition audience mismatch")
+        if ctx["purpose"] != SignPurpose.WWAP_ENVELOPE.value:
+            raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "disposition purpose mismatch")
+        if ctx["payload_digest"] != disp_digest:
+            raise TranslationRejected(ReasonCode.PAYLOAD_DIGEST_MISMATCH, "disposition payload digest mismatch")
+        win = ctx["validity_and_fence"]
+        if epoch < parse_index(win["not_before"]):
+            raise TranslationRejected(ReasonCode.NOT_YET_VALID, "disposition signature not yet valid")
+        if epoch > parse_index(win["expires_at"]):
+            raise TranslationRejected(ReasonCode.VALIDITY_EXPIRED, "disposition signature expired")
+        ks = meta.account_keysets.get(acct_id)
+        ps = meta.account_policy_states.get(acct_id)
+        acct_keys = meta.account_keys.get(acct_id)
+        if ks is None or ps is None or acct_keys is None:
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, f"unknown disposition signer {acct_id!r}")
+        ctx_ep = parse_index(ctx["policy_epoch"])
+        snap_ep = parse_index(ps["policy_epoch"])
+        if ctx_ep > snap_ep:
+            raise TranslationIndeterminate(ReasonCode.STATUS_WATERMARK_STALE, "disposition future policy epoch")
+        if ctx_ep < snap_ep:
+            raise TranslationRejected(ReasonCode.POLICY_EPOCH_SUPERSEDED, "disposition stale policy epoch")
+        active_fence = meta.writer_fences.get(acct_id)
+        if active_fence is not None and win["writer_fence"] != active_fence:
+            raise TranslationRejected(ReasonCode.WRITER_FENCED, "disposition writer_fence mismatch")
+        if kid not in ks["delegate_key_ids"] or kid not in acct_keys:
+            raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "disposition key not in keyset")
+        key_rec = acct_keys[kid]
+        suite_id = str(key_rec["suite_id"])
+        if block["alg"] != suite_id or ctx["suite_id"] != suite_id:
+            raise TranslationRejected(ReasonCode.EVIDENCE_SIGNATURE_INVALID, "disposition suite mismatch")
+        spec = SIG_SUITES.get(suite_id)
+        if spec is None:
+            raise TranslationRejected(ReasonCode.EVIDENCE_SIGNATURE_INVALID, "unsupported suite")
+        pk_bytes = parse_hex(key_rec["public_key"])
+        sig_bytes = parse_hex(block["sig"])
+        if len(pk_bytes) != spec.public_key_len or len(sig_bytes) != spec.signature_len:
+            raise TranslationRejected(ReasonCode.EVIDENCE_SIGNATURE_INVALID, "invalid key/signature length")
+        if not pq_verify(suite_id, pk_bytes, dumps(ctx), sig_bytes):
+            raise TranslationRejected(ReasonCode.EVIDENCE_SIGNATURE_INVALID, "disposition signature invalid")
+        signer_accounts.append(acct_id)
+        signer_keys.append(kid)
+
+    if signer_keys[0] == signer_keys[1] or signer_accounts[0] == signer_accounts[1]:
+        raise TranslationRejected(
+            ReasonCode.COSIGN_SAME_KEY,
+            "disposition requires two distinct parties",
+            authenticated=True,
+        )
+    if set(signer_accounts) != {pinned.payer_id, pinned.payee_id}:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH,
+            "disposition must be signed by both the pinned payer and payee",
+            authenticated=True,
+        )
+    nstore = meta.nonce_store()
+    for block in blocks:
+        if not nstore.remember(str(block["key_id"]), str(block["ctx"]["nonce"])):
+            raise TranslationRejected(
+                ReasonCode.NONCE_REPLAY,
+                "disposition signature nonce replayed",
+                authenticated=True,
+            )
+
+    payer_principal = parse_amount(payload["release_amount"])
+    payee_principal = 0
+    for award in payload["awards"]:
+        award_payee = str(award["payee_account_id"])
+        award_amt = parse_amount(award["amount"])
+        if award_payee in (pinned.payer_id, hold_row.payer_account):
+            payer_principal += award_amt
+        elif award_payee in (pinned.payee_id, f"spendable:{pinned.payee_id}"):
+            payee_principal += award_amt
+        else:
+            raise TranslationRejected(
+                ReasonCode.RECIPIENT_NOT_ALLOWED,
+                f"disposition award recipient {award_payee!r} is neither payer nor payee",
+                authenticated=True,
+            )
+    if payer_principal + payee_principal != hold_row.frozen_slice:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            "disposition awards do not conserve frozen_slice",
+            authenticated=True,
+        )
+
+    disp_payload = validate(
+        PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE],
+        {
+            "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE]}/1",
+            "asset_id": payload["asset_id"],
+            "exponent": payload["exponent"],
+            "hold_id": hold_id,
+            "disposition_digest": disp_digest,
+            "frozen_account": hold_row.frozen_account,
+            "amount": format_amount(hold_row.frozen_slice),
+        },
+    )
+    supp_raw: dict[str, Any] = {
+        "schema": "wwaa-poc/ledger.supplement.hold_dispose/1",
+        "payer_principal": format_amount(payer_principal),
+        "payee_principal": format_amount(payee_principal),
+    }
+    if payee_principal > 0:
+        supp_raw["payee_account"] = f"spendable:{pinned.payee_id}"
+    supp = validate("ledger.supplement.hold_dispose", supp_raw)
+    p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE], disp_payload))
+    # Ruling 20 (S6/S15): derive bilateral disposition tx_id and idem_key strictly in op:
+    # namespace from signed record digest + hold_id (never from HTTP Idempotency-Key).
+    tx_id = derive_caller_tx_id("bilateral", "hold_dispose", disp_digest, hold_id)
+    return EnvelopePlan(
+        transactions=(
+            PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": tx_id,
+                    "op": LedgerOp.HOLD_DISPOSE.value,
+                    "idem_key": tx_id,
+                    "principal_id": LEDGER_PRINCIPAL,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=disp_payload,
+                supplement=supp,
+            ),
+        ),
+        term_cid=pinned.term_cid,
+        hold_ids=(hold_id,),
     )
 
 
@@ -774,6 +1939,138 @@ def _build_royalty_weights(policy: Mapping[str, Any]) -> list[dict[str, Any]]:
     return weights
 
 
+def _validate_royalty_policy_weights(policy: Mapping[str, Any]) -> None:
+    """Validate royalty policy weights and leaf account kinds at registration (Ruling 18 R7)."""
+    weights = _build_royalty_weights(policy)
+
+    def _to_pw(items: list[dict[str, Any]]) -> tuple[PolicyWeight, ...]:
+        out: list[PolicyWeight] = []
+        for item in items:
+            ben = str(item["beneficiary"])
+            children = _to_pw(item["children"]) if "children" in item else ()
+            if not children and ben != "commons:reserve" and kind_of(ben) != "spendable":
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    f"royalty policy leaf {ben!r} must be a spendable account or commons:reserve",
+                    authenticated=True,
+                )
+            out.append(PolicyWeight(ben, int(item["weight"]), children))
+        return tuple(out)
+
+    try:
+        RoyaltyPolicy(_to_pw(weights))
+    except ValueError as exc:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"invalid royalty policy weights: {exc}",
+            authenticated=True,
+        ) from exc
+
+
+def _mandate_storage_key(account_id: str, mandate_digest: str) -> str:
+    """Account-scoped storage key for registered mandates (Ruling 18 R4)."""
+    return f"{account_id}:{mandate_digest}"
+
+
+def _verify_mandate_for_terms(
+    *,
+    signer_id: str,
+    signing_key_id: str,
+    ctx: Mapping[str, Any],
+    payee_id: str,
+    asset_id: str,
+    total_principal: int,
+    ledger_epoch: int,
+    meta: ReplicaMetadata,
+) -> tuple[str, int]:
+    """Verify the registered mandate named by ``ctx['mandate_digest']`` (R4/R5/Ruling 16).
+
+    No hold ever opens without a registered mandate of its own account.
+    Returns ``(mandate_digest, asset_cap)``.
+    """
+    mandate_digest = ctx.get("mandate_digest")
+    if not isinstance(mandate_digest, str) or not mandate_digest:
+        raise TranslationRejected(
+            ReasonCode.ACTION_NOT_IN_MANDATE,
+            "terms dispatch must name a registered mandate_digest in signed context",
+            authenticated=True,
+        )
+    mandate = meta.registered_mandates.get(_mandate_storage_key(signer_id, mandate_digest))
+    if mandate is None:
+        raise TranslationRejected(
+            ReasonCode.ACTION_NOT_IN_MANDATE,
+            f"mandate {mandate_digest} is not registered for account {signer_id!r}",
+            authenticated=True,
+        )
+    if str(mandate["principal_id"]) != signer_id:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH,
+            "registered mandate principal does not match signer",
+            authenticated=True,
+        )
+    ps = meta.account_policy_states[signer_id]
+    ks = meta.account_keysets[signer_id]
+    # Ruling 16: mandate binds to delegate_key_id; dies when key is rotated/rebound.
+    m_delegate_kid = mandate.get("delegate_key_id")
+    if (
+        not isinstance(m_delegate_kid, str)
+        or m_delegate_kid != signing_key_id
+        or signing_key_id not in ks["delegate_key_ids"]
+    ):
+        raise TranslationRejected(
+            ReasonCode.KEY_NOT_IN_KEYSET,
+            "signing delegate key does not match mandate delegate_key_id",
+            authenticated=True,
+        )
+    if str(mandate["policy_digest"]) != str(ps["active_policy_root"]):
+        raise TranslationRejected(
+            ReasonCode.POLICY_EPOCH_SUPERSEDED,
+            "registered mandate policy_digest no longer matches active_policy_root",
+            authenticated=True,
+        )
+    if ledger_epoch > parse_index(mandate["expires_at"]):
+        raise TranslationRejected(
+            ReasonCode.MANDATE_EXPIRED,
+            "registered mandate has expired",
+            authenticated=True,
+        )
+    if ActionKind.PAY_HOLD.value not in mandate["allowed_actions"]:
+        raise TranslationRejected(
+            ReasonCode.ACTION_NOT_IN_MANDATE,
+            "registered mandate does not allow PAY_HOLD",
+            authenticated=True,
+        )
+    if payee_id not in mandate["recipient_rules"]:
+        raise TranslationRejected(
+            ReasonCode.RECIPIENT_NOT_ALLOWED,
+            f"payee {payee_id!r} is not permitted by registered mandate recipient_rules",
+            authenticated=True,
+        )
+    asset_cap: int | None = None
+    for lim in mandate.get("per_asset_limits", []):
+        if str(lim["asset_id"]) == asset_id:
+            asset_cap = parse_amount(lim["max_amount"])
+            break
+    if asset_cap is None:
+        raise TranslationRejected(
+            ReasonCode.BUDGET_EXCEEDED,
+            f"registered mandate defines no per_asset_limit for {asset_id!r}",
+            authenticated=True,
+        )
+    # Check optional per_action_limits when present.
+    per_action = mandate.get("per_action_limits") or {}
+    if isinstance(per_action, Mapping):
+        pay_lim = per_action.get(ActionKind.PAY_HOLD.value)
+        if isinstance(pay_lim, Mapping) and pay_lim.get("max_amount") is not None:
+            if total_principal > parse_amount(pay_lim["max_amount"]):
+                raise TranslationRejected(
+                    ReasonCode.BUDGET_EXCEEDED,
+                    "terms principal exceeds mandate per_action_limits for PAY_HOLD",
+                    authenticated=True,
+                )
+    return mandate_digest, asset_cap
+
+
 def _account_ref_for_beneficiary(account_id: str) -> str:
     if is_account_ref(account_id):
         return account_id
@@ -793,8 +2090,8 @@ class EnvelopePlan:
 def verify_and_plan_envelope(
     envelope: Mapping[str, Any],
     *,
-    operation_id: str,
-    idempotency_key: str,
+    operation_id: str | None = None,
+    idempotency_key: str = "",
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
@@ -805,13 +2102,44 @@ def verify_and_plan_envelope(
     success; callers must run this on a cloned ``ReplicaMetadata`` until a
     block reaches quorum finality.
     """
-    # Special case: co-signed ``obs.statement`` carrying two detached signatures in ``att``
-    # (spec p.497). Needed because two 128f hex signatures (~70 KiB) exceed the frozen
-    # 65,536-byte ``wwap.envelope.payload`` cap on ``obs.cosigned`` (CHANGE REQUEST).
+    if operation_id is not None:
+        validate_caller_operation_id(operation_id)
     try:
         pre_env = validate("wwap.envelope", dict(envelope))
     except (SchemaError, CanonicalError, ValueError) as exc:
-        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc)) from exc
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc), authenticated=False) from exc
+
+    # Special multi-signature / cold-root envelope kinds checked before single-delegate border check.
+    if pre_env["type"] == "auth.mandate":
+        mandate, mandate_digest = _verify_mandate_registration(
+            pre_env,
+            operation_id=operation_id,
+            genesis=genesis,
+            journal=journal,
+            meta=meta,
+        )
+        principal_id = str(mandate["principal_id"])
+        meta.registered_mandates[_mandate_storage_key(principal_id, mandate_digest)] = copy.deepcopy(
+            mandate
+        )
+        for lim in mandate.get("per_asset_limits", []):
+            journal.register_budget(
+                principal_id,
+                mandate_digest,
+                str(lim["asset_id"]),
+                parse_amount(lim["max_amount"]),
+            )
+        return EnvelopePlan(transactions=())
+
+    if pre_env["type"] == "dispute.disposition":
+        return _plan_dispute_disposition(
+            pre_env,
+            operation_id=operation_id,
+            idempotency_key=idempotency_key,
+            genesis=genesis,
+            journal=journal,
+            meta=meta,
+        )
 
     if pre_env["type"] == "obs.statement" and len(pre_env["att"]) == 2:
         cosigned_obj = {
@@ -830,15 +2158,57 @@ def verify_and_plan_envelope(
         )
         meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
         meta.verified_observations[obs_rec.statement_digest] = obs_rec
+        meta.signed_bodies[obs_rec.statement_digest] = copy.deepcopy(pre_env["payload"])
         return EnvelopePlan(transactions=())
 
     validated_env, ctx, signer_id = _verify_inbound_wwap_envelope(
-        pre_env, genesis=genesis, journal=journal, meta=meta
+        pre_env,
+        operation_id=operation_id,
+        genesis=genesis,
+        journal=journal,
+        meta=meta,
     )
+    signed_op_id = str(ctx["operation_id"])
+    signing_key_id = str(validated_env["att"][0]["key_id"])
     env_type = str(validated_env["type"])
     payload = validated_env["payload"]
 
-    # 1. Payer opens all hold lines in pinned terms in one block (Ruling 9).
+    try:
+        return _dispatch_authenticated_envelope(
+            validated_env=validated_env,
+            env_type=env_type,
+            payload=payload,
+            ctx=ctx,
+            signer_id=signer_id,
+            signing_key_id=signing_key_id,
+            operation_id=signed_op_id,
+            idempotency_key=idempotency_key,
+            genesis=genesis,
+            journal=journal,
+            meta=meta,
+        )
+    except TranslationRejected as exc:
+        if not exc.authenticated:
+            raise TranslationRejected(exc.reason, exc.detail, authenticated=True) from exc
+        raise
+
+
+def _dispatch_authenticated_envelope(
+    *,
+    validated_env: Mapping[str, Any],
+    env_type: str,
+    payload: Mapping[str, Any],
+    ctx: Mapping[str, Any],
+    signer_id: str,
+    signing_key_id: str,
+    operation_id: str,
+    idempotency_key: str,
+    genesis: Genesis,
+    journal: Journal,
+    meta: ReplicaMetadata,
+) -> EnvelopePlan:
+    """Translate an already-authenticated inbound ``wwap.envelope`` into planned transactions."""
+    # 1. Payer opens all hold lines in pinned terms in one block (Ruling 9 / R4 / R5 / R7 / R11).
     if env_type == "terms":
         holds_list = payload["holds"]
         if not holds_list:
@@ -852,6 +2222,42 @@ def verify_and_plan_envelope(
                 ReasonCode.PRINCIPAL_MISMATCH,
                 "payer and bond obligor/payee must differ",
             )
+        # R11: validate declared settle_slot on every hold line against observation_slots.
+        declared_slots = set(payload.get("observation_slots", []))
+        for line in holds_list:
+            slot_val = line.get("settle_slot")
+            if slot_val is not None and str(slot_val) not in declared_slots:
+                raise TranslationRejected(
+                    ReasonCode.SLOT_MISMATCH,
+                    f"hold line {line['hold_id']!r} settle_slot {slot_val!r} is not in terms.observation_slots",
+                )
+        # R7: refuse terms whose rights dependency fee exceeds any settle-eligible hold line.
+        rights_deps = payload.get("rights_dependencies", [])
+        if rights_deps:
+            total_dep_fee = sum(parse_amount(dep["fee"]) for dep in rights_deps)
+            for line in holds_list:
+                line_amt = parse_amount(line["amount"])
+                line_default = str(line.get("default_action", "release"))
+                line_settleable = line_default == "settle" or line.get("settle_slot") is not None
+                if line_settleable and total_dep_fee > line_amt:
+                    raise TranslationRejected(
+                        ReasonCode.FEE_LIMIT_EXCEEDED,
+                        f"rights dependency fee {total_dep_fee} exceeds hold {line['hold_id']!r} amount {line_amt}",
+                    )
+        # R4/R5/Ruling 16: EVERY hold-opening dispatch requires a registered mandate of signer_id.
+        total_principal = sum(parse_amount(line["amount"]) for line in holds_list)
+        mandate_digest, asset_cap = _verify_mandate_for_terms(
+            signer_id=signer_id,
+            signing_key_id=signing_key_id,
+            ctx=ctx,
+            payee_id=payee_id,
+            asset_id=str(payload["asset_id"]),
+            total_principal=total_principal,
+            ledger_epoch=journal.clock(),
+            meta=meta,
+        )
+        journal.register_budget(signer_id, mandate_digest, str(payload["asset_id"]), asset_cap)
+
         term_cid = digest_text(record_digest("terms", payload))
         dispatch_digest = digest_text(record_digest("wwap.envelope", validated_env))
         planned: list[PlannedTx] = []
@@ -880,20 +2286,24 @@ def verify_and_plan_envelope(
                 },
             )
             p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_OPEN], hold_payload))
-            default_action = (
-                "settle"
-                if line["release_rule_digest"] == DEFAULT_SETTLE_RULE_DIGEST
-                else "release"
+            default_action = str(line.get("default_action", "release"))
+            hold_supp = validate(
+                "ledger.supplement.hold_open",
+                {
+                    "schema": "wwaa-poc/ledger.supplement.hold_open/1",
+                    "bond_account": bond_account,
+                    "default_action": default_action,
+                    "budget_authority_id": mandate_digest,
+                },
             )
-            tx_id = derive_line_id(operation_id, hid)
-            line_idem = derive_line_id(idempotency_key, hid)
+            tx_id = derive_caller_tx_id(signer_id, "hold_open", operation_id, hid)
             planned.append(
                 PlannedTx(
                     tx_header={
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_OPEN.value,
-                        "idem_key": line_idem,
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -901,10 +2311,7 @@ def verify_and_plan_envelope(
                         "postings": [],
                     },
                     payload=hold_payload,
-                    supplement={
-                        "bond_account": bond_account,
-                        "default_action": default_action,
-                    },
+                    supplement=hold_supp,
                 )
             )
             meta.hold_terms[hid] = term_cid
@@ -914,7 +2321,7 @@ def verify_and_plan_envelope(
             payer_id=signer_id,
             payee_id=payee_id,
             bond_account=bond_account,
-            terms=copy.deepcopy(payload),
+            terms=copy.deepcopy(dict(payload)),
             hold_ids=tuple(hold_ids),
         )
         return EnvelopePlan(
@@ -923,22 +2330,37 @@ def verify_and_plan_envelope(
             hold_ids=tuple(hold_ids),
         )
 
-    # 2. Co-signed observation evidence registration (Ruling 9).
-    # Support both ``obs.cosigned`` (when signatures fit inside 65,536-byte payload)
-    # and ``obs.statement`` with two detached signatures in ``wwap.envelope.att``
-    # (spec p.497; avoids the 65,536-byte payload cap with two 128f signatures).
+    # 2. Observation registration (co-signed obs.cosigned OR single-signed obs.statement body).
     if env_type == "obs.cosigned":
         obs_rec = _verify_cosigned_observation(
-            payload, validated_env, genesis=genesis, meta=meta
+            payload,
+            validated_env,
+            genesis=genesis,
+            meta=meta,
+            check_audience=genesis.ledger.issuer,
+            ledger_epoch=journal.clock(),
+            check_nonces=True,
         )
         meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
         meta.verified_observations[obs_rec.statement_digest] = obs_rec
+        meta.signed_bodies[obs_rec.statement_digest] = copy.deepcopy(payload["statement"])
         return EnvelopePlan(transactions=())
 
-    # 3. Royalty policy & rights use-receipt registration (Act 2).
+    if env_type == "obs.statement":
+        stmt_digest = digest_text(record_digest("obs.statement", payload))
+        meta.signed_bodies[stmt_digest] = copy.deepcopy(payload)
+        return EnvelopePlan(transactions=())
+
+    if env_type == "ledger.checkpoint":
+        cp_digest = digest_text(record_digest("ledger.checkpoint", payload))
+        meta.signed_bodies[cp_digest] = copy.deepcopy(payload)
+        return EnvelopePlan(transactions=())
+
+    # 3. Royalty policy & rights use-receipt registration (Act 2; travels in block; validated on R7).
     if env_type == "royalty_policy":
+        _validate_royalty_policy_weights(payload)
         p_digest = digest_text(record_digest("royalty_policy", payload))
-        meta.royalty_policies[p_digest] = copy.deepcopy(payload)
+        meta.royalty_policies[p_digest] = copy.deepcopy(dict(payload))
         return EnvelopePlan(transactions=())
 
     if env_type == "rights.use_receipt":
@@ -969,46 +2391,112 @@ def verify_and_plan_envelope(
             meta=meta,
         )
 
-    # 6. Equivocation evidence -> DECISION_RECORD + BOND_FREEZE.
+    # 6. Equivocation evidence -> ledger-principal DECISION_RECORD + BOND_FREEZE.
     if env_type == "equivocation.evidence":
         return _plan_equivocation_evidence(
             payload,
-            signer_id=signer_id,
             operation_id=operation_id,
             idempotency_key=idempotency_key,
+            genesis=genesis,
             journal=journal,
             meta=meta,
         )
 
-    # 7. Direct ledger payloads (bond_post, bond_release, bond_slash, bond_unfreeze, demurrage_sweep).
-    direct_ops: dict[str, LedgerOp] = {
-        PAYLOAD_TYPE[LedgerOp.BOND_RELEASE]: LedgerOp.BOND_RELEASE,
-        PAYLOAD_TYPE[LedgerOp.BOND_SLASH]: LedgerOp.BOND_SLASH,
-        PAYLOAD_TYPE[LedgerOp.BOND_UNFREEZE]: LedgerOp.BOND_UNFREEZE,
-        PAYLOAD_TYPE[LedgerOp.DEMURRAGE_SWEEP]: LedgerOp.DEMURRAGE_SWEEP,
-    }
-    if env_type in direct_ops:
-        op = direct_ops[env_type]
+    # 7. Closed allow-list for direct ledger payloads (Ruling 12, findings 1 and 2).
+    if env_type == PAYLOAD_TYPE[LedgerOp.BOND_RELEASE]:
+        expected_bond = f"bond_free:{signer_id}"
+        expected_payee = f"spendable:{signer_id}"
+        if payload["bond_account"] != expected_bond:
+            raise TranslationRejected(
+                ReasonCode.PRINCIPAL_MISMATCH,
+                f"signer {signer_id!r} may only release its own bond {expected_bond!r}",
+            )
+        if payload["payee_account"] != expected_payee:
+            raise TranslationRejected(
+                ReasonCode.PRINCIPAL_MISMATCH,
+                f"bond release payee must be signer's spendable account {expected_payee!r}",
+            )
+        bond_row = journal.bond(expected_bond)
+        if bond_row is None:
+            raise TranslationRejected(ReasonCode.TERMS_NOT_PINNED, f"bond {expected_bond!r} is not posted")
+        if bond_row.freeze_decision is not None or bond_row.frozen_booked > 0:
+            raise TranslationRejected(
+                ReasonCode.GRANT_RESTRICTED,
+                "cannot release bond cover while frozen",
+            )
+        if any(h.status == "open" and h.bond_account == expected_bond for h in journal.holds()):
+            raise TranslationRejected(
+                ReasonCode.GRANT_RESTRICTED,
+                "cannot release bond cover while an open hold names it",
+            )
         p_digest = digest_text(record_digest(env_type, payload))
-        tx_id = derive_line_id(operation_id, op.value.lower())
+        tx_id = derive_caller_tx_id(signer_id, "bond_release", operation_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
                     tx_header={
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
-                        "op": op.value,
-                        "idem_key": derive_line_id(idempotency_key, op.value.lower()),
+                        "op": LedgerOp.BOND_RELEASE.value,
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
-                        "decision_ref": payload.get("decision_digest"),
+                        "decision_ref": None,
                         "postings": [],
                     },
                     payload=copy.deepcopy(payload),
                     supplement=None,
                 ),
             )
+        )
+
+    if env_type == PAYLOAD_TYPE[LedgerOp.DEMURRAGE_SWEEP]:
+        expected_source = f"spendable:{signer_id}"
+        if payload["source_account"] != expected_source:
+            raise TranslationRejected(
+                ReasonCode.PRINCIPAL_MISMATCH,
+                f"signer {signer_id!r} may only sweep its own spendable account {expected_source!r}",
+            )
+        if payload["collector_account"] != "commons:collector":
+            raise TranslationRejected(
+                ReasonCode.RECIPIENT_NOT_ALLOWED,
+                "demurrage sweep collector must be commons:collector",
+            )
+        p_digest = digest_text(record_digest(env_type, payload))
+        tx_id = derive_caller_tx_id(signer_id, "demurrage_sweep", operation_id)
+        return EnvelopePlan(
+            transactions=(
+                PlannedTx(
+                    tx_header={
+                        "schema": "wwaa-poc/ledger.transaction/1",
+                        "tx_id": tx_id,
+                        "op": LedgerOp.DEMURRAGE_SWEEP.value,
+                        "idem_key": tx_id,
+                        "principal_id": signer_id,
+                        "payload_digest": p_digest,
+                        "reversal_of": None,
+                        "decision_ref": None,
+                        "postings": [],
+                    },
+                    payload=copy.deepcopy(payload),
+                    supplement=None,
+                ),
+            )
+        )
+
+    # Explicitly refuse ledger-only direct payloads (bond freeze/unfreeze/slash, decisions, etc.).
+    if env_type in (
+        PAYLOAD_TYPE[LedgerOp.BOND_UNFREEZE],
+        PAYLOAD_TYPE[LedgerOp.BOND_SLASH],
+        PAYLOAD_TYPE[LedgerOp.BOND_FREEZE],
+        PAYLOAD_TYPE[LedgerOp.BOND_POST],
+        PAYLOAD_TYPE[LedgerOp.DECISION_RECORD],
+        PAYLOAD_TYPE[LedgerOp.ISSUE_FIXTURE],
+    ):
+        raise TranslationRejected(
+            ReasonCode.GRANT_RESTRICTED,
+            f"ledger payload {env_type!r} is produced by the ledger and never accepted from an account",
         )
 
     raise TranslationRejected(
@@ -1044,14 +2532,31 @@ def _plan_hold_instruction(
     inst_op = str(payload["op"])
     basis_digest = str(payload["basis_digest"])
     req_amount = parse_amount(payload["amount"])
+    hold_line = next(
+        (line for line in pinned.terms.get("holds", []) if str(line["hold_id"]) == hold_id),
+        None,
+    )
+    if hold_line is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"hold {hold_id!r} not found in pinned terms",
+        )
 
     if inst_op == LedgerOp.HOLD_SETTLE.value:
-        # Ruling 9: only the payee named in the pinned terms may instruct settlement,
-        # and only with a co-signed observation verified against block-attested keys.
+        # Ruling 9 & Ruling 12 (finding 3): only the pinned payee may instruct settlement,
+        # and only with a co-signed observation bound to this hold's term_cid and settle_slot,
+        # verified at the current ledger epoch, and consumed at most once.
         if signer_id != pinned.payee_id:
             raise TranslationRejected(
                 ReasonCode.PRINCIPAL_MISMATCH,
                 f"only pinned payee {pinned.payee_id!r} may instruct HOLD_SETTLE",
+            )
+        expected_slot = hold_line.get("settle_slot")
+        declared_slots = set(pinned.terms.get("observation_slots", []))
+        if not isinstance(expected_slot, str) or expected_slot not in declared_slots:
+            raise TranslationRejected(
+                ReasonCode.SLOT_MISMATCH,
+                f"hold {hold_id!r} has no settle_slot and cannot be settled by an observation",
             )
         obs = meta.verified_observations.get(basis_digest)
         if obs is None:
@@ -1059,18 +2564,30 @@ def _plan_hold_instruction(
                 ReasonCode.COSIGN_MISSING,
                 "HOLD_SETTLE requires a verified co-signed observation matching basis_digest",
             )
-        declared_slots = tuple(pinned.terms.get("observation_slots", ()))
-        if declared_slots and obs.slot not in declared_slots and obs.kind not in declared_slots:
+        if (
+            obs.cosigned_digest in meta.consumed_observations
+            or obs.statement_digest in meta.consumed_observations
+        ):
+            raise TranslationRejected(
+                ReasonCode.NONCE_REPLAY,
+                "co-signed observation has already been consumed to settle a hold",
+            )
+        if obs.subject_ref != hold_row.term_cid:
             raise TranslationRejected(
                 ReasonCode.SLOT_MISMATCH,
-                f"observation slot {obs.slot!r} is not declared in pinned terms",
+                "co-signed observation subject_ref does not match hold term_cid",
+            )
+        if obs.slot != expected_slot:
+            raise TranslationRejected(
+                ReasonCode.SLOT_MISMATCH,
+                f"observation slot {obs.slot!r} does not match hold settle_slot {expected_slot!r}",
             )
         if set(obs.account_ids) != {pinned.payer_id, pinned.payee_id}:
             raise TranslationRejected(
                 ReasonCode.COSIGN_MISSING,
                 "co-signed observation must be signed by both pinned payer and payee",
             )
-        # Re-verify co-signed observation against current block-attested keys.
+        # Re-verify co-signed observation against current block-attested keys and current epoch.
         obs_payload = (
             {
                 "schema": "wwaa-poc/obs.cosigned/1",
@@ -1081,42 +2598,24 @@ def _plan_hold_instruction(
             else obs.envelope["payload"]
         )
         _verify_cosigned_observation(
-            obs_payload, obs.envelope, genesis=genesis, meta=meta
+            obs_payload,
+            obs.envelope,
+            genesis=genesis,
+            meta=meta,
+            check_audience=genesis.ledger.issuer,
+            ledger_epoch=journal.clock(),
+            check_nonces=False,
         )
+        meta.consumed_observations.add(obs.cosigned_digest)
+        meta.consumed_observations.add(obs.statement_digest)
 
-        # Optional Act 2 rights fee split.
-        supplement: dict[str, Any] | None = None
-        rights_deps = pinned.terms.get("rights_dependencies", [])
-        if rights_deps:
-            dep = rights_deps[0]
-            rpol_digest = str(dep["royalty_policy_digest"])
-            bom_digest = str(dep["bom_revision_digest"])
-            policy = meta.royalty_policies.get(rpol_digest)
-            receipt = next(
-                (
-                    r
-                    for r in meta.use_receipts.values()
-                    if r["royalty_policy_digest"] == rpol_digest
-                    and r["bom_revision_digest"] == bom_digest
-                ),
-                None,
+        # Optional Act 2 rights fee split (frozen ledger.supplement.hold_settle, R3 canonical scan).
+        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+        if not rights_ok:
+            raise TranslationRejected(
+                ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
+                "rights dependency requires registered royalty_policy and an unused rights.use_receipt",
             )
-            if policy is None or receipt is None:
-                raise TranslationRejected(
-                    ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
-                    "rights dependency requires registered royalty_policy and rights.use_receipt",
-                )
-            util_id = str(receipt["utilization_event_digest"])
-            if util_id in meta.used_utilization_events:
-                raise TranslationRejected(
-                    ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
-                    "utilization event already allocated",
-                )
-            meta.used_utilization_events.add(util_id)
-            supplement = {
-                "fee": str(dep["fee"]),
-                "weights": _build_royalty_weights(policy),
-            }
 
         settle_payload = validate(
             PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
@@ -1132,7 +2631,7 @@ def _plan_hold_instruction(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
-        tx_id = derive_line_id(operation_id, hold_id)
+        tx_id = derive_caller_tx_id(signer_id, "hold_settle", operation_id, hold_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -1140,7 +2639,7 @@ def _plan_hold_instruction(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_SETTLE.value,
-                        "idem_key": derive_line_id(idempotency_key, hold_id),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -1151,24 +2650,41 @@ def _plan_hold_instruction(
                     supplement=supplement,
                 ),
             ),
-            extra_envelopes=(copy.deepcopy(obs.envelope),),
             term_cid=pinned.term_cid,
             hold_ids=(hold_id,),
         )
 
     if inst_op == LedgerOp.HOLD_RELEASE.value:
-        # Ruling 9: payee may release at any time; payer may release at limit
-        # when no slice is frozen and pinned default is release.
+        # Ruling 9 & Ruling 12 (finding 13):
+        # - Payee may release at any time (when no slice is frozen).
+        # - Payer may release once the line's pinned claim_window_epochs has passed
+        #   with no frozen slice, OR at limit_epoch when default_action == "release".
         epoch = journal.clock()
+        raw_cw = hold_line.get("claim_window_epochs")
+        claim_window_passed = (
+            raw_cw is not None and epoch >= hold_row.opened_epoch + parse_index(raw_cw)
+        )
         if signer_id == pinned.payee_id:
             pass
-        elif (
-            signer_id == pinned.payer_id
-            and epoch >= hold_row.limit_epoch
-            and hold_row.frozen_slice == 0
-            and hold_row.default_action == "release"
-        ):
-            pass
+        elif signer_id == pinned.payer_id:
+            if hold_row.frozen_slice > 0:
+                raise TranslationRejected(
+                    ReasonCode.GRANT_RESTRICTED,
+                    f"hold {hold_id!r} has a frozen slice and cannot be released by payer",
+                )
+            if not (
+                claim_window_passed
+                or (epoch >= hold_row.limit_epoch and hold_row.default_action == "release")
+            ):
+                if raw_cw is not None or hold_row.default_action == "release":
+                    raise TranslationRejected(
+                        ReasonCode.NOT_YET_VALID,
+                        f"payer cannot release hold {hold_id!r} before claim window / limit at epoch {epoch}",
+                    )
+                raise TranslationRejected(
+                    ReasonCode.PRINCIPAL_MISMATCH,
+                    f"account {signer_id!r} is not authorized to release hold {hold_id!r} at epoch {epoch}",
+                )
         else:
             raise TranslationRejected(
                 ReasonCode.PRINCIPAL_MISMATCH,
@@ -1197,7 +2713,7 @@ def _plan_hold_instruction(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_RELEASE], rel_payload))
-        tx_id = derive_line_id(operation_id, hold_id)
+        tx_id = derive_caller_tx_id(signer_id, "hold_release", operation_id, hold_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -1205,7 +2721,7 @@ def _plan_hold_instruction(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_RELEASE.value,
-                        "idem_key": derive_line_id(idempotency_key, hold_id),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -1221,10 +2737,15 @@ def _plan_hold_instruction(
         )
 
     if inst_op == LedgerOp.HOLD_REFUND_BREACH.value:
-        if signer_id != pinned.payee_id and journal.decision(basis_digest) is None:
+        # Ruling 12 (findings 8 and 10): only on payee's own signature, OR payer citing
+        # a recorded decision that explicitly names this hold. Unrelated decisions authorise nothing.
+        decision_names_hold = (
+            signer_id == pinned.payer_id and meta.decision_holds.get(basis_digest) == hold_id
+        )
+        if signer_id != pinned.payee_id and not decision_names_hold:
             raise TranslationRejected(
                 ReasonCode.PRINCIPAL_MISMATCH,
-                "HOLD_REFUND_BREACH requires payee admission or recorded decision",
+                "HOLD_REFUND_BREACH requires payee signature or a decision record naming this hold",
             )
         epoch = journal.clock()
         try:
@@ -1250,7 +2771,7 @@ def _plan_hold_instruction(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_REFUND_BREACH], ref_payload))
-        tx_id = derive_line_id(operation_id, hold_id)
+        tx_id = derive_caller_tx_id(signer_id, "hold_refund_breach", operation_id, hold_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -1258,7 +2779,7 @@ def _plan_hold_instruction(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_REFUND_BREACH.value,
-                        "idem_key": derive_line_id(idempotency_key, hold_id),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -1298,6 +2819,16 @@ def _plan_dispute_freeze(
             ReasonCode.PRINCIPAL_MISMATCH,
             "dispute freeze must be submitted by a party to the pinned terms",
         )
+    if str(payload["term_cid"]) != hold_row.term_cid:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            "dispute freeze term_cid does not match hold",
+        )
+    if str(payload["claimant_authority_id"]) != signer_id:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH,
+            "dispute freeze claimant_authority_id must match signer",
+        )
     slice_id = derive_line_id("slice", str(payload["case_id"]))
     freeze_payload = validate(
         PAYLOAD_TYPE[LedgerOp.HOLD_FREEZE_SLICE],
@@ -1313,7 +2844,7 @@ def _plan_dispute_freeze(
         },
     )
     p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_FREEZE_SLICE], freeze_payload))
-    tx_id = derive_line_id(operation_id, slice_id)
+    tx_id = derive_caller_tx_id(signer_id, "hold_freeze_slice", operation_id, slice_id)
     return EnvelopePlan(
         transactions=(
             PlannedTx(
@@ -1321,7 +2852,7 @@ def _plan_dispute_freeze(
                     "schema": "wwaa-poc/ledger.transaction/1",
                     "tx_id": tx_id,
                     "op": LedgerOp.HOLD_FREEZE_SLICE.value,
-                    "idem_key": derive_line_id(idempotency_key, slice_id),
+                    "idem_key": tx_id,
                     "principal_id": signer_id,
                     "payload_digest": p_digest,
                     "reversal_of": None,
@@ -1340,12 +2871,13 @@ def _plan_dispute_freeze(
 def _plan_equivocation_evidence(
     payload: Mapping[str, Any],
     *,
-    signer_id: str,
     operation_id: str,
     idempotency_key: str,
+    genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
 ) -> EnvelopePlan:
+    """Verify equivocation evidence WITH both signed bodies and deduplicate findings (Ruling 12, finding 11)."""
     key_id = str(payload["key_id"])
     owner_id: str | None = None
     key_rec: dict[str, Any] | None = None
@@ -1357,9 +2889,42 @@ def _plan_equivocation_evidence(
     if owner_id is None or key_rec is None:
         raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "unknown equivocating key_id")
 
-    ev_result = verify_equivocation_evidence(payload, key_rec)
+    d1 = str(payload["first_body_digest"])
+    d2 = str(payload["second_body_digest"])
+    first_body = (
+        payload.get("first_statement")
+        or payload.get("first_checkpoint")
+        or meta.signed_bodies.get(d1)
+    )
+    second_body = (
+        payload.get("second_statement")
+        or payload.get("second_checkpoint")
+        or meta.signed_bodies.get(d2)
+    )
+    if first_body is None or second_body is None:
+        raise TranslationRejected(
+            ReasonCode.NOT_MECHANICAL,
+            "equivocation evidence requires both signed bodies (inline or previously registered)",
+        )
+
+    ev_result = verify_equivocation_evidence(
+        payload,
+        key_rec,
+        first_body=first_body,
+        second_body=second_body,
+        allow_test_profile=(genesis.validators.signing_profile is SigningProfile.TEST_128F),
+    )
     if not ev_result.is_equivocation:
         raise TranslationRejected(ev_result.reason_code, ev_result.detail)
+
+    d_lo, d_hi = sorted((d1, d2))
+    finding_key = (key_id, d_lo, d_hi)
+    if finding_key in meta.equivocation_findings:
+        raise TranslationRejected(
+            ReasonCode.COORDINATE_ALREADY_SIGNED,
+            "equivocation finding already recorded for this key and body pair",
+        )
+    meta.equivocation_findings.add(finding_key)
 
     bond_account = f"bond_free:{owner_id}"
     bond = journal.bond(bond_account)
@@ -1371,13 +2936,13 @@ def _plan_equivocation_evidence(
         "decision.record",
         {
             "schema": "wwaa-poc/decision.record/1",
-            "asset_id": "knc:fixture:wwaa-poc",
-            "exponent": 6,
+            "asset_id": genesis.ledger.asset_id,
+            "exponent": genesis.ledger.exponent,
             "duty": "ONE_STATEMENT_PER_COORDINATE",
             "evidence_digest": ev_digest,
             "finding": "EQUIVOCATION_PROVEN",
             "subject_authority_id": owner_id,
-            "authority_id": "ledger-sequencer",
+            "authority_id": genesis.ledger.issuer,
             "amount": format_amount(bond.loss_unit),
             "remaining_cap": format_amount(bond.cap_amount),
             "appeal": "RECORDED_NO_PROCESS",
@@ -1392,13 +2957,18 @@ def _plan_equivocation_evidence(
         },
     )
     dec_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.DECISION_RECORD], dec_payload))
-    freeze_amt = min(bond.loss_unit, bond.free_booked)
+    live_free = value_at(Account(bond.free_booked, bond.free_ref), journal.clock())
+    next_findings = bond.slashed_findings + 1
+    scheduled = min(scheduled_loss(BondTerms(bond.loss_unit), next_findings), bond.cap_amount)
+    freeze_amt = min(scheduled, live_free)
+    if freeze_amt <= 0:
+        raise TranslationRejected(ReasonCode.EFFECT_UNKNOWN, "bond has no live free cover to freeze")
     freeze_payload = validate(
         PAYLOAD_TYPE[LedgerOp.BOND_FREEZE],
         {
             "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.BOND_FREEZE]}/1",
-            "asset_id": "knc:fixture:wwaa-poc",
-            "exponent": 6,
+            "asset_id": genesis.ledger.asset_id,
+            "exponent": genesis.ledger.exponent,
             "bond_account": bond.bond_account,
             "frozen_account": bond.frozen_account,
             "amount": format_amount(freeze_amt),
@@ -1407,15 +2977,18 @@ def _plan_equivocation_evidence(
     )
     frz_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.BOND_FREEZE], freeze_payload))
 
+    ledger_id = LEDGER_PRINCIPAL
+    dec_tx_id = derive_system_tx_id("decision", ev_digest)
+    frz_tx_id = derive_system_tx_id("bond-freeze", ev_digest)
     return EnvelopePlan(
         transactions=(
             PlannedTx(
                 tx_header={
                     "schema": "wwaa-poc/ledger.transaction/1",
-                    "tx_id": derive_line_id(operation_id, "decision"),
+                    "tx_id": dec_tx_id,
                     "op": LedgerOp.DECISION_RECORD.value,
-                    "idem_key": derive_line_id(idempotency_key, "decision"),
-                    "principal_id": signer_id,
+                    "idem_key": dec_tx_id,
+                    "principal_id": ledger_id,
                     "payload_digest": dec_p_digest,
                     "reversal_of": None,
                     "decision_ref": dec_digest,
@@ -1427,10 +3000,10 @@ def _plan_equivocation_evidence(
             PlannedTx(
                 tx_header={
                     "schema": "wwaa-poc/ledger.transaction/1",
-                    "tx_id": derive_line_id(operation_id, "bond-freeze"),
+                    "tx_id": frz_tx_id,
                     "op": LedgerOp.BOND_FREEZE.value,
-                    "idem_key": derive_line_id(idempotency_key, "bond-freeze"),
-                    "principal_id": signer_id,
+                    "idem_key": frz_tx_id,
+                    "principal_id": ledger_id,
                     "payload_digest": frz_p_digest,
                     "reversal_of": None,
                     "decision_ref": dec_digest,
@@ -1514,6 +3087,17 @@ def verify_and_plan_policy_update(
             ReasonCode.EVIDENCE_SIGNATURE_INVALID,
             "policy update execution_domain_digest mismatch",
         )
+    if ctx["audience"] != genesis.ledger.issuer:
+        raise TranslationRejected(
+            ReasonCode.RECIPIENT_NOT_ALLOWED,
+            "policy update audience mismatch",
+        )
+    epoch = journal.clock()
+    win = ctx["validity_and_fence"]
+    if epoch < parse_index(win["not_before"]):
+        raise TranslationRejected(ReasonCode.NOT_YET_VALID, "policy update not yet valid")
+    if epoch > parse_index(win["expires_at"]):
+        raise TranslationRejected(ReasonCode.VALIDITY_EXPIRED, "policy update signature expired")
     body_digest = digest_text(record_digest(record_type, validated_body))
     if ctx["payload_digest"] != body_digest:
         raise TranslationRejected(
@@ -1646,7 +3230,13 @@ def verify_and_plan_policy_update(
             },
         )
     else:
-        # client.rebind: bind new delegate key + writer fence.
+        # client.rebind (Ruling 12, finding 19): changes ONLY delegate key and writer_fence;
+        # refuse any unsigned caller new_keyset and always construct the keyset inside the ledger.
+        if new_keyset is not None:
+            raise TranslationRejected(
+                ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+                "client.rebind does not accept an unsigned caller new_keyset",
+            )
         new_del_kid = str(validated_body["new_delegate_key_id"])
         if new_del_kid not in merged_keys:
             if new_del_kid in runtime_keys:
@@ -1656,44 +3246,24 @@ def verify_and_plan_policy_update(
                     ReasonCode.KEY_NOT_IN_KEYSET,
                     f"rebind new_delegate_key_id {new_del_kid} not found in new_keys or genesis",
                 )
-        if new_keyset is not None:
-            resolved_ks = validate("keyset", dict(new_keyset))
-            if new_del_kid not in resolved_ks["delegate_key_ids"]:
-                raise TranslationRejected(
-                    ReasonCode.KEY_NOT_IN_KEYSET,
-                    "new_keyset must include new_delegate_key_id",
-                )
-            wrapped_keyset_envs.append(
-                validate(
-                    "wwap.envelope",
-                    {
-                        "schema": "wwaa-poc/wwap.envelope/1",
-                        "v": 1,
-                        "type": "keyset",
-                        "payload": resolved_ks,
-                        "att": [],
-                    },
-                )
-            )
-        else:
-            resolved_ks = validate(
-                "keyset",
-                {
-                    "schema": "wwaa-poc/keyset/1",
-                    "account_id": account_id,
-                    "policy_epoch": validated_body["policy_epoch"],
-                    "delegate_key_ids": [new_del_kid],
-                    "adjudicator_key_ids": list(cur_ks["adjudicator_key_ids"]),
-                    "kem_key_id": cur_ks["kem_key_id"],
-                    "cold_root_key_id": cold_kid,
-                },
-            )
+        resolved_ks = validate(
+            "keyset",
+            {
+                "schema": "wwaa-poc/keyset/1",
+                "account_id": account_id,
+                "policy_epoch": validated_body["policy_epoch"],
+                "delegate_key_ids": [new_del_kid],
+                "adjudicator_key_ids": list(cur_ks["adjudicator_key_ids"]),
+                "kem_key_id": cur_ks["kem_key_id"],
+                "cold_root_key_id": cold_kid,
+            },
+        )
         target_kset_commit = digest_text(record_digest("keyset", resolved_ks))
         updated_fence = str(validated_body["writer_fence"])
         updated_bindings = {account_id: [new_del_kid], f"delegate-{account_id}": [new_del_kid]}
         active_policy_root = digest_text(
             digest(
-                "wwaa-poc/v1/client.rebind",
+                tag_for("client.rebind"),
                 dumps({"rebind_digest": body_digest, "keyset_commitment": target_kset_commit}),
             )
         )
@@ -1738,7 +3308,9 @@ def verify_and_plan_policy_update(
         },
     )
     tx_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.POLICY_UPDATE], tx_payload))
-    tx_id = derive_line_id("policy", f"{account_id}-{new_epoch}-{idempotency_key}")
+    sig_op_id = str(ctx["operation_id"])
+    validate_caller_operation_id(sig_op_id)
+    tx_id = derive_caller_tx_id(account_id, "policy_update", sig_op_id, str(new_epoch), body_digest)
 
     new_ps = validate(
         "account.policy_state",
@@ -1749,6 +3321,15 @@ def verify_and_plan_policy_update(
             "keyset_commitment": target_kset_commit,
             "active_policy_root": active_policy_root,
             "predecessor_update_digest": submitted_pred,
+            "checkpoint_digest": checkpoint_anchor,
+            "update_digest": j_upd_digest,
+        },
+    )
+    pol_supp = validate(
+        "ledger.supplement.policy_update",
+        {
+            "schema": "wwaa-poc/ledger.supplement.policy_update/1",
+            "policy_update": journal_policy_body,
             "checkpoint_digest": checkpoint_anchor,
         },
     )
@@ -1771,7 +3352,7 @@ def verify_and_plan_policy_update(
                 "schema": "wwaa-poc/ledger.transaction/1",
                 "tx_id": tx_id,
                 "op": LedgerOp.POLICY_UPDATE.value,
-                "idem_key": derive_line_id("policy", idempotency_key),
+                "idem_key": tx_id,
                 "principal_id": account_id,
                 "payload_digest": tx_p_digest,
                 "reversal_of": None,
@@ -1779,10 +3360,7 @@ def verify_and_plan_policy_update(
                 "postings": [],
             },
             payload=tx_payload,
-            supplement={
-                "policy_update": journal_policy_body,
-                "checkpoint_digest": checkpoint_anchor,
-            },
+            supplement=pol_supp,
         ),
         account_id=account_id,
         new_policy_epoch=new_epoch,
@@ -1811,120 +3389,52 @@ def apply_policy_plan_metadata(
     meta.last_external_update[plan.account_id] = plan.external_update_digest
 
 
-def reexecute_proposal_transactions(
+def execute_verified_envelopes(
     *,
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
-    proposal: ValidatorProposalRequest,
+    envelopes: Sequence[Mapping[str, Any]],
+    proposed_txs: Sequence[Mapping[str, Any]],
     checkpoint_anchor: str,
 ) -> list[dict[str, Any]]:
-    """Deterministically re-verify envelopes and re-execute a proposal on ``journal`` and ``meta``.
+    """Deterministically re-verify envelopes and re-execute transactions without copying ids.
 
-    Used by every validator to independently reproduce every transaction and
-    verify that ``proposal.transactions`` matches the re-executed postings and
-    digests byte for byte.
+    Shared by BOTH every validator (via ``reexecute_proposal_transactions``) and
+    the sequencer's pre-batch check (Ruling 20: no caller input may halt the
+    sequencer; validators independently re-derive every ``tx_id`` and
+    ``idem_key`` and refuse any proposal whose identifiers differ).
     """
-    seq = parse_index(proposal.body["sequence"])
-    if seq == 0:
-        planned = genesis_operations(genesis, meta)
-        return _apply_and_verify_txs(journal, meta, planned, proposal.transactions)
-
-    # Separate auxiliary key/keyset envelopes, co-signed observations, policy updates, and ops.
-    aux_keys: dict[str, dict[str, Any]] = {}
-    aux_keysets: dict[str, dict[str, Any]] = {}
-    ordered_txs: list[PlannedTx] = []
+    validated_envs = [validate("wwap.envelope", dict(raw_env)) for raw_env in envelopes]
     tx_cursor = 0
-    proposed_txs = proposal.transactions
+    applied_wire: list[dict[str, Any]] = []
+    pending_aux_keys: dict[str, dict[str, Any]] = {}
+    pending_aux_keysets: dict[str, dict[str, Any]] = {}
+    ledger_id = LEDGER_PRINCIPAL
 
-    # Pre-register auxiliary unsigned key/keyset envelopes and verified observations.
-    op_envelopes: list[dict[str, Any]] = []
-    for raw_env in proposal.envelopes:
-        env = validate("wwap.envelope", dict(raw_env))
-        etype = env["type"]
+    def _consume_derived_tx(ptx: PlannedTx) -> None:
+        nonlocal tx_cursor
+        if tx_cursor >= len(proposed_txs):
+            raise TranslationRejected(
+                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                f"proposal missing ledger-derived transaction {ptx.tx_header['tx_id']!r}",
+            )
+        prop = proposed_txs[tx_cursor]
+        applied_wire.extend(_apply_and_verify_txs(journal, meta, [ptx], [prop]))
+        tx_cursor += 1
+
+    for env in validated_envs:
+        etype = str(env["type"])
+
+        # Auxiliary unsigned key/keyset envelopes bind strictly to the next policy update.
         if etype == "key" and not env["att"]:
             kid = digest_text(record_digest("key", env["payload"]))
-            aux_keys[kid] = dict(env["payload"])
-        elif etype == "keyset" and not env["att"]:
-            kcommit = digest_text(record_digest("keyset", env["payload"]))
-            aux_keysets[kcommit] = dict(env["payload"])
-        elif etype == "obs.cosigned":
-            # Verify both signatures on obs.cosigned against block-attested keys.
-            obs_rec = _verify_cosigned_observation(
-                env["payload"], env, genesis=genesis, meta=meta
-            )
-            meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
-            meta.verified_observations[obs_rec.statement_digest] = obs_rec
-        elif etype == "obs.statement" and len(env["att"]) == 2:
-            obs_rec = _verify_cosigned_observation(
-                {
-                    "schema": "wwaa-poc/obs.cosigned/1",
-                    "statement": env["payload"],
-                    "att": env["att"],
-                },
-                env,
-                genesis=genesis,
-                meta=meta,
-            )
-            meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
-            meta.verified_observations[obs_rec.statement_digest] = obs_rec
-        else:
-            op_envelopes.append(env)
-
-    # Walk proposed transactions in order, matching CLOCK_ADVANCE directly and
-    # matching every non-clock transaction to the next ordered envelope.
-    env_cursor = 0
-    applied_wire: list[dict[str, Any]] = []
-
-    while tx_cursor < len(proposed_txs):
-        ptx = proposed_txs[tx_cursor]
-        op = LedgerOp(ptx["op"])
-
-        if op is LedgerOp.CLOCK_ADVANCE:
-            cur_epoch = journal.clock()
-            payload = validate(
-                PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE],
-                {
-                    "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE]}/1",
-                    "from_epoch": format_index(cur_epoch),
-                    "to_epoch": format_index(cur_epoch + 1),
-                },
-            )
-            p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE], payload))
-            if p_digest != ptx["payload_digest"]:
-                raise TranslationRejected(
-                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    "CLOCK_ADVANCE payload digest does not match next logical epoch",
-                )
-            planned_one = PlannedTx(
-                tx_header={
-                    "schema": "wwaa-poc/ledger.transaction/1",
-                    "tx_id": ptx["tx_id"],
-                    "op": op.value,
-                    "idem_key": ptx["idem_key"],
-                    "principal_id": ptx["principal_id"],
-                    "payload_digest": p_digest,
-                    "reversal_of": ptx["reversal_of"],
-                    "decision_ref": ptx["decision_ref"],
-                    "postings": [],
-                },
-                payload=payload,
-                supplement=None,
-            )
-            applied_wire.extend(
-                _apply_and_verify_txs(journal, meta, [planned_one], [ptx])
-            )
-            tx_cursor += 1
+            pending_aux_keys[kid] = dict(env["payload"])
             continue
-
-        if env_cursor >= len(op_envelopes):
-            raise TranslationRejected(
-                ReasonCode.UNTYPED_PROPOSAL,
-                f"proposal transaction {ptx['tx_id']!r} has no backing signed envelope",
-            )
-        env = op_envelopes[env_cursor]
-        env_cursor += 1
-        etype = env["type"]
+        if etype == "keyset" and not env["att"]:
+            kcommit = digest_text(record_digest("keyset", env["payload"]))
+            pending_aux_keysets[kcommit] = dict(env["payload"])
+            continue
 
         if etype in ("auth.policy_update", "client.rebind"):
             if len(env["att"]) != 1:
@@ -1932,44 +3442,127 @@ def reexecute_proposal_transactions(
                     ReasonCode.EVIDENCE_SIGNATURE_INVALID,
                     "policy update envelope must have one cold-root signature",
                 )
+            if tx_cursor >= len(proposed_txs):
+                raise TranslationRejected(
+                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                    "proposal missing transaction for policy update envelope",
+                )
+            ptx = proposed_txs[tx_cursor]
+            scoped_keys = dict(pending_aux_keys)
+            scoped_keysets = dict(pending_aux_keysets)
+            pending_aux_keys.clear()
+            pending_aux_keysets.clear()
             target_ks = (
-                aux_keysets.get(env["payload"].get("keyset_commitment", ""))
+                scoped_keysets.get(env["payload"].get("keyset_commitment", ""))
                 if etype == "auth.policy_update"
-                else next(iter(aux_keysets.values()), None)
+                else None
             )
+            if etype == "client.rebind" and scoped_keysets:
+                raise TranslationRejected(
+                    ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+                    "client.rebind proposal must not carry an unsigned keyset envelope",
+                )
             plan = verify_and_plan_policy_update(
                 record_type=etype,
                 body=env["payload"],
                 signature=env["att"][0],
                 new_keyset=target_ks,
-                new_keys=aux_keys,
-                idempotency_key=ptx["idem_key"],
+                new_keys=scoped_keys,
+                idempotency_key="",
                 genesis=genesis,
                 journal=journal,
                 meta=meta,
                 checkpoint_anchor=checkpoint_anchor,
             )
-            # Align tx_id / idem_key with proposed header while enforcing payload_digest equality.
-            aligned = PlannedTx(
-                tx_header={
-                    **plan.tx.tx_header,
-                    "tx_id": ptx["tx_id"],
-                    "idem_key": ptx["idem_key"],
-                },
-                payload=plan.tx.payload,
-                supplement=plan.tx.supplement,
-            )
-            applied_wire.extend(_apply_and_verify_txs(journal, meta, [aligned], [ptx]))
+            # Ruling 20 (S15): NEVER copy tx_id/idem_key from proposal; compare re-derived plan.tx directly.
+            applied_wire.extend(_apply_and_verify_txs(journal, meta, [plan.tx], [ptx]))
             apply_policy_plan_metadata(meta, plan)
             tx_cursor += 1
             continue
 
-        # Ordinary signed WWAP envelope (terms, vouch.instruction, dispute, equivocation, etc.).
-        env_op_id = str(env["att"][0]["ctx"]["operation_id"]) if env["att"] else ptx["tx_id"]
+        if pending_aux_keys or pending_aux_keysets:
+            raise TranslationRejected(
+                ReasonCode.UNTYPED_PROPOSAL,
+                "stray unsigned key/keyset envelope not followed by a policy update",
+            )
+
+        # Unsigned clock advance marker envelope (R9: exact arrival position in block).
+        if etype == PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE] and not env["att"]:
+            _step_due_at_current_epoch(
+                journal, meta, genesis=genesis, apply_fn=_consume_derived_tx
+            )
+            if tx_cursor >= len(proposed_txs):
+                raise TranslationRejected(
+                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                    "proposal missing CLOCK_ADVANCE transaction for clock marker envelope",
+                )
+            ptx = proposed_txs[tx_cursor]
+            if ptx["op"] != LedgerOp.CLOCK_ADVANCE.value:
+                raise TranslationRejected(
+                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                    f"expected CLOCK_ADVANCE at tx {tx_cursor}, got {ptx['op']!r}",
+                )
+            if ptx["principal_id"] != ledger_id:
+                raise TranslationRejected(
+                    ReasonCode.PRINCIPAL_MISMATCH,
+                    "CLOCK_ADVANCE must carry the ledger principal",
+                )
+            cur_epoch = journal.clock()
+            expected_payload = validate(
+                PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE],
+                {
+                    "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE]}/1",
+                    "from_epoch": format_index(cur_epoch),
+                    "to_epoch": format_index(cur_epoch + 1),
+                },
+            )
+            if dumps(dict(env["payload"])) != dumps(expected_payload):
+                raise TranslationRejected(
+                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                    "clock marker envelope epoch does not match next logical epoch",
+                )
+            p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE], expected_payload))
+            if p_digest != ptx["payload_digest"]:
+                raise TranslationRejected(
+                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                    "CLOCK_ADVANCE payload digest does not match next logical epoch",
+                )
+            # Ruling 20 (S15): re-derive clock tx_id & idem_key from (cur_epoch, cur_epoch+1); never copy.
+            expected_clk_id = derive_system_tx_id("clock", str(cur_epoch), str(cur_epoch + 1))
+            planned_clk = PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": expected_clk_id,
+                    "op": LedgerOp.CLOCK_ADVANCE.value,
+                    "idem_key": expected_clk_id,
+                    "principal_id": ledger_id,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=expected_payload,
+                supplement=None,
+            )
+            applied_wire.extend(_apply_and_verify_txs(journal, meta, [planned_clk], [ptx]))
+            tx_cursor += 1
+            _step_due_at_current_epoch(
+                journal, meta, genesis=genesis, apply_fn=_consume_derived_tx
+            )
+            continue
+
+        # Signed caller envelope (registration or 1..N transactions).
+        if not env["att"]:
+            raise TranslationRejected(
+                ReasonCode.EVIDENCE_SIGNATURE_INVALID,
+                f"unsigned envelope of type {etype!r} is not permitted in block proposal",
+            )
+        # Ruling 20 (S1/S15): verify strictly from signed envelope contents (no wrapper op_id,
+        # no proposal-copied tx_id or idem_key).
         env_plan = verify_and_plan_envelope(
             env,
-            operation_id=env_op_id,
-            idempotency_key=ptx["idem_key"],
+            operation_id=None,
+            idempotency_key="",
             genesis=genesis,
             journal=journal,
             meta=meta,
@@ -1983,46 +3576,51 @@ def reexecute_proposal_transactions(
                 ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 "proposal transaction count does not match envelope expansion",
             )
-        aligned_list: list[PlannedTx] = []
-        for planned_item, prop_item in zip(env_plan.transactions, slice_proposed, strict=True):
-            aligned_list.append(
-                PlannedTx(
-                    tx_header={
-                        **planned_item.tx_header,
-                        "tx_id": prop_item["tx_id"],
-                        "idem_key": prop_item["idem_key"],
-                    },
-                    payload=planned_item.payload,
-                    supplement=planned_item.supplement,
-                )
-            )
         applied_wire.extend(
-            _apply_and_verify_txs(journal, meta, aligned_list, slice_proposed)
+            _apply_and_verify_txs(journal, meta, env_plan.transactions, slice_proposed)
         )
         tx_cursor += n_tx
 
-    # Consume any trailing zero-tx evidence envelopes (e.g., royalty_policy / use_receipt).
-    while env_cursor < len(op_envelopes):
-        env = op_envelopes[env_cursor]
-        env_cursor += 1
-        env_op_id = str(env["att"][0]["ctx"]["operation_id"]) if env["att"] else "aux"
-        env_plan = verify_and_plan_envelope(
-            env,
-            operation_id=env_op_id,
-            idempotency_key=env_op_id,
-            genesis=genesis,
-            journal=journal,
-            meta=meta,
+    if pending_aux_keys or pending_aux_keysets:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            "trailing unsigned key/keyset envelope without policy update",
         )
-        if env_plan.transactions:
-            raise TranslationRejected(
-                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                "unmatched envelope produced extra transactions",
-            )
+    if tx_cursor != len(proposed_txs):
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"proposal carries {len(proposed_txs) - tx_cursor} extra transaction(s) with no backing envelope",
+        )
 
-    if ordered_txs:
-        raise AssertionError("unreachable")
     return applied_wire
+
+
+def reexecute_proposal_transactions(
+    *,
+    genesis: Genesis,
+    journal: Journal,
+    meta: ReplicaMetadata,
+    proposal: ValidatorProposalRequest,
+    checkpoint_anchor: str,
+) -> list[dict[str, Any]]:
+    """Deterministically re-verify envelopes and re-execute a proposal on ``journal`` and ``meta``.
+
+    Used by every validator to independently reproduce every transaction and
+    registration and verify that ``proposal.transactions`` and all sub-state
+    digests match byte for byte.
+    """
+    seq = parse_index(proposal.body["sequence"])
+    if seq == 0:
+        planned = genesis_operations(genesis, meta)
+        return _apply_and_verify_txs(journal, meta, planned, proposal.transactions)
+    return execute_verified_envelopes(
+        genesis=genesis,
+        journal=journal,
+        meta=meta,
+        envelopes=proposal.envelopes,
+        proposed_txs=proposal.transactions,
+        checkpoint_anchor=checkpoint_anchor,
+    )
 
 
 def _apply_and_verify_txs(
@@ -2038,6 +3636,16 @@ def _apply_and_verify_txs(
         )
     out: list[dict[str, Any]] = []
     for item, prop in zip(planned, proposed, strict=True):
+        if item.tx_header["tx_id"] != prop["tx_id"]:
+            raise TranslationRejected(
+                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                f"tx_id mismatch: expected {item.tx_header['tx_id']!r}, got {prop['tx_id']!r}",
+            )
+        if item.tx_header["idem_key"] != prop["idem_key"]:
+            raise TranslationRejected(
+                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                f"idem_key mismatch: expected {item.tx_header['idem_key']!r}, got {prop['idem_key']!r}",
+            )
         if item.tx_header["op"] != prop["op"]:
             raise TranslationRejected(
                 ReasonCode.PAYLOAD_DIGEST_MISMATCH,
@@ -2058,6 +3666,11 @@ def _apply_and_verify_txs(
         except JournalError as exc:
             reason = exc.reason if exc.reason is not None else ReasonCode.EFFECT_UNKNOWN
             raise TranslationRejected(reason, str(exc)) from exc
+        if result.replayed:
+            raise TranslationRejected(
+                ReasonCode.NONCE_REPLAY,
+                f"duplicate/replayed transaction {prop['tx_id']!r} inside block proposal",
+            )
         wire = build_wire_tx(item.tx_header, result)
         if dumps(wire) != dumps(dict(prop)):
             raise TranslationRejected(
@@ -2076,23 +3689,33 @@ def parse_digest_strict(value: str) -> str:
 
 
 __all__ = [
-    "DEFAULT_RELEASE_RULE_DIGEST",
-    "DEFAULT_SETTLE_RULE_DIGEST",
+    "CALLER_DERIVED_ID_PREFIX",
+    "LEDGER_DERIVED_ID_PREFIX",
     "EnvelopePlan",
     "PinnedTermsRecord",
     "PlannedTx",
     "PolicyUpdatePlan",
     "ReplicaMetadata",
+    "TranslationIndeterminate",
     "TranslationRejected",
     "VerifiedObservationRecord",
     "apply_policy_plan_metadata",
     "build_wire_tx",
     "clone_journal_in_memory",
+    "derive_caller_tx_id",
+    "derive_idem_store_key",
     "derive_line_id",
+    "derive_op_store_key",
+    "derive_system_tx_id",
+    "execute_verified_envelopes",
+    "extract_envelope_scope",
     "genesis_operations",
     "open_threadsafe_journal",
+    "plan_and_apply_clock_advance",
     "plan_clock_advance",
     "reexecute_proposal_transactions",
+    "replica_substates",
+    "validate_caller_operation_id",
     "verify_and_plan_envelope",
     "verify_and_plan_policy_update",
 ]

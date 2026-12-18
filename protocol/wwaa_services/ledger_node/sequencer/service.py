@@ -21,6 +21,9 @@ from __future__ import annotations
 import concurrent.futures
 import copy
 import hmac
+import json
+import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Mapping
@@ -29,13 +32,15 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
-from wwaa_core.canonical import dumps, format_amount, format_index, parse_index
+from wwaa_core.canonical import dumps, format_amount, format_index, parse_amount, parse_index
 from wwaa_core.demurrage_q64 import Account, value_at
-from wwaa_core.dst import digest, digest_text
+from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode, Stage
 from wwaa_core.merkle import hash_leaf, inclusion_proof
 from wwaa_core.types import record_digest, validate
+from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_ledger.checkpoint import (
+    CheckpointError,
     FinalizedCheckpoint,
     ProposedCheckpoint,
     build_checkpoint,
@@ -43,8 +48,7 @@ from wwaa_ledger.checkpoint import (
     finalize_checkpoint,
 )
 from wwaa_ledger.journal import ClockRejected, JournalError
-from wwaa_ledger.quorum import verify_validator_vote
-from wwaa_ledger.state import substate_digests
+from wwaa_ledger.quorum import QuorumError, checkpoint_slot_id, verify_validator_vote
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, LedgerOp, is_exempt
 
 from wwaa_services.agent_node.border_contract import ServiceProblemError
@@ -90,22 +94,49 @@ from wwaa_services.ledger_node.sequencer.translation import (
     PlannedTx,
     PolicyUpdatePlan,
     ReplicaMetadata,
+    TranslationIndeterminate,
     TranslationRejected,
     apply_policy_plan_metadata,
     build_wire_tx,
     clone_journal_in_memory,
+    derive_idem_store_key,
+    derive_op_store_key,
+    execute_verified_envelopes,
+    extract_envelope_scope,
     genesis_operations,
     open_threadsafe_journal,
-    plan_clock_advance,
+    plan_and_apply_clock_advance,
+    replica_substates,
+    validate_caller_operation_id,
     verify_and_plan_envelope,
     verify_and_plan_policy_update,
 )
 
 _MAX_BATCH_ITEMS = 64
+# Bounded grace period after threshold votes arrive to collect the 3rd validator's
+# signature so healthy clusters produce 3-of-3 blocks without stalling when one
+# validator is down (Ruling 12, finding 26).
+THIRD_VOTE_GRACE_MS = 250
 
 
 def _req_digest(tag_suffix: str, obj: Mapping[str, Any]) -> str:
-    return digest_text(digest(f"wwaa-poc/v1/{tag_suffix}", dumps(dict(obj))))
+    return digest_text(digest(tag_for(tag_suffix), dumps(dict(obj))))
+
+
+@dataclass(frozen=True, slots=True)
+class _VoteOutcome:
+    kind: str  # "vote" | "rejected" | "unavailable"
+    vote: dict[str, Any] | None = None
+    reason_codes: tuple[ReasonCode, ...] = ()
+    detail: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _QuorumOutcome:
+    status: str  # "FINAL" | "REJECTED" | "UNAVAILABLE"
+    finalized: FinalizedCheckpoint | None = None
+    reason_codes: tuple[ReasonCode, ...] = ()
+    detail: str | None = None
 
 
 @dataclass
@@ -117,6 +148,11 @@ class _BatchTicket:
     body_digest: str
     payload: Any
     wait_ms: int
+    account_scope: str = ""
+    store_key: str = ""
+    idem_store_key: str = ""
+    record_digest_key: str | None = None
+    envelope_digest: str = ""
     done: threading.Event = field(default_factory=threading.Event)
     result: Any = None
     error: Exception | None = None
@@ -138,7 +174,10 @@ class SequencerService:
         )
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         self._store = SequencerStore(config.data_dir / "sequencer_meta.sqlite3")
-        self._journal = open_threadsafe_journal(config.data_dir / "sequencer.sqlite3")
+        self._journal = open_threadsafe_journal(
+            config.data_dir / "sequencer.sqlite3",
+            ledger_principal=LEDGER_PRINCIPAL,
+        )
 
         saved_meta = self._store.load_metadata()
         self._meta: ReplicaMetadata = (
@@ -156,10 +195,36 @@ class SequencerService:
         self._cut_lock = threading.Lock()
         self._batch_cond = threading.Condition()
         self._batch_queue: list[_BatchTicket] = []
-        self._deferred_queue: list[_BatchTicket] = []
         self._batch_leader_active = False
+        self._batch_gate: threading.Event | None = None
         self._stream_cond = threading.Condition()
+        self._storage_error: str | None = None
         self._closed = False
+
+    @property
+    def halted_state(self) -> dict[str, Any] | None:
+        """Persisted halt details if a block was refused by validators (Ruling 18 R6)."""
+        with self._cut_lock:
+            return self._store.get_halted_state()
+
+    def hold_batcher(self) -> None:
+        """Pause batch release until ``release_batcher()`` is called (test-only hook)."""
+        with self._batch_cond:
+            self._batch_gate = threading.Event()
+
+    def release_batcher(self) -> None:
+        """Release a held batcher so queued operations cut together deterministically."""
+        with self._batch_cond:
+            gate = self._batch_gate
+            self._batch_gate = None
+            if gate is not None:
+                gate.set()
+            self._batch_cond.notify_all()
+
+    def batch_queue_size(self) -> int:
+        """Return the number of tickets currently waiting in the batch queue."""
+        with self._batch_cond:
+            return len(self._batch_queue)
 
     def _build_validator_clients(self) -> dict[str, ValidatorClient]:
         clients: dict[str, ValidatorClient] = {}
@@ -175,10 +240,17 @@ class SequencerService:
         return clients
 
     def start(self) -> FinalizedCheckpoint | None:
-        """Ensure genesis Block 0 is finalised (idempotent if already persisted)."""
+        """Ensure genesis Block 0 is finalised and re-offer any pending proposal on restart (R6)."""
         with self._cut_lock:
             latest = self._store.latest_checkpoint()
             if latest is not None:
+                pending = self._store.get_pending_proposal()
+                if pending is not None:
+                    outcome = self._try_finalize_pending_locked(
+                        pending, wait_ms=self.config.quorum_timeout_ms
+                    )
+                    if outcome.finalized is not None:
+                        return outcome.finalized
                 return FinalizedCheckpoint.from_dict(latest[2])
             return self._cut_and_finalize_genesis_locked()
 
@@ -211,11 +283,16 @@ class SequencerService:
     def _cut_and_finalize_genesis_locked(self) -> FinalizedCheckpoint | None:
         pending = self._store.get_pending_proposal()
         if pending is not None and pending.sequence == 0:
-            return self._try_finalize_pending_locked(
+            outcome = self._try_finalize_pending_locked(
                 pending, wait_ms=self.config.quorum_timeout_ms
             )
+            return outcome.finalized
 
-        staged_journal = clone_journal_in_memory(self._journal)
+        try:
+            staged_journal = clone_journal_in_memory(self._journal)
+        except (sqlite3.Error, OSError) as exc:
+            self._storage_error = f"sequencer genesis journal clone failed: {exc}"
+            return None
         staged_meta = self._meta.clone()
         try:
             planned = genesis_operations(self.genesis, staged_meta)
@@ -240,7 +317,7 @@ class SequencerService:
                     }
                 )
             staged_journal.verify_conservation()
-            substates = substate_digests(staged_journal)
+            substates = replica_substates(staged_journal, staged_meta)
             proposed = build_checkpoint(
                 height=0,
                 previous_checkpoint_digest=None,
@@ -289,6 +366,7 @@ class SequencerService:
             "journal_rows": journal_rows,
             "meta": staged_meta.to_dict(),
             "op_items": [],
+            "reg_items": [],
             "policy_items": [],
             "clock_items": [],
             "hook_entries": [],
@@ -296,7 +374,8 @@ class SequencerService:
         self._store.save_pending_proposal(0, proposed.body_digest, bundle)
         stored = self._store.get_pending_proposal()
         assert stored is not None
-        return self._try_finalize_pending_locked(stored, wait_ms=self.config.quorum_timeout_ms)
+        outcome = self._try_finalize_pending_locked(stored, wait_ms=self.config.quorum_timeout_ms)
+        return outcome.finalized
 
     # -- Validator quorum & catch-up -----------------------------------------
 
@@ -304,7 +383,7 @@ class SequencerService:
         """Replay missing finalised blocks to a validator that fell behind while stopped."""
         try:
             health = client.get_healthz()
-        except (httpx.HTTPError, LedgerClientError, OSError):
+        except (httpx.HTTPError, LedgerClientError, OSError, ValueError):
             return
         if health.head_digest is None:
             v_next = 0
@@ -328,7 +407,7 @@ class SequencerService:
                 )
                 if not fin_resp.applied:
                     return
-            except (httpx.HTTPError, LedgerClientError, OSError):
+            except (httpx.HTTPError, LedgerClientError, OSError, ValueError):
                 return
             v_next += 1
 
@@ -338,24 +417,29 @@ class SequencerService:
         client: ValidatorClient,
         proposal_req: ValidatorProposalRequest,
         seq: int,
-    ) -> dict[str, Any] | None:
+    ) -> _VoteOutcome:
         idem = f"prop-{seq}-{proposal_req.body_digest[:24]}"
         try:
             resp = client.submit_validator_proposal(proposal_req, idempotency_key=idem)
-        except (httpx.HTTPError, LedgerClientError, OSError):
-            return None
+        except (httpx.HTTPError, LedgerClientError, OSError, ValueError) as exc:
+            return _VoteOutcome(kind="unavailable", detail=str(exc))
         if resp.accepted and resp.vote is not None:
-            return resp.vote
+            return _VoteOutcome(kind="vote", vote=resp.vote)
         # If the validator lagged while stopped, catch it up and retry the same proposal.
         if seq > 0 and resp.detail and "expected next sequence" in resp.detail:
             self._catch_up_validator(vid, client, seq)
             try:
                 resp2 = client.submit_validator_proposal(proposal_req, idempotency_key=idem)
                 if resp2.accepted and resp2.vote is not None:
-                    return resp2.vote
-            except (httpx.HTTPError, LedgerClientError, OSError):
-                return None
-        return None
+                    return _VoteOutcome(kind="vote", vote=resp2.vote)
+                resp = resp2
+            except (httpx.HTTPError, LedgerClientError, OSError, ValueError) as exc:
+                return _VoteOutcome(kind="unavailable", detail=str(exc))
+        # Distinguish transient unavailability (e.g., degraded replica) from deterministic refusal.
+        reasons = tuple(resp.reason_codes)
+        if ReasonCode.VERIFICATION_UNAVAILABLE in reasons:
+            return _VoteOutcome(kind="unavailable", reason_codes=reasons, detail=resp.detail)
+        return _VoteOutcome(kind="rejected", reason_codes=reasons, detail=resp.detail)
 
     def _deliver_final_to_all(
         self,
@@ -378,7 +462,7 @@ class SequencerService:
                         self._catch_up_validator(vid, client, seq)
                     client.submit_validator_proposal(proposal_req, idempotency_key=prop_idem)
                     client.submit_validator_final(fin_req, idempotency_key=fin_idem)
-            except (httpx.HTTPError, LedgerClientError, OSError):
+            except (httpx.HTTPError, LedgerClientError, OSError, ValueError):
                 pass
 
         with concurrent.futures.ThreadPoolExecutor(
@@ -393,69 +477,136 @@ class SequencerService:
         proposal_req: ValidatorProposalRequest,
         *,
         wait_ms: int,
-    ) -> FinalizedCheckpoint | None:
+    ) -> _QuorumOutcome:
         threshold = self.genesis.validators.threshold
+        total_validators = len(self._validators)
+        reject_limit = max(1, total_validators - threshold + 1)
         vset = self.genesis.validators.validator_set
         key_records = self.genesis.validator_keys_by_id()
         profile = self.genesis.validators.signing_profile
         domain = self.genesis.ledger.execution_domain_digest
+        expected_slot = checkpoint_slot_id(proposed.body)
         seq = parse_index(proposed.body["sequence"])
         timeout_s = max(0.05, wait_ms / 1000.0)
+        grace_s = THIRD_VOTE_GRACE_MS / 1000.0
 
         valid_votes: list[dict[str, Any]] = []
         seen_key_ids: set[str] = set()
+        reject_reasons: list[ReasonCode] = []
+        reject_details: list[str] = []
+        rejected_count = 0
 
-        pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(1, len(self._validators))
-        )
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, total_validators))
         try:
-            futures = {
-                pool.submit(self._propose_to_one, vid, client, proposal_req, seq): vid
+            pending_futs: set[concurrent.futures.Future[_VoteOutcome]] = {
+                pool.submit(self._propose_to_one, vid, client, proposal_req, seq)
                 for vid, client in self._validators.items()
             }
-            try:
-                for fut in concurrent.futures.as_completed(futures, timeout=timeout_s):
-                    vote = fut.result()
-                    if vote is None:
+            overall_deadline = time.monotonic() + timeout_s
+            quorum_deadline: float | None = None
+
+            while pending_futs:
+                now = time.monotonic()
+                active_deadline = (
+                    min(overall_deadline, quorum_deadline)
+                    if quorum_deadline is not None
+                    else overall_deadline
+                )
+                rem = active_deadline - now
+                if rem <= 0:
+                    break
+                done, pending_futs = concurrent.futures.wait(
+                    pending_futs,
+                    timeout=rem,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                if not done:
+                    break
+                for fut in done:
+                    try:
+                        outcome = fut.result()
+                    except Exception:
+                        continue
+                    if outcome.kind == "rejected":
+                        rejected_count += 1
+                        reject_reasons.extend(outcome.reason_codes)
+                        if outcome.detail:
+                            reject_details.append(outcome.detail)
+                        if rejected_count >= reject_limit:
+                            return _QuorumOutcome(
+                                status="REJECTED",
+                                reason_codes=tuple(
+                                    dict.fromkeys(reject_reasons)
+                                    or [ReasonCode.PAYLOAD_DIGEST_MISMATCH]
+                                ),
+                                detail="; ".join(reject_details) or "proposal rejected by validators",
+                            )
+                        continue
+                    if outcome.kind != "vote" or outcome.vote is None:
                         continue
                     check = verify_validator_vote(
-                        vote,
+                        outcome.vote,
                         body_digest=proposed.body_digest,
                         validator_set=vset,
                         key_records=key_records,
                         signing_profile=profile,
                         expected_execution_domain_digest=domain,
                         expected_policy_epoch=proposed.body["epoch"],
+                        expected_slot_id=expected_slot,
                     )
                     if check.valid and check.key_id is not None and check.key_id not in seen_key_ids:
                         seen_key_ids.add(check.key_id)
-                        valid_votes.append(vote)
-                        if len(valid_votes) >= threshold:
+                        valid_votes.append(outcome.vote)
+                        if len(valid_votes) >= total_validators:
+                            pending_futs = set()
                             break
-            except concurrent.futures.TimeoutError:
-                pass
+                        if len(valid_votes) >= threshold and quorum_deadline is None:
+                            quorum_deadline = time.monotonic() + grace_s
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
         if len(valid_votes) < threshold:
-            return None
+            return _QuorumOutcome(
+                status="UNAVAILABLE",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                detail="validator quorum not reached within wait limit",
+            )
 
-        return finalize_checkpoint(
-            proposed,
-            valid_votes,
-            validator_set=vset,
-            key_records=key_records,
-            signing_profile=profile,
-            expected_execution_domain_digest=domain,
-        )
+        try:
+            finalized = finalize_checkpoint(
+                proposed,
+                valid_votes,
+                validator_set=vset,
+                key_records=key_records,
+                signing_profile=profile,
+                expected_execution_domain_digest=domain,
+            )
+        except (CheckpointError, QuorumError) as exc:
+            return _QuorumOutcome(
+                status="UNAVAILABLE",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                detail=f"checkpoint finalisation failed: {exc}",
+            )
+        return _QuorumOutcome(status="FINAL", finalized=finalized)
 
     def _try_finalize_pending_locked(
         self,
         pending: StoredPendingProposal,
         *,
         wait_ms: int,
-    ) -> FinalizedCheckpoint | None:
-        """Attempt to finalise the exact frozen pending proposal; commit ONLY on quorum."""
+    ) -> _QuorumOutcome:
+        """Attempt to finalise the exact frozen pending proposal; commit ONLY on quorum.
+
+        Ruling 18 (R6):
+        - If two validators deterministically refuse the proposal, STOP the
+          sequencer without abandoning ``pending_proposal``: keep the exact
+          pending bytes on disk, persist ``halted_state`` with height and
+          reason codes, log one structured JSON event, and answer callers
+          ``UNKNOWN`` / ``INDETERMINATE`` until the exact same block finalises
+          or an operator resolves the fault.
+        - If too few validators answered, keep ``pending_proposal`` frozen for
+          exact byte-for-byte retry once validators return.
+        """
         bundle = pending.bundle
         prop_meta = bundle["proposed"]
         proposed = ProposedCheckpoint(
@@ -465,44 +616,92 @@ class SequencerService:
             compartment_manifest=prop_meta["compartment_manifest"],
         )
         proposal_req = ValidatorProposalRequest.model_validate(bundle["proposal"])
-        finalized = self._collect_quorum(proposed, proposal_req, wait_ms=wait_ms)
-        if finalized is None:
-            return None
+        outcome = self._collect_quorum(proposed, proposal_req, wait_ms=wait_ms)
+        if outcome.status == "REJECTED":
+            # Ruling 18 (R6): NEVER abandon a refused block! Stop the sequencer, keep exact
+            # pending bytes, persist halted_state, and log height + validator reason codes.
+            reasons = list(outcome.reason_codes) or [ReasonCode.PAYLOAD_DIGEST_MISMATCH]
+            detail = outcome.detail or "proposal refused by validators"
+            try:
+                self._store.save_halted_state(
+                    sequence=pending.sequence,
+                    body_digest=pending.body_digest,
+                    reason_codes=[r.value for r in reasons],
+                    detail=detail,
+                )
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"failed to persist halted_state: {exc}"
+            sys.stdout.write(
+                json.dumps(
+                    {
+                        "service": self.genesis.ledger.issuer,
+                        "event": "sequencer_halted",
+                        "height": pending.sequence,
+                        "body_digest": pending.body_digest,
+                        "reason_codes": [r.value for r in reasons],
+                        "detail": detail,
+                    },
+                    sort_keys=True,
+                )
+                + "\n"
+            )
+            sys.stdout.flush()
+            return outcome
+
+        if outcome.status != "FINAL" or outcome.finalized is None:
+            return outcome
+
+        finalized = outcome.finalized
 
         # Deliver finalised checkpoint to all reachable validators.
         self._deliver_final_to_all(finalized, proposal_req, pending.sequence)
 
-        # Commit to sequencer's durable finalised journal atomically ONLY AFTER quorum finality.
-        commit_journal = clone_journal_in_memory(self._journal)
-        try:
-            for raw_tx in bundle["planned_txs"]:
-                commit_journal.apply(
-                    raw_tx["tx_header"],
-                    raw_tx["payload"],
-                    raw_tx["supplement"],
-                )
-            commit_journal.verify_conservation()
-            commit_journal.connection.backup(self._journal.connection)
-        finally:
-            commit_journal.close()
-
-        # Update metadata policy checkpoint digest anchor to this finalised block digest.
         new_meta = ReplicaMetadata.from_dict(bundle["meta"])
-        prev_anchor = (
-            self.genesis.ledger.genesis_checkpoint_digest
-            if finalized.body["previous_checkpoint_digest"] is None
-            else str(finalized.body["previous_checkpoint_digest"])
-        )
-        for ps in new_meta.account_policy_states.values():
-            if ps["checkpoint_digest"] == prev_anchor:
-                ps["checkpoint_digest"] = finalized.body_digest
+
+        # Commit to sequencer's durable finalised journal atomically ONLY AFTER quorum finality.
+        if bundle["planned_txs"] or new_meta.registered_mandates:
+            commit_journal = clone_journal_in_memory(self._journal)
+            try:
+                # R4: register account-scoped mandate budgets before applying block txs.
+                for m_key, m_rec in sorted(new_meta.registered_mandates.items()):
+                    if ":" in m_key:
+                        acct_id, m_digest = m_key.split(":", 1)
+                        for lim in m_rec.get("per_asset_limits", []):
+                            commit_journal.register_budget(
+                                acct_id,
+                                m_digest,
+                                str(lim["asset_id"]),
+                                parse_amount(lim["max_amount"]),
+                            )
+                for raw_tx in bundle["planned_txs"]:
+                    commit_journal.apply(
+                        raw_tx["tx_header"],
+                        raw_tx["payload"],
+                        raw_tx["supplement"],
+                    )
+                commit_journal.verify_conservation()
+                commit_journal.connection.backup(self._journal.connection)
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"sequencer journal commit failed: {exc}"
+                return _QuorumOutcome(
+                    status="UNAVAILABLE",
+                    reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                    detail=self._storage_error,
+                )
+            finally:
+                commit_journal.close()
+
+        # Ruling 20 (S2): every account's checkpoint anchor moves with every final block,
+        # identically on sequencer and validators; any POLICY_UPDATE in this block applies on top.
+        for acct_id in sorted(new_meta.account_policy_states):
+            new_meta.account_policy_states[acct_id]["checkpoint_digest"] = finalized.body_digest
 
         all_leaves = new_meta.history_leaves()
         seq_str = format_index(pending.sequence)
 
         # Build finalised responses (with inclusion proofs and receipts!) for every op in the block.
-        op_records: list[tuple[str, str, str, str, dict[str, Any]]] = []
-        for item in bundle["op_items"]:
+        op_records: list[dict[str, Any]] = []
+        for item in bundle.get("op_items", []):
             leaf_idx = int(item["primary_leaf_index"])
             proof = inclusion_proof(all_leaves, leaf_idx)
             proof_view = MerkleProofView.model_validate(proof.to_dict())
@@ -529,13 +728,42 @@ class SequencerService:
                 replayed=False,
             )
             op_records.append(
-                (
-                    item["operation_id"],
-                    item["idempotency_key"],
-                    item["body_digest"],
-                    "FINAL",
-                    resp.model_dump(mode="json"),
-                )
+                {
+                    "store_key": item["store_key"],
+                    "account_scope": item["account_scope"],
+                    "operation_id": item["operation_id"],
+                    "idempotency_key": item["idempotency_key"],
+                    "idem_store_key": item["idem_store_key"],
+                    "record_digest_key": item.get("record_digest_key"),
+                    "body_digest": item["body_digest"],
+                    "envelope_digest": item["envelope_digest"],
+                    "status": "FINAL",
+                    "response": resp.model_dump(mode="json"),
+                }
+            )
+
+        for item in bundle.get("reg_items", []):
+            reg_resp = LedgerOpResponse(
+                operation_id=item["operation_id"],
+                status="ACCEPTED",
+                reason_codes=[],
+                checkpoint_seq=seq_str,
+                checkpoint_digest=finalized.body_digest,
+                replayed=False,
+            )
+            op_records.append(
+                {
+                    "store_key": item["store_key"],
+                    "account_scope": item["account_scope"],
+                    "operation_id": item["operation_id"],
+                    "idempotency_key": item["idempotency_key"],
+                    "idem_store_key": item["idem_store_key"],
+                    "record_digest_key": item.get("record_digest_key"),
+                    "body_digest": item["body_digest"],
+                    "envelope_digest": item["envelope_digest"],
+                    "status": "ACCEPTED",
+                    "response": reg_resp.model_dump(mode="json"),
+                }
             )
 
         policy_records: list[tuple[str, str, dict[str, Any]]] = []
@@ -556,7 +784,7 @@ class SequencerService:
             )
             policy_records.append(
                 (
-                    item["idempotency_key"],
+                    item["idem_store_key"],
                     item["body_digest"],
                     pol_resp.model_dump(mode="json"),
                 )
@@ -613,23 +841,32 @@ class SequencerService:
             }
         )
 
-        self._store.commit_finalized_block(
-            sequence=pending.sequence,
-            body_digest=finalized.body_digest,
-            checkpoint_dict=finalized.to_dict(),
-            proposal_dict=bundle["proposal"],
-            meta_dict=new_meta.to_dict(),
-            journal_rows=bundle["journal_rows"],
-            op_records=op_records,
-            policy_records=policy_records,
-            clock_records=clock_records,
-            hook_entries=bundle["hook_entries"],
-            stream_events=stream_events,
-        )
+        try:
+            self._store.commit_finalized_block(
+                sequence=pending.sequence,
+                body_digest=finalized.body_digest,
+                checkpoint_dict=finalized.to_dict(),
+                proposal_dict=bundle["proposal"],
+                meta_dict=new_meta.to_dict(),
+                journal_rows=bundle["journal_rows"],
+                op_records=op_records,
+                policy_records=policy_records,
+                clock_records=clock_records,
+                hook_entries=bundle["hook_entries"],
+                stream_events=stream_events,
+            )
+        except (sqlite3.Error, OSError) as exc:
+            self._storage_error = f"sequencer store commit failed: {exc}"
+            return _QuorumOutcome(
+                status="UNAVAILABLE",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                detail=self._storage_error,
+            )
+        self._storage_error = None
         self._meta = new_meta
         with self._stream_cond:
             self._stream_cond.notify_all()
-        return finalized
+        return _QuorumOutcome(status="FINAL", finalized=finalized)
 
     def retry_pending(self, *, wait_ms: int | None = None) -> FinalizedCheckpoint | None:
         """Retry finalising any frozen pending proposal (same height, identical bytes)."""
@@ -637,10 +874,11 @@ class SequencerService:
             pending = self._store.get_pending_proposal()
             if pending is None:
                 return None
-            return self._try_finalize_pending_locked(
+            outcome = self._try_finalize_pending_locked(
                 pending,
                 wait_ms=self.config.quorum_timeout_ms if wait_ms is None else wait_ms,
             )
+            return outcome.finalized
 
     # -- Batching with configurable linger -----------------------------------
 
@@ -656,7 +894,10 @@ class SequencerService:
 
         if is_leader:
             try:
-                if self.config.linger_ms > 0:
+                gate = self._batch_gate
+                if gate is not None:
+                    gate.wait(timeout=10.0)
+                elif self.config.linger_ms > 0:
                     deadline = time.monotonic() + (self.config.linger_ms / 1000.0)
                     with self._batch_cond:
                         while (
@@ -668,8 +909,7 @@ class SequencerService:
                                 break
                             self._batch_cond.wait(timeout=rem)
                 with self._batch_cond:
-                    batch = list(self._deferred_queue) + list(self._batch_queue)
-                    self._deferred_queue.clear()
+                    batch = list(self._batch_queue)
                     self._batch_queue.clear()
                     self._batch_leader_active = False
                     self._batch_cond.notify_all()
@@ -686,10 +926,31 @@ class SequencerService:
                         t.done.set()
                 raise
         else:
-            ticket.done.wait(timeout=max(5.0, (ticket.wait_ms + self.config.quorum_timeout_ms) / 1000.0))
+            wait_s = max(
+                30.0,
+                (ticket.wait_ms + 2 * self.config.quorum_timeout_ms) / 1000.0,
+            )
+            if not ticket.done.wait(timeout=wait_s):
+                raise LedgerProblemError(
+                    code="INDETERMINATE",
+                    status=503,
+                    title="Indeterminate",
+                    detail="batch finality wait expired before leader completed",
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    retryable=True,
+                )
 
         if ticket.error is not None:
             raise ticket.error
+        if ticket.result is None:
+            raise LedgerProblemError(
+                code="INDETERMINATE",
+                status=503,
+                title="Indeterminate",
+                detail="batch completed without a result",
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                retryable=True,
+            )
         return ticket.result
 
     def _process_batch(self, tickets: list[_BatchTicket]) -> None:
@@ -714,12 +975,21 @@ class SequencerService:
                 latest = self._store.latest_checkpoint()
                 assert latest is not None
 
-            # If an earlier block failed quorum, retry that EXACT block first!
+            # If an earlier block failed quorum or was refused (R6), re-offer that EXACT block first!
             pending = self._store.get_pending_proposal()
             if pending is not None:
                 max_wait = max(t.wait_ms for t in tickets) if tickets else self.config.quorum_timeout_ms
-                fin = self._try_finalize_pending_locked(pending, wait_ms=max_wait)
-                if fin is None:
+                outcome = self._try_finalize_pending_locked(pending, wait_ms=max_wait)
+                if outcome.status != "FINAL":
+                    reasons = (
+                        list(outcome.reason_codes)
+                        if outcome.reason_codes
+                        else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                    )
+                    detail = (
+                        outcome.detail
+                        or "pending block at current height has not reached validator quorum"
+                    )
                     for t in tickets:
                         op_id = t.payload.operation_id if t.kind == "op" else None
                         if t.kind == "clock":
@@ -727,8 +997,8 @@ class SequencerService:
                                 code="VERIFICATION_UNAVAILABLE",
                                 status=503,
                                 title="Quorum Unavailable",
-                                detail="pending block at current height has not reached validator quorum",
-                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                detail=detail,
+                                reason_codes=reasons,
                                 retryable=True,
                             )
                         else:
@@ -736,8 +1006,8 @@ class SequencerService:
                                 code="INDETERMINATE",
                                 status=503,
                                 title="Indeterminate",
-                                detail="pending block at current height has not reached validator quorum",
-                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                detail=detail,
+                                reason_codes=reasons,
                                 operation_id=op_id,
                                 retryable=True,
                             )
@@ -746,7 +1016,7 @@ class SequencerService:
                 latest = self._store.latest_checkpoint()
                 assert latest is not None
 
-            # Re-check idempotency after any pending block just finalised.
+            # Re-check idempotency after any pending block just finalised or was abandoned.
             remaining_tickets: list[_BatchTicket] = []
             for t in tickets:
                 if self._try_resolve_idempotent_locked(t):
@@ -758,7 +1028,48 @@ class SequencerService:
 
             prev_seq, prev_digest, _ = latest
             next_seq = prev_seq + 1
-            staged_journal = clone_journal_in_memory(self._journal)
+
+            def _fail_storage_batch(
+                exc: Exception,
+                extra_dups: list[tuple[_BatchTicket, _BatchTicket]],
+            ) -> None:
+                self._storage_error = f"sequencer replica storage/clone error: {exc}"
+                err_msg = self._storage_error
+                for ticket in remaining_tickets:
+                    if ticket.done.is_set():
+                        continue
+                    if ticket.kind == "clock":
+                        ticket.error = ServiceProblemError(
+                            code="VERIFICATION_UNAVAILABLE",
+                            status=503,
+                            title="Storage Unavailable",
+                            detail=err_msg,
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            retryable=True,
+                        )
+                    else:
+                        op_id = ticket.payload.operation_id if ticket.kind == "op" else None
+                        ticket.error = LedgerProblemError(
+                            code="INDETERMINATE",
+                            status=503,
+                            title="Indeterminate",
+                            detail=err_msg,
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            operation_id=op_id,
+                            retryable=True,
+                        )
+                    ticket.done.set()
+                for dup_t, primary_t in extra_dups:
+                    if not dup_t.done.is_set():
+                        dup_t.error = primary_t.error
+                        dup_t.result = primary_t.result
+                        dup_t.done.set()
+
+            try:
+                staged_journal = clone_journal_in_memory(self._journal)
+            except (sqlite3.Error, OSError) as exc:
+                _fail_storage_batch(exc, [])
+                return
             staged_meta = self._meta.clone()
             prior_leaves = staged_meta.history_leaves()
 
@@ -767,18 +1078,93 @@ class SequencerService:
             block_wire_txs: list[dict[str, Any]] = []
             block_journal_rows: list[dict[str, Any]] = []
             block_op_items: list[dict[str, Any]] = []
+            block_reg_items: list[dict[str, Any]] = []
             block_policy_items: list[dict[str, Any]] = []
             block_clock_items: list[dict[str, Any]] = []
             block_hook_entries: list[dict[str, Any]] = []
-            evidence_only_tickets: list[tuple[_BatchTicket, LedgerOpResponse]] = []
             block_tickets: list[_BatchTicket] = []
+            # Within-batch deduplication scoped by account (Ruling 12 finding 6 / Ruling 20 S14):
+            # an (account_scope, operation_id) or (account_scope, idempotency_key) appears at most
+            # once in a block; identical co-batched duplicates resolve from the primary ticket.
+            staged_ops_by_store: dict[str, tuple[str, _BatchTicket]] = {}
+            staged_ops_by_idem: dict[str, tuple[str, str, _BatchTicket]] = {}
+            staged_ops_by_rec: dict[str, tuple[str, _BatchTicket]] = {}
+            staged_policy_by_idem: dict[str, tuple[str, _BatchTicket]] = {}
+            staged_clock_by_idem: dict[str, tuple[str, _BatchTicket]] = {}
+            cobatched_duplicates: list[tuple[_BatchTicket, _BatchTicket]] = []
+
+            def _validator_precheck(
+                cand_envelopes: list[dict[str, Any]],
+                cand_wire: list[dict[str, Any]],
+                expected_substates: dict[str, str],
+            ) -> None:
+                """Run the validators' own verification function before admitting to a block (Ruling 20 S1)."""
+                val_j = clone_journal_in_memory(staged_journal)
+                val_m = staged_meta.clone()
+                try:
+                    execute_verified_envelopes(
+                        genesis=self.genesis,
+                        journal=val_j,
+                        meta=val_m,
+                        envelopes=cand_envelopes,
+                        proposed_txs=cand_wire,
+                        checkpoint_anchor=prev_digest,
+                    )
+                    val_j.verify_conservation()
+                    if replica_substates(val_j, val_m) != expected_substates:
+                        raise TranslationRejected(
+                            ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                            "validator pre-check substates diverged from staged execution",
+                            authenticated=False,
+                        )
+                finally:
+                    val_j.close()
 
             try:
                 for t in remaining_tickets:
                     if t.kind == "op":
                         req: LedgerOpRequest = t.payload
+                        if t.account_scope != "unauthenticated":
+                            prev_op = staged_ops_by_store.get(t.store_key)
+                            if prev_op is not None:
+                                if prev_op[0] != t.body_digest:
+                                    t.error = LedgerProblemError(
+                                        code="IDEMPOTENCY_KEY_REUSED",
+                                        status=409,
+                                        title="Idempotency Conflict",
+                                        detail=f"operation_id {req.operation_id!r} reused with a different body",
+                                        operation_id=req.operation_id,
+                                    )
+                                    t.done.set()
+                                else:
+                                    cobatched_duplicates.append((t, prev_op[1]))
+                                continue
+                            prev_idem = staged_ops_by_idem.get(t.idem_store_key)
+                            if prev_idem is not None:
+                                if prev_idem[0] != req.operation_id or prev_idem[1] != t.body_digest:
+                                    t.error = LedgerProblemError(
+                                        code="IDEMPOTENCY_KEY_REUSED",
+                                        status=409,
+                                        title="Idempotency Conflict",
+                                        detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                                        operation_id=req.operation_id,
+                                    )
+                                    t.done.set()
+                                else:
+                                    cobatched_duplicates.append((t, prev_idem[2]))
+                                continue
+                            if t.record_digest_key is not None:
+                                prev_rec = staged_ops_by_rec.get(t.record_digest_key)
+                                if prev_rec is not None and prev_rec[0] == t.envelope_digest:
+                                    cobatched_duplicates.append((t, prev_rec[1]))
+                                    continue
+
                         # Execute atomically per operation (all hold lines or none).
-                        snap_j = clone_journal_in_memory(staged_journal)
+                        try:
+                            snap_j = clone_journal_in_memory(staged_journal)
+                        except (sqlite3.Error, OSError) as exc:
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         snap_m = staged_meta.clone()
                         try:
                             plan = verify_and_plan_envelope(
@@ -790,22 +1176,46 @@ class SequencerService:
                                 meta=snap_m,
                             )
                             if not plan.transactions:
-                                # Zero-tx evidence registration (obs.cosigned / royalty_policy / use_receipt).
-                                staged_meta = snap_m
-                                resp = LedgerOpResponse(
-                                    operation_id=req.operation_id,
-                                    status="ACCEPTED",
-                                    reason_codes=[],
-                                    replayed=False,
+                                # Registration event (obs, royalty_policy, use_receipt, mandate):
+                                # verify through validators' own function before admitting (Ruling 20 S1).
+                                cand_envs = [copy.deepcopy(req.envelope)]
+                                _validator_precheck(
+                                    cand_envs,
+                                    [],
+                                    replica_substates(snap_j, snap_m),
                                 )
-                                evidence_only_tickets.append((t, resp))
-                                snap_j.close()
+                                staged_journal.close()
+                                staged_journal = snap_j
+                                staged_meta = snap_m
+                                block_envelopes.extend(cand_envs)
+                                block_reg_items.append(
+                                    {
+                                        "store_key": t.store_key,
+                                        "account_scope": t.account_scope,
+                                        "operation_id": req.operation_id,
+                                        "idempotency_key": t.idempotency_key,
+                                        "idem_store_key": t.idem_store_key,
+                                        "record_digest_key": t.record_digest_key,
+                                        "body_digest": t.body_digest,
+                                        "envelope_digest": t.envelope_digest,
+                                    }
+                                )
+                                staged_ops_by_store[t.store_key] = (t.body_digest, t)
+                                staged_ops_by_idem[t.idem_store_key] = (req.operation_id, t.body_digest, t)
+                                if t.record_digest_key is not None:
+                                    staged_ops_by_rec[t.record_digest_key] = (t.envelope_digest, t)
+                                block_tickets.append(t)
                                 continue
 
                             op_wire: list[dict[str, Any]] = []
                             op_jrows: list[dict[str, Any]] = []
                             for ptx in plan.transactions:
                                 res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
+                                if res.replayed:
+                                    raise TranslationRejected(
+                                        ReasonCode.NONCE_REPLAY,
+                                        f"duplicate transaction {ptx.tx_header['tx_id']!r} in batch",
+                                    )
                                 wire = build_wire_tx(ptx.tx_header, res)
                                 leaf_idx = snap_m.append_history_leaf(wire)
                                 tx_dig = digest_text(record_digest("ledger.transaction", wire))
@@ -823,6 +1233,30 @@ class SequencerService:
                                     }
                                 )
                             snap_j.verify_conservation()
+                            cand_envs = [*plan.extra_envelopes, copy.deepcopy(req.envelope)]
+                            _validator_precheck(
+                                cand_envs,
+                                op_wire,
+                                replica_substates(snap_j, snap_m),
+                            )
+                        except (sqlite3.Error, OSError) as exc:
+                            snap_j.close()
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
+                        except TranslationIndeterminate as exc:
+                            snap_j.close()
+                            # Part A.5: INDETERMINATE is never persisted as a final rejection.
+                            t.error = LedgerProblemError(
+                                code="INDETERMINATE",
+                                status=503,
+                                title="Indeterminate",
+                                detail=exc.detail,
+                                reason_codes=[exc.reason],
+                                operation_id=req.operation_id,
+                                retryable=True,
+                            )
+                            t.done.set()
+                            continue
                         except TranslationRejected as exc:
                             snap_j.close()
                             rej = LedgerOpResponse(
@@ -831,13 +1265,34 @@ class SequencerService:
                                 reason_codes=[exc.reason],
                                 replayed=False,
                             )
-                            self._store.record_operation(
-                                operation_id=req.operation_id,
-                                idempotency_key=t.idempotency_key,
-                                body_digest=t.body_digest,
-                                status="REJECTED",
-                                response=rej.model_dump(mode="json"),
-                            )
+                            # Trust-path finding 8: never persist a refusal for an unauthenticated request.
+                            if exc.authenticated and t.account_scope != "unauthenticated":
+                                try:
+                                    self._store.record_operation(
+                                        store_key=t.store_key,
+                                        account_scope=t.account_scope,
+                                        operation_id=req.operation_id,
+                                        idempotency_key=t.idempotency_key,
+                                        idem_store_key=t.idem_store_key,
+                                        record_digest_key=None,
+                                        body_digest=t.body_digest,
+                                        envelope_digest=t.envelope_digest,
+                                        status="REJECTED",
+                                        response=rej.model_dump(mode="json"),
+                                    )
+                                except (sqlite3.Error, OSError) as store_exc:
+                                    self._storage_error = f"sequencer store write failed: {store_exc}"
+                                    t.error = LedgerProblemError(
+                                        code="INDETERMINATE",
+                                        status=503,
+                                        title="Indeterminate",
+                                        detail=self._storage_error,
+                                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                        operation_id=req.operation_id,
+                                        retryable=True,
+                                    )
+                                    t.done.set()
+                                    continue
                             t.result = rej
                             t.done.set()
                             continue
@@ -854,13 +1309,33 @@ class SequencerService:
                                 reason_codes=[reason],
                                 replayed=False,
                             )
-                            self._store.record_operation(
-                                operation_id=req.operation_id,
-                                idempotency_key=t.idempotency_key,
-                                body_digest=t.body_digest,
-                                status="REJECTED",
-                                response=rej.model_dump(mode="json"),
-                            )
+                            if t.account_scope != "unauthenticated":
+                                try:
+                                    self._store.record_operation(
+                                        store_key=t.store_key,
+                                        account_scope=t.account_scope,
+                                        operation_id=req.operation_id,
+                                        idempotency_key=t.idempotency_key,
+                                        idem_store_key=t.idem_store_key,
+                                        record_digest_key=None,
+                                        body_digest=t.body_digest,
+                                        envelope_digest=t.envelope_digest,
+                                        status="REJECTED",
+                                        response=rej.model_dump(mode="json"),
+                                    )
+                                except (sqlite3.Error, OSError) as store_exc:
+                                    self._storage_error = f"sequencer store write failed: {store_exc}"
+                                    t.error = LedgerProblemError(
+                                        code="INDETERMINATE",
+                                        status=503,
+                                        title="Indeterminate",
+                                        detail=self._storage_error,
+                                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                        operation_id=req.operation_id,
+                                        retryable=True,
+                                    )
+                                    t.done.set()
+                                    continue
                             t.result = rej
                             t.done.set()
                             continue
@@ -882,20 +1357,46 @@ class SequencerService:
                         )
                         block_op_items.append(
                             {
+                                "store_key": t.store_key,
+                                "account_scope": t.account_scope,
                                 "operation_id": req.operation_id,
                                 "idempotency_key": t.idempotency_key,
+                                "idem_store_key": t.idem_store_key,
+                                "record_digest_key": t.record_digest_key,
                                 "body_digest": t.body_digest,
+                                "envelope_digest": t.envelope_digest,
                                 "primary_tx_id": op_wire[0]["tx_id"],
                                 "primary_tx_digest": op_jrows[0]["tx_digest"],
                                 "primary_leaf_index": op_jrows[0]["leaf_index"],
                                 "contract_digest": contract_digest,
                             }
                         )
+                        staged_ops_by_store[t.store_key] = (t.body_digest, t)
+                        staged_ops_by_idem[t.idem_store_key] = (req.operation_id, t.body_digest, t)
+                        if t.record_digest_key is not None:
+                            staged_ops_by_rec[t.record_digest_key] = (t.envelope_digest, t)
                         block_tickets.append(t)
 
                     elif t.kind == "policy":
+                        prev_pol = staged_policy_by_idem.get(t.idem_store_key)
+                        if prev_pol is not None:
+                            if prev_pol[0] != t.body_digest:
+                                t.error = LedgerProblemError(
+                                    code="IDEMPOTENCY_KEY_REUSED",
+                                    status=409,
+                                    title="Idempotency Conflict",
+                                    detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                                )
+                                t.done.set()
+                            else:
+                                cobatched_duplicates.append((t, prev_pol[1]))
+                            continue
                         pol_req: PolicyUpdateRequest = t.payload
-                        snap_j = clone_journal_in_memory(staged_journal)
+                        try:
+                            snap_j = clone_journal_in_memory(staged_journal)
+                        except (sqlite3.Error, OSError) as exc:
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         snap_m = staged_meta.clone()
                         try:
                             pol_plan: PolicyUpdatePlan = verify_and_plan_policy_update(
@@ -915,11 +1416,25 @@ class SequencerService:
                                 pol_plan.tx.payload,
                                 pol_plan.tx.supplement,
                             )
+                            if res.replayed:
+                                raise TranslationRejected(
+                                    ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
+                                    "duplicate policy transaction in batch",
+                                )
                             wire = build_wire_tx(pol_plan.tx.tx_header, res)
                             leaf_idx = snap_m.append_history_leaf(wire)
                             apply_policy_plan_metadata(snap_m, pol_plan)
                             tx_dig = digest_text(record_digest("ledger.transaction", wire))
                             l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+                            _validator_precheck(
+                                list(pol_plan.wrapped_envelopes),
+                                [wire],
+                                replica_substates(snap_j, snap_m),
+                            )
+                        except (sqlite3.Error, OSError) as exc:
+                            snap_j.close()
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         except TranslationRejected as exc:
                             snap_j.close()
                             t.error = LedgerProblemError.from_reason(exc.reason, exc.detail)
@@ -955,7 +1470,7 @@ class SequencerService:
                         )
                         unresolved = digest_text(
                             digest(
-                                "wwaa-poc/v1/ledger.transaction",
+                                tag_for("ledger.transaction"),
                                 dumps(
                                     [
                                         h.hold_id
@@ -969,45 +1484,51 @@ class SequencerService:
                             {
                                 "account_id": pol_plan.account_id,
                                 "idempotency_key": t.idempotency_key,
+                                "idem_store_key": t.idem_store_key,
                                 "body_digest": t.body_digest,
                                 "unresolved_effects_digest": unresolved,
                             }
                         )
+                        staged_policy_by_idem[t.idem_store_key] = (t.body_digest, t)
                         block_tickets.append(t)
 
                     elif t.kind == "clock":
+                        prev_clk = staged_clock_by_idem.get(t.idempotency_key)
+                        if prev_clk is not None:
+                            if prev_clk[0] != t.body_digest:
+                                t.error = ServiceProblemError(
+                                    code="IDEMPOTENCY_KEY_REUSED",
+                                    status=409,
+                                    title="Idempotency Conflict",
+                                    detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                                )
+                                t.done.set()
+                            else:
+                                cobatched_duplicates.append((t, prev_clk[1]))
+                            continue
                         clk_req: ClockAdvanceRequest = t.payload
-                        snap_j = clone_journal_in_memory(staged_journal)
+                        try:
+                            snap_j = clone_journal_in_memory(staged_journal)
+                        except (sqlite3.Error, OSError) as exc:
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         snap_m = staged_meta.clone()
                         prev_epoch = snap_j.clock()
                         try:
-                            clk_planned = plan_clock_advance(
-                                snap_j,
-                                hours=clk_req.hours,
-                                idempotency_key=t.idempotency_key,
-                                principal_id=self.genesis.ledger.issuer,
-                            )
-                            clk_wire: list[dict[str, Any]] = []
-                            clk_jrows: list[dict[str, Any]] = []
-                            for ptx in clk_planned:
-                                res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
-                                wire = build_wire_tx(ptx.tx_header, res)
-                                leaf_idx = snap_m.append_history_leaf(wire)
-                                tx_dig = digest_text(record_digest("ledger.transaction", wire))
-                                l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
-                                clk_wire.append(wire)
-                                clk_jrows.append(
-                                    {
-                                        "tx_id": wire["tx_id"],
-                                        "tx_digest": tx_dig,
-                                        "leaf_hash": l_hash,
-                                        "leaf_index": leaf_idx,
-                                        "recorded_epoch": res.ledger_epoch,
-                                        "op": wire["op"],
-                                        "tx": wire,
-                                    }
+                            clk_planned, clk_wire, clk_jrows, clk_envs = (
+                                plan_and_apply_clock_advance(
+                                    snap_j,
+                                    snap_m,
+                                    hours=clk_req.hours,
+                                    idempotency_key=t.idempotency_key,
+                                    genesis=self.genesis,
                                 )
+                            )
                             new_epoch = snap_j.clock()
+                        except (sqlite3.Error, OSError) as exc:
+                            snap_j.close()
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         except (ClockRejected, JournalError, TranslationRejected) as exc:
                             snap_j.close()
                             t.error = ServiceProblemError(
@@ -1022,6 +1543,8 @@ class SequencerService:
                         staged_journal.close()
                         staged_journal = snap_j
                         staged_meta = snap_m
+                        # R9: clock marker envelopes sit at exact arrival position in block_envelopes.
+                        block_envelopes.extend(clk_envs)
                         block_planned_txs.extend(clk_planned)
                         block_wire_txs.extend(clk_wire)
                         block_journal_rows.extend(clk_jrows)
@@ -1044,28 +1567,15 @@ class SequencerService:
                                 "recorded_epoch": format_index(new_epoch),
                             }
                         )
+                        staged_clock_by_idem[t.idempotency_key] = (t.body_digest, t)
                         block_tickets.append(t)
 
-                # If only evidence registration occurred (no transactions), persist metadata and return.
-                if not block_planned_txs:
-                    if evidence_only_tickets:
-                        self._meta = staged_meta
-                        self._store.save_metadata(self._meta.to_dict())
-                        for t, resp in evidence_only_tickets:
-                            self._store.record_operation(
-                                operation_id=resp.operation_id,
-                                idempotency_key=t.idempotency_key,
-                                body_digest=t.body_digest,
-                                status="ACCEPTED",
-                                response=resp.model_dump(mode="json"),
-                            )
-                            t.result = resp
-                            t.done.set()
+                if not block_planned_txs and not block_envelopes:
                     return
 
-                # Cut ONE block over all staged transactions.
+                # Cut ONE block over all staged transactions and registrations.
                 staged_journal.verify_conservation()
-                substates = substate_digests(staged_journal)
+                substates = replica_substates(staged_journal, staged_meta)
                 proposed = build_checkpoint(
                     height=next_seq,
                     previous_checkpoint_digest=prev_digest,
@@ -1114,40 +1624,25 @@ class SequencerService:
                 "journal_rows": block_journal_rows,
                 "meta": staged_meta.to_dict(),
                 "op_items": block_op_items,
+                "reg_items": block_reg_items,
                 "policy_items": block_policy_items,
                 "clock_items": block_clock_items,
                 "hook_entries": block_hook_entries,
             }
             # Persist pending proposal BEFORE contacting validators so retries use identical bytes.
-            self._store.save_pending_proposal(next_seq, proposed.body_digest, bundle)
-            stored_pending = self._store.get_pending_proposal()
-            assert stored_pending is not None
-
-            max_wait = max(
-                (t.wait_ms for t in block_tickets),
-                default=self.config.quorum_timeout_ms,
-            )
-            finalized = self._try_finalize_pending_locked(stored_pending, wait_ms=max_wait)
-            if finalized is None:
-                # Fail closed: block is NOT final, no receipt is released, same block remains pending.
-                for t, _resp in evidence_only_tickets:
-                    t.error = LedgerProblemError(
-                        code="INDETERMINATE",
-                        status=503,
-                        title="Indeterminate",
-                        detail="validator quorum not reached; block not finalised",
-                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
-                        operation_id=t.payload.operation_id,
-                        retryable=True,
-                    )
-                    t.done.set()
+            try:
+                self._store.save_pending_proposal(next_seq, proposed.body_digest, bundle)
+                stored_pending = self._store.get_pending_proposal()
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"failed to persist pending proposal: {exc}"
+                err_msg = self._storage_error
                 for t in block_tickets:
                     if t.kind == "clock":
                         t.error = ServiceProblemError(
                             code="VERIFICATION_UNAVAILABLE",
                             status=503,
-                            title="Quorum Unavailable",
-                            detail="validator quorum not reached; clock advance not finalised",
+                            title="Storage Unavailable",
+                            detail=err_msg,
                             reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                             retryable=True,
                         )
@@ -1157,33 +1652,73 @@ class SequencerService:
                             code="INDETERMINATE",
                             status=503,
                             title="Indeterminate",
-                            detail="validator quorum not reached; block not finalised",
+                            detail=err_msg,
                             reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                             operation_id=op_id,
                             retryable=True,
                         )
                     t.done.set()
+                for dup, primary in cobatched_duplicates:
+                    dup.error = primary.error
+                    dup.result = primary.result
+                    dup.done.set()
+                return
+            assert stored_pending is not None
+
+            max_wait = max(
+                (t.wait_ms for t in block_tickets),
+                default=self.config.quorum_timeout_ms,
+            )
+            outcome = self._try_finalize_pending_locked(stored_pending, wait_ms=max_wait)
+            if outcome.status != "FINAL" or outcome.finalized is None:
+                # Ruling 18 (R6): on BOTH validator refusal and quorum unavailability,
+                # the block is NOT final, pending bytes remain frozen, and callers receive
+                # UNKNOWN / INDETERMINATE (503).
+                reasons = (
+                    list(outcome.reason_codes)
+                    if outcome.reason_codes
+                    else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                )
+                detail = (
+                    outcome.detail
+                    or "validator quorum not reached; block not finalised"
+                )
+                for t in block_tickets:
+                    if t.kind == "clock":
+                        t.error = ServiceProblemError(
+                            code="VERIFICATION_UNAVAILABLE",
+                            status=503,
+                            title="Quorum Unavailable",
+                            detail=detail,
+                            reason_codes=reasons,
+                            retryable=True,
+                        )
+                    else:
+                        op_id = t.payload.operation_id if t.kind == "op" else None
+                        t.error = LedgerProblemError(
+                            code="INDETERMINATE",
+                            status=503,
+                            title="Indeterminate",
+                            detail=detail,
+                            reason_codes=reasons,
+                            operation_id=op_id,
+                            retryable=True,
+                        )
+                    t.done.set()
+                for dup, primary in cobatched_duplicates:
+                    dup.error = primary.error
+                    dup.result = primary.result
+                    dup.done.set()
                 return
 
             # Block is final! Deliver responses to every waiting caller.
-            for t, resp in evidence_only_tickets:
-                self._store.record_operation(
-                    operation_id=resp.operation_id,
-                    idempotency_key=t.idempotency_key,
-                    body_digest=t.body_digest,
-                    status="ACCEPTED",
-                    response=resp.model_dump(mode="json"),
-                )
-                t.result = resp
-                t.done.set()
-
             for t in block_tickets:
                 if t.kind == "op":
-                    stored = self._store.get_operation(t.payload.operation_id)
+                    stored = self._store.get_operation_by_store_key(t.store_key)
                     assert stored is not None
                     t.result = LedgerOpResponse.model_validate(stored.response)
                 elif t.kind == "policy":
-                    stored_p = self._store.get_policy_update(t.idempotency_key)
+                    stored_p = self._store.get_policy_update(t.idem_store_key)
                     assert stored_p is not None
                     t.result = PolicyUpdateResponse.model_validate(stored_p[1])
                 elif t.kind == "clock":
@@ -1192,10 +1727,22 @@ class SequencerService:
                     t.result = ClockAdvanceResponse.model_validate(stored_c[1])
                 t.done.set()
 
+            for dup, primary in cobatched_duplicates:
+                if dup.kind == "op" and isinstance(primary.result, LedgerOpResponse):
+                    dup.result = primary.result.model_copy(
+                        update={"operation_id": dup.payload.operation_id, "replayed": True}
+                    )
+                else:
+                    dup.result = primary.result
+                dup.error = primary.error
+                dup.done.set()
+
     def _try_resolve_idempotent_locked(self, t: _BatchTicket) -> bool:
         if t.kind == "op":
+            if t.account_scope == "unauthenticated":
+                return False
             req: LedgerOpRequest = t.payload
-            stored = self._store.get_operation(req.operation_id)
+            stored = self._store.get_operation_by_store_key(t.store_key)
             if stored is not None:
                 if stored.body_digest != t.body_digest:
                     t.error = LedgerProblemError(
@@ -1210,7 +1757,7 @@ class SequencerService:
                     t.result = resp.model_copy(update={"replayed": True})
                 t.done.set()
                 return True
-            by_idem = self._store.get_operation_by_idem(t.idempotency_key)
+            by_idem = self._store.get_operation_by_idem_key(t.idem_store_key)
             if by_idem is not None:
                 if by_idem.body_digest != t.body_digest or by_idem.operation_id != req.operation_id:
                     t.error = LedgerProblemError(
@@ -1225,10 +1772,19 @@ class SequencerService:
                     t.result = resp.model_copy(update={"replayed": True})
                 t.done.set()
                 return True
+            if t.record_digest_key is not None:
+                by_rec = self._store.get_operation_by_record_digest_key(t.record_digest_key)
+                if by_rec is not None and by_rec.envelope_digest == t.envelope_digest:
+                    resp = LedgerOpResponse.model_validate(by_rec.response)
+                    t.result = resp.model_copy(
+                        update={"operation_id": req.operation_id, "replayed": True}
+                    )
+                    t.done.set()
+                    return True
             return False
 
         if t.kind == "policy":
-            stored_p = self._store.get_policy_update(t.idempotency_key)
+            stored_p = self._store.get_policy_update(t.idem_store_key)
             if stored_p is not None:
                 if stored_p[0] != t.body_digest:
                     t.error = LedgerProblemError(
@@ -1269,42 +1825,103 @@ class SequencerService:
         *,
         idempotency_key: str,
     ) -> LedgerOpResponse:
+        # R2 / Ruling 20 (second line of defense): refuse caller operation_ids inside reserved sys: prefix,
+        # both on the wrapper AND inside every signature block's signed context (S1).
+        try:
+            validate_caller_operation_id(body.operation_id)
+        except TranslationRejected as exc:
+            return LedgerOpResponse(
+                operation_id=body.operation_id,
+                status="REJECTED",
+                reason_codes=[exc.reason],
+                replayed=False,
+            )
+
+        raw_att = body.envelope.get("att") if isinstance(body.envelope, Mapping) else None
+        raw_type = body.envelope.get("type") if isinstance(body.envelope, Mapping) else None
+        if isinstance(raw_att, list) and raw_att:
+            for sig_blk in raw_att:
+                if isinstance(sig_blk, Mapping):
+                    blk_ctx = sig_blk.get("ctx")
+                    if isinstance(blk_ctx, Mapping) and "operation_id" in blk_ctx:
+                        try:
+                            validate_caller_operation_id(str(blk_ctx["operation_id"]))
+                        except TranslationRejected as exc:
+                            return LedgerOpResponse(
+                                operation_id=body.operation_id,
+                                status="REJECTED",
+                                reason_codes=[exc.reason],
+                                replayed=False,
+                            )
+            # Trust-path finding 8: verify wrapper operation_id matches signed context BEFORE
+            # touching the operation store so a mismatched request can never poison or collide.
+            # Ruling 20 (S7): cold-root-signed auth.mandate is submitted by the owner's node
+            # under its own registration op id and keyed by record digest, so it is exempt.
+            if (len(raw_att) == 1 and raw_type != "auth.mandate") or raw_type == "dispute.disposition":
+                for sig_blk in raw_att:
+                    if isinstance(sig_blk, Mapping):
+                        blk_ctx = sig_blk.get("ctx")
+                        if isinstance(blk_ctx, Mapping) and "operation_id" in blk_ctx:
+                            if str(blk_ctx["operation_id"]) != body.operation_id:
+                                return LedgerOpResponse(
+                                    operation_id=body.operation_id,
+                                    status="REJECTED",
+                                    reason_codes=[ReasonCode.OPERATION_ID_MISMATCH],
+                                    replayed=False,
+                                )
+
+        account_scope, rec_seed = extract_envelope_scope(body.envelope)
+        store_key = derive_op_store_key(account_scope, body.operation_id)
+        idem_store_key = derive_idem_store_key(account_scope, idempotency_key)
+        rec_key = derive_op_store_key(account_scope, rec_seed) if rec_seed is not None else None
+        env_digest = _req_digest("wwap.envelope", body.envelope)
         req_dig = _req_digest(
             "wwap.envelope",
             {"operation_id": body.operation_id, "envelope": body.envelope},
         )
-        # Fast-path idempotency check before batching (replays post nothing!).
+        # Fast-path account-scoped idempotency check before batching (replays post nothing! S14/S7).
         with self._cut_lock:
-            existing = self._store.get_operation(body.operation_id)
-            if existing is not None:
-                if existing.body_digest != req_dig:
-                    raise LedgerProblemError(
-                        code="IDEMPOTENCY_KEY_REUSED",
-                        status=409,
-                        title="Idempotency Conflict",
-                        detail=f"operation_id {body.operation_id!r} reused with a different body",
-                        operation_id=body.operation_id,
-                    )
-                resp = LedgerOpResponse.model_validate(existing.response)
-                return resp.model_copy(update={"replayed": True})
-            by_idem = self._store.get_operation_by_idem(idempotency_key)
-            if by_idem is not None:
-                if by_idem.body_digest != req_dig or by_idem.operation_id != body.operation_id:
-                    raise LedgerProblemError(
-                        code="IDEMPOTENCY_KEY_REUSED",
-                        status=409,
-                        title="Idempotency Conflict",
-                        detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
-                        operation_id=body.operation_id,
-                    )
-                resp = LedgerOpResponse.model_validate(by_idem.response)
-                return resp.model_copy(update={"replayed": True})
+            if account_scope != "unauthenticated":
+                existing = self._store.get_operation_by_store_key(store_key)
+                if existing is not None:
+                    if existing.body_digest != req_dig:
+                        raise LedgerProblemError(
+                            code="IDEMPOTENCY_KEY_REUSED",
+                            status=409,
+                            title="Idempotency Conflict",
+                            detail=f"operation_id {body.operation_id!r} reused with a different body",
+                            operation_id=body.operation_id,
+                        )
+                    resp = LedgerOpResponse.model_validate(existing.response)
+                    return resp.model_copy(update={"replayed": True})
+                by_idem = self._store.get_operation_by_idem_key(idem_store_key)
+                if by_idem is not None:
+                    if by_idem.body_digest != req_dig or by_idem.operation_id != body.operation_id:
+                        raise LedgerProblemError(
+                            code="IDEMPOTENCY_KEY_REUSED",
+                            status=409,
+                            title="Idempotency Conflict",
+                            detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
+                            operation_id=body.operation_id,
+                        )
+                    resp = LedgerOpResponse.model_validate(by_idem.response)
+                    return resp.model_copy(update={"replayed": True})
+                if rec_key is not None:
+                    by_rec = self._store.get_operation_by_record_digest_key(rec_key)
+                    if by_rec is not None and by_rec.envelope_digest == env_digest:
+                        resp = LedgerOpResponse.model_validate(by_rec.response)
+                        return resp.model_copy(
+                            update={"operation_id": body.operation_id, "replayed": True}
+                        )
 
             # Check if this operation is already inside a frozen pending proposal.
             pending = self._store.get_pending_proposal()
-            if pending is not None:
-                for pitem in pending.bundle.get("op_items", []):
-                    if pitem["operation_id"] == body.operation_id:
+            if pending is not None and account_scope != "unauthenticated":
+                pending_items = list(pending.bundle.get("op_items", [])) + list(
+                    pending.bundle.get("reg_items", [])
+                )
+                for pitem in pending_items:
+                    if pitem.get("store_key") == store_key:
                         if pitem["body_digest"] != req_dig:
                             raise LedgerProblemError(
                                 code="IDEMPOTENCY_KEY_REUSED",
@@ -1313,21 +1930,30 @@ class SequencerService:
                                 detail=f"operation_id {body.operation_id!r} reused with a different body",
                                 operation_id=body.operation_id,
                             )
-                        fin = self._try_finalize_pending_locked(
+                        outcome = self._try_finalize_pending_locked(
                             pending,
-                            wait_ms=min(body.wait_ms or self.config.quorum_timeout_ms, self.config.quorum_timeout_ms),
+                            wait_ms=min(
+                                body.wait_ms or self.config.quorum_timeout_ms,
+                                self.config.quorum_timeout_ms,
+                            ),
                         )
-                        if fin is None:
+                        if outcome.status != "FINAL":
+                            reasons = (
+                                list(outcome.reason_codes)
+                                if outcome.reason_codes
+                                else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                            )
                             raise LedgerProblemError(
                                 code="INDETERMINATE",
                                 status=503,
                                 title="Indeterminate",
-                                detail="validator quorum not reached; pending block not finalised",
-                                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                detail=outcome.detail
+                                or "validator quorum not reached; pending block not finalised",
+                                reason_codes=reasons,
                                 operation_id=body.operation_id,
                                 retryable=True,
                             )
-                        now_stored = self._store.get_operation(body.operation_id)
+                        now_stored = self._store.get_operation_by_store_key(store_key)
                         assert now_stored is not None
                         return LedgerOpResponse.model_validate(now_stored.response)
 
@@ -1336,28 +1962,20 @@ class SequencerService:
             if body.wait_ms == 0
             else min(body.wait_ms, self.config.quorum_timeout_ms)
         )
+        # Ruling 12 (finding 18): nothing is acknowledged as accepted unless durably
+        # recorded; until a durable queue exists, every operation awaits finality.
         ticket = _BatchTicket(
             kind="op",
             idempotency_key=idempotency_key,
             body_digest=req_dig,
             payload=body,
             wait_ms=effective_wait,
+            account_scope=account_scope,
+            store_key=store_key,
+            idem_store_key=idem_store_key,
+            record_digest_key=rec_key,
+            envelope_digest=env_digest,
         )
-        if not body.await_finality and body.envelope.get("type") not in (
-            "obs.cosigned",
-            "obs.statement",
-            "royalty_policy",
-            "rights.use_receipt",
-        ):
-            with self._batch_cond:
-                self._deferred_queue.append(ticket)
-            return LedgerOpResponse(
-                operation_id=body.operation_id,
-                status="ACCEPTED",
-                reason_codes=[],
-                replayed=False,
-            )
-
         return self._enqueue_and_wait(ticket)
 
     def submit_policy_update(
@@ -1366,6 +1984,9 @@ class SequencerService:
         *,
         idempotency_key: str,
     ) -> PolicyUpdateResponse:
+        raw_acct = body.body.get("account_id", "") if isinstance(body.body, Mapping) else ""
+        account_scope = f"acct:{raw_acct}"
+        idem_store_key = derive_idem_store_key(account_scope, idempotency_key)
         req_dig = _req_digest(
             "auth.policy_update",
             {
@@ -1376,7 +1997,7 @@ class SequencerService:
             },
         )
         with self._cut_lock:
-            existing = self._store.get_policy_update(idempotency_key)
+            existing = self._store.get_policy_update(idem_store_key)
             if existing is not None:
                 if existing[0] != req_dig:
                     raise LedgerProblemError(
@@ -1398,6 +2019,8 @@ class SequencerService:
             body_digest=req_dig,
             payload=body,
             wait_ms=effective_wait,
+            account_scope=account_scope,
+            idem_store_key=idem_store_key,
         )
         return self._enqueue_and_wait(ticket)
 
@@ -1458,10 +2081,37 @@ class SequencerService:
 
     def get_healthz(self) -> SequencerHealthResponse:
         with self._cut_lock:
-            latest = self._store.latest_checkpoint()
-            pending = self._store.get_pending_proposal()
-            epoch = self._journal.clock()
-            status = "ok" if (latest is not None and pending is None) else "degraded"
+            read_failed = False
+            latest: tuple[int, str, dict[str, Any]] | None = None
+            pending: StoredPendingProposal | None = None
+            halted: dict[str, Any] | None = None
+            epoch = 0
+            try:
+                latest = self._store.latest_checkpoint()
+                pending = self._store.get_pending_proposal()
+                halted = self._store.get_halted_state()
+                epoch = self._journal.clock()
+            except (sqlite3.Error, OSError):
+                # Ruling 20 (S10): failed read degrades ONLY this health answer, never latches.
+                read_failed = True
+            healthy = (
+                not read_failed
+                and latest is not None
+                and pending is None
+                and halted is None
+                and self._storage_error is None
+            )
+            status = "ok" if healthy else "degraded"
+            extra_fields: dict[str, Any] = {}
+            if halted is not None:
+                if "halted_sequence" in SequencerHealthResponse.model_fields:
+                    extra_fields["halted_sequence"] = format_index(int(halted["sequence"]))
+                if "halted_body_digest" in SequencerHealthResponse.model_fields:
+                    extra_fields["halted_body_digest"] = str(halted["body_digest"])
+                if "halted_reason_codes" in SequencerHealthResponse.model_fields:
+                    extra_fields["halted_reason_codes"] = [
+                        ReasonCode(c) for c in halted["reason_codes"]
+                    ]
             return SequencerHealthResponse(
                 status=status,
                 issuer=self.genesis.ledger.issuer,
@@ -1470,6 +2120,7 @@ class SequencerService:
                 latest_checkpoint_digest=None if latest is None else latest[1],
                 validator_set_digest=self.genesis.validators.validator_set_digest,
                 threshold=self.genesis.validators.threshold,
+                **extra_fields,
             )
 
     def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:
@@ -1497,14 +2148,23 @@ class SequencerService:
                 )
             pending = self._store.get_pending_proposal()
             if pending is not None:
-                for item in pending.bundle.get("op_items", []):
+                halted = self._store.get_halted_state()
+                pending_reasons = (
+                    [ReasonCode(c) for c in halted["reason_codes"]]
+                    if halted is not None and halted.get("reason_codes")
+                    else [ReasonCode.VERIFICATION_UNAVAILABLE]
+                )
+                pending_items = list(pending.bundle.get("op_items", [])) + list(
+                    pending.bundle.get("reg_items", [])
+                )
+                for item in pending_items:
                     if item["operation_id"] == operation_id:
                         return LedgerOperationStatusResponse(
                             operation_id=operation_id,
                             original_operation_id=operation_id,
                             status="UNKNOWN",
                             stage=Stage.UNKNOWN,
-                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            reason_codes=pending_reasons,
                         )
         raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 

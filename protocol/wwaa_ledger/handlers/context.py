@@ -22,6 +22,7 @@ class Frame:
     journal: Journal
     books: Books
     supplement: Mapping[str, Any]
+    principal_id: str = ""
 
 
 _FRAME: ContextVar[Frame] = ContextVar("wwaa_ledger_apply_frame")

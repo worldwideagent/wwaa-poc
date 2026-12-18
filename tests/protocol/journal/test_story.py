@@ -54,8 +54,9 @@ def _issue_and_bond(script: Script, payer_amount: int, bonds: list[tuple[str, in
 def _open(script: Script, hold_id: str, principal: int, limit: int, bond: str, default: str, cap: int | None) -> None:
     supplement: dict = {"bond_account": bond, "default_action": default}
     if cap is not None:
-        supplement["budget_authority_id"] = "payer-budget"
-        supplement["budget_cap"] = amount(cap)
+        budget_digest = marker("payer-budget")
+        script.journal.register_budget("payer-1", budget_digest, FIXTURE_ASSET_ID, cap)
+        supplement["budget_authority_id"] = budget_digest
     return script.apply(
         "HOLD_OPEN",
         {
@@ -163,7 +164,7 @@ def _play_act1(journal: Journal, golden: dict) -> None:
     assert released.effects["lien_decay"] == secondary["lien_decay"]
     assert released.effects["bond_release"] == secondary["bond_release"]
     assert released.effects["commons_decay"] == secondary["hold_decay"] + secondary["lien_decay"]
-    budget = journal.budget("payer-budget")
+    budget = journal.budget_for("payer-1", marker("payer-budget"))
     assert budget is not None
     assert budget.spent == story["payer_net_cost"]
     assert budget.in_flight == 0
@@ -252,7 +253,7 @@ def _play_act2(journal: Journal, golden: dict) -> None:
     assert _booked(journal, "commons:collector") == story["hold_decay"] + story["lien_decay"]
     assert _booked(journal, PAYER) == story["payer_rebate"]
     assert _booked(journal, "bond_free:cover-1") == story["bond_release"]
-    budget = journal.budget("payer-budget")
+    budget = journal.budget_for("payer-1", marker("payer-budget"))
     assert budget is not None
     assert budget.spent == story["payer_net_cost"]
     journal.verify()
@@ -334,7 +335,7 @@ def _play_act3(journal: Journal, golden: dict) -> None:
     assert disposed.effects["lien_decay"] == story["lien_decay_at_disposition"]
     assert disposed.effects["bond_release"] == story["lien_live_at_disposition"]
     assert disposed.effects["commons_decay"] == story["disposition_decay"] + story["lien_decay_at_disposition"]
-    budget = journal.budget("payer-budget")
+    budget = journal.budget_for("payer-1", marker("payer-budget"))
     assert budget is not None
     assert budget.spent == story["payer_net_cost"]
     assert _booked(journal, PAYEE) == story["settle_payee"]
@@ -393,7 +394,7 @@ def _play_attack(journal: Journal, golden: dict) -> None:
     assert _booked(journal, PAYER) == story["payer_recovered"]
     assert _booked(journal, "bond_free:cover-1") == story["seller_returned"]
     assert _booked(journal, "commons:collector") == story["pair_loss"]
-    budget = journal.budget("payer-budget")
+    budget = journal.budget_for("payer-1", marker("payer-budget"))
     assert budget is not None
     assert budget.spent == 0
     assert budget.in_flight == 0

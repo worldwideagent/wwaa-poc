@@ -8,6 +8,7 @@ isolated signer daemons.
 from __future__ import annotations
 
 import concurrent.futures
+import time
 from typing import Any
 
 import pytest
@@ -30,8 +31,10 @@ from tests.protocol.ledger_service.conftest import (
     SessionCryptoRig,
     build_act1_terms,
     build_cosigned_observation_envelope,
+    register_account_mandate,
     sign_wwap_envelope,
 )
+from tests.protocol.ledger_service.test_recheck1_repro import _snapshot_state
 
 
 def _acct_row(accounts_resp: Any, ref: str) -> Any:
@@ -66,6 +69,11 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
         alex_before = client.get_ledger_account("alex")
         assert parse_amount(_acct_row(alex_before, "bond_free:alex").booked) == 150_000_000
 
+        # 0b. Sam registers a cold-root mandate authorizing PAY_HOLD to Alex (Ruling 18 R5).
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-act1-mandate"
+        )
+
         # 1. Sam dispatches ONE PAY_HOLD (terms envelope) opening BOTH holds in ONE block (Ruling 9).
         terms, term_cid = build_act1_terms(ledger.genesis, golden)
         open_env = sign_wwap_envelope(
@@ -75,6 +83,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             payload_type="terms",
             payload=terms,
             operation_id="op-act1-pay",
+            mandate_digest=mandate_digest,
         )
         open_resp = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-act1-pay", envelope=open_env),
@@ -82,7 +91,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
         )
         assert open_resp.status == "FINAL"
         assert open_resp.replayed is False
-        assert open_resp.checkpoint_seq == "1"
+        assert open_resp.checkpoint_seq == "2"
         assert open_resp.receipt is not None
         assert open_resp.receipt["accepted_contract_digest"] == term_cid
         assert open_resp.receipt["finality_basis"] == open_resp.checkpoint_digest
@@ -115,7 +124,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
         assert clk_72.previous_epoch == "0"
         assert clk_72.new_epoch == "72"
         assert clk_72.hours_advanced == 72
-        assert clk_72.checkpoint_seq == "2"
+        assert clk_72.checkpoint_seq == "3"
 
         # Live hold amounts at +72h match golden numbers (read does not mutate hold).
         h_pri_72 = client.get_ledger_hold("act1-primary")
@@ -144,12 +153,14 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             payload=bad_settle_payload,
             operation_id="op-act1-settle-nocosign",
         )
+        snap_before_nocosign = _snapshot_state(ledger, holds=("act1-primary", "act1-secondary"))
         bad_res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-act1-settle-nocosign", envelope=bad_settle_env),
             idempotency_key="idem-settle-nocosign",
         )
         assert bad_res.status == "REJECTED"
         assert ReasonCode.COSIGN_MISSING in bad_res.reason_codes
+        assert _snapshot_state(ledger, holds=("act1-primary", "act1-secondary")) == snap_before_nocosign
 
         # Register real co-signed observation signed by BOTH Sam and Alex.
         cosign_env, cosign_digest = build_cosigned_observation_envelope(
@@ -194,12 +205,14 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             payload=sam_settle_payload,
             operation_id="op-act1-settle-wrongparty",
         )
+        snap_before_wrong_party = _snapshot_state(ledger, holds=("act1-primary", "act1-secondary"))
         wrong_party_res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-act1-settle-wrongparty", envelope=sam_settle_env),
             idempotency_key="idem-settle-wrongparty",
         )
         assert wrong_party_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in wrong_party_res.reason_codes
+        assert _snapshot_state(ledger, holds=("act1-primary", "act1-secondary")) == snap_before_wrong_party
 
         # Alex (pinned payee) instructs HOLD_SETTLE with verified co-signed observation digest.
         alex_settle_env = sign_wwap_envelope(
@@ -332,6 +345,9 @@ def test_idempotency_replay_posts_nothing_and_conflict_is_409(
     """Replay of an operation id returns stored result and posts nothing; altered body gets 409."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-replay-mandate"
+        )
         terms, _cid = build_act1_terms(ledger.genesis, golden)
         env = sign_wwap_envelope(
             crypto_rig,
@@ -340,6 +356,7 @@ def test_idempotency_replay_posts_nothing_and_conflict_is_409(
             payload_type="terms",
             payload=terms,
             operation_id="op-replay-1",
+            mandate_digest=mandate_digest,
         )
         req = LedgerOpRequest(operation_id="op-replay-1", envelope=env)
         first = client.submit_ledger_op(req, idempotency_key="idem-replay-1")
@@ -371,6 +388,7 @@ def test_idempotency_replay_posts_nothing_and_conflict_is_409(
             payload_type="terms",
             payload=other_terms,
             operation_id="op-replay-1",
+            mandate_digest=mandate_digest,
         )
         with pytest.raises(LedgerClientError) as exc_info:
             client.submit_ledger_op(
@@ -386,9 +404,13 @@ def test_configurable_linger_coalesces_concurrent_ops_into_one_block(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
 ) -> None:
-    """Two operations arriving within linger_ms share ONE finalised block."""
+    """Two operations queued before the batcher releases coalesce deterministically into ONE block."""
+    del golden
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F, linger_ms=200) as ledger:
         client = ledger.client
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-linger-mandate"
+        )
         bond_ref = next(iter(ledger.genesis.initial_bond_terms.keys()))
         app_cid = digest_text(digest("wwaa-poc/v1/app_schema", b'{"type":"object"}'))
         rule = digest_text(digest("wwaa-poc/v1/terms", b"default:release"))
@@ -427,11 +449,15 @@ def test_configurable_linger_coalesces_concurrent_ops_into_one_block(
                 payload_type="terms",
                 payload=t,
                 operation_id=op_id,
+                mandate_digest=mandate_digest,
             )
 
         env_a = _make_single_hold_env("op-linger-a", "linger-hold-a")
         env_b = _make_single_hold_env("op-linger-b", "linger-hold-b")
 
+        # Part C: hold the batcher via the test-only assembly gate so both operations enqueue
+        # before the batch is cut — deterministic even under heavy CPU load (no wall-clock race).
+        ledger.hold_batcher()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             fa = pool.submit(
                 client.submit_ledger_op,
@@ -443,11 +469,19 @@ def test_configurable_linger_coalesces_concurrent_ops_into_one_block(
                 LedgerOpRequest(operation_id="op-linger-b", envelope=env_b),
                 idempotency_key="idem-linger-b",
             )
+            try:
+                for _ in range(400):
+                    if ledger.batch_queue_size() >= 2:
+                        break
+                    time.sleep(0.005)
+                assert ledger.batch_queue_size() == 2
+            finally:
+                ledger.release_batcher()
             ra = fa.result()
             rb = fb.result()
 
         assert ra.status == "FINAL"
         assert rb.status == "FINAL"
         # Both operations coalesced into the exact same checkpoint block!
-        assert ra.checkpoint_seq == rb.checkpoint_seq == "1"
+        assert ra.checkpoint_seq == rb.checkpoint_seq == "2"
         assert ra.checkpoint_digest == rb.checkpoint_digest
