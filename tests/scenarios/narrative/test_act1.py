@@ -12,16 +12,19 @@ import pytest
 from openstay_host import FixtureState, InMemoryHostDataPort
 from openstay_host import create_app as create_host_app
 from wwaaa_client.app import create_app as create_guest_app
-from wwaaa_client.fixture import FixturePort
+from wwaaa_client.fixture import OFFER_ID, FixturePort
 from wwaaa_client.settings import Settings
 
 from scenarios.control.app import create_app as create_control_app
+from scenarios.control.catalog import build_clock_presets
 from scenarios.control.config import ControlSettings
 from scenarios.control.fixture_port import InMemoryControlPort
+from scenarios.control.models import ClockState
 from scenarios.fixtures import load_fixture
-from scenarios.narrative.act1 import Step, format_micro, load_act1_steps
-from scenarios.narrative.runner import NarrativeRunner, main
-from tests.scenarios.narrative.fakes import FakeApprovalSite, HostRouter, SyncASGITransport
+from scenarios.narrative.act1 import Step, fixture_variables, format_micro, load_act1_steps
+from scenarios.narrative.approval import OwnerConsoleApproval
+from scenarios.narrative.runner import NarrativeRunner, default_origins, main
+from tests.scenarios.narrative.fakes import FakeApprovalSite, FakeInspectorSite, HostRouter, SyncASGITransport
 
 pytestmark = pytest.mark.unit
 
@@ -30,6 +33,7 @@ _ORIGINS = {
     "host": "http://host.localhost:8082",
     "owner": "http://owner.localhost:8088",
     "control": "http://control.localhost:8084",
+    "inspector": "http://inspector.localhost:8080",
 }
 
 
@@ -49,7 +53,7 @@ def standalone_world(host_state: FixtureState = FixtureState.SETTLED) -> Standal
     guest_port = FixturePort.at("ready")
     host_port = InMemoryHostDataPort(host_state)
     control_port = InMemoryControlPort.for_state("on")
-    owner_site = FakeApprovalSite(public_origin=_ORIGINS["owner"])
+    owner_site = FakeApprovalSite(public_origin=_ORIGINS["owner"], accounts=("sam", "alex"))
     guest = create_guest_app(
         guest_port,
         Settings(
@@ -57,6 +61,7 @@ def standalone_world(host_state: FixtureState = FixtureState.SETTLED) -> Standal
             node_url="",
             app_token="",
             public_origin=_ORIGINS["guest"],
+            inspector_origin=_ORIGINS["inspector"],
         ),
     )
     host = create_host_app(host_port, public_origin=_ORIGINS["host"])
@@ -70,6 +75,7 @@ def standalone_world(host_state: FixtureState = FixtureState.SETTLED) -> Standal
             "host.localhost": host,
             "control.localhost": control,
             "owner.localhost": owner_site,
+            "inspector.localhost": FakeInspectorSite(),
         }
     )
     return StandaloneWorld(SyncASGITransport(router), guest_port, host_port, control_port, owner_site)
@@ -98,11 +104,14 @@ def test_standalone_host_publish_and_bond() -> None:
 def test_standalone_guest_book_reconcile_access_checkout_and_receipt() -> None:
     """Sam's complete fixture-supported journey uses only guest links and forms."""
     world = standalone_world()
+    quote = world.guest.world.quotes[OFFER_ID]
+    world.guest.world.quotes[OFFER_ID] = replace(quote, accepted=False)
     step_ids = {
         "guest-open-search",
         "guest-search-region",
         "guest-open-listing",
         "guest-open-quote",
+        "guest-accept-quote",
         "guest-ask-agent-book",
         "guest-see-lost-ack",
         "guest-reconcile-booking",
@@ -113,6 +122,7 @@ def test_standalone_guest_book_reconcile_access_checkout_and_receipt() -> None:
         "guest-checkout-trip",
         "guest-open-checkout",
         "guest-submit-observation",
+        "guest-await-interim-receipt",
         "guest-final-receipt-bom",
     }
     steps = [step for step in load_act1_steps() if step.step_id in step_ids]
@@ -121,7 +131,7 @@ def test_standalone_guest_book_reconcile_access_checkout_and_receipt() -> None:
     report = NarrativeRunner(_ORIGINS, steps=steps, transport=world.transport, output=output).run()
     assert report.exit_code == 0, output.getvalue()
     assert world.guest.booking_count() == 1
-    assert world.guest.world.signer_calls == 2
+    assert world.guest.world.signer_calls == 3
     assert world.guest.world.ops["op-1"].stage == "SETTLED"
 
 
@@ -135,7 +145,10 @@ def test_standalone_host_access_observation_and_settlement() -> None:
     assert world.host.draft_requests[-1][0].action_kind == "OBSERVE"
 
     settled_world = standalone_world(FixtureState.SETTLED)
-    _, settled_report, settled_log = run_selected(settled_world, {"alex-verify-settlement"})
+    _, settled_report, settled_log = run_selected(
+        settled_world,
+        {"alex-verify-settlement", "alex-await-settlement"},
+    )
     assert settled_report.exit_code == 0, settled_log
 
 
@@ -157,8 +170,43 @@ def test_standalone_control_fault_and_clock_to_96h() -> None:
     assert snapshot.faults.drop_ack_armed is True
 
 
+def test_empty_host_requests_provider_mandate() -> None:
+    """An empty host listing asks for a provider mandate and shows the hand-off card."""
+    world = standalone_world(FixtureState.EMPTY)
+    _, report, log = run_selected(world, {"alex-request-mandate"})
+    assert report.exit_code == 0, log
+    assert world.host.pending_approval() is not None
+
+
+def test_reviewer_inspects_a_verified_block_and_a_tampered_copy() -> None:
+    """Beat 5 opens the inspector, reads a verified block, and sees the tamper check fail."""
+    world = standalone_world()
+    _, report, log = run_selected(
+        world,
+        {"reviewer-open-inspector", "reviewer-inspect-block", "reviewer-tamper-check"},
+    )
+    assert report.exit_code == 0, log
+
+
+def test_alex_reaches_the_owner_console_and_the_reviewer_reaches_the_inspector() -> None:
+    """Alex can approve on the owner origin. The reviewer opens the inspector origin."""
+    world = standalone_world()
+    runner = NarrativeRunner(_ORIGINS, steps=(), transport=world.transport)
+    try:
+        runner.browsers["alex"].open_entry(_ORIGINS["owner"]).expect("Issue Root Mandate")
+        runner.browsers["reviewer"].open_entry(_ORIGINS["inspector"]).expect("Latest finalized checkpoint")
+    finally:
+        for browser in runner.browsers.values():
+            browser.close()
+
+
 @pytest.mark.xfail(
-    reason="RUNNER-STANDALONE: the guest has no Request mandate form and a real node/owner console is required",
+    reason=(
+        "RUNNER-STANDALONE: the guest mandate form exists. A full fixture run still stops because "
+        "the settled host has no Request provider mandate button, owner approval does not grant "
+        "that mandate, the host fixture shows two identical quote buttons, and the guest and host "
+        "ports do not share quotes, holds, or the release receipt."
+    ),
     strict=False,
 )
 def test_full_act1_standalone_stops_at_missing_mandate_request() -> None:
@@ -169,7 +217,10 @@ def test_full_act1_standalone_stops_at_missing_mandate_request() -> None:
 
 
 @pytest.mark.xfail(
-    reason="RUNNER-LIVE-NODE: standalone FixturePort has no +96 h node-side HOLD_RELEASE effect",
+    reason=(
+        "RUNNER-FIXTURE: the guest fixture releases a hold only through FixturePort._release, "
+        "not through the host HOLD_RELEASE page, and the two ports do not share that hold."
+    ),
     strict=False,
 )
 def test_release_receipt_requires_real_node_clock_effect() -> None:
@@ -228,6 +279,102 @@ def test_list_flag_and_fixture_formatting(capsys: pytest.CaptureFixture[str]) ->
     assert format_micro("0") == "0.000000"
     title = load_fixture("strings")["strings"]["listing_title"]
     assert any(title in step.expectation for step in load_act1_steps())
+
+
+def _index(steps: tuple[Step, ...], step_id: str) -> int:
+    return next(index for index, step in enumerate(steps) if step.step_id == step_id)
+
+
+def test_story_follows_the_real_stack_order() -> None:
+    """Quote, accept, then the lost ack; Sam checks out before Alex; Alex releases after +96 h."""
+    steps = load_act1_steps()
+    quote = _index(steps, "alex-issue-quote")
+    accept = _index(steps, "guest-accept-quote")
+    drop = _index(steps, "control-drop-ack")
+    book = _index(steps, "guest-ask-agent-book")
+    assert quote < accept < drop
+    assert book == drop + 1
+    assert not any(step.persona == "demo" for step in steps[drop + 1 : book])
+    assert not any(step.persona == "sam" and step.action == "fill_submit" for step in steps[drop:book])
+    assert _index(steps, "guest-submit-observation") < _index(steps, "alex-submit-observation")
+    release = _index(steps, "alex-release-hold")
+    assert _index(steps, "control-advance-96h") < release < _index(steps, "guest-await-release-receipt")
+    booked = next(step for step in steps if step.step_id == "guest-ask-agent-book")
+    assert "Decision INDETERMINATE" in booked.expectation
+    assert "Sub-state PENDING" in booked.expectation
+    checkout = next(step for step in steps if step.step_id == "guest-checkout-trip")
+    assert checkout.label == "Open booking"
+    assert checkout.within == load_fixture("strings")["strings"]["listing_title"]
+    opened = next(step for step in steps if step.step_id == "guest-open-access")
+    assert "Door code" in opened.expectation
+
+
+def test_polls_cover_another_personas_ledger_block() -> None:
+    """A poll that follows someone else's ledger action waits; settlement and release use the long budget."""
+    steps = load_act1_steps()
+    long = {"alex-await-settlement", "guest-await-interim-receipt", "guest-await-release-receipt"}
+    for index, step in enumerate(steps):
+        if step.action != "poll":
+            continue
+        previous = steps[index - 1]
+        if previous.persona != step.persona:
+            assert step.attempts >= 2
+            assert step.timeout >= 6
+        if step.persona == "alex":
+            assert previous.persona == "alex"
+            assert previous.action == "click"
+        if step.step_id in long:
+            assert (step.attempts, step.interval, step.timeout) == (30, 1.0, 30.0)
+    trip = next(step for step in steps if step.step_id == "guest-open-trip")
+    assert trip.action == "poll"
+    assert trip.expectation == ("Booked once", "Access code")
+    assert (trip.attempts, trip.interval, trip.timeout) == (10, 0.5, 6.0)
+
+
+def test_story_never_names_the_fixture_operation_id() -> None:
+    """Page assertions use visible copy. The fixture id op-1 is not a real operation id."""
+    raw = Path("scenarios/narrative/act1.json").read_text(encoding="utf-8")
+    assert "op-1" not in raw
+    assert "{operation_id}" not in raw
+    assert "operation_id" not in fixture_variables(region="lakes", access_code="code-184206")
+    for step in load_act1_steps():
+        blob = "\n".join((step.button, step.label, step.within, *step.expectation, *step.fields.values()))
+        assert "op-1" not in blob
+
+
+def test_release_clock_button_matches_the_checkout_detail() -> None:
+    """At epoch 72 the +24 h control says the host releases the hold."""
+    presets = build_clock_presets(ClockState(epoch=72), controls_enabled=True)
+    plus = next(item for item in presets if item.key == "plus_24h")
+    step = next(step for step in load_act1_steps() if step.step_id == "control-advance-96h")
+    assert step.button == f"{plus.label} {plus.detail}"
+
+
+def test_console_driver_names_the_real_approval_controls() -> None:
+    """The driver targets the owner console's inbox, code, and cold-root button."""
+    driver = OwnerConsoleApproval()
+    assert driver.inbox_link == "Review Verified Card"
+    assert driver.inbox_within == "Issue Root Mandate"
+    assert driver.code_element_id == "approval-code-display"
+    assert driver.code_field == "approval_code"
+    assert driver.approve_button == "Approve & Sign with Cold Root"
+
+
+def test_runner_waits_for_ledger_writes_and_opens_the_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sam and Alex outlast a 30 s app write. The reviewer reads the inspector origin."""
+    monkeypatch.setenv("WWAA_INSPECTOR_ORIGIN", "http://inspector.example:9090")
+    origins = default_origins()
+    assert origins["inspector"] == "http://inspector.example:9090"
+    runner = NarrativeRunner(origins, steps=())
+    try:
+        assert runner.browsers["sam"]._client.timeout.read == 40
+        assert runner.browsers["alex"]._client.timeout.read == 40
+        assert runner.browsers["demo"]._client.timeout.read >= 30
+        assert runner.browsers["reviewer"]._client.timeout.read >= 30
+        assert runner.origins["inspector"] == "http://inspector.example:9090"
+    finally:
+        for browser in runner.browsers.values():
+            browser.close()
 
 
 def test_narrative_imports_stay_on_the_http_harness_boundary() -> None:
