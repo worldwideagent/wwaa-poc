@@ -28,6 +28,7 @@ from wwaa_services.agent_node.api_contract import (
     EpisodeIngestResponse,
     EventVerification,
     HealthResponse,
+    MandateActionLimitView,
     MandateRequestInput,
     MandateSummary,
     RoyaltyPolicyResponse,
@@ -307,9 +308,20 @@ class _MiniBackend(UnimplementedNodeBackend):
             asset_id=FIXTURE_ASSET_ID,
             exponent=FIXTURE_ASSET_EXPONENT,
             gross_amount="100000000",
+            gross_amount_display="100.000000 KNC",
             legs=[
-                AllocationLeg(payee_account_id="acct-a", amount="70000000", basis_points="7000"),
-                AllocationLeg(payee_account_id="acct-b", amount="30000000", basis_points="3000"),
+                AllocationLeg(
+                    payee_account_id="acct-a",
+                    amount="70000000",
+                    amount_display="70.000000 KNC",
+                    basis_points="7000",
+                ),
+                AllocationLeg(
+                    payee_account_id="acct-b",
+                    amount="30000000",
+                    amount_display="30.000000 KNC",
+                    basis_points="3000",
+                ),
             ],
             finalized=True,
             checkpoint_seq="12",
@@ -541,7 +553,14 @@ def test_round4_routes_501_roundtrips_and_additive_models() -> None:
         expires_at="168",
         depth_remaining="1",
         mandate_digest=SAMPLE_DIGEST,
-        per_action_limits=[limit],
+        per_action_limits=[
+            MandateActionLimitView(
+                action_kind=ActionKind.PAY_HOLD,
+                asset_id=FIXTURE_ASSET_ID,
+                max_amount="400000000",
+                max_amount_display="400.000000 KNC",
+            )
+        ],
     )
     assert summary.mandate_digest == SAMPLE_DIGEST
 
@@ -554,6 +573,7 @@ def test_round4_routes_501_roundtrips_and_additive_models() -> None:
             case_id="case-1",
             hold_id="hold-1",
             disputed_amount="50000000",
+            disputed_amount_display="50.000000 KNC",
             asset_id=FIXTURE_ASSET_ID,
             exponent=FIXTURE_ASSET_EXPONENT,
             state="OPEN",

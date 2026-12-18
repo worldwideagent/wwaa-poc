@@ -163,9 +163,33 @@ def test_stubnode_imports_nothing_from_protocol() -> None:
 @pytest.mark.unit
 @pytest.mark.boundary
 def test_sdk_money_amount_has_no_arithmetic_and_rejects_floats() -> None:
-    a = MoneyAmount(asset_id="knc:fixture:wwaa-poc", exponent=6, amount="400000000")
-    b = MoneyAmount(asset_id="knc:fixture:wwaa-poc", exponent=6, amount="100000000")
+    a = MoneyAmount(
+        asset_id="knc:fixture:wwaa-poc",
+        exponent=6,
+        amount="400000000",
+        amount_display="400.000000 KNC",
+    )
+    b = MoneyAmount(
+        asset_id="knc:fixture:wwaa-poc",
+        exponent=6,
+        amount="100000000",
+        amount_display="100.000000 KNC",
+    )
     with pytest.raises(TypeError):
         _ = a + b  # type: ignore[operator]
     with pytest.raises(ValidationError):
-        MoneyAmount(asset_id="knc:fixture:wwaa-poc", exponent=6, amount=400.5)  # type: ignore[arg-type]
+        MoneyAmount(
+            asset_id="knc:fixture:wwaa-poc",
+            exponent=6,
+            amount=400.5,  # type: ignore[arg-type]
+            amount_display="400.500000 KNC",
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.boundary
+def test_sdk_reason_code_includes_amendment5_codes() -> None:
+    from wwaa_app_sdk import ReasonCode
+
+    assert ReasonCode.OPERATION_ID_MISMATCH.value == "OPERATION_ID_MISMATCH"
+    assert ReasonCode.APPROVAL_CONSUMED.value == "APPROVAL_CONSUMED"

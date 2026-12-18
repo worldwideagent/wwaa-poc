@@ -140,6 +140,14 @@ Ruling 16. Additive. Examples of records whose fields did not change keep their 
 
 Shim files were not edited.
 
+## Amendment 7
+
+Additive. Examples of records whose fields did not change keep their canonical bytes. `ledger.checkpoint` example digest is unchanged: `s512:71cebbd3dedad18bc83d195ab0cf1454c260e737dc5d92f7841e29d7b15f11dcae3cc54e85015a54c835bef49f352897c0efa3fd51fc4f715d5b42783a0ab5a7`. `signed.context` example digest is unchanged: `s512:a0ceaabdc595d3dfc91232ef0f7586995efb42683a181b3bc6a5fe9356b5540e5dadb2d01861fafe9165d482ef9f8cdab1832caa57848f5454b164fdcabb18ec`. The `signer.request` example omits `recheck_context` and keeps its canonical bytes.
+
+- `SIGN_WWAP_ENVELOPE` may carry `recheck_context`. The only members are `mandate_chain` and optional `public_keys`. Any other member is refused, including the epoch, amount, and `observation_history` members that `SIGN_DISPATCH` and `SIGN_CHILD_MANDATE` still accept. `mandate_chain` is a list of at most 64 signed mandates, the same list cap as `recheck_context.observation_history`. Each entry is `body` plus `signature` and nothing else. The body validates as `auth.mandate` or `auth.child_mandate`. The signature validates as `signature.block`. `public_keys` maps a key id to a `key` record for an intermediate delegate key that is not the cold root. The whole object remains capped at 262144 canonical bytes. `evidence.mandate_chain` remains a list of digests (at most 256, the array default). The signer re-derives each of those digests from the bodies and refuses when the two lists differ (`EVIDENCE_SIGNATURE_INVALID`). This record does not compare them: a body whose digest differs from the evidence entry still validates. `envelope_recheck_example` is one mandate, its digest, and one public key.
+- `SIGN_DISPATCH` and `SIGN_CHILD_MANDATE` keep the wider `recheck_context`. Their mandate-chain list has no separate length cap beyond the 262144-byte object cap.
+- Shim files were not edited. `validate_envelope_recheck_context` matches this shape and can be deleted once `SIGN_WWAP_ENVELOPE` passes `recheck_context` through `validate("signer.request")`. The shim does not cap the list at 64. This record does. The daemon's digest comparison stays in the signer. `split_pending_request` still pops `recheck_context` before the frozen validator on this operation; deleting that pop is what lets the frozen check run.
+
 ## Open questions
 
 - The preimage of `execution_domain_digest` (mesh id, genesis checkpoint, asset registry) is not frozen. Callers supply the digest.

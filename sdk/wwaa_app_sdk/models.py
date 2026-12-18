@@ -130,6 +130,7 @@ class AllocationLeg(_StrictSdkModel):
     'One finalised payout leg per beneficiary as an integer micro-unit string.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     basis_points: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,3}|10000)$')
     payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     role_label: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
@@ -174,14 +175,16 @@ class AssetLimitView(_StrictSdkModel):
 
 
 class BalanceEntry(_StrictSdkModel):
-    'One balance row as reported by the node (rule 15).'
+    'One balance row as reported by the node (rule 15, ruling 17).'
 
     account_ref: str = Field(pattern='^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$')
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     booked: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    booked_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     exponent: int = Field(ge=0.0, le=18.0)
     kind: Literal['spendable', 'hold', 'lien', 'bond_free', 'bond_frozen', 'commons', 'issuer', 'suspense']
     live: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    live_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     ref_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
@@ -234,16 +237,21 @@ class BomUnknownDependency(_StrictSdkModel):
 
 
 class BudgetBreakdown(_StrictSdkModel):
-    'Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367).'
+    'Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367, ruling 17).'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     budget_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     exponent: int = Field(ge=0.0, le=18.0)
     held_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    held_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     limit_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    limit_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     remaining_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    remaining_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     spent_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    spent_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     unknown_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    unknown_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
 
 
 class BundleExportRequest(_StrictSdkModel):
@@ -278,6 +286,7 @@ class DisputeNoticeProjection(_StrictSdkModel):
     deadline_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     disposition_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     disputed_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    disputed_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     exponent: int = Field(ge=0.0, le=18.0)
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     state: Literal['OPEN', 'PROVISIONAL_HOLD', 'REVIEW_READY', 'DECIDED', 'DISPOSED', 'CLOSED']
@@ -317,6 +326,7 @@ class FrozenSliceView(_StrictSdkModel):
     'One provisionally frozen slice on an open hold.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     slice_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -332,6 +342,23 @@ class HealthResponse(_StrictSdkModel):
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
+class MandateActionLimitView(_StrictSdkModel):
+    'Response view of a mandate per-action spending cap with node-formatted display string.'
+
+    action_kind: ActionKind
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    max_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    max_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+
+
+class MandateAssetLimitView(_StrictSdkModel):
+    'Response view of a mandate per-asset spending or fee cap with node-formatted display string.'
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    max_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    max_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+
+
 class MetaResponse(_StrictSdkModel):
     'API version, snapshot digest, closed action kinds and caller capabilities.'
 
@@ -342,9 +369,10 @@ class MetaResponse(_StrictSdkModel):
 
 
 class MoneyAmount(_StrictSdkModel):
-    'Typed value with base-10 integer amount string (spec p.463, rule 15).'
+    'Typed value with base-10 integer amount string and node display string (spec p.463, rule 15, ruling 17).'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     exponent: int = Field(ge=0.0, le=18.0)
 
@@ -441,6 +469,15 @@ class TermsFeeLine(_StrictSdkModel):
     payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
+class TermsFeeLineView(_StrictSdkModel):
+    'Response view of one protocol-terms fee line with node-formatted display string.'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    fee_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
 class TermsHoldLine(_StrictSdkModel):
     'One typed hold line in protocol terms (flat list per frozen contract).'
 
@@ -450,14 +487,27 @@ class TermsHoldLine(_StrictSdkModel):
     release_rule_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
+class TermsHoldLineView(_StrictSdkModel):
+    'Response view of one protocol-terms hold line with node-formatted display string.'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    release_rule_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
 class TermsHoldPreview(_StrictSdkModel):
-    'Node-computed hold lock preview including carry buffer (rule 15).'
+    'Node-computed hold lock preview including carry buffer (rule 15, ruling 17).'
 
     carry_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    carry_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     locked_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    locked_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     principal_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    principal_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
 
 
 class TermsRightsDependency(_StrictSdkModel):
@@ -465,6 +515,17 @@ class TermsRightsDependency(_StrictSdkModel):
 
     bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     fee: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    license_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    payer_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class TermsRightsDependencyView(_StrictSdkModel):
+    'Response view of one rights/royalty dependency with node-formatted display string.'
+
+    bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    fee: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    fee_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     license_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     payer_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -496,6 +557,7 @@ class AllocationResponse(_StrictSdkModel):
     exponent: int = Field(ge=0.0, le=18.0)
     finalized: Literal[True] = True
     gross_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    gross_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     legs: list[AllocationLeg] = Field(min_length=1)
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
@@ -538,17 +600,21 @@ class DraftProposedParams(_StrictSdkModel):
 
 
 class HoldEntry(_StrictSdkModel):
-    "One hold row as seen by the owner's node (rule 15)."
+    "One hold row as seen by the owner's node (rule 15, ruling 17)."
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     carry_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    carry_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     exponent: int = Field(ge=0.0, le=18.0)
     frozen_slices: list[FrozenSliceView] = Field(default_factory=list)
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     live_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    live_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     locked_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    locked_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     principal_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    principal_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     state: Literal['OPEN', 'FROZEN', 'SETTLED', 'RELEASED']
     term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
@@ -577,16 +643,32 @@ class MandateSummary(_StrictSdkModel):
     delegate_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     depth_remaining: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     expires_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
-    fee_limits: list[AssetLimitView]
+    fee_limits: list[MandateAssetLimitView]
     mandate_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     mandate_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     parent_mandate_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
-    per_action_limits: list[ActionLimitView] = Field(default_factory=list)
-    per_asset_limits: list[AssetLimitView]
+    per_action_limits: list[MandateActionLimitView] = Field(default_factory=list)
+    per_asset_limits: list[MandateAssetLimitView]
     policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     principal_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     purpose_rules: list[str]
     recipient_rules: list[str]
+
+
+class PinnedProtocolTermsView(_StrictSdkModel):
+    'Response view of pinned protocol terms carrying node-formatted display strings (ruling 17).'
+
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    bond_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    completion_predicate_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    dispute_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    fees: list[TermsFeeLineView] = Field(default_factory=list)
+    holds: list[TermsHoldLineView] = Field(default_factory=list)
+    observation_slots: list[str] = Field(default_factory=list)
+    price: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    price_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    rights_dependencies: list[TermsRightsDependencyView] = Field(default_factory=list)
 
 
 class ProtocolTermsInput(_StrictSdkModel):
@@ -698,7 +780,7 @@ class PinnedTermsResponse(_StrictSdkModel):
     app_terms: AppTermsObject
     hash_suite: Literal['shake256-512'] = 'shake256-512'
     hold_previews: list[TermsHoldPreview] = Field(default_factory=list)
-    protocol_terms: ProtocolTermsInput
+    protocol_terms: PinnedProtocolTermsView
     signed: bool = True
     term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
@@ -864,6 +946,8 @@ __all__ = [
     'EventVerification',
     'FrozenSliceView',
     'HealthResponse',
+    'MandateActionLimitView',
+    'MandateAssetLimitView',
     'MetaResponse',
     'MoneyAmount',
     'PromotionProposalRequest',
@@ -875,9 +959,12 @@ __all__ = [
     'SealedOpenResponse',
     'SpineRevisionView',
     'TermsFeeLine',
+    'TermsFeeLineView',
     'TermsHoldLine',
+    'TermsHoldLineView',
     'TermsHoldPreview',
     'TermsRightsDependency',
+    'TermsRightsDependencyView',
     'AgentEvent',
     'AllocationResponse',
     'BalancesResponse',
@@ -887,6 +974,7 @@ __all__ = [
     'HoldEntry',
     'MandateRequestInput',
     'MandateSummary',
+    'PinnedProtocolTermsView',
     'ProtocolTermsInput',
     'RoyaltyPolicyResponse',
     'SpineQueryResponse',
