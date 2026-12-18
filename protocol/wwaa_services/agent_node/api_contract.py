@@ -854,6 +854,7 @@ _HOLD_UPDATED_DISPLAY_TWINS: dict[str, list[str]] = {
     "demurrage": ["demurrage_display"],
     "rebate": ["rebate_display"],
     "returned": ["returned_display"],
+    "bond_lien_released": ["bond_lien_released_display"],
 }
 _RECEIPT_FINAL_DISPLAY_TWINS: dict[str, list[str]] = {
     "payer_net_cost": ["payer_net_cost_display"],
@@ -865,7 +866,14 @@ _NOTICE_ACCEPTANCE_DISPLAY_TWINS: dict[str, list[str]] = {
 
 
 class HoldUpdatedPayload(_StrictModel):
-    """Payload of hold.updated. Each present amount requires its display twin."""
+    """Payload of hold.updated. Each present amount requires its display twin.
+
+    ``state: OPEN`` is already in ``HoldStateName``. The payee's node emits it
+    the first time the ledger reports a known hold OPEN. ``operation.updated``
+    is also emitted when reconcile changes a stage, with payload
+    ``{operation_id, action_kind, stage, decision, reconciled: true}``, and on
+    the sender after DELIVER_SEALED. Neither sentence adds a field.
+    """
 
     model_config = ConfigDict(
         extra="forbid",
@@ -903,6 +911,11 @@ class HoldUpdatedPayload(_StrictModel):
     )
     returned: AmountStr | None = None
     returned_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    bond_lien_released: AmountStr | None = None
+    bond_lien_released_display: DisplayAmountStr | None = Field(
         default=None,
         description=DISPLAY_AMOUNT_DESCRIPTION,
     )

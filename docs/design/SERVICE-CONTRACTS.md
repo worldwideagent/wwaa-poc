@@ -307,3 +307,21 @@ Both additions are strictly **additive**. The real engines are proved by NODE, n
 `GET /agent/v1/peers` (`list_peers`, capability `read`) returns `PeersResponse`: the caller's `account_id` and `peers`, each a `PeerEntry` of `account_id` and `node_id` only. It lists genesis owner accounts that have a node, excluding the caller. Mesh addresses stay inside the node.
 
 The recorded stub's `fresh` start mode serves this route with the frozen account ids and starts with no mandate, terms, or episodes. `legacy` recordings stay pre-loaded so current application tests still run. The stub is a recording, not the proof.
+
+---
+
+## 15. Additions in round 10
+
+Both additions are strictly **additive**. The real engines are proved by NODE, not by this contract snapshot.
+
+### 15a. Bond lien released on `hold.updated`
+
+`HoldUpdatedPayload` gains optional `bond_lien_released` (`AmountStr`) and its display twin `bond_lien_released_display`. The pair is in the display-twin map: an event that sets the amount must set the twin. Omitted, both stay omitted. The figure is the bond lien returned to free bond when the primary hold settles (golden Act 1 primary `313418`, displayed `0.313418 KNC`).
+
+### 15b. Reconcile and the first OPEN hold
+
+`operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED.
+
+`hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN.
+
+No new field is added for `reconciled` or for `OPEN`: both already fit the existing payload and `HoldStateName`.
