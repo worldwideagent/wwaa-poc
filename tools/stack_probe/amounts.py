@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Dict, Optional, Tuple
+import re
+from typing import Dict, List, Optional, Tuple
 
 from tools.stack_probe import snippets
 from tools.stack_probe.access import StackAccess
@@ -20,6 +21,10 @@ from tools.stack_probe.core import (
     running_containers,
 )
 from tools.stack_probe.html import crawl, json_pointer
+
+
+# Ruling 17 node display: six fractional digits, optional asset code.
+AMOUNT_TEXT = re.compile(r"(?<![\w.])[0-9]+\.[0-9]{6}(?: [A-Z][A-Z0-9]*)?(?!\w)")
 
 
 def _options(options: Optional[StackProbeOptions]) -> StackProbeOptions:
@@ -54,6 +59,7 @@ def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackPro
     ports = published_ports(manifest, opts)
     problems = []
     unavailable = []
+    notes: List[str] = []
     checked = 0
     for _volume, _runtime, node, app in app_pairs(manifest):
         if app not in running or node not in running or app not in ports:
@@ -64,9 +70,22 @@ def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackPro
         result = crawl(access, ports[app], origin, {publication["alias"]}, limit=20)
         markers = [marker for page in result.pages.values() for marker in page.parser.amounts]
         if not markers:
-            unavailable.append(
-                "%s has no data-wwaa-amount/data-wwaa-node-route/data-wwaa-node-pointer markers" % app
-            )
+            # Ruling 22: an empty start is a state, not a failure. A crawl that
+            # never saw the pages, or a truncated crawl, stays unavailable.
+            if result.problems or result.truncated:
+                unavailable.append(
+                    "%s has no data-wwaa-amount/data-wwaa-node-route/data-wwaa-node-pointer markers" % app
+                )
+                continue
+            unmarked = []
+            for path, page in sorted(result.pages.items()):
+                for match in AMOUNT_TEXT.finditer(page.parser.outside_text):
+                    unmarked.append((path, match.group(0)))
+            if unmarked:
+                for path, text in unmarked:
+                    problems.append("%s %s shows unmarked amount %s" % (app, path, text))
+            else:
+                notes.append("%s shows no amounts" % app)
             continue
         documents = {}
         for marker in markers:
@@ -134,4 +153,7 @@ def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackPro
         return outcome(15, "amounts.node-values", NOT_RUN, "; ".join(unavailable[:20]), opts)
     if checked == 0:
         return outcome(15, "amounts.node-values", NOT_RUN, "no marked app amounts", opts)
-    return outcome(15, "amounts.node-values", "PASS", "%d on-screen amounts equal node display strings" % checked, opts)
+    detail = "%d on-screen amounts equal node display strings" % checked
+    if notes:
+        detail += "; " + "; ".join(notes)
+    return outcome(15, "amounts.node-values", "PASS", detail, opts)

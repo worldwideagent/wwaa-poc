@@ -53,9 +53,11 @@ class PageParser(HTMLParser):
         self.scripts: List[ScriptMarker] = []
         self.metas: List[Dict[str, str]] = []
         self.demo_banner = False
+        self.outside_text = ""
         self._amount: Optional[AmountMarker] = None
         self._form: Optional[FormMarker] = None
         self._script: Optional[ScriptMarker] = None
+        self._quiet: List[str] = []
 
     def handle_starttag(self, tag: str, attrs_list: List[Tuple[str, Optional[str]]]) -> None:
         attrs = {key.lower(): value or "" for key, value in attrs_list}
@@ -85,6 +87,8 @@ class PageParser(HTMLParser):
             self.demo_banner = True
         if attrs.get("id") == "hook-banner":
             self.demo_banner = True
+        if lower_tag == "script" or "data-wwaa-amount" in attrs:
+            self._quiet.append(lower_tag)
         if "data-wwaa-amount" in attrs:
             marker = AmountMarker(
                 self.path,
@@ -110,10 +114,13 @@ class PageParser(HTMLParser):
             self._script = None
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "form":
+        lower_tag = tag.lower()
+        if lower_tag == "form":
             self._form = None
-        if tag.lower() == "script":
+        if lower_tag == "script":
             self._script = None
+        if self._quiet and self._quiet[-1] == lower_tag:
+            self._quiet.pop()
         self._amount = None
 
     def handle_data(self, data: str) -> None:
@@ -121,6 +128,8 @@ class PageParser(HTMLParser):
             self._amount.actual_text += data
         if self._script is not None:
             self._script.text += data
+        if not self._quiet:
+            self.outside_text += data
 
 
 @dataclass

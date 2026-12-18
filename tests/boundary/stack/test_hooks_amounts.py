@@ -512,9 +512,26 @@ def test_root_redirect_to_marked_page_is_followed():
     assert "openstay-host-app" not in result.detail
 
 
-def test_unmarked_current_style_page_is_not_run():
+def test_app_with_no_amounts_is_a_pass_note():
     stack = clean_stack()
-    stack.page("turnover-oracle-app", "/", "<html><dd class='amount-value'>7.000000</dd></html>")
+    stack.page("nomad-client-app", "/", "<html><p>No balances yet.</p></html>")
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "PASS", result.detail
+    assert "nomad-client-app shows no amounts" in result.detail
+
+
+def test_unmarked_amount_text_fails():
+    stack = clean_stack()
+    stack.page("nomad-client-app", "/", "<html><dd>7.000000 KNC</dd></html>")
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "FAIL"
+    assert "nomad-client-app" in result.detail and "/" in result.detail and "7.000000" in result.detail
+
+
+def test_amount_crawl_http_error_is_not_run():
+    stack = clean_stack()
+    port = stack.ports["turnover-oracle-app"]
+    stack.access.pages[port]["/"] = (503, {"content-type": "text/html"}, "unavailable")
     result = run_probe(stack, "amounts.node-values")
     assert result.status == "NOT_RUN"
-    assert "turnover-oracle-app" in result.detail and "data-wwaa-amount" in result.detail
+    assert "turnover-oracle-app" in result.detail
