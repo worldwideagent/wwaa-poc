@@ -377,6 +377,8 @@ class HealthResponse(_StrictSdkModel):
 class HoldUpdatedPayload(_StrictSdkModel):
     'Payload of hold.updated. Each present amount requires its display twin.'
 
+    bond_lien_released: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    bond_lien_released_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     demurrage: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
     demurrage_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     hold_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -399,7 +401,7 @@ class HoldUpdatedPayload(_StrictSdkModel):
     def _require_dependent_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
             missing: list[str] = []
-            rules: dict[str, list[str]] = {"demurrage": ["demurrage_display"], "locked_amount": ["locked_amount_display"], "payee_amount": ["payee_amount_display"], "principal_amount": ["principal_amount_display"], "rebate": ["rebate_display"], "returned": ["returned_display"]}
+            rules: dict[str, list[str]] = {"bond_lien_released": ["bond_lien_released_display"], "demurrage": ["demurrage_display"], "locked_amount": ["locked_amount_display"], "payee_amount": ["payee_amount_display"], "principal_amount": ["principal_amount_display"], "rebate": ["rebate_display"], "returned": ["returned_display"]}
             for key, deps in rules.items():
                 if key in data and data[key] is not None:
                     for dep in deps:
