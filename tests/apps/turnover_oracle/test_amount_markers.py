@@ -53,11 +53,6 @@ ALL_FIXTURE_STATES: tuple[FixtureStateName, ...] = (
     "lost_ack_unknown",
 )
 
-_R5_XFAIL = pytest.mark.xfail(
-    strict=True,
-    reason="Round 5: awaiting node-supplied _display strings, data-wwaa-amount markers, and formatter removal",
-)
-
 
 @dataclass
 class MarkedAmount:
@@ -346,7 +341,13 @@ def _make_stub(scenario: str) -> StubNode:
     raise ValueError(f"Unknown scenario: {scenario}")
 
 
-@_R5_XFAIL
+EXPECTED_STUB_MARKER_COUNTS: dict[str, int] = {
+    "default_publisher_act1": 3,
+    "default_payer_act1": 3,
+    "seeded_act2_settled": 17,
+}
+
+
 @pytest.mark.boundary
 @pytest.mark.apps
 @pytest.mark.parametrize("scenario", ["default_publisher_act1", "default_payer_act1", "seeded_act2_settled"])
@@ -369,7 +370,10 @@ def test_every_marked_amount_resolves_verbatim_in_stub_response(
         assert resp.status_code == 200
 
         markers, unmarked_text = _parse_html_amounts(resp.text)
-        assert len(markers) >= 1, f"{page_path} ({scenario}) rendered zero data-wwaa-amount markers"
+        assert len(markers) == EXPECTED_STUB_MARKER_COUNTS[scenario], (
+            f"{page_path} ({scenario}) rendered {len(markers)} markers, "
+            f"expected {EXPECTED_STUB_MARKER_COUNTS[scenario]}"
+        )
 
         cached_docs: dict[str, Any] = {}
         for marker in markers:
@@ -396,7 +400,6 @@ def test_every_marked_amount_resolves_verbatim_in_stub_response(
         port.close()
 
 
-@_R5_XFAIL
 @pytest.mark.boundary
 @pytest.mark.apps
 @pytest.mark.parametrize("state", ALL_FIXTURE_STATES)
@@ -421,10 +424,13 @@ def test_no_unmarked_amount_like_text_in_standalone_states(
     assert leaks == [], f"Unmarked amount-like text on {page_path} ({state}): {leaks}"
 
 
-@_R5_XFAIL
 @pytest.mark.boundary
 @pytest.mark.apps
 def test_no_amount_formatting_or_arithmetic_helpers_remain() -> None:
+    amount_word_re = re.compile(
+        r"(?:amount|knc|micro|fee|price|gross|net|balance|booked|live|payout|earnings)",
+        re.IGNORECASE,
+    )
     for py_file in sorted(PACKAGE_DIR.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
@@ -432,6 +438,32 @@ def test_no_amount_formatting_or_arithmetic_helpers_remain() -> None:
                 assert node.name not in FORBIDDEN_AMOUNT_HELPER_NAMES, (
                     f"Amount formatting helper {node.name!r} still exists in {py_file}"
                 )
+            elif isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
+            ):
+                operand_names: list[str] = []
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Name):
+                        operand_names.append(sub.id)
+                    elif isinstance(sub, ast.Attribute):
+                        operand_names.append(sub.attr)
+                if any(amount_word_re.search(name) for name in operand_names):
+                    raise AssertionError(
+                        f"Amount arithmetic detected in {py_file}:{node.lineno} ({operand_names})"
+                    )
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id in {"sum", "int", "float", "Decimal"}:
+                    arg_names = [
+                        sub.id if isinstance(sub, ast.Name) else sub.attr
+                        for arg in node.args
+                        for sub in ast.walk(arg)
+                        if isinstance(sub, (ast.Name, ast.Attribute))
+                    ]
+                    if any(amount_word_re.search(name) for name in arg_names):
+                        raise AssertionError(
+                            f"Amount conversion/summing {node.func.id}() detected in "
+                            f"{py_file}:{node.lineno} ({arg_names})"
+                        )
 
     app = create_app(InMemoryPublisherPort.for_fixture_state("unpublished"), start_handler_loop=False)
     for filter_name in FORBIDDEN_TEMPLATE_FILTERS:
