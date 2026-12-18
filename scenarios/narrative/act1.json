@@ -406,8 +406,8 @@
       "persona": "reviewer",
       "page": "inspector",
       "action": "click",
-      "label": "Tamper the checkpoint body",
-      "expectation": ["FAIL · at least one named check failed"]
+      "label": "Check an altered copy (one byte of the body changed)",
+      "expectation": ["FAIL · at least one named check failed", "The altered copy does not match what the validators signed, so it is rejected."]
     }
   ]
 }
