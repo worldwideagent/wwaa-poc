@@ -244,7 +244,7 @@ class FakeStack:
                 body = '<html><script src="%s" defer></script>%s</html>' % (HTMX_PATH, banner)
             elif any(backend == pair[3] for pair in app_pairs(self.manifest)):
                 body = (
-                    '<html><span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="/agent/v1/balances" '
+                    '<html><span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="GET /agent/v1/balances" '
                     'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span></html>'
                 )
             else:
