@@ -183,6 +183,7 @@ def _assert_replicas_and_conservation(ledger: Any) -> None:
                 assert net == 0, f"block {h} tx {tx['tx_id']} unbalanced for {asset}: {net}"
 
     # Check every validator replica has the exact same finalized checkpoint body and substates.
+    assert ledger.wait_for_final_delivery(timeout=15.0)
     for vid, vsvc in ledger._validators.items():  # noqa: SLF001
         assert ledger.validator_clients[vid].get_healthz().status == "ok"
         v_head = vsvc._vote_store.head()  # noqa: SLF001

@@ -103,6 +103,7 @@ def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
                     operation_id="op-u2-open",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-u2-open",
         )
@@ -124,7 +125,7 @@ def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
         ledger.stop_validator("validator-3")
         with pytest.raises(LedgerClientError) as err1:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="obs-u2-sam-1", envelope=env_obs),
+                LedgerOpRequest(operation_id="obs-u2-sam-1", envelope=env_obs, wait_ms=0),
                 idempotency_key="idem-u2-1",
             )
         assert err1.value.status_code == 503
@@ -134,7 +135,7 @@ def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
         snap_pending = _snapshot_state(ledger, holds=("hold-u2-1",))
         with pytest.raises(LedgerClientError) as err2:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="obs-u2-alex-1", envelope=env_obs),
+                LedgerOpRequest(operation_id="obs-u2-alex-1", envelope=env_obs, wait_ms=0),
                 idempotency_key="idem-u2-2",
             )
         assert err2.value.status_code == 503
@@ -145,7 +146,7 @@ def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
         ledger.start_validator("validator-2")
         ledger.start_validator("validator-3")
         rep_fin = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-u2-alex-2", envelope=env_obs),
+            LedgerOpRequest(operation_id="obs-u2-alex-2", envelope=env_obs, wait_ms=0),
             idempotency_key="idem-u2-3",
         )
         assert rep_fin.status == "FINAL"
@@ -156,7 +157,7 @@ def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
         # 4. Subsequent replay after finality also returns FINAL with replayed=True and state unchanged.
         snap_final = _snapshot_state(ledger, holds=("hold-u2-1",))
         rep_post = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-u2-alex-3", envelope=env_obs),
+            LedgerOpRequest(operation_id="obs-u2-alex-3", envelope=env_obs, wait_ms=0),
             idempotency_key="idem-u2-4",
         )
         assert rep_post.status == "FINAL"
@@ -192,6 +193,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
                 idempotency_key="clk-u3-1",
             )
             assert clk1.checkpoint_seq == "1"
+            assert ledger.wait_for_final_delivery(timeout=15.0)
             assert fail_votes["hits"] >= 2
             assert v2_client.get_healthz().status == "degraded"
         finally:
@@ -206,6 +208,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-2",
         )
         assert clk2.checkpoint_seq == "2"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         v2_health = v2_client.get_healthz()
         assert v2_health.status == "ok"
         assert v2_health.head_sequence == "2"
@@ -249,6 +252,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-4",
         )
         assert clk4.checkpoint_seq == "4"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert v2_client.get_healthz().status == "ok"
         assert v2_client.get_healthz().head_sequence == "4"
         v2_vote4 = v2._vote_store.get_vote(4)  # noqa: SLF001
@@ -271,6 +275,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
                 idempotency_key="clk-u3-5",
             )
             assert clk5.checkpoint_seq == "5"
+            assert ledger.wait_for_final_delivery(timeout=15.0)
             assert v2_client.get_healthz().status == "degraded"
             assert ledger._sequencer is not None  # noqa: SLF001
             prop5 = ValidatorProposalRequest.model_validate(
@@ -290,6 +295,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-6",
         )
         assert clk6.checkpoint_seq == "6"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert v2_client.get_healthz().status == "ok"
         assert v2_client.get_healthz().head_sequence == "6"
         v2_vote6 = v2._vote_store.get_vote(6)  # noqa: SLF001
@@ -301,6 +307,7 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
             idempotency_key="clk-u3-7",
         )
         assert clk7.checkpoint_seq == "7"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         assert len(ledger.client.get_checkpoint("7").signatures) == 3
         assert v2_client.get_healthz().status == "ok"
         assert v2_client.get_healthz().head_sequence == "7"
@@ -409,6 +416,7 @@ def test_u6_sequencer_read_routes_and_write_fast_paths_storage_error_503_and_deg
                     operation_id="op-u6-open",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-u6-open",
         )
@@ -466,6 +474,7 @@ def test_u6_sequencer_read_routes_and_write_fast_paths_storage_error_503_and_deg
             body=pol_body,
             signature=pol_sig,
             new_keyset=new_ks,
+            wait_ms=0,
         )
 
         def _check_route_fault(
@@ -655,7 +664,7 @@ def test_u9_same_batch_validator_precheck_refuses_second_op_without_halt(
 
         def _send(k: str, oid: str, env: dict[str, Any], idk: str) -> None:
             results[k] = client.submit_ledger_op(
-                LedgerOpRequest(operation_id=oid, envelope=env),
+                LedgerOpRequest(operation_id=oid, envelope=env, wait_ms=0),
                 idempotency_key=idk,
             )
 

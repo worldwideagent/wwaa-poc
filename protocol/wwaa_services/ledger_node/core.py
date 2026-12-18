@@ -83,7 +83,7 @@ class InProcessLedger:
         demo_hooks: bool = True,
         hooks_token: str = "ledger-demo-hooks-token",
         linger_ms: int = 0,
-        quorum_timeout_ms: int = 25000,
+        quorum_timeout_ms: int = 60000,
         max_status_age: int = 24,
         base_dir: Path | None = None,
     ) -> None:
@@ -192,6 +192,7 @@ class InProcessLedger:
             validator_clients=self._validator_clients,
         )
         self._sequencer.start()
+        self._sequencer.wait_for_final_delivery(timeout=15.0)
         self._sequencer_app = self._sequencer.create_app()
         self._hooks_app = self._sequencer.create_hooks_app(enabled=self.demo_hooks)
 
@@ -291,10 +292,14 @@ class InProcessLedger:
 
     def stop_validator(self, validator_id: str) -> None:
         """Simulate stopping ``validator_id`` (its transport refuses connections)."""
+        if self._sequencer is not None:
+            self._sequencer.wait_for_final_delivery(timeout=15.0)
         self._validator_transports[validator_id].online = False
 
     def start_validator(self, validator_id: str) -> None:
         """Restore reachability for ``validator_id``."""
+        if self._sequencer is not None:
+            self._sequencer.wait_for_final_delivery(timeout=15.0)
         self._validator_transports[validator_id].online = True
 
     def retry_pending(self, *, wait_ms: int | None = None) -> FinalizedCheckpoint | None:
@@ -302,6 +307,12 @@ class InProcessLedger:
         if self._sequencer is None:
             raise RuntimeError("InProcessLedger is not started")
         return self._sequencer.retry_pending(wait_ms=wait_ms)
+
+    def wait_for_final_delivery(self, timeout: float | None = None) -> bool:
+        """Wait for all scheduled background final deliveries and catch-ups to finish."""
+        if self._sequencer is None:
+            raise RuntimeError("InProcessLedger is not started")
+        return self._sequencer.wait_for_final_delivery(timeout=timeout)
 
     def hold_batcher(self) -> None:
         """Pause batch release so test threads can enqueue deterministically before cutting."""

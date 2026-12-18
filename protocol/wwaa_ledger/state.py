@@ -57,6 +57,9 @@ def _holds(journal: Journal) -> dict[str, Any]:
         "holds": [
             {
                 "bond_account": row.bond_account,
+                "bond_lien_released": (
+                    None if row.bond_lien_released is None else format_amount(row.bond_lien_released)
+                ),
                 "booked": format_amount(row.booked),
                 "budget_authority_id": row.budget_authority_id,
                 "carry": format_amount(row.carry),
