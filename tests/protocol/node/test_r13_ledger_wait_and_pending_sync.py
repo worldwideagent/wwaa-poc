@@ -193,9 +193,29 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
         ledger_wait_ms=custom_wait_ms,
     )
     try:
-        # 1. Mandate registration (approvals.py -> LedgerOpRequest) + accepted terms.
-        pinned = _setup_accepted_terms(cluster, suffix="wait-all")
+        # 1. Mandate registration (approvals.py -> LedgerOpRequest): explicitly request & approve
+        # a fresh mandate so this test always exercises approvals.py regardless of session cache.
+        fresh_req = cluster.sam.app_client.request_mandate(
+            MandateRequestInput(
+                allowed_actions=[ActionKind.DISCOVER],
+                recipient_rules=["alex"],
+                purpose_rules=["openstay:discover"],
+                data_scope=["openstay:region_coarse"],
+                per_asset_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="100000000")],
+                fee_limits=[],
+                window_epochs="168",
+                expires_at="168",
+            ),
+            idempotency_key="r13-wait-fresh-mandate",
+        )
+        fresh_ack = cluster.approve_via_owner_console(
+            cluster.sam,
+            fresh_req.approval.approval_request_digest,
+        )
+        assert fresh_ack.outcome == "APPROVED"
         assert any(env_type == "auth.mandate" for _, env_type, _ in cluster.ledger_backend.recorded_op_requests)
+
+        pinned = _setup_accepted_terms(cluster, suffix="wait-all")
 
         # 2. Draft dispatch (gate_runner.py -> LedgerOpRequest) + 3. Reconcile redispatch (gate_runner.py -> LedgerOpRequest).
         cluster.ledger_backend.fail_next_op_before_apply = True
