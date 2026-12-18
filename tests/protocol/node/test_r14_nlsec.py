@@ -268,3 +268,51 @@ def test_r14_settlement_409_reconciles_settled_hold(cluster: NodeTestCluster) ->
     assert op is not None
     assert op["stage"] == Stage.CONFIRMED.value
     assert op["decision"] == Decision.ALLOW.value
+
+
+def test_r14_payer_hold_release_is_not_drafted(cluster: NodeTestCluster) -> None:
+    """Ledger: FakeLedgerSequencer. Ruling 23: the payer does not draft or instruct a HOLD_RELEASE."""
+    from wwaa_core.errors import ReasonCode
+
+    pinned = _setup_open_act1_holds(cluster, suffix="r23-payer")
+    signs_before = cluster.sam.delegate_sign_count()
+    vouch_before = sum(
+        1 for _op_id, env_type, _wait in cluster.ledger_backend.recorded_op_requests if env_type == "vouch.instruction"
+    )
+    denied = cluster.sam.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r14-sam-release",
+            action_kind=ActionKind.HOLD_RELEASE,
+            recipient_authority_id="alex",
+            purpose="openstay:checkout",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r14-sam-release",
+    )
+    assert denied.decision is Decision.DENY
+    assert denied.signer_invoked is False
+    assert ReasonCode.UNTYPED_PROPOSAL in denied.reason_codes
+    assert cluster.sam.delegate_sign_count() == signs_before
+    vouch_after = sum(
+        1 for _op_id, env_type, _wait in cluster.ledger_backend.recorded_op_requests if env_type == "vouch.instruction"
+    )
+    assert vouch_after == vouch_before
+    holds = {h.hold_id: h.state for h in cluster.sam.app_client.list_holds().holds}
+    assert holds[ACT1_HOLD_PRIMARY_ID] == "OPEN"
+
+    released = cluster.alex.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r14-alex-release",
+            action_kind=ActionKind.HOLD_RELEASE,
+            recipient_authority_id="sam",
+            purpose="openstay:checkout",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r14-alex-release",
+    )
+    assert released.decision is Decision.ALLOW
+    assert released.signer_invoked is True
