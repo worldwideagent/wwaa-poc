@@ -576,8 +576,29 @@ class AgentNodeEngine:
                 peers.append(PeerEntry(account_id=acct.account_id, node_id=acct.node_id))
         return PeersResponse(account_id=self.account_id, peers=peers)
 
+    def _empty_standby_read(self) -> bool:
+        """True when this runtime has no genesis owner and its account is not on the ledger.
+
+        The manifest always sets ``account_id``, including for a runtime whose
+        ``owner_account_id`` is null. Standby is that null owner, plus the configured
+        account not appearing in genesis. A bound runtime never matches.
+        """
+        return (
+            self.genesis.account_for_runtime(self.config.runtime_id) is None
+            and self.account_id not in self.genesis.accounts
+        )
+
     def get_balances(self, caller: CallerAuth) -> BalancesResponse:
         del caller
+        # Ruling 22: a standby runtime has no ledger account. An empty list is that
+        # state. Ruling 21: any other ledger failure, including on a bound runtime,
+        # is still VERIFICATION_UNAVAILABLE. Do not synthesize a zero row.
+        if self._empty_standby_read():
+            return BalancesResponse(
+                account_id=self.account_id,
+                watermark=str(self.status.current_watermark()),
+                balances=[],
+            )
         self.status.sync_holds_and_clock()
         ledger_epoch = self.status.current_ledger_epoch(allow_cached=True)
         try:
