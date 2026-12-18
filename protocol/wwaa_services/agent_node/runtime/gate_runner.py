@@ -72,14 +72,19 @@ from wwaa_services.agent_node.api_contract import (
     MoneyAmount,
     OperationResponse,
     OperationsListResponse,
+    PinnedProtocolTermsView,
     PinnedTermsResponse,
     ReceiptSummary,
     ReconcileRequest,
     TermsDraftRequest,
+    TermsFeeLineView,
+    TermsHoldLineView,
     TermsHoldPreview,
+    TermsRightsDependencyView,
 )
 from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.runtime.border_intake import compute_terms_previews
+from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
 
@@ -224,11 +229,47 @@ class GateRunner:
     def _pinned_row_to_response(row: dict[str, Any] | None) -> PinnedTermsResponse:
         assert row is not None
         terms = row["terms"]
-        proto = {
-            k: v
-            for k, v in terms.items()
-            if k not in {"schema", "hash_suite", "app_terms"}
-        }
+        asset_id = str(terms["asset_id"])
+        proto_view = PinnedProtocolTermsView(
+            asset_id=asset_id,
+            exponent=int(terms["exponent"]),
+            price=terms["price"],
+            price_display=display_amount(terms["price"], asset_id),
+            fees=[
+                TermsFeeLineView(
+                    fee_id=f["fee_id"],
+                    payee_account_id=f["payee_account_id"],
+                    amount=f["amount"],
+                    amount_display=display_amount(f["amount"], asset_id),
+                )
+                for f in terms.get("fees", [])
+            ],
+            holds=[
+                TermsHoldLineView(
+                    hold_id=h["hold_id"],
+                    amount=h["amount"],
+                    amount_display=display_amount(h["amount"], asset_id),
+                    release_rule_digest=h["release_rule_digest"],
+                    max_hold_epochs=h["max_hold_epochs"],
+                )
+                for h in terms.get("holds", [])
+            ],
+            completion_predicate_digest=terms["completion_predicate_digest"],
+            dispute_policy_digest=terms["dispute_policy_digest"],
+            rights_dependencies=[
+                TermsRightsDependencyView(
+                    license_digest=r["license_digest"],
+                    royalty_policy_digest=r["royalty_policy_digest"],
+                    bom_revision_digest=r["bom_revision_digest"],
+                    fee=r["fee"],
+                    fee_display=display_amount(r["fee"], asset_id),
+                    payer_account_id=r["payer_account_id"],
+                )
+                for r in terms.get("rights_dependencies", [])
+            ],
+            observation_slots=list(terms.get("observation_slots", [])),
+            bond_ref=terms.get("bond_ref"),
+        )
         app_terms = {
             "app_schema_cid": terms["app_terms"]["app_schema_cid"],
             "body": terms["app_terms"]["body"],
@@ -236,14 +277,27 @@ class GateRunner:
         return PinnedTermsResponse(
             term_cid=row["term_cid"],
             hash_suite=terms["hash_suite"],
-            protocol_terms=proto,  # type: ignore[arg-type]
+            protocol_terms=proto_view,
             app_terms=app_terms,  # type: ignore[arg-type]
             all_in_total=MoneyAmount(
-                asset_id=terms["asset_id"],
+                asset_id=asset_id,
                 exponent=int(terms["exponent"]),
                 amount=row["all_in_total"],
+                amount_display=display_amount(row["all_in_total"], asset_id),
             ),
-            hold_previews=[TermsHoldPreview.model_validate(p) for p in row["hold_previews"]],
+            hold_previews=[
+                TermsHoldPreview(
+                    hold_id=p["hold_id"],
+                    principal_amount=p["principal_amount"],
+                    principal_amount_display=display_amount(p["principal_amount"], asset_id),
+                    carry_amount=p["carry_amount"],
+                    carry_amount_display=display_amount(p["carry_amount"], asset_id),
+                    locked_amount=p["locked_amount"],
+                    locked_amount_display=display_amount(p["locked_amount"], asset_id),
+                    max_hold_epochs=p["max_hold_epochs"],
+                )
+                for p in row["hold_previews"]
+            ],
             signed=bool(row["signed"]),
         )
 
@@ -1870,7 +1924,15 @@ class GateRunner:
             stage=Stage(op["stage"]),
             action_intent_digest=op["action_intent_digest"],
             term_cid=op["term_cid"],
-            exposure=[MoneyAmount.model_validate(e) for e in op["exposure"]],
+            exposure=[
+                MoneyAmount(
+                    asset_id=e["asset_id"],
+                    exponent=int(e["exponent"]),
+                    amount=e["amount"],
+                    amount_display=display_amount(e["amount"], e["asset_id"]),
+                )
+                for e in op["exposure"]
+            ],
             receipts=[ReceiptSummary.model_validate(r) for r in op["receipts"]],
             approval=op["approval"],
             signer_invoked=bool(op["signer_invoked"]),

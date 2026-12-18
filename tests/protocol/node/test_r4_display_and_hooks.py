@@ -12,7 +12,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import format_display, parse_amount, parse_display
 from wwaa_core.dst import FIXTURE_ASSET_ID
@@ -82,6 +81,10 @@ def _assert_display_twins_in_payload(
     if not isinstance(obj, dict):
         return
     asset_id = obj.get("asset_id") if isinstance(obj.get("asset_id"), str) else inherited_asset_id
+    if asset_id is None and isinstance(obj.get("protocol_terms"), dict):
+        proto_asset = obj["protocol_terms"].get("asset_id")
+        if isinstance(proto_asset, str):
+            asset_id = proto_asset
     for key, val in obj.items():
         if key.endswith("_display"):
             base = key[: -len("_display")]
@@ -97,10 +100,6 @@ def _assert_display_twins_in_payload(
             _assert_display_twins_in_payload(val, inherited_asset_id=asset_id, checked=checked)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4 Item 1 (CR-0D-NODE-02): BalanceEntry missing booked_display and live_display",
-)
 def test_r4_balances_returns_200_with_display_twins_cr_0d_node_02(
     real_cluster: NodeTestCluster,
 ) -> None:
@@ -114,10 +113,6 @@ def test_r4_balances_returns_200_with_display_twins_cr_0d_node_02(
         assert any(k == "live_display" for _, k, _ in checked)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4 Item 2: MandateSummary still builds AssetLimitView/ActionLimitView instead of Mandate*LimitView",
-)
 def test_r4_mandate_summary_uses_mandate_limit_views(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Principal MandateSummary uses MandateAssetLimitView and MandateActionLimitView."""
     req = cluster.sam.app_client.request_mandate(
@@ -165,10 +160,6 @@ def test_r4_mandate_summary_uses_mandate_limit_views(cluster: NodeTestCluster) -
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4 Item 3 (CR-0S-NODE-01): unknown demo-hook fault names do not yet return 404 NOT_FOUND",
-)
 def test_r4_unknown_demo_hook_fault_answers_404_not_found_cr_0s_node_01(
     real_cluster: NodeTestCluster,
 ) -> None:
@@ -200,10 +191,6 @@ def test_r4_unknown_demo_hook_fault_answers_404_not_found_cr_0s_node_01(
     assert len(real_cluster.sam.hooks_client.get_hooks_log().entries) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4 Item 1: display.py helper not created yet",
-)
 def test_r4_single_display_helper_used_everywhere() -> None:
     """Ledger: none (static + unit check). One display helper wraps format_display; no ad-hoc KNC formatting."""
     from wwaa_services.agent_node.runtime.display import display_amount
@@ -219,10 +206,6 @@ def test_r4_single_display_helper_used_everywhere() -> None:
             assert " KNC" not in text, f"{path.name} must not hand-format ' KNC'"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R4 Items 1 & 2: response models missing required _display twins across Act 1 responses",
-)
 def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
     cluster: NodeTestCluster,
 ) -> None:
@@ -503,7 +486,7 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
         asset_id=FIXTURE_ASSET_ID,
         exponent=6,
         disputed_amount="25000000",
-        state="FROZEN",
+        state="PROVISIONAL_HOLD",
         deadline_epoch="96",
     )
     assert isinstance(disp, DisputeNoticeProjection)

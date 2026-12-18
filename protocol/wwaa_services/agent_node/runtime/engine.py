@@ -28,15 +28,14 @@ from wwaa_core.types import validate
 
 from wwaa_services.agent_node.api_contract import (
     API_VERSION,
-    ActionLimitView,
     AgentEvent,
+    AllocationLeg,
     AllocationResponse,
     ApiProblemError,
     ApprovalHandoff,
     ApprovalStatusName,
     AppSchemaRegisterRequest,
     AppSchemaRegisterResponse,
-    AssetLimitView,
     BalanceEntry,
     BalancesResponse,
     BomDraftRequest,
@@ -57,6 +56,8 @@ from wwaa_services.agent_node.api_contract import (
     HealthResponse,
     HoldEntry,
     HoldsResponse,
+    MandateActionLimitView,
+    MandateAssetLimitView,
     MandateRequestInput,
     MandateRequestResponse,
     MandateSummary,
@@ -91,6 +92,7 @@ from wwaa_services.agent_node.border_contract import (
 )
 from wwaa_services.agent_node.config import AgentNodeConfig, ensure_app_token
 from wwaa_services.agent_node.hooks_contract import (
+    KNOWN_NODE_FAULTS,
     HooksLogResponse,
     NodeFaultRequest,
     NodeFaultResponse,
@@ -113,6 +115,7 @@ from wwaa_services.agent_node.ports import Port
 from wwaa_services.agent_node.ports import call as call_port
 from wwaa_services.agent_node.runtime.approvals import ApprovalManager
 from wwaa_services.agent_node.runtime.border_intake import BorderIntake
+from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.gate_runner import GateRunner
 from wwaa_services.agent_node.runtime.memory import MemoryManager
 from wwaa_services.agent_node.runtime.sealed import SealedManager
@@ -473,15 +476,35 @@ class AgentNodeEngine:
                     recipient_rules=list(b["recipient_rules"]),
                     purpose_rules=list(b["purpose_rules"]),
                     data_scope=list(b["data_scope"]),
-                    per_asset_limits=[AssetLimitView.model_validate(x) for x in b["per_asset_limits"]],
-                    fee_limits=[AssetLimitView.model_validate(x) for x in b["fee_limits"]],
+                    per_asset_limits=[
+                        MandateAssetLimitView(
+                            asset_id=x["asset_id"],
+                            max_amount=x["max_amount"],
+                            max_amount_display=display_amount(x["max_amount"], x["asset_id"]),
+                        )
+                        for x in b["per_asset_limits"]
+                    ],
+                    fee_limits=[
+                        MandateAssetLimitView(
+                            asset_id=x["asset_id"],
+                            max_amount=x["max_amount"],
+                            max_amount_display=display_amount(x["max_amount"], x["asset_id"]),
+                        )
+                        for x in b["fee_limits"]
+                    ],
                     budget_authority_id=b["budget_authority_id"],
                     expires_at=b["expires_at"],
                     depth_remaining=b["attenuation"]["depth_remaining"],
                     parent_mandate_digest=b["attenuation"]["parent_mandate_digest"],
                     mandate_digest=row["mandate_digest"],
                     per_action_limits=[
-                        ActionLimitView.model_validate(x) for x in b.get("per_action_limits") or ()
+                        MandateActionLimitView(
+                            action_kind=ActionKind(x["action_kind"]),
+                            asset_id=x["asset_id"],
+                            max_amount=x["max_amount"],
+                            max_amount_display=display_amount(x["max_amount"], x["asset_id"]),
+                        )
+                        for x in b.get("per_action_limits") or ()
                     ],
                 )
             )
@@ -508,10 +531,15 @@ class AgentNodeEngine:
                         asset_id=asset_id,
                         exponent=FIXTURE_ASSET_EXPONENT,
                         limit_amount=str(limit_amt),
+                        limit_amount_display=display_amount(limit_amt, asset_id),
                         spent_amount=str(spent),
+                        spent_amount_display=display_amount(spent, asset_id),
                         held_amount=str(held_amt),
+                        held_amount_display=display_amount(held_amt, asset_id),
                         unknown_amount=str(unknown_amt),
+                        unknown_amount_display=display_amount(unknown_amt, asset_id),
                         remaining_amount=str(remaining),
+                        remaining_amount_display=display_amount(remaining, asset_id),
                     )
                 )
 
@@ -562,6 +590,7 @@ class AgentNodeEngine:
                         hold_id=s.hold_id,
                         asset_id=s.asset_id,
                         amount=s.amount,
+                        amount_display=display_amount(s.amount, s.asset_id),
                     )
                     for s in lh.frozen_slices
                 ]
@@ -573,16 +602,21 @@ class AgentNodeEngine:
                             ledger_epoch,
                         )
                     )
+            asset_id = row["asset_id"]
             entries.append(
                 HoldEntry(
                     hold_id=row["hold_id"],
                     term_cid=row["term_cid"],
-                    asset_id=row["asset_id"],
+                    asset_id=asset_id,
                     exponent=int(row["exponent"]),
                     principal_amount=row["principal_amount"],
+                    principal_amount_display=display_amount(row["principal_amount"], asset_id),
                     carry_amount=row["carry_amount"],
+                    carry_amount_display=display_amount(row["carry_amount"], asset_id),
                     locked_amount=row["locked_amount"],
+                    locked_amount_display=display_amount(row["locked_amount"], asset_id),
                     live_amount=live_amount,
+                    live_amount_display=display_amount(live_amount, asset_id),
                     state=state,
                     max_hold_epochs=row["max_hold_epochs"],
                     frozen_slices=frozen_slices,
@@ -958,7 +992,32 @@ class AgentNodeEngine:
         row = self.store.get_royalty_allocation(allocation_digest)
         if row is None:
             raise ApiProblemError.not_found(f"allocation {allocation_digest} not found")
-        return AllocationResponse.model_validate(row)
+        asset_id = str(row["asset_id"])
+        legs = [
+            AllocationLeg(
+                payee_account_id=leg["payee_account_id"],
+                amount=leg["amount"],
+                amount_display=display_amount(leg["amount"], asset_id),
+                basis_points=leg.get("basis_points"),
+                role_label=leg.get("role_label"),
+            )
+            for leg in row["legs"]
+        ]
+        return AllocationResponse(
+            allocation_digest=row["allocation_digest"],
+            royalty_policy_digest=row["royalty_policy_digest"],
+            bom_revision_digest=row["bom_revision_digest"],
+            use_receipt_digest=row.get("use_receipt_digest"),
+            utilization_event_digest=row.get("utilization_event_digest"),
+            term_cid=row.get("term_cid"),
+            checkpoint_seq=row.get("checkpoint_seq"),
+            asset_id=asset_id,
+            exponent=int(row["exponent"]),
+            gross_amount=row["gross_amount"],
+            gross_amount_display=display_amount(row["gross_amount"], asset_id),
+            legs=legs,
+            finalized=True,
+        )
 
     # -- Border methods -------------------------------------------------------
 
@@ -1158,6 +1217,10 @@ class AgentNodeEngine:
         *,
         idempotency_key: str,
     ) -> NodeFaultResponse:
+        # Ruling 17 (CR-0S-NODE-01): unknown fault identifiers answer HTTP 404 NOT_FOUND without mutating state.
+        if body.fault not in KNOWN_NODE_FAULTS:
+            raise ServiceProblemError.not_found(f"unknown demo fault {body.fault!r}")
+
         body_digest = digest_text(digest(tag_for("app_schema"), dumps(body.model_dump(mode="json"))))
         cached = self.check_service_idempotency("node_fault", idempotency_key, body_digest)
         if cached is not None:

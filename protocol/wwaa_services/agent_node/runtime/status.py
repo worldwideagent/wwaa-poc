@@ -21,6 +21,7 @@ from wwaa_core.wwap import AccountSnapshot
 from wwaa_ledger.checkpoint import FinalizedCheckpoint
 from wwaa_ledger.quorum import SigningProfile, verify_quorum
 
+from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
@@ -534,8 +535,10 @@ def format_account_balances(
                 "asset_id": row.asset_id,
                 "exponent": row.exponent,
                 "booked": row.booked,
+                "booked_display": display_amount(row.booked, row.asset_id),
                 "ref_epoch": row.ref_epoch,
                 "live": row.live,
+                "live_display": display_amount(row.live, row.asset_id),
             }
         )
     if not out:
@@ -546,8 +549,10 @@ def format_account_balances(
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
                 "booked": "0",
+                "booked_display": display_amount(0, FIXTURE_ASSET_ID),
                 "ref_epoch": format_index(ledger_epoch),
                 "live": "0",
+                "live_display": display_amount(0, FIXTURE_ASSET_ID),
             }
         )
     return out
