@@ -241,3 +241,63 @@ def test_console_post_accepted_without_guard_fails(case):
     result = run_probe(stack, "pages.console-write-guards")
     assert result.status == "FAIL"
     assert case in result.detail or "checkpoint" in result.detail
+
+
+# Recorded sha384 of VENDORED_HTMX_BODY. The pair is a fixture, not recomputed in the test.
+VENDORED_HTMX_BODY = "/* vendored htmx */"
+VENDORED_HTMX_INTEGRITY = "sha384-/W8kUj8gKvrCUoypGRpAvQ5O8nM3zuWJJynMZy+r7gM7ORL2KsCRQYXdqhcIsosf"
+HTMX_SCRIPT_SRC = "/static/vendor/htmx.min.js"
+HTMX_CONFIG_OFF = '<meta name="htmx-config" content=\'{"includeIndicatorStyles":false}\'>'
+PINNED_HTMX_SCRIPT = '<script src="%s" integrity="%s"></script>' % (HTMX_SCRIPT_SRC, VENDORED_HTMX_INTEGRITY)
+
+
+def _serve_script(stack, backend, path, status, body):
+    stack.access.pages[stack.ports[backend]][path] = (status, {"content-type": "text/javascript"}, body)
+
+
+def test_script_src_answering_503_fails():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html>%s%s</html>" % (HTMX_CONFIG_OFF, PINNED_HTMX_SCRIPT))
+    _serve_script(stack, "inspector", HTMX_SCRIPT_SRC, 503, "unavailable")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "script" in result.detail and HTMX_SCRIPT_SRC in result.detail and "503" in result.detail
+    trusted = run_probe(stack, "pages.trusted-content")
+    assert trusted.status == "FAIL"
+    assert "script" in trusted.detail and "503" in trusted.detail
+
+
+def test_script_sha384_mismatch_fails():
+    stack = clean_stack()
+    page = (
+        '<html><script src="/app.js" '
+        'integrity="sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"></script></html>'
+    )
+    stack.page("wwaaa-client-app", "/", page)
+    _serve_script(stack, "wwaaa-client-app", "/app.js", 200, "not the pinned bytes")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "sha384" in result.detail and "/app.js" in result.detail
+
+
+def test_htmx_without_include_indicator_styles_false_fails():
+    stack = clean_stack()
+    page = (
+        '<html><meta name="htmx-config" content=\'{"allowEval":false,"historyEnabled":false}\'>'
+        "%s</html>" % PINNED_HTMX_SCRIPT
+    )
+    stack.page("openstay-host-app", "/", page)
+    _serve_script(stack, "openstay-host-app", HTMX_SCRIPT_SRC, 200, VENDORED_HTMX_BODY)
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "includeIndicatorStyles" in result.detail
+
+
+def test_compliant_htmx_script_page_passes():
+    stack = clean_stack()
+    stack.page("inspector", "/", "<html>%s%s</html>" % (HTMX_CONFIG_OFF, PINNED_HTMX_SCRIPT))
+    _serve_script(stack, "inspector", HTMX_SCRIPT_SRC, 200, VENDORED_HTMX_BODY)
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "PASS", result.detail
+    trusted = run_probe(stack, "pages.trusted-content")
+    assert trusted.status == "PASS", trusted.detail
