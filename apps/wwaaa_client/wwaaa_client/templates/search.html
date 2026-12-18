@@ -23,8 +23,8 @@
     <p class="from-host"><span class="mark" aria-hidden="true">“</span> from host, unverified</p>
     <h2 class="card-title"><bdi hx-disable>{{ card.title }}</bdi></h2>
     <p class="meta">Counterparty from the node {{ card.counterparty_id }}</p>
-    {% if card.total %}
-      <p>Total to be locked {{ show_money(card.total) }}</p>
+    {% if card.total and card.total.display %}
+      <p>Total to be locked <span data-wwaa-amount="{{ card.total.display }}" data-wwaa-node-route="{{ card.total.route }}" data-wwaa-node-pointer="{{ card.total.pointer }}">{{ card.total.display }}</span></p>
     {% endif %}
     <a class="btn secondary touch" href="/listings/{{ card.offer_id }}">Open listing</a>
   </article>

@@ -28,8 +28,8 @@
         {% endif %}
         <p>Signer calls {{ operation.signer_call_count }}</p>
         <p>Node intent reference {{ operation.intent_ref }}</p>
-        {% if operation.amount %}
-          <p>Amount {{ show_money(operation.amount) }}</p>
+        {% if operation.amount and operation.amount.display %}
+          <p>Amount <span data-wwaa-amount="{{ operation.amount.display }}" data-wwaa-node-route="{{ operation.amount.route }}" data-wwaa-node-pointer="{{ operation.amount.pointer }}">{{ operation.amount.display }}</span></p>
         {% endif %}
       </section>
       <section class="next-step">

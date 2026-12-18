@@ -9,9 +9,12 @@ Serves one AF_UNIX stream socket (default ``/run/wwaa/cold.sock``, mode ``0660``
 with ``SO_PEERCRED`` peer-uid enforcement. Supports ``SIGN_ROOT_MANDATE``,
 ``SIGN_POLICY_UPDATE``, ``SIGN_APPROVAL``, ``GET_PUBLIC``, and ``GET_STATS``.
 Each signing call requires canonical signed-context bytes with an allow-listed
-purpose, a matching payload digest, and a single-use per-approval code supplied
-by the caller. Signatures are counted per owner and logged in a hash-chained
-JSONL audit log.
+purpose, a matching payload digest, a single-use per-approval code, and an
+``approval_binding`` record binding that code to ``(account_id, node_id, kind,
+payload_digest)`` (Finding 22 / Ruling 14). When configured with ``--seed`` /
+``WWAA_SEED_FILE``, signs height-zero payee royalty acceptances idempotently on
+first start into ``cold_acceptances.json`` (mode ``0644``, CR-BOOT-06).
+Signatures are counted per owner and logged in a hash-chained JSONL audit log.
 """
 
 from __future__ import annotations
@@ -26,30 +29,66 @@ import struct
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
-from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, dumps
+from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, dumps, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.crypto_pq.selftest import run_selftest
 from wwaa_core.dst import digest, digest_text
 from wwaa_core.errors import DecisionError, ReasonCode
-from wwaa_core.types import SchemaError
+from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.model import ID_PATTERN
-from wwaa_core.types.signing import SignerOp, SignerResult
+from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
 
-from wwaa_services.cold_device.daemon._pending_contract import (
-    cold_payload_digest,
-    loads_canonical_object,
-    split_cold_pending_request,
+from wwaa_services.bootstrap import (
+    COLD_ACCEPTANCES_FILENAME,
+    AcceptanceSigningMaterial,
+    ColdDevicePublicRecord,
+    PublicKeyRecord,
+    PublicRecordError,
+    build_acceptance_signing_material,
+    load_seed,
+    read_cold_acceptances_record,
+    write_cold_acceptances_record,
+)
+from wwaa_services.cold_device.client import (
+    APPROVAL_CODE_DOMAIN_TAG,
+    compute_approval_binding_digest,
 )
 from wwaa_services.cold_device.daemon.keystore import ColdKeyStore
 from wwaa_services.cold_device.protocol import COLD_OPS, COLD_SOCKET, admit_cold, encode_response
 from wwaa_services.isolated_signer.daemon.audit import AuditLog
 
 _ID_RE = re.compile(ID_PATTERN)
-APPROVAL_CODE_DOMAIN_TAG = "wwaa-poc/v1/cold.approval_code"
 DEFAULT_COLD_OWNERS: tuple[str, ...] = ("acct-1", "acct-2", "acct-3")
+
+# Closed mapping from console approval kind to expected (SignerOp, SignPurpose, payload_type).
+_KIND_TO_COLD_SPEC: dict[str, tuple[SignerOp, str, str]] = {
+    "MANDATE_ISSUE": (SignerOp.SIGN_ROOT_MANDATE, SignPurpose.ROOT_MANDATE.value, "auth.mandate"),
+    "EPOCH_BUMP": (
+        SignerOp.SIGN_POLICY_UPDATE,
+        SignPurpose.POLICY_UPDATE.value,
+        "auth.policy_update",
+    ),
+    "CLIENT_REBIND": (
+        SignerOp.SIGN_POLICY_UPDATE,
+        SignPurpose.POLICY_UPDATE.value,
+        "client.rebind",
+    ),
+    "PROMOTION_APPROVAL": (
+        SignerOp.SIGN_APPROVAL,
+        SignPurpose.APPROVAL.value,
+        "spine.owner_approval",
+    ),
+    "ACTION_APPROVAL": (
+        SignerOp.SIGN_APPROVAL,
+        SignPurpose.APPROVAL.value,
+        "spine.owner_approval",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -63,6 +102,7 @@ class ColdDeviceConfig:
     allowed_uids: frozenset[int] = field(default_factory=lambda: frozenset({10004}))
     owners: tuple[str, ...] = DEFAULT_COLD_OWNERS
     expected_approval_codes: frozenset[str] | None = None
+    seed_path: Path | None = None
     conn_timeout: float = 10.0
     ready_file: Path | None = None
 
@@ -96,6 +136,13 @@ def _safe_req_id(candidate: Any, fallback: str = "req-invalid") -> str:
     return fallback
 
 
+def _loads_canonical_object(raw_body: bytes) -> dict[str, Any]:
+    value = loads_strict(raw_body, reject_noncanonical=True, max_bytes=MAX_FRAME_BODY)
+    if type(value) is not dict:
+        raise CanonicalError("top-level JSON value must be an object")
+    return value
+
+
 class ColdDeviceDaemon:
     """Unix-socket simulated cold device serving ``cold.sock``."""
 
@@ -107,8 +154,140 @@ class ColdDeviceDaemon:
         self._listener: socket.socket | None = None
         self._running: bool = False
 
+    def _acceptances_already_valid(
+        self,
+        acc_path: Path,
+        materials: tuple[AcceptanceSigningMaterial, ...],
+        owners_pub: Mapping[str, PublicKeyRecord],
+    ) -> bool:
+        """Return True iff ``cold_acceptances.json`` exists, matches seed + keys, and verifies."""
+        assert self.keystore is not None
+        if not acc_path.is_file() or acc_path.is_symlink():
+            return False
+        try:
+            existing = read_cold_acceptances_record(acc_path, known_owners=owners_pub)
+        except (PublicRecordError, OSError, ValueError):
+            return False
+        if set(existing.keys()) != {mat.acceptance_id for mat in materials}:
+            return False
+        for mat in materials:
+            entry = existing[mat.acceptance_id]
+            if (
+                entry.account_id != mat.account_id
+                or entry.acceptance_digest != mat.acceptance_digest
+            ):
+                return False
+            sig = entry.signature
+            sig_ctx = sig["ctx"]
+            if (
+                sig["key_id"] != mat.cold_root_key_id
+                or sig["alg"] != SUITE_SLH_DSA_128S
+                or dict(sig_ctx) != mat.signed_context
+            ):
+                return False
+            owner_key = self.keystore.get_owner_key(mat.account_id)
+            if owner_key is None:
+                return False
+            if not pq_verify(
+                SUITE_SLH_DSA_128S,
+                owner_key.public_key,
+                dumps(sig_ctx),
+                bytes.fromhex(sig["sig"]),
+            ):
+                return False
+        return True
+
+    def _ensure_genesis_acceptances(self) -> None:
+        """Idempotently sign height-zero seed royalty acceptances into ``cold_acceptances.json``.
+
+        Honours CR-BOOT-06 and Ruling 14 ("Genesis acceptances"): reads the
+        read-only seed file, builds deterministic ``signed.context`` records via
+        ``build_acceptance_signing_material``, skips re-signing when an existing
+        ``cold_acceptances.json`` already verifies against current keys, and
+        otherwise signs each acceptance with the accepting payee's real
+        SLH-DSA-128s cold root and writes ``cold_acceptances.json`` atomically
+        (mode ``0644``, no secret material).
+        """
+        if self.config.seed_path is None:
+            return
+        if self.config.pub_dir is None:
+            raise ValueError("--seed / WWAA_SEED_FILE requires --pub-dir / WWAA_PUB_DIR")
+        if not self.config.seed_path.is_file():
+            raise FileNotFoundError(f"seed file not found: {self.config.seed_path}")
+        assert self.keystore is not None
+        assert self.audit is not None
+
+        seed_cfg = load_seed(self.config.seed_path)
+        owners_pub = {
+            owner: PublicKeyRecord(
+                key_id=key.key_id,
+                suite_id=key.suite_id,
+                public_key_hex=key.public_key.hex(),
+                key=MappingProxyType(key.public_record()),
+            )
+            for owner, key in sorted(self.keystore.keys.items())
+        }
+        cold_pub_record = ColdDevicePublicRecord(
+            holder_id="cold-device",
+            owners=MappingProxyType(owners_pub),
+            acceptances=MappingProxyType({}),
+        )
+        materials = build_acceptance_signing_material(seed_cfg, cold_pub_record)
+
+        acc_path = self.config.pub_dir / COLD_ACCEPTANCES_FILENAME
+        if self._acceptances_already_valid(acc_path, materials, owners_pub):
+            return
+
+        signed_entries: dict[str, dict[str, Any]] = {}
+        for idx, mat in enumerate(materials):
+            owner_key = self.keystore.get_owner_key(mat.account_id)
+            if owner_key is None:
+                raise ValueError(
+                    f"cold device does not hold cold root for accepting account {mat.account_id!r}"
+                )
+            ctx = mat.signed_context
+            sig_bytes = pq_sign(SUITE_SLH_DSA_128S, owner_key.secret_key, dumps(ctx))
+            sig_block = validate(
+                "signature.block",
+                {
+                    "schema": "wwaa-poc/signature.block/1",
+                    "alg": SUITE_SLH_DSA_128S,
+                    "key_id": owner_key.key_id,
+                    "sig": sig_bytes.hex(),
+                    "ctx": ctx,
+                },
+            )
+            signed_entries[mat.acceptance_id] = {
+                "acceptance_id": mat.acceptance_id,
+                "account_id": mat.account_id,
+                "acceptance_digest": mat.acceptance_digest,
+                "signature": sig_block,
+            }
+            self.keystore.state.signed_count += 1
+            self.keystore.state.signatures_by_owner[mat.account_id] = (
+                self.keystore.state.signatures_by_owner.get(mat.account_id, 0) + 1
+            )
+            self.keystore.state.ops["SIGN_GENESIS_ACCEPTANCE"] = (
+                self.keystore.state.ops.get("SIGN_GENESIS_ACCEPTANCE", 0) + 1
+            )
+            self.audit.append(
+                socket_name="cold",
+                peer_uid=None,
+                req_id=f"genesis-acc-{idx}",
+                op="SIGN_GENESIS_ACCEPTANCE",
+                account_id=mat.account_id,
+                key_id=owner_key.key_id,
+                purpose=SignPurpose.APPROVAL.value,
+                payload_digest=mat.acceptance_digest,
+                result=SignerResult.SIGNED.value,
+                code=None,
+            )
+
+        write_cold_acceptances_record(self.config.pub_dir, signed_entries)
+        self.keystore.save_state()
+
     def start(self) -> None:
-        """Run the PQ self-test, initialize owner keys and audit log, and bind ``cold.sock``."""
+        """Run PQ self-test, initialize keys/acceptances/audit log, and bind ``cold.sock``."""
         run_selftest()
 
         self.keystore = ColdKeyStore(
@@ -118,6 +297,7 @@ class ColdDeviceDaemon:
         )
         audit_path = self.config.audit_log or (self.config.keys_dir / "cold_audit.jsonl")
         self.audit = AuditLog(audit_path)
+        self._ensure_genesis_acceptances()
 
         sock_path = self.config.socket_path
         sock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -254,7 +434,7 @@ class ColdDeviceDaemon:
                 return
 
             try:
-                parsed = loads_canonical_object(raw_body)
+                parsed = _loads_canonical_object(raw_body)
             except CanonicalError:
                 response = self._refuse(
                     peer_uid=peer_uid,
@@ -396,8 +576,7 @@ class ColdDeviceDaemon:
             )
 
         try:
-            frozen_req, full_mandate = split_cold_pending_request(parsed)
-            admitted = admit_cold(frozen_req)
+            admitted = admit_cold(parsed)
         except DecisionError as exc:
             return self._refuse(
                 peer_uid=peer_uid,
@@ -420,9 +599,6 @@ class ColdDeviceDaemon:
                 payload_digest=raw_pdigest,
                 code=ReasonCode.UNTYPED_PROPOSAL,
             )
-
-        if full_mandate is not None:
-            admitted["payload"] = full_mandate
 
         op = SignerOp(admitted["type"])
         if op is SignerOp.GET_PUBLIC:
@@ -509,6 +685,68 @@ class ColdDeviceDaemon:
             "stats": stats,
         }
 
+    def _verify_approval_binding(
+        self,
+        *,
+        op: SignerOp,
+        owner: str,
+        m: Mapping[str, Any],
+        payload_type: str,
+        payload: Mapping[str, Any],
+        expected_digest: str,
+        approval_code: str,
+        approval_binding: dict[str, str] | None,
+    ) -> str | None:
+        """Verify Finding 22 binding from the request alone; return ``binding_digest`` or ``None``."""
+        assert self.keystore is not None
+        if approval_binding is None:
+            return None
+        binding_digest = approval_binding["binding_digest"]
+        if self.keystore.is_approval_code_used(binding_digest):
+            return None
+        if approval_binding["account_id"] != owner:
+            return None
+        if approval_binding["payload_digest"] != expected_digest:
+            return None
+
+        payload_account = (
+            payload.get("principal_id")
+            if payload_type == "auth.mandate"
+            else payload.get("account_id")
+        )
+        if payload_account != owner:
+            return None
+
+        kind = approval_binding["kind"]
+        expected_spec = _KIND_TO_COLD_SPEC.get(kind)
+        if expected_spec is None:
+            return None
+        exp_op, exp_purpose, exp_payload_type = expected_spec
+        if op is not exp_op or m["purpose"] != exp_purpose or payload_type != exp_payload_type:
+            return None
+
+        if payload_type == "spine.owner_approval":
+            if (
+                payload.get("kind") != kind
+                or payload.get("node_id") != approval_binding["node_id"]
+                or m["audience"] != approval_binding["node_id"]
+            ):
+                return None
+
+        try:
+            computed = compute_approval_binding_digest(
+                approval_code=approval_code,
+                account_id=approval_binding["account_id"],
+                node_id=approval_binding["node_id"],
+                kind=kind,
+                payload_digest=approval_binding["payload_digest"],
+            )
+        except ValueError:
+            return None
+        if not hmac.compare_digest(binding_digest, computed):
+            return None
+        return binding_digest
+
     def _op_sign(
         self,
         peer_uid: int,
@@ -520,6 +758,7 @@ class ColdDeviceDaemon:
         m = core["m"]
         purpose = m["purpose"]
         pdigest = m["payload_digest"]
+        approval_binding: dict[str, str] | None = core.get("approval_binding")
 
         key = self.keystore.get_owner_key(owner)
         if key is None:
@@ -534,7 +773,7 @@ class ColdDeviceDaemon:
                 code=ReasonCode.KEY_NOT_IN_KEYSET,
             )
 
-        if m["account_id"] != owner:
+        if m["account_id"] != owner or m["authority_id"] != owner:
             return self._refuse(
                 peer_uid=peer_uid,
                 req_id=core["req_id"],
@@ -619,7 +858,7 @@ class ColdDeviceDaemon:
                 code=ReasonCode.UNTYPED_PROPOSAL,
                 approval_code_digest=code_digest,
             )
-        expected_digest = cold_payload_digest(payload_type, payload)
+        expected_digest = digest_text(record_digest(payload_type, payload))
         if pdigest != expected_digest:
             return self._refuse(
                 peer_uid=peer_uid,
@@ -633,9 +872,33 @@ class ColdDeviceDaemon:
                 approval_code_digest=code_digest,
             )
 
+        verified_binding_digest = self._verify_approval_binding(
+            op=op,
+            owner=owner,
+            m=m,
+            payload_type=payload_type,
+            payload=payload,
+            expected_digest=expected_digest,
+            approval_code=approval_code,
+            approval_binding=approval_binding,
+        )
+        if verified_binding_digest is None:
+            return self._refuse(
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=owner,
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.APPROVAL_REQUIRED,
+                approval_code_digest=code_digest,
+            )
+
         preimage = dumps(m)
         signature = pq_sign(SUITE_SLH_DSA_128S, key.secret_key, preimage)
         self.keystore.mark_approval_code_used(code_digest)
+        self.keystore.mark_approval_code_used(verified_binding_digest)
         self.keystore.state.signed_count += 1
         self.keystore.state.signatures_by_owner[owner] = (
             self.keystore.state.signatures_by_owner.get(owner, 0) + 1

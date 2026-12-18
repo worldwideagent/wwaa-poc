@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from tools.stack_probe import snippets
 from tools.stack_probe.access import StackAccess
@@ -24,6 +24,20 @@ from tools.stack_probe.html import crawl, json_pointer
 
 def _options(options: Optional[StackProbeOptions]) -> StackProbeOptions:
     return options if options is not None else StackProbeOptions()
+
+
+def parse_node_route(value: str) -> Tuple[Optional[Tuple[str, str]], Optional[str]]:
+    parts = value.split(" ")
+    if len(parts) != 2 or not all(parts):
+        return None, "expected exactly '<METHOD> <path>' with one space"
+    method, path = parts
+    if method != "GET":
+        return None, "amount route method must be uppercase GET"
+    if not path.startswith("/") or any(char.isspace() for char in path):
+        return None, "amount route path must be absolute and contain no whitespace"
+    if "?" in path or "#" in path:
+        return None, "amount route path must not contain a query string or fragment"
+    return (method, path), None
 
 
 def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
@@ -54,10 +68,20 @@ def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackPro
             if marker.actual_text.strip() != marker.display:
                 problems.append("%s %s visible amount %r != marker display %r" % (
                     app, marker.path, marker.actual_text.strip(), marker.display))
+            parsed_route, route_error = parse_node_route(marker.node_route)
+            if parsed_route is None:
+                problems.append("%s %s amount route %s: %s" % (
+                    app, marker.path, marker.node_route, route_error))
+                continue
+            method, concrete_path = parsed_route
             api = opts.snapshots.get("api") or {}
-            if not concrete_route_exists(api, marker.node_route, "get"):
+            if not concrete_route_exists(api, concrete_path, method.lower()):
                 problems.append("%s %s amount route %s is absent from the committed API snapshot" % (
                     app, marker.path, marker.node_route))
+                continue
+            if not marker.node_pointer.rsplit("/", 1)[-1].endswith("_display"):
+                problems.append("%s %s pointer %s does not name a <field>_display string" % (
+                    app, marker.path, marker.node_pointer))
                 continue
             if marker.node_route not in documents:
                 service = (manifest.get("services") or {}).get(node) or {}
@@ -71,7 +95,7 @@ def node_amounts(access: StackAccess, manifest: Dict, options: Optional[StackPro
                     access,
                     container,
                     snippets.HTTP,
-                    {"url": "http://%s:%s%s" % (node, port, marker.node_route), "token_file": True},
+                    {"url": "http://%s:%s%s" % (node, port, concrete_path), "method": method, "token_file": True},
                     timeout=10.0,
                 )
                 if error or not isinstance(answer, dict) or answer.get("status") != 200:

@@ -1,15 +1,16 @@
 {% extends "base.html" %}
+{% from "_amount.html" import display as amount %}
 {% block title %}Earnings and bond{% endblock %}
 {% block content %}
   <section class="page-heading">
     <p class="eyebrow">Node read model</p>
     <h1>Earnings &amp; bond</h1>
-    <p>Every value below is an integer micro-unit amount supplied by the node and formatted here as text.</p>
+    <p>Every value below is rendered exactly as the node wrote it, with its API response location.</p>
   </section>
   <section class="metric-grid" aria-label="Balance summary">
-    <div class="metric"><span>Spendable</span><strong>{% if earnings.spendable %}{{ money(earnings.spendable) }}{% else %}Not reported by node{% endif %}</strong></div>
-    <div class="metric"><span>Bond</span><strong>{% if earnings.bond %}{{ money(earnings.bond) }}{% else %}Not reported by node{% endif %}</strong></div>
-    <div class="metric"><span>Settled earnings</span><strong>{% if earnings.settled_total %}{{ money(earnings.settled_total) }}{% else %}Not reported by node{% endif %}</strong></div>
+    <div class="metric"><span>Spendable</span><strong>{% if earnings.spendable %}{{ amount(earnings.spendable) }}{% else %}Not reported by node{% endif %}</strong></div>
+    <div class="metric"><span>Bond</span><strong>{% if earnings.bond %}{{ amount(earnings.bond) }}{% else %}Not reported by node{% endif %}</strong></div>
+    <div class="metric"><span>Settled earnings</span><strong>{% if earnings.settled_total %}{{ amount(earnings.settled_total) }}{% else %}Not reported by node{% endif %}</strong></div>
   </section>
   <section class="card" aria-labelledby="holds-title">
     <h2 id="holds-title">Holds</h2>
@@ -17,7 +18,7 @@
       {% for hold in earnings.holds %}
         <article class="ledger-row">
           <h3>{{ hold.hold_id }}</h3>
-          <p class="amount">{{ money(hold.amount) }}</p>
+          <p class="amount">{{ amount(hold.amount) }}</p>
           <p>{{ hold.state }} · {{ hold.release_label }}</p>
           <code>{{ hold.term_cid }}</code>
         </article>
@@ -29,7 +30,7 @@
     {% if earnings.liens %}
       <dl class="amount-list">
         {% for lien in earnings.liens %}
-          <div><dt>{{ lien.lien_id }} · {{ lien.state }}</dt><dd>{{ money(lien.amount) }}</dd></div>
+          <div><dt>{{ lien.lien_id }} · {{ lien.state }}</dt><dd>{{ amount(lien.amount) }}</dd></div>
         {% endfor %}
       </dl>
     {% else %}<p>No liens reported in this state.</p>{% endif %}
@@ -39,7 +40,10 @@
     {% if earnings.postings %}
       <dl class="amount-list">
         {% for posting in earnings.postings %}
-          <div><dt>{{ posting.label }} · {{ posting.state }}</dt><dd>{{ money(posting.amount) }}</dd></div>
+          <div>
+            <dt>{{ posting.label }} · {{ posting.state }}</dt>
+            <dd>{% if posting.amount %}{{ amount(posting.amount) }}{% else %}Display string not supplied by node{% endif %}</dd>
+          </div>
         {% endfor %}
       </dl>
     {% else %}<p>No settled amounts yet.</p>{% endif %}

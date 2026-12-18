@@ -24,6 +24,13 @@ class AmountMarker:
 
 
 @dataclass
+class ScriptMarker:
+    path: str
+    attributes: Dict[str, str]
+    text: str = ""
+
+
+@dataclass
 class FormMarker:
     path: str
     action: str
@@ -40,15 +47,18 @@ class PageParser(HTMLParser):
         self.links: List[str] = []
         self.amounts: List[AmountMarker] = []
         self.forms: List[FormMarker] = []
+        self.scripts: List[ScriptMarker] = []
         self.demo_banner = False
         self._amount: Optional[AmountMarker] = None
         self._form: Optional[FormMarker] = None
+        self._script: Optional[ScriptMarker] = None
 
     def handle_starttag(self, tag: str, attrs_list: List[Tuple[str, Optional[str]]]) -> None:
         attrs = {key.lower(): value or "" for key, value in attrs_list}
         lower_tag = tag.lower()
         if lower_tag == "script":
-            self.issues.append("%s contains <script%s>" % (self.path, " src=" + attrs["src"] if "src" in attrs else ""))
+            self._script = ScriptMarker(self.path, attrs)
+            self.scripts.append(self._script)
         for name, value in attrs.items():
             if name.startswith("on"):
                 self.issues.append("%s <%s> has inline handler %s" % (self.path, lower_tag, name))
@@ -90,15 +100,21 @@ class PageParser(HTMLParser):
             self._form = None
         if self._amount is not None:
             self._amount = None
+        if tag.lower() == "script":
+            self._script = None
 
     def handle_endtag(self, tag: str) -> None:
         if tag.lower() == "form":
             self._form = None
+        if tag.lower() == "script":
+            self._script = None
         self._amount = None
 
     def handle_data(self, data: str) -> None:
         if self._amount is not None:
             self._amount.actual_text += data
+        if self._script is not None:
+            self._script.text += data
 
 
 @dataclass
@@ -188,11 +204,21 @@ def crawl(
     return result
 
 
-def crawl_issues(crawl_result: Crawl) -> List[str]:
+def crawl_issues(
+    crawl_result: Crawl,
+    allowed_script: Optional[str] = None,
+    check_scripts: bool = True,
+) -> List[str]:
     problems = list(crawl_result.problems)
     aliases = {origin_parts(crawl_result.origin)[1]}
     for path, page in sorted(crawl_result.pages.items()):
         problems.extend(page.parser.issues)
+        if check_scripts:
+            for script in page.parser.scripts:
+                source = script.attributes.get("src", "")
+                if source != allowed_script or script.text.strip():
+                    label = " src=" + source if source else " inline"
+                    problems.append("%s contains forbidden <script%s>" % (path, label))
         for tag, attribute, reference in page.parser.references:
             if not same_origin(reference, crawl_result.origin, aliases):
                 problems.append("%s <%s %s> references other origin %s" % (path, tag, attribute, reference))

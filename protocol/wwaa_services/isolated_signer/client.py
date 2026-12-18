@@ -15,15 +15,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, loads_strict, parse_index
+from wwaa_core.dst import digest_text
 from wwaa_core.errors import Decision, ReasonCode
-from wwaa_core.types import SchemaError
+from wwaa_core.types import SchemaError, record_digest
 from wwaa_core.types.signing import SignerOp, SignerResult
 
-from wwaa_services.isolated_signer.daemon._pending_contract import (
-    encode_request_pending,
-    mandate_digest_compat,
-)
-from wwaa_services.isolated_signer.protocol import decode_response
+from wwaa_services.isolated_signer.protocol import decode_response, encode_request
 
 if TYPE_CHECKING:
     from wwaa_core.broker.gate import GateEvaluation
@@ -33,6 +30,19 @@ _DEFAULT_EVIDENCE: dict[str, Any] = {
     "approval_digest": None,
     "policy_head_digest": None,
 }
+_MANDATE_SCHEMAS: dict[str, str] = {
+    "wwaa-poc/auth.mandate/1": "auth.mandate",
+    "wwaa-poc/auth.child_mandate/1": "auth.child_mandate",
+}
+
+
+def _mandate_body_digest(body: Mapping[str, Any]) -> str:
+    """Compute canonical ``s512:...`` digest for a frozen root or child mandate body."""
+    schema = body.get("schema")
+    type_id = _MANDATE_SCHEMAS.get(schema) if isinstance(schema, str) else None
+    if type_id is None:
+        raise SchemaError("mandate.schema", "expected auth.mandate or auth.child_mandate schema")
+    return digest_text(record_digest(type_id, dict(body)))
 
 
 class SignerClientError(Exception):
@@ -191,8 +201,8 @@ class IsolatedSignerClient:
             raise SignerClientError(f"signer call failed on {path}: {exc}") from exc
 
     def call(self, socket_name: str, request: Mapping[str, Any]) -> SignerCallResult:
-        """Validate, frame, and execute one request on ``socket_name``."""
-        frame = encode_request_pending(request)
+        """Validate against frozen ``signer.request``, frame, and execute one request."""
+        frame = encode_request(request)
         return self.call_raw_frame(socket_name, frame)
 
     def get_public(
@@ -302,7 +312,7 @@ class IsolatedSignerClient:
         m = _normalize_signed_context(evaluation.signed_context_bytes)
         resolved_account = account_id if account_id is not None else str(m["account_id"])
         mandate_digests = [
-            mandate_digest_compat(sm.body) for sm in evaluation.verified_mandate_chain
+            _mandate_body_digest(sm.body) for sm in evaluation.verified_mandate_chain
         ]
         evidence: dict[str, Any] = {
             "mandate_chain": mandate_digests,

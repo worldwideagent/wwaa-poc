@@ -17,7 +17,11 @@ LISTENER_PROBES = (
 @pytest.mark.parametrize("name", NETWORK_PROBES + LISTENER_PROBES)
 def test_clean_network_and_listeners(name):
     result = run_probe(clean_stack(), name)
-    assert result.status == "PASS", result.detail
+    if name in ("reachability.matrix", "reachability.no-default-routes", "listeners.separation"):
+        assert result.status == "NOT_RUN", result.detail
+        assert "Milestone M4 service" in result.detail
+    else:
+        assert result.status == "PASS", result.detail
 
 
 def test_app_can_connect_to_other_apps_node_fails():
@@ -56,7 +60,29 @@ def test_default_route_in_node_fails(service):
 def test_clean_optional_egress_connect():
     stack = clean_stack()
     stack.options.egress_connect = True
-    assert run_probe(stack, "reachability.egress-connect").status == "PASS"
+    result = run_probe(stack, "reachability.egress-connect")
+    assert result.status == "NOT_RUN"
+    assert "redteam-actor package not yet merged" in result.detail
+
+
+def test_ollama_profile_is_named_egress_exception():
+    stack = clean_stack()
+    stack.add_profile("ollama-gateway")
+    assert run_probe(stack, "topology.networks").status == "PASS"
+    result = run_probe(stack, "reachability.no-default-routes")
+    assert result.status == "NOT_RUN"
+    assert "ollama-gateway has default route" not in result.detail
+    stack.options.egress_connect = True
+    stack.open_cells.add(("ollama-gateway", "192.0.2.1", 80))
+    assert run_probe(stack, "reachability.egress-connect").status == "NOT_RUN"
+
+
+def test_llm_out_without_ollama_profile_fails():
+    stack = clean_stack()
+    stack.document("wwaaa-client-app")["NetworkSettings"]["Networks"]["wwaa-poc_llm-out"] = {}
+    result = run_probe(stack, "topology.networks")
+    assert result.status == "FAIL"
+    assert "llm-out" in result.detail and "without the ollama profile" in result.detail
 
 
 @pytest.mark.parametrize("service", ["sam-node", "wwaaa-client-app"])

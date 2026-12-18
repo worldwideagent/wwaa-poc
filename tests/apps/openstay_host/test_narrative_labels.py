@@ -4,14 +4,9 @@ import json
 from html.parser import HTMLParser
 from pathlib import Path
 
-import pytest
 from conftest import ClientFactory
 from openstay_host import FixtureState
 
-NARRATIVE_MOUNT_GAP = (
-    "CR-A1-NARRATIVE-MOUNT: OWNERS.json does not mount scenarios/narrative/act1.json "
-    "in the A1 app-test container"
-)
 _STEP_PAGES = {
     "host-open-listing": (FixtureState.DRAFT, "/listings"),
     "host-publish-offer": (FixtureState.DRAFT, "/listings"),
@@ -64,7 +59,6 @@ class ControlParser(HTMLParser):
         self._parts = []
 
 
-@pytest.mark.xfail(reason=NARRATIVE_MOUNT_GAP, strict=False)
 def test_every_scripted_host_control_exists_on_its_page(client_factory: ClientFactory) -> None:
     steps = json.loads(Path("scenarios/narrative/act1.json").read_text())["steps"]
     host_steps = [step for step in steps if step.get("persona") == "alex"]

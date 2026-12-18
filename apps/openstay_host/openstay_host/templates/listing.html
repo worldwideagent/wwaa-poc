@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_amount.html" import display as amount %}
 {% block title %}Listing editor{% endblock %}
 {% block content %}
   <section class="page-heading">
@@ -7,20 +8,27 @@
     <p>Edit application text. Your node constructs and binds the terms; this app never computes their identifier.</p>
   </section>
   {% include "_notice.html" %}
-  <section class="card" aria-labelledby="offer-summary">
-    <h2 id="offer-summary">Pinned economics</h2>
-    <dl class="amount-list">
-      <div><dt>Stay price</dt><dd>{{ money(listing.terms_draft.protocol_terms.price) }}</dd></div>
-      {% for hold in listing.terms_draft.protocol_terms.holds %}
-        <div><dt>{{ hold.hold_id }}</dt><dd>{{ money(hold.amount) }}</dd></div>
-      {% endfor %}
-      <div class="total"><dt>All-in node preview</dt><dd>{{ money(listing.all_in_total) }}</dd></div>
-    </dl>
-    <p>The second hold is refundable. Its release rule opens 24 hours after the stay ends.</p>
-    <p class="status-line">{% if listing.published %}Published · {{ listing.revision }}{% else %}Draft · not yet published{% endif %}</p>
-    {% if listing.memory_status %}<p>Node memory status: {{ listing.memory_status }}</p>{% endif %}
-    {% if listing.term_cid %}<p class="reference">Terms reference: <code>{{ listing.term_cid }}</code></p>{% endif %}
-  </section>
+  {% if listing.terms_draft %}
+    <section class="card" aria-labelledby="offer-summary">
+      <h2 id="offer-summary">Pinned economics</h2>
+      <dl class="amount-list">
+        <div><dt>Stay price</dt><dd>{{ amount(listing.terms_draft.protocol_terms.price_display) }}</dd></div>
+        {% for hold in listing.terms_draft.protocol_terms.holds %}
+          <div><dt>{{ hold.hold_id }}</dt><dd>{{ amount(hold.amount_display) }}</dd></div>
+        {% endfor %}
+        {% if listing.all_in_total %}<div class="total"><dt>All-in node preview</dt><dd>{{ amount(listing.all_in_total) }}</dd></div>{% endif %}
+      </dl>
+      <p>The second hold is refundable. Its release rule opens 24 hours after the stay ends.</p>
+      <p class="status-line">{% if listing.published %}Published · {{ listing.revision }}{% else %}Draft · not yet published{% endif %}</p>
+      {% if listing.memory_status %}<p>Node memory status: {{ listing.memory_status }}</p>{% endif %}
+      {% if listing.term_cid %}<p class="reference">Terms reference: <code>{{ listing.term_cid }}</code></p>{% endif %}
+    </section>
+  {% else %}
+    <section class="card empty-state" aria-labelledby="empty-offer-title">
+      <h2 id="empty-offer-title">No published offer</h2>
+      <p>The node has no offer terms yet. Enter the application details below to begin an unsigned publish draft.</p>
+    </section>
+  {% endif %}
   <form class="card form-stack" method="post" action="/listings/publish">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
