@@ -166,7 +166,6 @@ def test_genesis_seed_export_replays_with_provenance() -> None:
     assert replayed.verify_chain().ok
 
 
-@pytest.mark.xfail(strict=True, reason="amendment 10: store still strips genesis fields instead of returning frozen validation")
 def test_loaded_genesis_event_matches_frozen_validation_bytes() -> None:
     store = Store()
     header, payload = _revision()
@@ -177,7 +176,6 @@ def test_loaded_genesis_event_matches_frozen_validation_bytes() -> None:
     assert store._validate_genesis_event(event) == frozen
 
 
-@pytest.mark.xfail(strict=True, reason="amendment 10: store helper accepts genesis fields after rewriting another kind as IMPORTED")
 def test_genesis_fields_on_another_kind_are_refused_by_frozen_validator() -> None:
     store = Store()
     header, payload = _revision()
