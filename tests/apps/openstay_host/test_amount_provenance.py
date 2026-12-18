@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import pytest
 from conftest import ClientFactory
 from openstay_host.models import DraftIntent
 from openstay_host.sdk_adapter import SdkHostDataPort
@@ -100,7 +99,6 @@ def provider_rig(client_factory: ClientFactory):
     return stub, port, client
 
 
-@pytest.mark.xfail(reason="Round 5: listing amounts need display provenance markers", strict=True)
 def test_listing_amounts_have_verbatim_node_provenance(client_factory: ClientFactory) -> None:
     stub, _, client = provider_rig(client_factory)
     response = client.get("/listings")
@@ -108,7 +106,6 @@ def test_listing_amounts_have_verbatim_node_provenance(client_factory: ClientFac
     assert assert_provenance(response, stub) == 4
 
 
-@pytest.mark.xfail(reason="Round 5: operation exposure needs display provenance markers", strict=True)
 def test_feed_amounts_have_verbatim_node_provenance(client_factory: ClientFactory) -> None:
     rig = make_rig(client_factory)
     unknown = create_unknown_operation(rig.stub)
@@ -119,7 +116,6 @@ def test_feed_amounts_have_verbatim_node_provenance(client_factory: ClientFactor
     assert assert_provenance(response, rig.stub) == 1
 
 
-@pytest.mark.xfail(reason="Round 5: earnings need display provenance markers", strict=True)
 def test_earnings_amounts_have_verbatim_node_provenance(client_factory: ClientFactory) -> None:
     stub, port, client = provider_rig(client_factory)
     listing = port.get_listing()
@@ -141,7 +137,6 @@ def test_earnings_amounts_have_verbatim_node_provenance(client_factory: ClientFa
     assert assert_provenance(response, stub) == 6
 
 
-@pytest.mark.xfail(reason="Round 5: delete application-side amount helpers", strict=True)
 def test_no_amount_formatting_or_arithmetic_helper_remains() -> None:
     root = Path("apps/openstay_host/openstay_host")
     assert not (root / "formatting.py").exists()
@@ -150,7 +145,6 @@ def test_no_amount_formatting_or_arithmetic_helper_remains() -> None:
         assert helper not in sources
 
 
-@pytest.mark.xfail(reason="CR-0D-OPENSTAY-01: a fresh host node has no offer yet", strict=True)
 def test_fresh_node_renders_empty_listing_editor(client_factory: ClientFactory) -> None:
     stub = build_act1_provider_stub_node()
     stub._terms.clear()

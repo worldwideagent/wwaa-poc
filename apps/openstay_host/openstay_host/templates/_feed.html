@@ -1,3 +1,4 @@
+{% from "_amount.html" import display as amount %}
 <section id="stay-feed" class="feed" hx-get="/stays/feed?cursor={{ next_cursor }}" hx-trigger="every 2s" hx-swap="outerHTML" aria-live="polite">
   {% for row in rows %}
     {% set event = row.event %}
@@ -14,7 +15,7 @@
           <div><dt>Decision</dt><dd>{{ operation.decision }}</dd></div>
           {% if operation.sub_state %}<div><dt>Sub-state</dt><dd>{{ operation.sub_state }}</dd></div>{% endif %}
           <div><dt>Operation</dt><dd><code>{{ operation.operation_id }}</code></dd></div>
-          {% if operation.exposure %}<div><dt>Reserved exposure</dt><dd>{{ money(operation.exposure) }}</dd></div>{% endif %}
+          {% if operation.exposure %}<div><dt>Reserved exposure</dt><dd>{{ amount(operation.exposure) }}</dd></div>{% endif %}
         </dl>
         {% if operation.reason_codes %}<p>Reasons: {{ operation.reason_codes|join(", ") }}</p>{% endif %}
         {% if operation.stage == "UNKNOWN" %}
@@ -61,7 +62,7 @@
           <button type="submit">Send through node sealed delivery</button>
         </form>
       {% endif %}
-      {% if event.kind == "sealed.received" %}
+      {% if event.kind == "sealed.received" and listing.terms_draft %}
         <form class="action-panel" method="post" action="/stays/{{ event.operation_id or event.event_id }}/observation" hx-post="/stays/{{ event.operation_id or event.event_id }}/observation" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
@@ -77,7 +78,7 @@
           <button type="submit">Draft observation co-signature</button>
         </form>
       {% endif %}
-      {% if event.kind == "receipt.final" %}
+      {% if event.kind == "receipt.final" and listing.terms_draft %}
         <form class="action-panel" method="post" action="/stays/{{ event.operation_id or event.event_id }}/release" hx-post="/stays/{{ event.operation_id or event.event_id }}/release" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">

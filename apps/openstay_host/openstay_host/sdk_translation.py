@@ -6,7 +6,6 @@ from wwaa_app_sdk import (
     AgentEvent,
     AppTermsObject,
     DraftDecisionResponse,
-    MoneyAmount,
     OperationResponse,
     PinnedTermsResponse,
     SealedCreateResponse,
@@ -15,9 +14,9 @@ from wwaa_app_sdk import (
 )
 
 from .models import (
-    Amount,
     AppTerms,
     Decision,
+    DisplayAmount,
     Event,
     HoldTerms,
     Listing,
@@ -26,6 +25,7 @@ from .models import (
     OperationStage,
     Terms,
     TermsDraft,
+    TermsValue,
 )
 
 _EVENT_LABELS = {
@@ -38,41 +38,50 @@ _EVENT_LABELS = {
     "receipt.final": "Final receipt",
     "sealed.received": "Sealed delivery received",
 }
+_TERMS_ROUTE = "GET /agent/v1/terms"
 
 
-def amount_from_sdk(value: MoneyAmount) -> Amount:
-    """Copy an integer amount without conversion or arithmetic."""
-    return Amount(asset_id=value.asset_id, exponent=value.exponent, amount=value.amount)
-
-
-def amount_from_parts(*, asset_id: str, exponent: int, amount: str) -> Amount:
-    """Copy an amount represented by separate SDK fields."""
-    return Amount(asset_id=asset_id, exponent=exponent, amount=amount)
+def display_amount(display: str, route: str, pointer: str) -> DisplayAmount:
+    """Bind one verbatim node display string to its response location."""
+    return DisplayAmount(display=display, route=route, pointer=pointer)
 
 
 def terms_from_sdk(pinned: PinnedTermsResponse) -> Terms:
-    """Copy the node-issued terms reference and all-in preview."""
-    return Terms(term_cid=pinned.term_cid, all_in_total=amount_from_sdk(pinned.all_in_total))
+    """Copy the node-issued terms reference and all-in display string."""
+    return Terms(
+        term_cid=pinned.term_cid,
+        all_in_total=display_amount(
+            pinned.all_in_total.amount_display,
+            f"{_TERMS_ROUTE}/{pinned.term_cid}",
+            "/all_in_total/amount_display",
+        ),
+    )
 
 
 def offer_terms_from_sdk(pinned: PinnedTermsResponse) -> OfferTerms:
-    """Copy every typed terms field used by the editor."""
+    """Copy typed terms inputs and their parallel display strings."""
     source = pinned.protocol_terms
-    price = MoneyAmount(asset_id=source.asset_id, exponent=source.exponent, amount=source.price)
+    route = f"{_TERMS_ROUTE}/{pinned.term_cid}"
     return OfferTerms(
-        price=amount_from_sdk(price),
+        price=TermsValue(asset_id=source.asset_id, exponent=source.exponent, amount=source.price),
+        price_display=display_amount(source.price_display, route, "/protocol_terms/price_display"),
         holds=tuple(
             HoldTerms(
                 hold_id=hold.hold_id,
-                amount=amount_from_parts(
+                amount=TermsValue(
                     asset_id=source.asset_id,
                     exponent=source.exponent,
                     amount=hold.amount,
                 ),
+                amount_display=display_amount(
+                    hold.amount_display,
+                    route,
+                    f"/protocol_terms/holds/{index}/amount_display",
+                ),
                 release_rule_digest=hold.release_rule_digest,
                 max_hold_epochs=hold.max_hold_epochs,
             )
-            for hold in source.holds
+            for index, hold in enumerate(source.holds)
         ),
         observation_slots=tuple(source.observation_slots),
         completion_predicate_digest=source.completion_predicate_digest,
@@ -100,7 +109,7 @@ def listing_from_sdk(
         revision=revision.revision_digest if revision else "No memory revision returned",
         memory_status=revision.status if revision else None,
         term_cid=pinned.term_cid,
-        all_in_total=amount_from_sdk(pinned.all_in_total),
+        all_in_total=terms_from_sdk(pinned).all_in_total,
         published=published,
     )
 
@@ -138,7 +147,8 @@ def operation_from_draft(response: DraftDecisionResponse) -> Operation:
 
 
 def operation_from_sdk(response: OperationResponse) -> Operation:
-    """Copy a full operation read, including exposure and receipt identifiers."""
+    """Copy a full operation read, including display provenance and receipt identifiers."""
+    exposure = response.exposure[0] if response.exposure else None
     return Operation(
         operation_id=response.operation_id,
         stage=OperationStage(response.stage.value),
@@ -148,7 +158,13 @@ def operation_from_sdk(response: OperationResponse) -> Operation:
         original_operation_id=response.original_operation_id,
         action_intent_digest=response.action_intent_digest,
         term_cid=response.term_cid,
-        exposure=amount_from_sdk(response.exposure[0]) if response.exposure else None,
+        exposure=display_amount(
+            exposure.amount_display,
+            f"GET /agent/v1/operations/{response.operation_id}",
+            "/exposure/0/amount_display",
+        )
+        if exposure
+        else None,
         receipts=tuple(receipt.receipt_digest for receipt in response.receipts),
         next_poll_ms=response.next_poll_ms,
     )
@@ -209,9 +225,8 @@ def _app_terms(value: AppTermsObject) -> AppTerms:
 
 
 __all__ = [
-    "amount_from_parts",
-    "amount_from_sdk",
     "app_terms_to_sdk",
+    "display_amount",
     "event_from_sdk",
     "hold_line_to_sdk",
     "listing_from_sdk",
