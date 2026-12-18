@@ -658,3 +658,34 @@ These were decided by the integrator when a merged package or a cross-check rais
       quote and booking in the guest app; the gate's decision, then the door code; checkout and
       release in the host app; the signed block in the inspector, with its tamper check failing on
       an altered copy.
+
+23. **Act 1's second half on the real stack** (from the trace of steps 13 to 35 and beat 5 on
+    18 December 2026, which followed every step through the real node, ledger and apps).
+    - **Story order.** The guest's search reaches the host as a quote request; the host issues
+      the quote with pinned terms from its stay inbox; the guest accepts the quote (a gated
+      `QUOTE_ACCEPT`, confirmed before anything is paid); only then is the one-shot lost
+      acknowledgement armed, immediately before "Ask my agent to book", with no other draft in
+      between (the drop applies to the next dispatched draft of any kind). Sam checks out first
+      and Alex co-signs the observation; at +96 h Alex releases the refundable hold. The story
+      never uses a fixture operation id.
+    - **What the guest sees after a lost acknowledgement** is the node's own result:
+      `Decision INDETERMINATE`, `Sub-state PENDING`, `Stage UNKNOWN`, with one plain line saying
+      the gate allowed the draft and the signer signed it once, and that the node is checking,
+      not retrying. An app never renders a decision the node did not return.
+    - **Observations.** Both parties draft `OBSERVE` with purpose `action:observe`; the host's
+      provider mandate lists that purpose. The gate is unchanged: a co-signature must carry the
+      first statement's role.
+    - **Who releases the refundable hold:** the payee only, by a gated `HOLD_RELEASE` drafted from
+      the host app and addressed to the payer. Ruling 9's clause that the payer's node may
+      instruct the release after the claim window is superseded by ruling 15 (one place asks the
+      signer; no node-side release path).
+    - **Signer calls.** The node reports `signer_invoked` as a boolean; the guest app shows it as
+      `Signer calls 1` or `Signer calls 0`, which is exact because an operation is signed at most
+      once. No contract field is added.
+    - **Term-bound drafts carry no app terms of their own.** A draft that names a `term_cid`
+      sends `app_terms` null (or the pinned terms verbatim); the gate refuses any other body
+      with `TERM_CID_MISMATCH`, and the recorded stub refuses it too.
+    - **The stub follows the node.** The fresh-mode stub reproduces the real node's order and
+      refusals (128-hex operation ids, sealed delivery to the recipient only, settlement only on a
+      co-signed pair, release only from the payee), so app tests cannot pass on behaviour the node
+      refuses.
