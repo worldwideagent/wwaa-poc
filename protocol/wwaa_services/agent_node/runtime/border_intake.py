@@ -19,12 +19,14 @@ from wwaa_core.dst import digest_text
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.vouch.holds import carry_buffer
-from wwaa_core.wwap import pin as pin_terms
 from wwaa_core.wwap import (
+    MemoryNonceStore,
     verify_cosigned,
     verify_envelope,
 )
+from wwaa_core.wwap import pin as pin_terms
 from wwaa_core.wwap.envelope import payload_digest_for
+from wwaa_core.wwap.messages import hold_instruction as build_hold_instruction_env
 
 from wwaa_services.agent_node.border_contract import (
     BorderEnvelopeResponse,
@@ -32,8 +34,13 @@ from wwaa_services.agent_node.border_contract import (
     BorderOperationStatusResponse,
     ServiceProblemError,
 )
+from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
-from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerEvidenceItem,
+    LedgerOpRequest,
+)
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
@@ -53,6 +60,18 @@ class BorderIntake:
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
+
+    def _expected_border_audience(self, env_type: str) -> str:
+        """Select the expected WWAP audience by declared envelope type (Ruling 19).
+
+        ``obs.statement`` is addressed to the genesis ledger issuer so both
+        parties' signature blocks verify against the same verifier when
+        submitted as settlement evidence; every other envelope type arriving
+        at a peer border must name this node's account id.
+        """
+        if env_type == "obs.statement":
+            return self._engine.genesis.ledger_issuer()
+        return self._engine.account_id
 
     def handle_envelope(self, channel: str, envelope: dict[str, Any]) -> BorderEnvelopeResponse:
         """Verify one inbound ``wwap.envelope`` against attested ledger state."""
@@ -77,10 +96,11 @@ class BorderIntake:
                 operation_id=operation_id,
             ) from exc
 
+        expected_audience = self._expected_border_audience(str(envelope.get("type", "")))
         result = verify_envelope(
             envelope,
             snapshot=sender_snapshot,
-            audience=self._engine.account_id,
+            audience=expected_audience,
             ledger_epoch=ledger_epoch,
             nonce_store=self._engine.nonce_store,
         )
@@ -283,6 +303,7 @@ class BorderIntake:
                 payload={
                     "quote_digest": payload["quote_digest"],
                     "max_total": payload["max_total"],
+                    "max_total_display": display_amount(payload["max_total"], payload["asset_id"]),
                     "term_cid": term_cid,
                 },
             )
@@ -349,6 +370,15 @@ class BorderIntake:
         if env_type == "obs.statement":
             term_cid = payload["subject_ref"]
             slot = payload["observation_slot"]
+            # Ruling 19: refuse BEFORE any Episode capture or event unless this node holds
+            # pinned terms for subject_ref, the slot is declared in them, and the sender is
+            # the counterparty named by those pinned terms or this node's known holds.
+            if not self._is_valid_observation_from_peer(term_cid, slot, sender_account_id):
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.PRINCIPAL_MISMATCH,
+                    "obs.statement sender or slot does not match pinned terms and known counterparty",
+                    operation_id=operation_id,
+                )
             stmt_digest = payload_digest_for("obs.statement", payload)
             rev = self._engine.memory.capture_border_episode(
                 object_id=f"obs-{stmt_digest[5:21]}",
@@ -357,17 +387,15 @@ class BorderIntake:
                 purpose=payload["role"],
                 valid_from=parse_index(payload["observed_at"]),
             )
-            # Only record in observations if sender is a verified counterparty and slot is declared in pinned terms.
-            if self._is_valid_observation_from_peer(term_cid, slot, sender_account_id):
-                self.record_observation_signature(
-                    term_cid=term_cid,
-                    slot=slot,
-                    statement=payload,
-                    statement_digest=stmt_digest,
-                    signature_block=envelope["att"][0],
-                    epoch=ledger_epoch,
-                    from_peer=True,
-                )
+            self.record_observation_signature(
+                term_cid=term_cid,
+                slot=slot,
+                statement=payload,
+                statement_digest=stmt_digest,
+                signature_block=envelope["att"][0],
+                epoch=ledger_epoch,
+                from_peer=True,
+            )
             self._engine.emit_event(
                 kind="request.observation",
                 operation_id=operation_id,
@@ -400,7 +428,13 @@ class BorderIntake:
         return rev.revision_id, None
 
     def _is_verified_counterparty_for_terms(self, term_cid: str, peer_account_id: str) -> bool:
-        """Return True if ``peer_account_id`` is a known party to ``term_cid`` on this node."""
+        """Return True if ``peer_account_id`` is a known party to ``term_cid`` on this node.
+
+        Checks only known holds and pinned terms (``source_account_id``); having sent or
+        received a ``commerce.quote`` naming the terms is NOT sufficient (Ruling 19).
+        """
+        if peer_account_id == self._engine.account_id:
+            return False
         holds = self._engine.store.list_known_holds(term_cid=term_cid)
         for h in holds:
             if peer_account_id in {h["payer_account_id"], h["payee_account_id"]}:
@@ -408,9 +442,6 @@ class BorderIntake:
         pinned = self._engine.store.get_pinned_terms(term_cid)
         if pinned is not None and pinned.get("source_account_id") == peer_account_id:
             return True
-        for q in self._engine.store.list_quotes_for_terms(term_cid):
-            if q["issuer_account_id"] == peer_account_id:
-                return True
         return False
 
     def _is_valid_observation_from_peer(
@@ -522,6 +553,42 @@ class BorderIntake:
             return None
         return known
 
+    def _verify_cosigned_observation(
+        self,
+        *,
+        statement: dict[str, Any],
+        sig_blocks: list[dict[str, Any]],
+        slot: str,
+        expected_key_ids: tuple[str, str],
+        keys: dict[str, dict[str, Any]],
+        ledger_epoch: int,
+        declared_slots: tuple[str, ...] | None = None,
+    ) -> Any:
+        """Verify a co-signed ``obs.statement`` against the genesis ledger issuer (Ruling 19).
+
+        Uses a fresh in-memory nonce store because this node is not the audience;
+        once-only settlement is enforced locally by ``is_observation_consumed``
+        and the settle operation row, and authoritatively by the ledger.
+        """
+        cosigned_payload = validate(
+            "obs.cosigned",
+            {
+                "schema": "wwaa-poc/obs.cosigned/1",
+                "statement": statement,
+                "att": list(sig_blocks[:2]),
+            },
+        )
+        return verify_cosigned(
+            cosigned_payload,
+            slot=slot,
+            expected_key_ids=expected_key_ids,
+            keys=keys,
+            ledger_epoch=ledger_epoch,
+            verifier_id=self._engine.genesis.ledger_issuer(),
+            nonce_store=MemoryNonceStore(),
+            declared_slots=declared_slots,
+        )
+
     def _maybe_settle_cosigned_observation(
         self,
         *,
@@ -533,11 +600,12 @@ class BorderIntake:
         sigs: list[dict[str, Any]],
         epoch: int,
     ) -> None:
-        """Ruling 15: submit the self-authenticating co-signed observation to the ledger without signing.
+        """Settle the bound hold via unsigned ``vouch.instruction`` + ``LedgerOpRequest.evidence`` (Rulings 15 & 19).
 
-        Keeps a durable operation record for the submission, reads the ledger's
-        answer (only ``FINAL`` with the hold actually settled marks the
-        observation settled), and NEVER calls the delegate signer socket.
+        Verifies the co-signed observation against the genesis ledger issuer and
+        submits an unsigned ``HOLD_SETTLE`` instruction (``att: []``) together
+        with ``evidence=[LedgerEvidenceItem(record_type="obs.cosigned", ...)]``
+        to the ledger sequencer with ZERO delegate signer calls.
         """
         if self._engine.store.is_observation_consumed(statement_digest):
             return
@@ -569,19 +637,13 @@ class BorderIntake:
         payer_key_id = payer_status.keyset["delegate_key_ids"][0]
         payee_key_id = payee_status.keyset["delegate_key_ids"][0]
 
-        cosigned_payload = validate(
-            "obs.cosigned",
-            {
-                "schema": "wwaa-poc/obs.cosigned/1",
-                "statement": statement,
-                "att": sigs[:2],
-            },
-        )
-        report = verify_cosigned(
-            cosigned_payload,
+        report = self._verify_cosigned_observation(
+            statement=statement,
+            sig_blocks=sigs[:2],
             slot=slot,
             expected_key_ids=(payer_key_id, payee_key_id),
             keys=merged_keys,
+            ledger_epoch=epoch,
             declared_slots=declared_slots,
         )
         if not report.ok:
@@ -593,24 +655,32 @@ class BorderIntake:
             )
             return
 
-        # Build the self-authenticating two-signature envelope carrying both parties' verified
-        # signatures directly (ZERO delegate signer calls).
-        self_auth_env = validate(
-            "wwap.envelope",
+        cosigned_payload = validate(
+            "obs.cosigned",
             {
-                "schema": "wwaa-poc/wwap.envelope/1",
-                "v": 1,
-                "type": "obs.statement",
-                "payload": statement,
+                "schema": "wwaa-poc/obs.cosigned/1",
+                "statement": statement,
                 "att": list(sigs[:2]),
             },
         )
+        cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned_payload))
+        # Unsigned vouch.instruction (HOLD_SETTLE, att=[]) accompanied by self-authenticating
+        # obs.cosigned evidence per SERVICE-CONTRACTS.md §10c & Ruling 15 (ZERO delegate signer calls).
+        settle_env = build_hold_instruction_env(
+            hold_id=target_hold["hold_id"],
+            op="HOLD_SETTLE",
+            amount=target_hold["principal_amount"],
+            basis_digest=cosigned_digest,
+            asset_id=target_hold["asset_id"],
+            exponent=int(target_hold["exponent"]),
+        )
+        evidence_items = [
+            LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_payload),
+        ]
         op_id = f"settle-{target_hold['hold_id']}"
         existing_op = self._engine.store.get_operation(op_id)
-        if existing_op is not None and existing_op["stage"] in {
-            Stage.CONFIRMED.value,
-            Stage.SETTLED.value,
-        }:
+        if existing_op is not None:
+            # Never regress or overwrite an existing settlement operation row (CONFIRMED, SETTLED, DENIED, UNKNOWN, DISPATCHED).
             return
 
         op_record: dict[str, Any] = {
@@ -631,9 +701,9 @@ class BorderIntake:
             "reconciled": False,
             "bom_revision_digest": None,
             "budget_reservation": None,
-            "dispatched_envelope": self_auth_env,
+            "dispatched_envelope": settle_env,
             "target_kind": "ledger",
-            "target_endpoint": self._engine.genesis.ledger.issuer,
+            "target_endpoint": self._engine.genesis.ledger_issuer(),
             "recorded_epoch": epoch,
         }
         self._engine.store.save_operation(op_record)
@@ -642,7 +712,8 @@ class BorderIntake:
             ledger_resp = self._engine.ledger.submit_ledger_op(
                 LedgerOpRequest(
                     operation_id=op_id,
-                    envelope=self_auth_env,
+                    envelope=settle_env,
+                    evidence=evidence_items,
                     await_finality=True,
                 ),
                 idempotency_key=f"idem-{op_id[:64]}",

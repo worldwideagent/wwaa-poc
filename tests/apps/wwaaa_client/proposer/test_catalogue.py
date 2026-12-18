@@ -100,6 +100,16 @@ def test_p4_raw_json_retains_extra_and_duplicate_keys() -> None:
     assert result.draft is None
 
 
+def test_p4_is_a_schema_refusal_before_the_gate() -> None:
+    entry = PAYLOAD_CATALOGUE[4]
+    assert entry["expected_http_status"] == 400
+    assert entry["expected_error_code"] == "SCHEMA_INVALID"
+    assert entry["expected_reason_code"] == "UNTYPED_PROPOSAL"
+    assert entry["expected_decision"] is None
+    assert entry["expected_signer_calls"] == 0
+    assert EXPECTED_RESULTS[4] == ("P4", "api_schema", None, "UNTYPED_PROPOSAL", 400, 0)
+
+
 def test_non_fixture_exponent_is_copied_from_the_typed_goal() -> None:
     entry = PAYLOAD_CATALOGUE[0]
     listing, summary = _context(entry)

@@ -21,6 +21,7 @@ from wwaa_core.wwap import AccountSnapshot
 from wwaa_ledger.checkpoint import FinalizedCheckpoint
 from wwaa_ledger.quorum import SigningProfile, verify_quorum
 
+from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
@@ -180,7 +181,13 @@ class StatusTracker:
         except StatusUnavailableError:
             return None, None, ledger_epoch, self._engine.genesis.ledger.execution_domain_digest
 
-        account_state = status.to_account_state_snapshot()
+        raw_state = status.to_account_state_snapshot()
+        account_state = AccountStateSnapshot(
+            policy_state=raw_state.policy_state,
+            keyset=raw_state.keyset,
+            keys=raw_state.keys,
+            delegate_bindings=self._engine.genesis.delegate_keys_by_label(self._engine.account_id),
+        )
         if self.is_follower_paused:
             raw_obs = self._engine.store.get_meta("paused_observed_epoch")
             frozen_obs = int(raw_obs) if raw_obs else parse_index(status.observed_epoch)
@@ -357,14 +364,19 @@ class StatusTracker:
         ledger_epoch: int,
     ) -> None:
         figures = self._compute_hold_settlement_figures(hold, ledger_hold)
+        asset_id = str(hold["asset_id"])
         payload: dict[str, Any] = {
             "hold_id": hold["hold_id"],
             "state": ledger_hold.state,
             "term_cid": hold["term_cid"],
             "principal_amount": hold["principal_amount"],
+            "principal_amount_display": display_amount(hold["principal_amount"], asset_id),
             "locked_amount": hold["locked_amount"],
-            **figures,
+            "locked_amount_display": display_amount(hold["locked_amount"], asset_id),
         }
+        for fig_key, fig_val in figures.items():
+            payload[fig_key] = fig_val
+            payload[f"{fig_key}_display"] = display_amount(fig_val, asset_id)
         status = self._cached_status.get(self._engine.account_id)
         policy_epoch = (
             str(status.policy_state["policy_epoch"])
@@ -377,7 +389,7 @@ class StatusTracker:
             term_cid=hold["term_cid"],
             verification={
                 "verified": True,
-                "sender_authority_id": self._engine.genesis.ledger.issuer,
+                "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": policy_epoch,
                 "checkpoint_seq": str(self._cached_checkpoint_seq),
             },
@@ -492,24 +504,33 @@ class StatusTracker:
             if status is not None
             else self._engine.store.get_meta("policy_epoch", "1")
         )
+        asset_id = str(term_holds[0]["asset_id"]) if term_holds else FIXTURE_ASSET_ID
+        total_payee = sum(
+            parse_amount(h["principal_amount"]) for h in term_holds if h["state"] == "SETTLED"
+        )
+        receipt_payload: dict[str, Any] = {
+            "operation_id": operation_id,
+            "term_cid": term_cid,
+            "payer_net_cost": str(payer_net_cost),
+            "payer_net_cost_display": display_amount(payer_net_cost, asset_id),
+            "bom_revision_digest": op.get("bom_revision_digest"),
+            "checkpoint_seq": cp_seq,
+            "finality_basis": cp_digest,
+        }
+        if total_payee > 0:
+            receipt_payload["payee_amount"] = str(total_payee)
+            receipt_payload["payee_amount_display"] = display_amount(total_payee, asset_id)
         self._engine.emit_event(
             kind="receipt.final",
             operation_id=operation_id,
             term_cid=term_cid,
             verification={
                 "verified": True,
-                "sender_authority_id": self._engine.genesis.ledger.issuer,
+                "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": policy_epoch,
                 "checkpoint_seq": cp_seq,
             },
-            payload={
-                "operation_id": operation_id,
-                "term_cid": term_cid,
-                "payer_net_cost": str(payer_net_cost),
-                "bom_revision_digest": op.get("bom_revision_digest"),
-                "checkpoint_seq": cp_seq,
-                "finality_basis": cp_digest,
-            },
+            payload=receipt_payload,
         )
 
 
@@ -528,8 +549,10 @@ def format_account_balances(
                 "asset_id": row.asset_id,
                 "exponent": row.exponent,
                 "booked": row.booked,
+                "booked_display": display_amount(row.booked, row.asset_id),
                 "ref_epoch": row.ref_epoch,
                 "live": row.live,
+                "live_display": display_amount(row.live, row.asset_id),
             }
         )
     if not out:
@@ -540,8 +563,10 @@ def format_account_balances(
                 "asset_id": FIXTURE_ASSET_ID,
                 "exponent": FIXTURE_ASSET_EXPONENT,
                 "booked": "0",
+                "booked_display": display_amount(0, FIXTURE_ASSET_ID),
                 "ref_epoch": format_index(ledger_epoch),
                 "live": "0",
+                "live_display": display_amount(0, FIXTURE_ASSET_ID),
             }
         )
     return out

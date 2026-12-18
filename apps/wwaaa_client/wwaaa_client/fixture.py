@@ -49,6 +49,7 @@ from wwaaa_client.port import (
     PortConflict,
     PrincipalView,
     QuoteView,
+    RawDraftRejected,
     ReceiptView,
     SealedView,
 )
@@ -353,28 +354,9 @@ class FixturePort:
         return self._allow_simple(stored, "op-discover", idempotency_key, fingerprint, signer=False)
 
     def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
-        """Keep duplicate-key bytes intact and return the fixture's strict-parser denial."""
-        text = raw.decode("utf-8")
+        """Refuse duplicate-key bytes before the gate, without creating an operation."""
         self._note("submit_raw_draft", {"idempotency_key": idempotency_key, "raw": raw})
-        previous = self.world.idempotency.get(idempotency_key)
-        if previous is not None:
-            previous_fingerprint, operation_id = previous
-            if previous_fingerprint != text:
-                raise PortConflict(idempotency_key)
-            op = self.world.ops[operation_id]
-            op.replayed = True
-            return _operation_view(op)
-        stored = {"raw_draft": text}
-        op = self._make(
-            stored,
-            "op-raw-deny",
-            "DENY",
-            None,
-            ("UNTYPED_PROPOSAL",),
-            "DENIED",
-            False,
-        )
-        return self._finish_new(op, idempotency_key, text)
+        raise RawDraftRejected
 
     def operation(self, operation_id: str) -> OperationView | None:
         self._note("operation", {"operation_id": operation_id})

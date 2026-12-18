@@ -81,7 +81,8 @@ def test_observation_release_and_earnings_come_from_later_states(client_factory)
     assert "150.000000 KNC" in earnings
     assert "400.000000 KNC" in earnings
     assert "100.078320 KNC" in earnings
-    assert "Display string not supplied by node" in earnings
+    assert "100.033558 KNC" in earnings
+    assert "400.179054 KNC" in earnings
     assert "RELEASED" in earnings
 
 

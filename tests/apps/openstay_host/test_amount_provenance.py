@@ -11,7 +11,7 @@ from openstay_host.models import DraftIntent
 from openstay_host.sdk_adapter import SdkHostDataPort
 from test_sdk_adapter import RecordingTransport, create_unknown_operation, make_rig
 
-from tests.stubnode import build_act1_provider_stub_node
+from tests.stubnode import act1, build_act1_provider_stub_node
 
 AMOUNT_TEXT = re.compile(r"(?<![\w.])\d+\.\d{6}(?:\s+[A-Z][A-Z0-9]{1,15})?(?![\w.])")
 
@@ -134,7 +134,68 @@ def test_earnings_amounts_have_verbatim_node_provenance(client_factory: ClientFa
     port._poll_once()
     response = client.get("/earnings")
     assert response.status_code == 200
-    assert assert_provenance(response, stub) == 6
+    assert "Display string not supplied by node" not in response.text
+    assert "0.134292 KNC" in response.text
+    assert assert_provenance(response, stub) == 8
+
+
+def test_acceptance_and_hold_figures_have_verbatim_event_provenance(client_factory: ClientFactory) -> None:
+    rig = make_rig(client_factory, provider=True)
+    listing = rig.port.get_listing()
+    rig.port.submit_draft(
+        DraftIntent(
+            action_kind="QUOTE_OFFER",
+            term_cid=listing.term_cid or act1.ACT1_TERM_CID,
+            in_reply_to=act1.ACT1_QUOTE_REQUEST_EPISODE_DIGEST,
+            app_terms=listing.terms_draft.app_terms,
+            recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+            expires_at="168",
+        ),
+        operation_key="0123456789abcdef0123456789",
+    )
+    rig.stub.push_event(
+        "notice.acceptance",
+        operation_id="op-act1-event-displays",
+        payload={"max_total": act1.ACT1_TOTAL_LOCKED},
+    )
+    rig.stub.push_event(
+        "hold.updated",
+        operation_id="op-act1-event-displays",
+        payload={
+            "state": "OPEN",
+            "principal_amount": act1.ACT1_PRIMARY_PRINCIPAL,
+            "locked_amount": act1.ACT1_PRIMARY_LOCKED,
+        },
+    )
+    rig.port._poll_once()
+    response = rig.client.get("/stays")
+    assert response.status_code == 200
+    assert assert_provenance(response, rig.stub) == 3
+
+
+def test_release_figures_have_verbatim_event_provenance(client_factory: ClientFactory) -> None:
+    stub, port, client = provider_rig(client_factory)
+    listing = port.get_listing()
+    for action, key in (("OBSERVE", "0123456789abcdef0123456789"), ("HOLD_RELEASE", "abcdef0123456789abcdef012345")):
+        operation = port.submit_draft(
+            DraftIntent(
+                action_kind=action,
+                term_cid=listing.term_cid or act1.ACT1_TERM_CID,
+                in_reply_to=None,
+                app_terms=listing.terms_draft.app_terms,
+                recipient_authority_id=act1.ACT1_SAM_ACCOUNT,
+                expires_at="168",
+            ),
+            operation_key=key,
+        )
+        assert operation.stage.value == "SETTLED"
+    port._poll_once()
+    response = client.get("/earnings")
+    assert response.status_code == 200
+    assert "100.033558 KNC" in response.text
+    assert "400.179054 KNC" in response.text
+    assert "Display string not supplied by node" not in response.text
+    assert assert_provenance(response, stub) == 10
 
 
 def test_no_amount_formatting_or_arithmetic_helper_remains() -> None:

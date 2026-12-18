@@ -225,6 +225,26 @@ def test_amount_templates_mark_the_node_display_string() -> None:
         assert "show_money" not in text
 
 
+def _settlement_markers(html: str) -> tuple[list[str], list[str]]:
+    """Event-payload field names and allocation pointers marked on one page."""
+    parser = _PageAmounts()
+    parser.feed(html)
+    parser.close()
+    event_fields: list[str] = []
+    allocation_pointers: list[str] = []
+    for attrs, text in parser.markers:
+        assert text == attrs["data-wwaa-amount"]
+        route = attrs["data-wwaa-node-route"]
+        pointer = attrs["data-wwaa-node-pointer"]
+        if route == "GET /agent/v1/events":
+            matched = re.fullmatch(r"/events/[0-9]+/payload/([a-z0-9_]+)", pointer)
+            assert matched is not None, pointer
+            event_fields.append(matched.group(1))
+        if route.startswith("GET /agent/v1/allocations/"):
+            allocation_pointers.append(pointer)
+    return event_fields, allocation_pointers
+
+
 def test_act1_pages_show_only_marked_node_display_strings() -> None:
     """Every Act 1 amount on screen is the stub's display string, at its pointer."""
     stub = build_act1_stub_node(simulate_lost_ack=True)
@@ -261,6 +281,16 @@ def test_act1_pages_show_only_marked_node_display_strings() -> None:
         take("checkout", checkout.text)
         receipt = _post(client, "/checkout/" + op_id, checkout.text)
         take("receipt", receipt.text)
+        event_fields, allocation_pointers = _settlement_markers(receipt.text)
+        assert "payer_net_cost_display" in event_fields
+        assert "payee_amount_display" in event_fields
+        assert event_fields.count("demurrage_display") >= 2
+        assert "rebate_display" in event_fields
+        assert "returned_display" in event_fields
+        assert "/gross_amount_display" in allocation_pointers
+        assert "/legs/0/amount_display" in allocation_pointers
+        assert "/legs/4/amount_display" in allocation_pointers
+        assert "display string not supplied by node" not in receipt.text.casefold()
         take("wallet-settled", client.get("/wallet").text)
     assert counts["mandate"] == 2
     assert counts["wallet-before"] == 2
@@ -273,5 +303,5 @@ def test_act1_pages_show_only_marked_node_display_strings() -> None:
     assert counts["wallet-open"] == 4
     assert counts["access"] == 0
     assert counts["checkout"] == 0
-    assert counts["receipt"] == 9
+    assert counts["receipt"] == 21
     assert counts["wallet-settled"] == 4
