@@ -289,7 +289,39 @@ class DisputeNoticeProjection(_StrictSdkModel):
     disputed_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     exponent: int = Field(ge=0.0, le=18.0)
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payee_receives_limit: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    payee_receives_limit_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    payer_receives_limit: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    payer_receives_limit_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    proposed_payee_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    proposed_payee_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    proposed_payer_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    proposed_payer_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     state: Literal['OPEN', 'PROVISIONAL_HOLD', 'REVIEW_READY', 'DECIDED', 'DISPOSED', 'CLOSED']
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"payee_receives_limit": ["payee_receives_limit_display"], "payer_receives_limit": ["payer_receives_limit_display"], "proposed_payee_amount": ["proposed_payee_amount_display"], "proposed_payer_amount": ["proposed_payer_amount_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
+
+
+class EarningsPayeeTotal(_StrictSdkModel):
+    'Cumulative settled-allocation credit for one payee and role.'
+
+    amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    role_label: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
 class EpisodeIngestRequest(_StrictSdkModel):
@@ -500,7 +532,24 @@ class RoyaltySplitWeight(_StrictSdkModel):
 
     basis_points: str = Field(pattern='^(0|[1-9][0-9]{0,3}|10000)$')
     payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    per_use_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    per_use_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     role_label: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"per_use_amount": ["per_use_amount_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
 
 
 class SealedCreateRequest(_StrictSdkModel):
@@ -546,7 +595,7 @@ class SpineRevisionView(_StrictSdkModel):
     revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     source_label: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
     spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES', 'EPISODES']
-    status: Literal['CAPTURED', 'EVALUATED', 'PROMOTED', 'REJECTED', 'WITHDRAWN', 'STALE']
+    status: Literal['CAPTURED', 'EVALUATED', 'PROMOTED', 'REJECTED', 'WITHDRAWN', 'STALE', 'GENESIS_SEEDED']
     supersedes: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     valid_from: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     valid_to: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -672,6 +721,33 @@ class DraftProposedParams(_StrictSdkModel):
     app_terms: AppTermsObject | None = None
     in_reply_to: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class EarningsResponse(_StrictSdkModel):
+    'Cumulative per-payee credits across settled allocations at this watermark.'
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
+    commons_demurrage: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    commons_demurrage_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    exponent: int = Field(ge=0.0, le=18.0)
+    payees: list[EarningsPayeeTotal] = Field(default_factory=list)
+    watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"commons_demurrage": ["commons_demurrage_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
 
 
 class HoldEntry(_StrictSdkModel):
@@ -950,11 +1026,32 @@ class PinnedTermsResponse(_StrictSdkModel):
 
     all_in_total: MoneyAmount
     app_terms: AppTermsObject
+    carry_buffer_total: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    carry_buffer_total_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     hash_suite: Literal['shake256-512'] = 'shake256-512'
     hold_previews: list[TermsHoldPreview] = Field(default_factory=list)
     protocol_terms: PinnedProtocolTermsView
+    refundable_hold_principal: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    refundable_hold_principal_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    seller_lien: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    seller_lien_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     signed: bool = True
     term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"carry_buffer_total": ["carry_buffer_total_display"], "refundable_hold_principal": ["refundable_hold_principal_display"], "seller_lien": ["seller_lien_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
 
 
 class PrincipalResponse(_StrictSdkModel):
@@ -1121,6 +1218,7 @@ __all__ = [
     'BundleImportReport',
     'BundleImportRequest',
     'DisputeNoticeProjection',
+    'EarningsPayeeTotal',
     'EpisodeIngestRequest',
     'EpisodeIngestResponse',
     'EventVerification',
@@ -1153,6 +1251,7 @@ __all__ = [
     'BomDependency',
     'BomRevokedDependency',
     'DraftProposedParams',
+    'EarningsResponse',
     'HoldEntry',
     'HoldUpdatedEvent',
     'MandateRequestInput',

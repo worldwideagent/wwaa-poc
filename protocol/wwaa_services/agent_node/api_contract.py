@@ -108,7 +108,15 @@ ApprovalStatusName = Literal["PENDING", "APPROVED", "REJECTED", "EXPIRED"]
 SpineClassName = Literal["STATE", "PROCEDURES", "INVARIANTS", "NOTES", "EPISODES"]
 PromotionTargetClassName = Literal["STATE", "PROCEDURES", "INVARIANTS", "NOTES"]
 SpineCompartmentName = Literal["PRIVATE", "MESH", "PUBLIC_ADVISORY"]
-SpineStatusName = Literal["CAPTURED", "EVALUATED", "PROMOTED", "REJECTED", "WITHDRAWN", "STALE"]
+SpineStatusName = Literal[
+    "CAPTURED",
+    "EVALUATED",
+    "PROMOTED",
+    "REJECTED",
+    "WITHDRAWN",
+    "STALE",
+    "GENESIS_SEEDED",
+]
 PromotionProposalStatusName = Literal["PENDING", "NEEDS_APPROVAL", "COMMITTED", "REJECTED", "CONFLICT"]
 BomEdgeTypeName = Literal["DERIVED_FROM", "SUPPORTS", "CONTRADICTS", "SUPERSEDES", "INVALIDATES"]
 BomMaterialityName = Literal["ESSENTIAL", "CORROBORATING", "BACKGROUND", "EXECUTION_ONLY"]
@@ -159,6 +167,7 @@ ROUTE_CAPABILITIES: dict[tuple[str, str], CapabilityName] = {
     ("GET", f"{API_PREFIX}/meta"): "read",
     ("GET", f"{API_PREFIX}/principal"): "read",
     ("GET", f"{API_PREFIX}/balances"): "read",
+    ("GET", f"{API_PREFIX}/earnings"): "read",
     ("GET", f"{API_PREFIX}/holds"): "read",
     ("POST", f"{API_PREFIX}/mandate-requests"): "draft",
     ("POST", f"{API_PREFIX}/app-schemas"): "draft",
@@ -342,8 +351,20 @@ class TermsHoldPreview(_StrictModel):
     max_hold_epochs: IndexStr
 
 
+_PINNED_TERMS_DISPLAY_TWINS: dict[str, list[str]] = {
+    "carry_buffer_total": ["carry_buffer_total_display"],
+    "seller_lien": ["seller_lien_display"],
+    "refundable_hold_principal": ["refundable_hold_principal_display"],
+}
+
+
 class PinnedTermsResponse(_StrictModel):
     """Canonical pinned terms returned by the node with its term_cid and totals."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _PINNED_TERMS_DISPLAY_TWINS},
+    )
 
     term_cid: DigestStr
     hash_suite: Literal["shake256-512"] = HASH_SUITE
@@ -351,7 +372,36 @@ class PinnedTermsResponse(_StrictModel):
     app_terms: AppTermsObject
     all_in_total: MoneyAmount
     hold_previews: list[TermsHoldPreview] = Field(default_factory=list)
+    carry_buffer_total: AmountStr | None = Field(
+        default=None,
+        description="Sum of hold-preview carry buffers for these pinned terms.",
+    )
+    carry_buffer_total_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    seller_lien: AmountStr | None = Field(
+        default=None,
+        description="Total seller carry lien for these pinned terms, when the node has computed one.",
+    )
+    seller_lien_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    refundable_hold_principal: AmountStr | None = Field(
+        default=None,
+        description="Principal of the hold line that releases back to the payer.",
+    )
+    refundable_hold_principal_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
     signed: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _PINNED_TERMS_DISPLAY_TWINS)
 
 
 class AppSchemaRegisterRequest(_StrictModel):
@@ -482,6 +532,48 @@ class BalancesResponse(_StrictModel):
     account_id: IdentStr
     watermark: IndexStr
     balances: list[BalanceEntry]
+
+
+class EarningsPayeeTotal(_StrictModel):
+    """Cumulative settled-allocation credit for one payee and role."""
+
+    payee_account_id: IdentStr
+    role_label: LabelStr | None = None
+    amount: AmountStr
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
+_EARNINGS_DISPLAY_TWINS: dict[str, list[str]] = {
+    "commons_demurrage": ["commons_demurrage_display"],
+}
+
+
+class EarningsResponse(_StrictModel):
+    """Cumulative per-payee credits across settled allocations at this watermark."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _EARNINGS_DISPLAY_TWINS},
+    )
+
+    account_id: IdentStr
+    watermark: IndexStr
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    payees: list[EarningsPayeeTotal] = Field(default_factory=list)
+    commons_demurrage: AmountStr | None = Field(
+        default=None,
+        description="Commons demurrage total across those settlements, when it is not a payee leg.",
+    )
+    commons_demurrage_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _EARNINGS_DISPLAY_TWINS)
 
 
 class FrozenSliceView(_StrictModel):
@@ -639,8 +731,21 @@ class EventVerification(_StrictModel):
     checkpoint_seq: IndexStr | None = None
 
 
+_DISPUTE_DISPLAY_TWINS: dict[str, list[str]] = {
+    "payer_receives_limit": ["payer_receives_limit_display"],
+    "payee_receives_limit": ["payee_receives_limit_display"],
+    "proposed_payer_amount": ["proposed_payer_amount_display"],
+    "proposed_payee_amount": ["proposed_payee_amount_display"],
+}
+
+
 class DisputeNoticeProjection(_StrictModel):
     """Structured dispute projection carried on ``notice.dispute`` events."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _DISPUTE_DISPLAY_TWINS},
+    )
 
     case_id: IdentStr
     hold_id: IdentStr
@@ -648,10 +753,47 @@ class DisputeNoticeProjection(_StrictModel):
     exponent: int = Field(ge=0, le=18)
     disputed_amount: AmountStr
     disputed_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+    payer_receives_limit: AmountStr | None = Field(
+        default=None,
+        description="Most the payer can receive from this hold under the pinned terms.",
+    )
+    payer_receives_limit_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    payee_receives_limit: AmountStr | None = Field(
+        default=None,
+        description="Most the payee can receive from this hold under the pinned terms.",
+    )
+    payee_receives_limit_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    proposed_payer_amount: AmountStr | None = Field(
+        default=None,
+        description="Amount the proposed disposition gives the payer.",
+    )
+    proposed_payer_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    proposed_payee_amount: AmountStr | None = Field(
+        default=None,
+        description="Amount the proposed disposition gives the payee.",
+    )
+    proposed_payee_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
     state: DisputeStateName
     deadline_epoch: IndexStr
     alleged_rule: LabelStr | None = None
     disposition_digest: DigestStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _DISPUTE_DISPLAY_TWINS)
 
 
 def _require_display_twins(data: Any, pairs: dict[str, list[str]]) -> Any:
@@ -1101,12 +1243,35 @@ class BundleImportsListResponse(_StrictModel):
     imports: list[BundleResponse]
 
 
+_ROYALTY_SPLIT_DISPLAY_TWINS: dict[str, list[str]] = {
+    "per_use_amount": ["per_use_amount_display"],
+}
+
+
 class RoyaltySplitWeight(_StrictModel):
     """One beneficiary split weight in basis points as an integer string."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _ROYALTY_SPLIT_DISPLAY_TWINS},
+    )
 
     payee_account_id: IdentStr
     basis_points: BasisPointsStr
     role_label: LabelStr | None = None
+    per_use_amount: AmountStr | None = Field(
+        default=None,
+        description="This row's per-use share of the pinned module fee.",
+    )
+    per_use_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _ROYALTY_SPLIT_DISPLAY_TWINS)
 
 
 class RoyaltyPolicyResponse(_StrictModel):
@@ -1262,6 +1427,8 @@ class NodeBackend(Protocol):
     def get_principal(self, caller: CallerAuth) -> PrincipalResponse | Awaitable[PrincipalResponse]: ...
 
     def get_balances(self, caller: CallerAuth) -> BalancesResponse | Awaitable[BalancesResponse]: ...
+
+    def get_earnings(self, caller: CallerAuth) -> EarningsResponse | Awaitable[EarningsResponse]: ...
 
     def list_holds(self, caller: CallerAuth) -> HoldsResponse | Awaitable[HoldsResponse]: ...
 
@@ -1674,6 +1841,17 @@ def create_agent_api_router(backend: NodeBackend) -> APIRouter:
     )
     async def get_balances(caller: CallerAuth = Depends(read_auth)) -> BalancesResponse:
         return await _invoke(backend.get_balances, caller)
+
+    @router.get(
+        "/earnings",
+        operation_id="get_earnings",
+        response_model=EarningsResponse,
+        responses=common_read_errors,
+        openapi_extra={"x-wwaa-capability": "read"},
+    )
+    async def get_earnings(caller: CallerAuth = Depends(read_auth)) -> EarningsResponse:
+        """Cumulative per-payee credits across settled allocations."""
+        return await _invoke(backend.get_earnings, caller)
 
     @router.get(
         "/holds",

@@ -15,7 +15,6 @@ def _optional(schema: dict[str, Any], name: str) -> dict[str, Any]:
     return schema["properties"][name]
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: inspect spine has no memory chain fields yet")
 @pytest.mark.unit
 def test_inspect_spine_exposes_memory_chain_head() -> None:
     """The inspector can read the hash-chained memory head and its position."""
@@ -30,7 +29,6 @@ def test_inspect_spine_exposes_memory_chain_head() -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: sequencer health has no halt fields yet")
 @pytest.mark.unit
 def test_sequencer_health_exposes_halt_details() -> None:
     """A halted sequencer reports sequence, body digest, and registry reason codes."""

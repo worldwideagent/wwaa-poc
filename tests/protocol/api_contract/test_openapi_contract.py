@@ -262,6 +262,15 @@ _AMOUNT_FIELD_NAMES = frozenset(
         "returned",
         "payer_net_cost",
         "max_total",
+        "carry_buffer_total",
+        "seller_lien",
+        "refundable_hold_principal",
+        "payer_receives_limit",
+        "payee_receives_limit",
+        "proposed_payer_amount",
+        "proposed_payee_amount",
+        "per_use_amount",
+        "commons_demurrage",
     }
 )
 

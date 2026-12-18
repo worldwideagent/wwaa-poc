@@ -50,7 +50,6 @@ def _assert_optional_twins(schema: dict[str, Any], pairs: tuple[tuple[str, str],
         assert dependent.get(amount) == [display]
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: GENESIS_SEEDED is not a memory status yet")
 @pytest.mark.unit
 def test_memory_status_enums_include_genesis_seeded() -> None:
     """Amendment 10: every memory-status enum accepts GENESIS_SEEDED."""
@@ -67,7 +66,6 @@ def test_memory_status_enums_include_genesis_seeded() -> None:
             assert "GENESIS_SEEDED" in enum
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: pinned-terms aggregates are not on the contract yet")
 @pytest.mark.unit
 def test_pinned_terms_aggregate_amounts_have_display_twins() -> None:
     """Carry total, seller lien, and refundable principal are optional twins."""
@@ -75,7 +73,6 @@ def test_pinned_terms_aggregate_amounts_have_display_twins() -> None:
     _assert_optional_twins(schema, _PINNED_PAIRS)
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: dispute party amounts are not on the contract yet")
 @pytest.mark.unit
 def test_dispute_projection_party_amounts_have_display_twins() -> None:
     """Pinned party limits and proposed party amounts are optional twins."""
@@ -83,7 +80,6 @@ def test_dispute_projection_party_amounts_have_display_twins() -> None:
     _assert_optional_twins(schema, _DISPUTE_PAIRS)
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: earnings route and per-use shares are not on the contract yet")
 @pytest.mark.unit
 def test_earnings_route_and_royalty_per_use_shares() -> None:
     """Settled-allocation earnings and per-use royalty shares are readable."""

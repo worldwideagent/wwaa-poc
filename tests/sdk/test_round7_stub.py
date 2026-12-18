@@ -14,7 +14,6 @@ def _client(stub: StubNode) -> AgentClient:
     return AgentClient("http://stub-node:7100", stub.token, transport=stub.transport())
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: stub pinned terms omit the aggregate amounts")
 @pytest.mark.unit
 def test_act1_terms_serve_carry_lien_and_refundable_principal() -> None:
     """Act 1 pinned terms carry the three node-computed totals and their displays."""
@@ -32,7 +31,6 @@ def test_act1_terms_serve_carry_lien_and_refundable_principal() -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: stub does not serve GENESIS_SEEDED")
 @pytest.mark.unit
 def test_stub_serves_genesis_seeded_memory_status() -> None:
     """A recorded procedure revision uses the amendment 10 memory status."""
@@ -44,7 +42,6 @@ def test_stub_serves_genesis_seeded_memory_status() -> None:
     assert page.revisions[0].spine_class == "PROCEDURES"
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: stub dispute projection has no party limits")
 @pytest.mark.unit
 def test_stub_dispute_serves_pinned_party_limits() -> None:
     """A dispute on an Act 1 hold reports each party's pinned limit and display."""
@@ -72,7 +69,6 @@ def test_stub_dispute_serves_pinned_party_limits() -> None:
     assert dispute.proposed_payee_amount is None
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: stub has no cumulative earnings read")
 @pytest.mark.unit
 def test_stub_earnings_sum_settled_royalty_allocations() -> None:
     """Publisher earnings are the Act 2 settlement plus commons demurrage."""
@@ -90,7 +86,6 @@ def test_stub_earnings_sum_settled_royalty_allocations() -> None:
     assert earnings.commons_demurrage_display == format_stub_display("137650")
 
 
-@pytest.mark.xfail(strict=True, reason="round 7: royalty view has no per-use shares")
 @pytest.mark.unit
 def test_stub_royalty_policy_serves_per_use_shares() -> None:
     """Each split row carries its per-use share of the pinned module fee."""

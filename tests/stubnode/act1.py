@@ -117,6 +117,15 @@ ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST = fixture_digest(0x34)
 # AllocationResponse requires a royalty_policy_digest. Act 1's BOM records none,
 # so the receipt's allocation names this fixture digest and does not register a policy.
 ACT1_ROYALTY_POLICY_DIGEST = fixture_digest(0x65)
+ACT1_GENESIS_REVISION_DIGEST = fixture_digest(0x66)
+# Sum of the two Act 1 hold-preview carries (primary 313278 + secondary 78320).
+ACT1_CARRY_BUFFER_TOTAL = "391598"
+# Golden act1.liens_total: primary lien 313524 + secondary lien 78382.
+ACT1_SELLER_LIEN = "391906"
+# Golden act2.fee. Per-use royalty shares are this fee times basis points.
+ACT2_MODULE_FEE = "10000000"
+# Golden act2.hold_decay. Commons demurrage is not an allocation leg.
+ACT2_COMMONS_DEMURRAGE = "137650"
 
 ACT1_SEALED_ID = "sealed-act1-door"
 ACT1_HOLD_PRIMARY_ID = "hold-act1-primary"
@@ -351,8 +360,33 @@ def act1_mandate_summary() -> dict[str, Any]:
     return mandate_summary_for(PAYER_PERSONA)
 
 
+def _per_use_fields(basis_points: str, base: str) -> dict[str, str]:
+    """Share of ``base`` at ``basis_points`` per 10000, plus its display twin."""
+    amount = str(int(basis_points) * int(base) // 10000)
+    return {
+        "per_use_amount": amount,
+        "per_use_amount_display": format_stub_display(amount),
+    }
+
+
+def act1_pinned_aggregates(asset_id: str = FIXTURE_ASSET_ID) -> dict[str, str]:
+    """Return the Act 1 carry total, seller lien, and refundable principal."""
+    carry = str(int(ACT1_PRIMARY_CARRY) + int(ACT1_SECONDARY_CARRY))
+    if carry != ACT1_CARRY_BUFFER_TOTAL:
+        raise ValueError("Act 1 carry buffer total drifted from the preview carries")
+    return {
+        "carry_buffer_total": ACT1_CARRY_BUFFER_TOTAL,
+        "carry_buffer_total_display": format_stub_display(ACT1_CARRY_BUFFER_TOTAL, asset_id),
+        "seller_lien": ACT1_SELLER_LIEN,
+        "seller_lien_display": format_stub_display(ACT1_SELLER_LIEN, asset_id),
+        "refundable_hold_principal": ACT1_SECONDARY_PRINCIPAL,
+        "refundable_hold_principal_display": format_stub_display(ACT1_SECONDARY_PRINCIPAL, asset_id),
+    }
+
+
 def act2_royalty_policy() -> dict[str, Any]:
     """Return the recorded Act 2 signed royalty policy (70/28/2 and 60/40 weights)."""
+    pool_share = _per_use_fields("2800", ACT2_MODULE_FEE)
     return {
         "royalty_policy_digest": ACT2_ROYALTY_POLICY_DIGEST,
         "bom_revision_digest": ACT2_BOM_DIGEST,
@@ -360,14 +394,39 @@ def act2_royalty_policy() -> dict[str, Any]:
         "asset_id": FIXTURE_ASSET_ID,
         "exponent": FIXTURE_ASSET_EXPONENT,
         "fee_split": [
-            {"payee_account_id": ACT1_MAYA_ACCOUNT, "basis_points": "7000", "role_label": "poc:publisher"},
-            {"payee_account_id": "acct-upstream-pool", "basis_points": "2800", "role_label": "poc:upstream_pool"},
-            {"payee_account_id": "commons:reserve", "basis_points": "200", "role_label": "poc:commons"},
+            {
+                "payee_account_id": ACT1_MAYA_ACCOUNT,
+                "basis_points": "7000",
+                "role_label": "poc:publisher",
+                **_per_use_fields("7000", ACT2_MODULE_FEE),
+            },
+            {
+                "payee_account_id": "acct-upstream-pool",
+                "basis_points": "2800",
+                "role_label": "poc:upstream_pool",
+                **pool_share,
+            },
+            {
+                "payee_account_id": "commons:reserve",
+                "basis_points": "200",
+                "role_label": "poc:commons",
+                **_per_use_fields("200", ACT2_MODULE_FEE),
+            },
         ],
         "pool_account_id": "acct-upstream-pool",
         "pool_split": [
-            {"payee_account_id": "acct-upstream-1", "basis_points": "6000", "role_label": "poc:upstream_primary"},
-            {"payee_account_id": "acct-upstream-2", "basis_points": "4000", "role_label": "poc:upstream_secondary"},
+            {
+                "payee_account_id": "acct-upstream-1",
+                "basis_points": "6000",
+                "role_label": "poc:upstream_primary",
+                **_per_use_fields("6000", pool_share["per_use_amount"]),
+            },
+            {
+                "payee_account_id": "acct-upstream-2",
+                "basis_points": "4000",
+                "role_label": "poc:upstream_secondary",
+                **_per_use_fields("4000", pool_share["per_use_amount"]),
+            },
         ],
         "cascade": "NONE",
     }
