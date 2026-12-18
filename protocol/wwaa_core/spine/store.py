@@ -10,11 +10,16 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from wwaa_core.canonical import dumps, loads_strict
+from wwaa_core.canonical import dumps, loads_strict, parse_index
 from wwaa_core.dst import digest, digest_text, object_digest, parse_digest_text
 from wwaa_core.errors import ApiErrorCode
 from wwaa_core.spine._crypto import SignatureRejected, verify_decision, verify_owner_approval
-from wwaa_core.spine._pending_contract import EVENT_EXPORT_SCHEMA, PAYLOAD_TAG, PROMOTION_REQUESTED
+from wwaa_core.spine._pending_contract import (
+    EVENT_EXPORT_SCHEMA,
+    GENESIS_SEEDED,
+    PAYLOAD_TAG,
+    PROMOTION_REQUESTED,
+)
 from wwaa_core.spine.model import (
     ChainHead,
     ChainReport,
@@ -64,6 +69,10 @@ class ChainError(ValueError):
     """The event chain or content-addressed storage failed verification."""
 
 
+class GenesisSeedError(ValueError):
+    """A genesis seed is malformed, non-idempotent, or outside the seed phase."""
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS revisions (
     revision_id TEXT PRIMARY KEY,
@@ -72,6 +81,12 @@ CREATE TABLE IF NOT EXISTS revisions (
     header_jcs BLOB NOT NULL,
     payload_jcs BLOB NOT NULL,
     record_position INTEGER NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS genesis_seeds (
+    seed_index TEXT PRIMARY KEY,
+    revision_id TEXT NOT NULL UNIQUE,
+    genesis_digest TEXT NOT NULL,
+    position INTEGER NOT NULL UNIQUE
 );
 CREATE TABLE IF NOT EXISTS requests (
     request_id TEXT PRIMARY KEY,
@@ -115,6 +130,10 @@ CREATE TRIGGER IF NOT EXISTS revisions_no_update BEFORE UPDATE ON revisions
 BEGIN SELECT RAISE(ABORT, 'revisions are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS revisions_no_delete BEFORE DELETE ON revisions
 BEGIN SELECT RAISE(ABORT, 'revisions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS genesis_seeds_no_update BEFORE UPDATE ON genesis_seeds
+BEGIN SELECT RAISE(ABORT, 'genesis seeds are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS genesis_seeds_no_delete BEFORE DELETE ON genesis_seeds
+BEGIN SELECT RAISE(ABORT, 'genesis seeds are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS requests_no_update BEFORE UPDATE ON requests
 BEGIN SELECT RAISE(ABORT, 'requests are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS requests_no_delete BEFORE DELETE ON requests
@@ -137,8 +156,10 @@ BEGIN SELECT RAISE(ABORT, 'events are immutable'); END;
 class Store:
     """A domain-agnostic governed memory authority for one tenant.
 
-    ``capture`` is the only public ingress for outside material and always
-    creates an Episode. Every mutating call uses ``BEGIN IMMEDIATE``. The node
+    ``capture`` is the public ingress for ordinary outside material and always
+    creates an Episode. Authenticated genesis Procedures are the explicit
+    exception and use ``load_genesis_seed`` before normal operation. Every
+    mutating call uses ``BEGIN IMMEDIATE``. The node
     must still authenticate callers; this core object enforces the explicit
     ``ingest`` capability passed to its ingress methods (spec pp.85 and 101).
     """
@@ -229,6 +250,44 @@ class Store:
             # PROMOTION_REQUESTED is the one pending event token. The remaining
             # shape is identical to the frozen memory-event record.
             validate("spine.memory_event", {**body, "event_type": "EVALUATED"})
+        event_digest = self._event_digest(body)
+        self._conn.execute(
+            "INSERT INTO events(position, event_digest, body_jcs) VALUES (?, ?, ?)",
+            (position, event_digest, dumps(body)),
+        )
+        return MemoryEvent(body=body, event_digest=event_digest)
+
+    @staticmethod
+    def _validate_genesis_event(body: Mapping[str, Any]) -> None:
+        base = {
+            key: value
+            for key, value in body.items()
+            if key not in ("genesis_digest", "seed_index")
+        }
+        if set(body) != set(base) | {"genesis_digest", "seed_index"}:
+            raise ChainError("genesis event requires genesis_digest and seed_index")
+        parse_digest_text(str(body["genesis_digest"]))
+        parse_index(str(body["seed_index"]))
+        validate("spine.memory_event", {**base, "event_type": "IMPORTED"})
+
+    def _append_genesis_event(
+        self,
+        revision_id: str,
+        genesis_digest: str,
+        seed_index: int,
+    ) -> MemoryEvent:
+        position = self._last_position() + 1
+        body = {
+            "schema": "wwaa-poc/spine.memory_event/1",
+            "position": str(position),
+            "event_type": GENESIS_SEEDED,
+            "subject_rev": revision_id,
+            "decision_id": None,
+            "prev_digest": self.chain_head(),
+            "genesis_digest": genesis_digest,
+            "seed_index": str(seed_index),
+        }
+        self._validate_genesis_event(body)
         event_digest = self._event_digest(body)
         self._conn.execute(
             "INSERT INTO events(position, event_digest, body_jcs) VALUES (?, ?, ?)",
@@ -336,6 +395,66 @@ class Store:
                 revision_id,
             )
             self._append_event("REVISION_APPENDED", revision_id, None)
+        return self.revision(revision_id)
+
+    def load_genesis_seed(
+        self,
+        header: Mapping[str, Any],
+        payload: Mapping[str, Any],
+        *,
+        genesis_digest: str,
+        seed_index: int | str,
+    ) -> Revision:
+        """Load one Procedures revision attested by a genesis document entry.
+
+        Seeds form a prefix of the memory chain. Repeating the same revision,
+        genesis digest, and seed index is a no-op; every other reuse of that
+        index is refused. No block or promotion decision is created.
+        """
+        try:
+            parse_digest_text(genesis_digest)
+            if type(seed_index) is int:
+                if seed_index < 0:
+                    raise ValueError("negative seed index")
+                index = seed_index
+            else:
+                index = parse_index(seed_index)
+            validated_header = validate("spine.revision", dict(header))
+        except Exception as exc:
+            raise GenesisSeedError("invalid genesis seed header or provenance") from exc
+        if validated_header["spine_class"] != MemoryClass.PROCEDURES.value:
+            raise GenesisSeedError("genesis seeds are allowed only into PROCEDURES")
+        revision_id = self._revision_id(validated_header)
+        with self._write():
+            existing = self._conn.execute(
+                "SELECT * FROM genesis_seeds WHERE seed_index = ?", (str(index),)
+            ).fetchone()
+            if existing is not None:
+                if existing["revision_id"] != revision_id:
+                    raise GenesisSeedError("seed index is already bound to a different revision")
+                if existing["genesis_digest"] != genesis_digest:
+                    raise GenesisSeedError("seed index is already bound to a different genesis digest")
+                return self.revision(revision_id)
+            if any(event.body["event_type"] != GENESIS_SEEDED for event in self.events()):
+                raise GenesisSeedError("cannot load a genesis seed after the first non-genesis event")
+            if self._conn.execute(
+                "SELECT 1 FROM genesis_seeds WHERE revision_id = ?", (revision_id,)
+            ).fetchone():
+                raise GenesisSeedError("revision is already bound to another seed index")
+            position = self._last_position() + 1
+            self._insert_revision(validated_header, payload, position)
+            current = self.head(MemoryClass.PROCEDURES, validated_header["object_id"])
+            self._cas_head(
+                MemoryClass.PROCEDURES,
+                validated_header["object_id"],
+                None if current is None else current.revision_id,
+                revision_id,
+            )
+            self._append_genesis_event(revision_id, genesis_digest, index)
+            self._conn.execute(
+                "INSERT INTO genesis_seeds VALUES (?, ?, ?, ?)",
+                (str(index), revision_id, genesis_digest, position),
+            )
         return self.revision(revision_id)
 
     def request_promotion(
@@ -634,7 +753,7 @@ class Store:
         return [MemoryEvent(_load(row["body_jcs"]), str(row["event_digest"])) for row in rows]
 
     def verify_chain(self) -> ChainReport:
-        """Check events, revisions, decisions, and heads for internal consistency.
+        """Check events, revisions, genesis provenance, decisions, and heads.
 
         Truncation of the tail is not detectable from inside the store when the
         attacker leaves a self-consistent shorter chain. Callers must compare
@@ -646,11 +765,18 @@ class Store:
         try:
             rows = self._conn.execute("SELECT * FROM events ORDER BY position").fetchall()
             event_by_position: dict[int, dict[str, Any]] = {}
+            seen_non_genesis = False
             for expected, row in enumerate(rows, 1):
                 if int(row["position"]) != expected:
                     raise ChainError(f"event position gap or reorder at {expected}")
                 body = _load(row["body_jcs"])
-                validate("spine.memory_event", body)
+                if body["event_type"] == GENESIS_SEEDED:
+                    if seen_non_genesis:
+                        raise ChainError(f"genesis seed follows non-genesis event at {expected}")
+                    self._validate_genesis_event(body)
+                else:
+                    seen_non_genesis = True
+                    validate("spine.memory_event", body)
                 if body["prev_digest"] != previous:
                     raise ChainError(f"broken predecessor link at position {expected}")
                 if self._event_digest(body) != row["event_digest"]:
@@ -670,7 +796,7 @@ class Store:
                 event = event_by_position.get(int(row["record_position"]))
                 if (
                     event is None
-                    or event["event_type"] != "REVISION_APPENDED"
+                    or event["event_type"] not in ("REVISION_APPENDED", GENESIS_SEEDED)
                     or event["subject_rev"] != row["revision_id"]
                 ):
                     raise ChainError(f"revision append missing at position {row['record_position']}")
@@ -718,6 +844,24 @@ class Store:
                 elif body["outcome"] != "REJECT" or decision_position != position:
                     raise ChainError(f"rejection decision mismatch at {position}")
 
+            genesis_rows = list(self._conn.execute("SELECT * FROM genesis_seeds"))
+            revision_classes = {str(row["revision_id"]): str(row["spine_class"]) for row in revision_rows}
+            for seed in genesis_rows:
+                event = event_by_position.get(int(seed["position"]))
+                if (
+                    event is None
+                    or event["event_type"] != GENESIS_SEEDED
+                    or event["subject_rev"] != seed["revision_id"]
+                    or event["genesis_digest"] != seed["genesis_digest"]
+                    or event["seed_index"] != seed["seed_index"]
+                    or revision_classes.get(str(seed["revision_id"])) != MemoryClass.PROCEDURES.value
+                ):
+                    raise ChainError(f"genesis seed provenance mismatch at index {seed['seed_index']}")
+            if len(genesis_rows) != sum(
+                event["event_type"] == GENESIS_SEEDED for event in event_by_position.values()
+            ):
+                raise ChainError("genesis event has no matching immutable seed provenance")
+
             for row in revision_rows:
                 if row["spine_class"] == MemoryClass.EPISODES.value:
                     continue
@@ -726,8 +870,20 @@ class Store:
                     for event in event_by_position.values()
                     if event["event_type"] == "PROMOTED" and event["subject_rev"] == row["revision_id"]
                 ]
-                if len(promoted) != 1 or promoted[0]["decision_id"] not in decisions:
-                    raise ChainError(f"non-Episode revision {row['revision_id']} lacks a promotion decision")
+                seeded = [
+                    event
+                    for event in event_by_position.values()
+                    if event["event_type"] == GENESIS_SEEDED and event["subject_rev"] == row["revision_id"]
+                ]
+                if (
+                    len(seeded) == 1
+                    and not promoted
+                    and row["spine_class"] == MemoryClass.PROCEDURES.value
+                ):
+                    continue
+                if len(promoted) == 1 and not seeded and promoted[0]["decision_id"] in decisions:
+                    continue
+                raise ChainError(f"non-Episode revision {row['revision_id']} lacks valid provenance")
 
             stored_heads = [
                 Head(MemoryClass(row["spine_class"]), row["object_id"], row["revision_id"], int(row["head_seq"]))
@@ -827,7 +983,7 @@ class Store:
             if header is None:
                 continue
             is_capture = kind == "REVISION_APPENDED" and header["spine_class"] == MemoryClass.EPISODES.value
-            if not is_capture and kind != "PROMOTED":
+            if not is_capture and kind not in ("PROMOTED", GENESIS_SEEDED):
                 continue
             key = (header["spine_class"], header["object_id"])
             previous = values.get(key)
@@ -853,7 +1009,9 @@ class Store:
         ``snapshot_for_epoch`` receives the signed context's policy epoch and
         must return the key state attested for that epoch. Only a full export
         starting at event 1 can be replayed. Promoted revisions and heads need
-        a verifying decision; Procedures also need their one-time approval.
+        a verifying decision; promoted Procedures also need their one-time
+        approval. Genesis-seeded Procedures instead require their matching
+        genesis digest and seed index in the chain's genesis-only prefix.
         """
         if exported.get("schema") != EVENT_EXPORT_SCHEMA or exported.get("start") != "1":
             raise ChainError("replay requires the PoC export schema and event 1")
@@ -920,6 +1078,17 @@ class Store:
                     store._consume_approval(body, at_position)
                 for item in exported["events"]:
                     body = item["body"]
+                    if body["event_type"] == GENESIS_SEEDED:
+                        store._validate_genesis_event(body)
+                        store._conn.execute(
+                            "INSERT INTO genesis_seeds VALUES (?, ?, ?, ?)",
+                            (
+                                body["seed_index"],
+                                body["subject_rev"],
+                                body["genesis_digest"],
+                                int(body["position"]),
+                            ),
+                        )
                     store._conn.execute(
                         "INSERT INTO events VALUES (?, ?, ?)",
                         (int(body["position"]), item["event_digest"], dumps(body)),
