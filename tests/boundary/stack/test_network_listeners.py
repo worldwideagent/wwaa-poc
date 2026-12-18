@@ -84,6 +84,22 @@ def test_multihomed_name_resolving_to_other_network_is_clean():
     assert "alex-node -> maya-node" not in result.detail
 
 
+def test_app_reaches_edge_proxy_ui_address_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("wwaaa-client-app", "10.213.77.82", 8080))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    assert "-> 10.213.77.82" in result.detail and "8080" in result.detail
+
+
+def test_mesh_reaches_node_api_via_mesh_ip_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("inspector", "10.213.77.4", 7100))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    assert "-> 10.213.77.4" in result.detail and "7100" in result.detail
+
+
 def test_name_connect_to_undeclared_listener_fails():
     stack = clean_stack()
     stack.open_cells.add(("inspector", "10.213.77.4", 7100))
