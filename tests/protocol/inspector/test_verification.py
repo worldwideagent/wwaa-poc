@@ -8,6 +8,17 @@ from fastapi.testclient import TestClient
 from wwaa_services.inspector import create_app
 
 
+def test_block_page_names_what_each_tamper_check_changes(client: TestClient) -> None:
+    """The block page says what each tamper link changes before a reviewer follows it."""
+    response = client.get("/blocks/1")
+    assert response.status_code == 200
+    text = response.text
+    body_at = text.index('href="/blocks/1/verify?tampered=true&mode=body"')
+    vote_at = text.index('href="/blocks/1/verify?tampered=true&mode=vote"')
+    assert "Check an altered copy (one byte of the body changed)" in text[body_at : body_at + 220]
+    assert "Check a copy with one vote corrupted" in text[vote_at : vote_at + 180]
+
+
 def test_block_view_reverifies_real_signatures_and_chain_link(client: TestClient) -> None:
     response = client.get("/blocks/1")
     assert response.status_code == 200
