@@ -17,7 +17,7 @@ LISTENER_PROBES = (
 @pytest.mark.parametrize("name", NETWORK_PROBES + LISTENER_PROBES)
 def test_clean_network_and_listeners(name):
     result = run_probe(clean_stack(), name)
-    if name in ("reachability.matrix", "reachability.no-default-routes", "listeners.separation"):
+    if name in ("reachability.matrix", "reachability.no-default-routes"):
         assert result.status == "NOT_RUN", result.detail
         assert "Milestone M4 service" in result.detail
     else:
@@ -109,6 +109,14 @@ def test_mesh_reaches_api_fails():
     result = run_probe(stack, "listeners.separation")
     assert result.status == "FAIL"
     assert "owner-console" in result.detail and "API" in result.detail
+
+
+def test_stub_mesh_container_reaches_api_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("watchtower", "10.213.77.42", 7100))
+    result = run_probe(stack, "listeners.separation")
+    assert result.status == "FAIL"
+    assert "watchtower" in result.detail and "API" in result.detail
 
 
 def test_wrong_token_answering_200_fails():

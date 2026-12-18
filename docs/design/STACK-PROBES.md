@@ -9,8 +9,11 @@ list for several rules) or `K=substring`; the CLI also supports repeatable `--ru
 `--allow-not-run NAME`, and opt-in `--egress-connect`.
 
 A missing service, page, token, audit field, approval card, or amount marker produces `NOT_RUN`.
-A running service with manifest `stub_reason` also produces `NOT_RUN` with that reason outside
-rule 7; topology and hardening checks still apply to stub containers. The command exits zero only
+A running service with manifest `stub_reason` produces `NOT_RUN` for behavioural probes.
+Network-reachability probes use stub containers as sources, because their attachments are the
+declared final ones: rule 9 `listeners.separation`, and the rule 8 group `reachability.matrix`
+and `reachability.no-default-routes`. A stub whose exec fails is still `NOT_RUN`. Topology
+checks (rule 7) still apply to stub containers. The command exits zero only
 when every selected result is `PASS`, except for explicitly allowed `NOT_RUN` probe names. Details
 and exceptions pass through one redactor; cross-container bearer values travel only in process
 memory and exec stdin.
