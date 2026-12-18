@@ -46,6 +46,29 @@ def test_signer_attached_to_network_fails():
     assert "sam-signer" in result.detail
 
 
+def test_signer_network_mode_not_none_fails():
+    stack = clean_stack()
+    document = stack.document("sam-signer")
+    document["HostConfig"]["NetworkMode"] = "wwaa-poc_mesh"
+    document["NetworkSettings"]["Networks"] = {
+        "wwaa-poc_mesh": {"IPAddress": "10.213.77.2", "Aliases": ["sam-signer"]},
+    }
+    result = run_probe(stack, "topology.memberships")
+    assert result.status == "FAIL"
+    assert "sam-signer" in result.detail
+
+
+def test_networked_service_none_key_fails():
+    stack = clean_stack()
+    document = stack.document("sam-node")
+    document["NetworkSettings"]["Networks"]["none"] = {
+        "NetworkID": "id-none", "IPAddress": "", "Aliases": None,
+    }
+    result = run_probe(stack, "topology.memberships")
+    assert result.status == "FAIL"
+    assert "sam-node" in result.detail
+
+
 def test_wrong_application_network_fails():
     stack = clean_stack()
     document = stack.document("wwaaa-client-app")
@@ -54,6 +77,14 @@ def test_wrong_application_network_fails():
     result = run_probe(stack, "topology.memberships")
     assert result.status == "FAIL"
     assert "wwaaa-client-app" in result.detail and "app-alex" in result.detail
+
+
+def test_undeclared_bridge_network_fails():
+    stack = clean_stack()
+    stack.document("sam-node")["NetworkSettings"]["Networks"]["bridge"] = {"IPAddress": "172.17.0.2"}
+    result = run_probe(stack, "topology.networks")
+    assert result.status == "FAIL"
+    assert "undeclared network bridge" in result.detail
 
 
 @pytest.mark.parametrize("network", ["wwaa-poc_mesh", "wwaa-poc_app-sam"])
@@ -127,3 +158,30 @@ def test_added_capability_fails():
     result = run_probe(stack, "topology.hardening")
     assert result.status == "FAIL"
     assert "NET_ADMIN" in result.detail
+
+
+@pytest.mark.parametrize("option", [
+    "no-new-privileges",
+    "no-new-privileges:true",
+    "no-new-privileges=true",
+    "no-new-privileges=TRUE",
+])
+def test_no_new_privileges_forms_pass(option):
+    stack = clean_stack()
+    stack.document("alex-node")["HostConfig"]["SecurityOpt"] = [option]
+    result = run_probe(stack, "topology.hardening")
+    assert result.status == "PASS", result.detail
+
+
+@pytest.mark.parametrize("options", [
+    [],
+    ["no-new-privileges:false"],
+    ["no-new-privileges=0"],
+    ["no-new-privileges:true", "no-new-privileges:false"],
+])
+def test_no_new_privileges_disabled_fails(options):
+    stack = clean_stack()
+    stack.document("alex-node")["HostConfig"]["SecurityOpt"] = options
+    result = run_probe(stack, "topology.hardening")
+    assert result.status == "FAIL"
+    assert "alex-node lacks no-new-privileges" in result.detail

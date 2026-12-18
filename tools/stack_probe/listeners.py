@@ -14,11 +14,9 @@ from tools.stack_probe.core import (
     endpoint_address,
     exec_json,
     failures,
-    is_stub,
     listener_port,
     outcome,
     running_containers,
-    stub_reasons,
 )
 
 API_HEALTH = "/agent/v1/health"
@@ -49,7 +47,7 @@ def separation(access: StackAccess, manifest: Dict, options: Optional[StackProbe
     opts = _options(options)
     running = running_containers(access)
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     checked = 0
     pairs = app_pairs(manifest)
     for _volume, _runtime, node, app in pairs:
@@ -72,8 +70,6 @@ def separation(access: StackAccess, manifest: Dict, options: Optional[StackProbe
             if answer.get("tcp"):
                 problems.append("%s reaches its node %s border %s:%d" % (app, node, border_address, border_port))
         for mesh_name, mesh_doc in sorted(running.items()):
-            if is_stub(manifest, mesh_name):
-                continue
             mesh_networks = {
                 item["network"] for item in (manifest["services"].get(mesh_name, {}).get("endpoints") or [])
             }
@@ -164,22 +160,69 @@ def tokens(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
 
 
 def runner_isolation(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
+    """Token-file scan plus TCP reach to each node API and border.
+
+    Node names resolving to the hooks address is expected: the runner shares
+    the rule 14 hooks network with the nodes, and Docker publishes the service
+    name there. The check is whether that name, the declared listener address,
+    or any address on a network the runner shares accepts a connect on the API
+    or border port.
+    """
     opts = _options(options)
     running = running_containers(access)
     if "scenario-runner" not in running:
         return outcome(9, "listeners.runner-isolation", NOT_RUN, "scenario-runner is not running", opts)
     document = running["scenario-runner"]
     container = str(document.get("Name") or "").lstrip("/")
-    nodes = [node for _volume, _runtime, node, _app in app_pairs(manifest)]
-    answer, error = exec_json(access, container, snippets.RUNNER, {"nodes": nodes})
+    answer, error = exec_json(access, container, snippets.RUNNER, {})
     if error or not isinstance(answer, dict):
         return outcome(9, "listeners.runner-isolation", NOT_RUN, "scenario-runner: %s" % error, opts)
     problems = []
+    unavailable = []
     for path in answer.get("token_files") or []:
         problems.append("scenario-runner holds token file %s" % path)
-    for node in answer.get("resolved_nodes") or []:
-        problems.append("scenario-runner resolves node name %s" % node)
-    return failures(9, "listeners.runner-isolation", problems, "scenario-runner has no token file or node DNS", opts)
+    services = manifest.get("services") or {}
+    runner_networks = {item["network"] for item in (services.get("scenario-runner") or {}).get("endpoints") or []}
+    checked = 0
+    seen = set()
+    for _volume, _runtime, node, _app in app_pairs(manifest):
+        api = _listener(manifest, node, "api")
+        border = _listener(manifest, node, "wwap")
+        if api is None or border is None:
+            unavailable.append("%s lacks api/wwap listener declarations" % node)
+            continue
+        api_port = listener_port(api[1], opts)
+        border_port = listener_port(border[1], opts)
+        targets = [
+            ("api", endpoint_address(manifest, api[0], opts), api_port),
+            ("border", endpoint_address(manifest, border[0], opts), border_port),
+            ("api", node, api_port),
+            ("border", node, border_port),
+        ]
+        for item in (services.get(node) or {}).get("endpoints") or []:
+            if item.get("network") not in runner_networks:
+                continue
+            address = endpoint_address(manifest, item, opts)
+            targets.append(("api", address, api_port))
+            targets.append(("border", address, border_port))
+        for kind, host, port in targets:
+            key = (kind, host, port)
+            if key in seen:
+                continue
+            seen.add(key)
+            connect_answer, connect_error = _connect(access, document, host, port)
+            if connect_error or not isinstance(connect_answer, dict):
+                unavailable.append("scenario-runner -> %s %s %s:%d: %s" % (node, kind, host, port, connect_error))
+                continue
+            checked += 1
+            if connect_answer.get("tcp"):
+                problems.append("scenario-runner reaches %s %s at %s:%d" % (node, kind, host, port))
+    if problems:
+        return failures(9, "listeners.runner-isolation", problems, "", opts)
+    if unavailable:
+        return outcome(9, "listeners.runner-isolation", NOT_RUN, "; ".join(unavailable[:20]), opts)
+    detail = "scenario-runner holds no token file; %d node API/border connects refused" % checked
+    return outcome(9, "listeners.runner-isolation", "PASS", detail, opts)
 
 
 def capabilities(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):

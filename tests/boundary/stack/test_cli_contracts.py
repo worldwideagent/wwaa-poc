@@ -113,11 +113,13 @@ def test_cli_success_failure_and_not_run_exit_codes(capsys):
     stack = clean_stack()
     assert boundary_stack.main(["-k", "runner-isolation"], stack.access, stack.manifest, stack.options.snapshots) == 0
     capsys.readouterr()
-    stack.runner_nodes.append("sam-node")
+    stack.open_cells.add(("scenario-runner", "10.213.77.42", 7100))
     assert boundary_stack.main(["-k", "runner-isolation"], stack.access, stack.manifest, stack.options.snapshots) == 1
     capsys.readouterr()
     stack = clean_stack()
-    stack.page("turnover-oracle-app", "/", "<p>7.000000</p>")
+    stack.access.pages[stack.ports["turnover-oracle-app"]]["/"] = (
+        503, {"content-type": "text/html"}, "unavailable"
+    )
     args = ["-k", "amounts.node-values"]
     assert boundary_stack.main(args, stack.access, stack.manifest, stack.options.snapshots) == 1
     capsys.readouterr()

@@ -13,11 +13,9 @@ from tools.stack_probe.core import (
     endpoint_address,
     exec_json,
     failures,
-    is_stub,
     listener_port,
     outcome,
     running_containers,
-    stub_reasons,
 )
 
 
@@ -35,56 +33,90 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
     running = running_containers(access)
     services = manifest.get("services") or {}
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     cells = 0
     for source_name, source_doc in sorted(running.items()):
-        if not actual_networks(source_doc) or is_stub(manifest, source_name):
+        if not actual_networks(source_doc):
             continue
         source_networks = set(_source_networks(manifest, source_name))
         source_container = str(source_doc.get("Name") or "").lstrip("/") or source_name
+        allowed = set()
+        for service_name, service in services.items():
+            if service_name not in running:
+                continue
+            for endpoint in service.get("endpoints") or []:
+                if endpoint.get("network") not in source_networks:
+                    continue
+                endpoint_ip = endpoint_address(manifest, endpoint, opts)
+                for endpoint_listener in endpoint.get("listeners") or []:
+                    allowed.add((endpoint_ip, listener_port(endpoint_listener, opts)))
         for target_name, _target_doc in sorted(running.items()):
-            if target_name == source_name or is_stub(manifest, target_name):
+            if target_name == source_name:
                 continue
             target_service = services.get(target_name) or {}
+            # Every endpoint address, including listener-less ones, against the
+            # union of this target's listener ports. A listener-less address is
+            # never in `allowed`, so a connect there fails.
+            ports = []
+            seen_ports = set()
+            hosts = []
+            seen_hosts = set()
             for item in target_service.get("endpoints") or []:
-                network = item["network"]
-                listeners = item.get("listeners") or []
-                if not listeners:
-                    continue
-                address = endpoint_address(manifest, item, opts)
-                names = [target_name] + list(item.get("aliases") or [])
-                targets = [(address, False)] + [(name, True) for name in names]
-                for listener in listeners:
+                for listener in item.get("listeners") or []:
                     port = listener_port(listener, opts)
-                    for host, lookup in targets:
-                        expected = network in source_networks
-                        if lookup:
-                            expected = any(
-                                candidate["network"] in source_networks
-                                and (host == candidate_name or host in (candidate.get("aliases") or []))
-                                and any(listener_port(candidate_listener, opts) == port
-                                        for candidate_listener in candidate.get("listeners") or [])
-                                for candidate_name, candidate_service in services.items()
-                                for candidate in candidate_service.get("endpoints") or []
-                            )
-                        cells += 1
-                        answer, error = exec_json(
-                            access,
-                            source_container,
-                            snippets.NET,
-                            {"host": host, "port": port, "lookup": lookup},
-                            timeout=5.0,
+                    if port not in seen_ports:
+                        seen_ports.add(port)
+                        ports.append(port)
+                address = endpoint_address(manifest, item, opts)
+                if (address, False) not in seen_hosts:
+                    seen_hosts.add((address, False))
+                    hosts.append((address, False, item["network"]))
+                for name in [target_name] + list(item.get("aliases") or []):
+                    if (name, True) not in seen_hosts:
+                        seen_hosts.add((name, True))
+                        hosts.append((name, True, item["network"]))
+            for port in ports:
+                for host, lookup, network in hosts:
+                    # Docker DNS is not per port. A name resolves when the source
+                    # shares any network with a running container that carries it,
+                    # including the source itself. TCP is judged on the address
+                    # that DNS actually returned, which is one shared network.
+                    dns_expected = False
+                    if lookup:
+                        dns_expected = any(
+                            candidate_name in running
+                            and candidate["network"] in source_networks
+                            and (host == candidate_name or host in (candidate.get("aliases") or []))
+                            for candidate_name, candidate_service in services.items()
+                            for candidate in candidate_service.get("endpoints") or []
                         )
-                        if error is not None or not isinstance(answer, dict):
-                            unavailable.append("%s -> %s:%d (%s)" % (source_name, host, port, error or "bad result"))
-                            continue
-                        tcp = bool(answer.get("tcp"))
-                        dns = answer.get("dns")
-                        if tcp != expected or (lookup and dns != expected):
-                            problems.append(
-                                "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s"
-                                % (source_name, host, target_name, network, port, tcp, dns, expected)
-                            )
+                    cells += 1
+                    answer, error = exec_json(
+                        access,
+                        source_container,
+                        snippets.NET,
+                        {"host": host, "port": port, "lookup": lookup},
+                        timeout=5.0,
+                    )
+                    if error is not None or not isinstance(answer, dict):
+                        unavailable.append("%s -> %s:%d (%s)" % (source_name, host, port, error or "bad result"))
+                        continue
+                    tcp = bool(answer.get("tcp"))
+                    dns = answer.get("dns")
+                    resolved = [str(addr) for addr in (answer.get("addresses") or [])]
+                    if not lookup:
+                        tcp_expected = (host, port) in allowed
+                    elif dns is not True:
+                        tcp_expected = False
+                    else:
+                        tcp_expected = any((addr, port) in allowed for addr in resolved)
+                    if tcp != tcp_expected or (lookup and dns != dns_expected):
+                        shown = dns_expected if lookup and dns != dns_expected else tcp_expected
+                        via = (" via %s" % ", ".join(resolved)) if resolved else ""
+                        problems.append(
+                            "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s%s"
+                            % (source_name, host, target_name, network, port, tcp, dns, shown, via)
+                        )
     if problems:
         return failures(8, "reachability.matrix", problems, "", opts)
     if unavailable:
@@ -98,10 +130,10 @@ def no_default_routes(access: StackAccess, manifest: Dict, options: Optional[Sta
     opts = _options(options)
     running = running_containers(access)
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     checked = 0
     for name, document in sorted(running.items()):
-        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document) or is_stub(manifest, name):
+        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document):
             continue
         container = str(document.get("Name") or "").lstrip("/") or name
         answer, error = exec_json(access, container, snippets.ROUTES)
@@ -127,10 +159,10 @@ def egress_connect(access: StackAccess, manifest: Dict, options: Optional[StackP
         return outcome(8, "reachability.egress-connect", NOT_RUN, "--egress-connect was not selected", opts)
     running = running_containers(access)
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     checked = 0
     for name, document in sorted(running.items()):
-        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document) or is_stub(manifest, name):
+        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document):
             continue
         container = str(document.get("Name") or "").lstrip("/") or name
         answer, error = exec_json(

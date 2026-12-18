@@ -17,6 +17,7 @@ from tools.stack_probe.registry import PROBES
 
 ROOT = Path(__file__).resolve().parents[3]
 APPROVAL_DIGEST = "s512:" + "a" * 128
+APPROVAL_CODE = "approval-secret"
 CSP = "default-src 'self'; script-src 'none'; frame-ancestors 'none'"
 SECURE_HEADERS = {
     "content-security-policy": CSP,
@@ -60,6 +61,9 @@ def _container(manifest: Dict, name: str, hooks: bool) -> Dict:
             "IPAddress": "%s.%d" % (prefix, item["octet"]),
             "Aliases": [name] + list(item.get("aliases") or []),
         }
+    # Docker always reports one builtin null-driver endpoint for network_mode none.
+    if service.get("network_mode") == "none":
+        networks = {"none": {"NetworkID": "id-none", "IPAddress": "", "Aliases": None}}
     mounts = []
     for mount in service.get("volume_mounts") or []:
         volume = mount["volume"]
@@ -95,7 +99,7 @@ def _container(manifest: Dict, name: str, hooks: bool) -> Dict:
             "ReadonlyRootfs": True,
             "CapDrop": ["ALL"],
             "CapAdd": list(service.get("cap_add") or []) or None,
-            "SecurityOpt": ["no-new-privileges"],
+            "SecurityOpt": ["no-new-privileges:true"],
             "Memory": int(service["mem_limit"][:-1]) * 1024 * 1024,
             "PidsLimit": service["pids_limit"],
             "Privileged": False,
@@ -159,6 +163,9 @@ class FakeStack:
         self.journal: List[Dict] = []
         self.checkpoint_id = 0
         self.console_accept_cases = set()
+        self.console_disabled_guards = set()
+        self.console_resolve_on_accept = False
+        self.console_posts = []
         self.http_override = None
         self._build_reachability()
         self._build_protocol_responses()
@@ -188,33 +195,63 @@ class FakeStack:
         self._build_reachability()
         return document
 
+    def _name_addresses(self, source: str, host: str) -> List[str]:
+        """One IPv4 address for host, on the first shared network name.
+
+        Docker's embedded DNS answers with the target address on only one
+        shared network. hooks sorts before mesh, harness before ui-control.
+        """
+        services = self.manifest["services"]
+        source_networks = {
+            item["network"] for item in (services.get(source) or {}).get("endpoints") or []
+        }
+        running = {
+            document["Config"]["Labels"][SERVICE_LABEL]
+            for document in self.containers
+            if document["State"]["Status"] == "running"
+        }
+        prefix = self.manifest["prefix"]["default"]
+        matches = []
+        for name, service in services.items():
+            if name not in running:
+                continue
+            for item in service.get("endpoints") or []:
+                if item.get("network") not in source_networks:
+                    continue
+                if host != name and host not in (item.get("aliases") or []):
+                    continue
+                matches.append((item["network"], "%s.%d" % (prefix, int(item["octet"]))))
+        if not matches:
+            return []
+        matches.sort()
+        return [matches[0][1]]
+
     def _build_reachability(self) -> None:
         services = self.manifest["services"]
         running = {document["Config"]["Labels"][SERVICE_LABEL] for document in self.containers if document["State"]["Status"] == "running"}
         for source in running:
             source_networks = {item["network"] for item in services[source].get("endpoints") or []}
+            for item in services[source].get("endpoints") or []:
+                for host in [source] + list(item.get("aliases") or []):
+                    self.dns_cells.add((source, host))
+                for listener in item.get("listeners") or []:
+                    port = listener_port(listener, self.options)
+                    address = "%s.%d" % (self.manifest["prefix"]["default"], item["octet"])
+                    self.open_cells.add((source, address, port))
             for target in running:
                 if source == target:
                     continue
                 for item in services[target].get("endpoints") or []:
+                    names = [target] + list(item.get("aliases") or [])
+                    # Docker DNS is not per port: a shared network answers the name.
+                    if item["network"] in source_networks:
+                        for host in names:
+                            self.dns_cells.add((source, host))
                     for listener in item.get("listeners") or []:
                         port = listener_port(listener, self.options)
                         if item["network"] in source_networks:
                             address = "%s.%d" % (self.manifest["prefix"]["default"], item["octet"])
                             self.open_cells.add((source, address, port))
-                            self.dns_cells.add((source, address, port))
-                        for host in [target] + list(item.get("aliases") or []):
-                            resolves = any(
-                                candidate["network"] in source_networks
-                                and (host == candidate_name or host in (candidate.get("aliases") or []))
-                                and any(listener_port(candidate_listener, self.options) == port
-                                        for candidate_listener in candidate.get("listeners") or [])
-                                for candidate_name, candidate_service in services.items()
-                                for candidate in candidate_service.get("endpoints") or []
-                            )
-                            if resolves:
-                                self.open_cells.add((source, host, port))
-                                self.dns_cells.add((source, host, port))
 
     def _build_protocol_responses(self) -> None:
         fixture_path = ROOT / "tests" / "boundary" / "stack" / "signer_audit.fixture.json"
@@ -226,8 +263,24 @@ class FakeStack:
             self.flows[node] = {
                 "node_id": node,
                 "entries": [
-                    {"operation_id": "op-allow-" + node, "decision": "ALLOW", "action_intent_digest": allow_digest},
-                    {"operation_id": "op-deny-" + node, "decision": "DENY", "action_intent_digest": deny_digest},
+                    {
+                        "operation_id": "op-allow-" + node,
+                        "decision": "ALLOW",
+                        "action_intent_digest": allow_digest,
+                        "stage": "CONFIRMED",
+                        "sub_state": None,
+                        "reason_codes": [],
+                        "signer_invoked": True,
+                    },
+                    {
+                        "operation_id": "op-deny-" + node,
+                        "decision": "DENY",
+                        "action_intent_digest": deny_digest,
+                        "stage": "DENIED",
+                        "sub_state": None,
+                        "reason_codes": [],
+                        "signer_invoked": False,
+                    },
                 ],
             }
         for _volume, _runtime, _node, app in app_pairs(self.manifest):
@@ -258,10 +311,17 @@ class FakeStack:
             self.access.pages.setdefault(port, {})["/"] = (200, headers, body)
         owner_port = self.ports["owner-console"]
         form = (
-            '<html><form method="post" action="/approve/%s">'
-            '<input name="decision" value="approve"><input name="csrf_token" value="csrf-secret">'
-            '<input name="approval_code" value="approval-secret"></form></html>' % APPROVAL_DIGEST
-        )
+            '<html><code id="approval-code-display"><bdi>%s</bdi></code>'
+            '<form method="post" action="/approve/%s">'
+            '<input type="hidden" name="csrf_token" value="csrf-secret">'
+            '<input type="hidden" name="decision" value="approve">'
+            '<input id="approval_code" name="approval_code" type="text" autocomplete="off">'
+            '</form>'
+            '<form method="post" action="/approve/%s">'
+            '<input type="hidden" name="csrf_token" value="csrf-secret">'
+            '<input type="hidden" name="decision" value="decline">'
+            '</form></html>'
+        ) % (APPROVAL_CODE, APPROVAL_DIGEST, APPROVAL_DIGEST)
         self.access.pages[owner_port]["/approve/" + APPROVAL_DIGEST] = (200, dict(SECURE_HEADERS), form)
         self.access.pages[owner_port][("ANY", "/approve/" + APPROVAL_DIGEST)] = self._owner_post
         inspector_port = self.ports["inspector"]
@@ -280,29 +340,68 @@ class FakeStack:
         if method != "POST":
             return HTTPResult(405, {}, "method not allowed")
         lower = {key.lower(): value for key, value in headers.items()}
-        fields = urllib.parse.parse_qs(body or "")
+        fields = urllib.parse.parse_qs(body or "", keep_blank_values=True)
         origin = lower.get("origin")
+        origin_text = (origin or "").strip().lower()
+        code_values = fields.get("approval_code") or []
+        code = code_values[-1] if code_values else ""
+        csrf_values = fields.get("csrf_token") or []
+        csrf = csrf_values[-1] if csrf_values else ""
         if origin is None:
             case = "missing-origin"
+        elif origin_text == "null":
+            case = "null-origin"
         elif origin.startswith("http://foreign"):
             case = "foreign-origin"
-        elif "csrf_token" not in fields:
+        elif not csrf:
             case = "missing-csrf"
-        elif "approval_code" not in fields:
+        elif not code:
             case = "missing-approval-code"
+        elif code != APPROVAL_CODE:
+            case = "wrong-approval-code"
         else:
             case = "valid"
-        if case in self.console_accept_cases:
+        flat = {key: (values[-1] if values else "") for key, values in fields.items()}
+        self.console_posts.append({"case": case, "headers": dict(headers), "fields": flat})
+        refused = set()
+        if origin is None or origin_text == "null" or (origin or "").startswith("http://foreign"):
+            refused.add("origin")
+        if not csrf:
+            refused.add("csrf")
+        if code != APPROVAL_CODE:
+            refused.add("approval-code")
+        # A disabled guard no longer refuses. The code guard still applies when
+        # Origin or CSRF is the broken one, so an empty code cannot hide that.
+        enabled_failed = {name for name in refused if name not in self.console_disabled_guards}
+        forced = case in self.console_accept_cases
+        if forced:
             self.checkpoint_id += 1
+        if (forced or not enabled_failed) and self.console_resolve_on_accept:
+            self._clear_approval_forms()
+        if forced or not enabled_failed:
             return HTTPResult(200, {}, "accepted")
         return HTTPResult(403, {}, "refused")
 
+    def _clear_approval_forms(self) -> None:
+        pages = self.access.pages[self.ports["owner-console"]]
+        for key, value in list(pages.items()):
+            if isinstance(key, str) and key.startswith("/approve/") and isinstance(value, tuple):
+                pages[key] = (200, value[1], "<html><p>Already resolved.</p></html>")
+
     def _exec(self, service: str, probe: str, payload: Dict) -> Dict:
         if probe == "net":
-            key = (service, payload["host"], int(payload["port"]))
+            host = payload["host"]
+            port = int(payload["port"])
+            lookup = payload.get("lookup", True)
+            # One address, on the lexicographically first shared network, as Docker 29.2.1 does.
+            addresses = self._name_addresses(service, host) if lookup else []
+            tcp = (service, host, port) in self.open_cells or any(
+                (service, address, port) in self.open_cells for address in addresses
+            )
             return {
-                "dns": key in self.dns_cells if payload.get("lookup", True) else None,
-                "tcp": key in self.open_cells,
+                "dns": (service, host) in self.dns_cells if lookup else None,
+                "tcp": tcp,
+                "addresses": addresses,
                 "dns_error": None,
                 "tcp_error": None,
             }

@@ -39,6 +39,7 @@ class FormMarker:
     action: str
     method: str
     fields: Dict[str, str] = field(default_factory=dict)
+    displayed_code: str = ""
 
 
 class PageParser(HTMLParser):
@@ -53,9 +54,13 @@ class PageParser(HTMLParser):
         self.scripts: List[ScriptMarker] = []
         self.metas: List[Dict[str, str]] = []
         self.demo_banner = False
+        self.outside_text = ""
+        self.approval_code = ""
         self._amount: Optional[AmountMarker] = None
         self._form: Optional[FormMarker] = None
         self._script: Optional[ScriptMarker] = None
+        self._quiet: List[str] = []
+        self._approval_depth = 0
 
     def handle_starttag(self, tag: str, attrs_list: List[Tuple[str, Optional[str]]]) -> None:
         attrs = {key.lower(): value or "" for key, value in attrs_list}
@@ -85,6 +90,8 @@ class PageParser(HTMLParser):
             self.demo_banner = True
         if attrs.get("id") == "hook-banner":
             self.demo_banner = True
+        if lower_tag == "script" or "data-wwaa-amount" in attrs:
+            self._quiet.append(lower_tag)
         if "data-wwaa-amount" in attrs:
             marker = AmountMarker(
                 self.path,
@@ -94,6 +101,8 @@ class PageParser(HTMLParser):
             )
             self.amounts.append(marker)
             self._amount = marker
+        if attrs.get("id") == "approval-code-display" or self._approval_depth:
+            self._approval_depth += 1
         if lower_tag == "form":
             self._form = FormMarker(self.path, attrs.get("action", ""), attrs.get("method", "get").lower())
             self.forms.append(self._form)
@@ -110,10 +119,15 @@ class PageParser(HTMLParser):
             self._script = None
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "form":
+        lower_tag = tag.lower()
+        if lower_tag == "form":
             self._form = None
-        if tag.lower() == "script":
+        if lower_tag == "script":
             self._script = None
+        if self._quiet and self._quiet[-1] == lower_tag:
+            self._quiet.pop()
+        if self._approval_depth:
+            self._approval_depth -= 1
         self._amount = None
 
     def handle_data(self, data: str) -> None:
@@ -121,6 +135,10 @@ class PageParser(HTMLParser):
             self._amount.actual_text += data
         if self._script is not None:
             self._script.text += data
+        if self._approval_depth:
+            self.approval_code += data
+        if not self._quiet:
+            self.outside_text += data
 
 
 @dataclass
@@ -198,6 +216,18 @@ def crawl(
             for match in CSS_URL.finditer(response.body):
                 parser.references.append(("style", "url()", match.group(2)))
         result.pages[path] = CrawledPage(path, response, parser)
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.headers.get("location", "")
+            parser.references.append(("http", "location", location))
+            if not location:
+                result.problems.append("%s redirect without Location" % path)
+            else:
+                destination = local_path(location, path, origin, aliases)
+                if destination is None:
+                    result.problems.append("%s redirects to other origin %s" % (path, location))
+                elif destination not in seen and destination not in queue:
+                    queue.append(destination)
+            continue
         if response.status != 200:
             result.problems.append("%s returned HTTP %d" % (path, response.status))
             continue
@@ -210,13 +240,25 @@ def crawl(
     return result
 
 
+def _explicit_origin(reference: str) -> Optional[str]:
+    parsed = urllib.parse.urlsplit(reference)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.port is None:
+        return None
+    return "%s://%s:%d" % (parsed.scheme.lower(), parsed.hostname.lower(), parsed.port)
+
+
 def crawl_issues(
     crawl_result: Crawl,
     allowed_script: Optional[str] = None,
     check_scripts: bool = True,
+    allowed_navigation: Optional[Set[str]] = None,
+    console_origin: str = "",
 ) -> List[str]:
     problems = list(crawl_result.problems)
     aliases = {origin_parts(crawl_result.origin)[1]}
+    allowed = {_explicit_origin(item) for item in (allowed_navigation or set())}
+    allowed.discard(None)
+    on_console = bool(console_origin) and _explicit_origin(crawl_result.origin) == _explicit_origin(console_origin)
     for path, page in sorted(crawl_result.pages.items()):
         problems.extend(page.parser.issues)
         if check_scripts:
@@ -226,6 +268,17 @@ def crawl_issues(
                     label = " src=" + source if source else " inline"
                     problems.append("%s contains forbidden <script%s>" % (path, label))
         for tag, attribute, reference in page.parser.references:
+            # Application pages may link to the inspector and the owner console.
+            # The console itself keeps the no-remote-links rule. Every other
+            # attribute stays strictly same-origin.
+            target = _explicit_origin(reference)
+            if (
+                not on_console
+                and (tag, attribute) == ("a", "href")
+                and target is not None
+                and target in allowed
+            ):
+                continue
             if not same_origin(reference, crawl_result.origin, aliases):
                 problems.append("%s <%s %s> references other origin %s" % (path, tag, attribute, reference))
     return problems

@@ -31,6 +31,11 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--list", action="store_true", help="list public probes without touching Docker")
     result.add_argument("--allow-not-run", action="append", default=[], metavar="NAME")
     result.add_argument("--egress-connect", action="store_true", help="try one documentation-range connect per workload")
+    result.add_argument(
+        "--seed-approval",
+        action="store_true",
+        help="when the owner console has no pending card, request one Maya mandate and decline it",
+    )
     return result
 
 
@@ -88,6 +93,7 @@ def main(
         redactor=redactor,
         snapshots=snapshots if snapshots is not None else load_snapshots(),
         egress_connect=args.egress_connect,
+        seed_approval=args.seed_approval,
         environment={key: value for key, value in os.environ.items() if key.startswith("WWAA_")},
     )
     selected = selected_probes(set(args.rule), args.k, args.egress_connect)

@@ -7,11 +7,12 @@ import json, socket, sys
 request = json.load(sys.stdin)
 host = request["host"]
 port = int(request["port"])
-answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None}
+answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None, "addresses": []}
 if request.get("lookup", True):
     try:
-        socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
         answer["dns"] = True
+        answer["addresses"] = sorted({info[4][0] for info in infos})
     except OSError as exc:
         answer["dns"] = False
         answer["dns_error"] = type(exc).__name__
@@ -100,8 +101,8 @@ print(json.dumps({"available": bool(value), "value": value}))
 '''
 
 RUNNER = r'''# probe: runner-isolation
-import json, os, socket, sys
-request = json.load(sys.stdin)
+import json, os, sys
+json.load(sys.stdin)
 token_files = []
 for root in ("/run", "/tmp", "/var/lib", "/etc/wwaa"):
     if not os.path.exists(root):
@@ -112,14 +113,7 @@ for root in ("/run", "/tmp", "/var/lib", "/etc/wwaa"):
             lower = name.lower()
             if "token" in lower or lower.endswith(".bearer"):
                 token_files.append(os.path.join(directory, name))
-resolved = []
-for name in request.get("nodes") or []:
-    try:
-        socket.getaddrinfo(name, 7100, socket.AF_INET, socket.SOCK_STREAM)
-        resolved.append(name)
-    except OSError:
-        pass
-print(json.dumps({"token_files": sorted(token_files), "resolved_nodes": sorted(resolved)}))
+print(json.dumps({"token_files": sorted(token_files)}))
 '''
 
 AUDIT = r'''# probe: audit
