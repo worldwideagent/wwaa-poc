@@ -89,6 +89,8 @@ def _node_response(client: AgentClient, route: str) -> Any:
         response = client.list_holds()
     elif (method, path) == ("GET", "/agent/v1/terms/{term_cid}"):
         response = client.get_terms(act1.ACT1_TERM_CID)
+    elif (method, path) == ("GET", "/agent/v1/events"):
+        response = client.get_events(wait_ms=0)
     else:
         raise AssertionError(f"no recorded stub response mapping for {route}")
     return response.model_dump(mode="json")
@@ -108,6 +110,7 @@ def _act1_amount_pages() -> tuple[dict[str, httpx.Response], dict[str, dict[str,
                         "GET /agent/v1/balances",
                         "GET /agent/v1/holds",
                         "GET /agent/v1/terms/{term_cid}",
+                        "GET /agent/v1/events",
                     )
                 }
 
@@ -187,6 +190,31 @@ def test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text() -> None
             assert method.lower() in snapshot["paths"][path]
             body = history[page_name][route]
             assert _resolve_pointer(body, marker["pointer"]) == marker["display"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="A3-CR3: recorded stub event payloads do not yet serve the schema's new display twins",
+)
+def test_receipt_uses_event_display_twins_for_all_settlement_figures() -> None:
+    """Payee, returned, demurrage, rebate and net cost resolve in GET events."""
+    pages, history = _act1_amount_pages()
+    parser = _parse_page(pages["receipt"])
+    assert [marker["display"] for marker in parser.markers] == [
+        "500.391598 KNC",
+        "400.000000 KNC",
+        "100.033558 KNC",
+        "400.179054 KNC",
+        "400.000000 KNC",
+        "0.134292 KNC",
+        "0.178986 KNC",
+        "0.044762 KNC",
+        "100.033558 KNC",
+    ]
+    for marker in parser.markers[1:]:
+        assert marker["route"] == "GET /agent/v1/events"
+        body = history["receipt"][marker["route"]]
+        assert _resolve_pointer(body, marker["pointer"]) == marker["display"]
 
 
 def test_sample_pages_wrap_every_amount_without_unmarked_amount_text() -> None:
