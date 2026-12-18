@@ -34,6 +34,7 @@ from wwaa_services.agent_node.api_contract import (
     MetaResponse,
     OperationResponse,
     OperationsListResponse,
+    PeersResponse,
     PinnedTermsResponse,
     PrincipalResponse,
     PromotionProposalRequest,
@@ -72,6 +73,9 @@ class AgentApiBackend:
 
     def get_principal(self, caller: CallerAuth) -> PrincipalResponse:
         return self._engine.get_principal(caller)
+
+    def list_peers(self, caller: CallerAuth) -> PeersResponse:
+        return self._engine.list_peers(caller)
 
     def get_balances(self, caller: CallerAuth) -> BalancesResponse:
         return self._engine.get_balances(caller)

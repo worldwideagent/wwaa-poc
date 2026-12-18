@@ -68,6 +68,8 @@ from wwaa_services.agent_node.api_contract import (
     MetaResponse,
     OperationResponse,
     OperationsListResponse,
+    PeerEntry,
+    PeersResponse,
     PinnedTermsResponse,
     PrincipalResponse,
     PromotionProposalRequest,
@@ -462,7 +464,7 @@ class AgentNodeEngine:
         except StatusUnavailableError:
             policy_epoch = self.store.get_meta("policy_epoch", "1") or "1"
 
-        mandate_rows = self.store.list_mandates(active_only=True)
+        mandate_rows = self.store.list_mandates(active_only=True, registered_only=True)
         budget_ledger = self.store.load_budget_ledger(self.account_id)
         unknown_ops = self.store.list_operations(stage=Stage.UNKNOWN.value, limit=200)
         unknown_by_key: dict[tuple[str, str], int] = {}
@@ -562,6 +564,16 @@ class AgentNodeEngine:
             mandates=mandate_summaries,
             budgets=budgets,
         )
+
+    def list_peers(self, caller: CallerAuth) -> PeersResponse:
+        del caller
+        peers: list[PeerEntry] = []
+        for acct in self.genesis.owner_accounts():
+            if acct.account_id == self.account_id or acct.node_id is None:
+                continue
+            if acct.node_id in self.genesis.peers.nodes:
+                peers.append(PeerEntry(account_id=acct.account_id, node_id=acct.node_id))
+        return PeersResponse(account_id=self.account_id, peers=peers)
 
     def get_balances(self, caller: CallerAuth) -> BalancesResponse:
         del caller

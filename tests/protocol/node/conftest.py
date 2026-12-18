@@ -55,6 +55,7 @@ from wwaa_services.agent_node.api_contract import (
     MandateRequestResponse,
     OperationResponse,
     OperationsListResponse,
+    PeersResponse,
     PinnedTermsResponse,
     PrincipalResponse,
     PromotionProposalRequest,
@@ -541,6 +542,9 @@ class LocalApiClient:
     def get_principal(self) -> PrincipalResponse:
         return PrincipalResponse.model_validate(self._req("GET", "/agent/v1/principal"))
 
+    def list_peers(self) -> PeersResponse:
+        return PeersResponse.model_validate(self._req("GET", "/agent/v1/peers"))
+
     def request_mandate(
         self, body: MandateRequestInput, *, idempotency_key: str
     ) -> MandateRequestResponse:
@@ -954,7 +958,6 @@ class NodeTestCluster:
         if approval_code is None:
             approval_code = f"APPROVE-{secrets.token_hex(8)}"
         console = self.build_owner_console(with_sequencer=with_sequencer)
-        console.register_pending_digest(approval_request_digest, node.node_id)
         try:
             verified_card = console.fetch_verified_card(
                 approval_request_digest,
