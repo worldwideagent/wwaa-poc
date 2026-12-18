@@ -718,6 +718,7 @@ class BorderIntake:
                     envelope=settle_env,
                     evidence=evidence_items,
                     await_finality=True,
+                    wait_ms=self._engine.config.ledger_wait_ms,
                 ),
                 idempotency_key=f"idem-{op_id[:64]}",
             )

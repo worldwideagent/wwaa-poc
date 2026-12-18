@@ -534,6 +534,7 @@ class ApprovalManager:
                     operation_id=reg_op_id,
                     envelope=reg_envelope,
                     await_finality=True,
+                    wait_ms=self._engine.config.ledger_wait_ms,
                 ),
                 idempotency_key=f"idem-{reg_op_id}",
             )
@@ -602,6 +603,7 @@ class ApprovalManager:
                         body=policy_body,
                         signature=cold_sig,
                         await_finality=True,
+                        wait_ms=self._engine.config.ledger_wait_ms,
                     ),
                     idempotency_key=f"idem-polupd-{update_digest[:24]}",
                 )

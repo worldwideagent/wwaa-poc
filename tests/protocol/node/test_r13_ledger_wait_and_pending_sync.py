@@ -31,10 +31,18 @@ from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster, 
 from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
 
 
-def _setup_accepted_terms(cluster: NodeTestCluster, *, suffix: str) -> Any:
+def _setup_accepted_terms(
+    cluster: NodeTestCluster,
+    *,
+    suffix: str,
+    ensure_mandates: bool = True,
+    primary_amount: str | None = None,
+    refundable_amount: str | None = None,
+) -> Any:
     """Provision mandates, pin terms with close fields, publish, quote, and accept (before PAY_HOLD)."""
-    cluster.ensure_alex_provider_mandate()
-    cluster.ensure_sam_buyer_mandate()
+    if ensure_mandates:
+        cluster.ensure_alex_provider_mandate()
+        cluster.ensure_sam_buyer_mandate()
     schema = cluster.alex.app_client.register_app_schema(
         AppSchemaRegisterRequest(schema_document={"type": "object"}),
         idempotency_key=f"r13-schema-{suffix}",
@@ -44,10 +52,16 @@ def _setup_accepted_terms(cluster: NodeTestCluster, *, suffix: str) -> Any:
     proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
+    proto["holds"][0]["hold_id"] = f"hold-stay-{suffix}"
     proto["holds"][0]["default_action"] = "settle"
     proto["holds"][0]["settle_slot"] = proto["observation_slots"][0]
+    if primary_amount is not None:
+        proto["holds"][0]["amount"] = primary_amount
+    proto["holds"][1]["hold_id"] = f"hold-dep-{suffix}"
     proto["holds"][1]["default_action"] = "release"
     proto["holds"][1]["claim_window_epochs"] = "24"
+    if refundable_amount is not None:
+        proto["holds"][1]["amount"] = refundable_amount
     pinned = cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(
             protocol_terms=ProtocolTermsInput.model_validate(proto),
@@ -139,7 +153,7 @@ def test_r13_config_ledger_wait_ms_default_env_cli_bounds_and_http_timeout(
         )
 
     # 4. AgentNodeEngine constructs SequencerClient with HTTP timeout strictly above ledger_wait_ms.
-    from wwaa_services.bootstrap.genesis import load_genesis
+    from wwaa_services.bootstrap.genesis import load as load_genesis
 
     genesis = load_genesis(crypto_cluster.genesis_128f_path)
     for wait_ms in (20000, 30000):
@@ -209,22 +223,14 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
         assert len(terms_ops) == 2, "expected initial dispatch and reconcile redispatch"
 
         # 4. Co-signed observation evidence settlement (border_intake.py -> LedgerOpRequest).
-        slot = pinned.protocol_view["observation_slots"][0]
-        obs_params = DraftProposedParams(
-            term_cid=pinned.term_cid,
-            observation_slot=slot,
-            role="GUEST",
-            outcome="CHECKED_OUT",
-            evidence_digest=digest_text(digest("wwaa-poc/v1/app.schema", dumps({"ev": "r13-wait"}))),
-        )
         sam_obs = cluster.sam.app_client.submit_draft(
             DraftIntentRequest(
                 proposal_id="r13-wait-obs-sam",
                 action_kind=ActionKind.OBSERVE,
                 recipient_authority_id="alex",
-                purpose="openstay:observe",
+                purpose="openstay:checkout",
                 data_scope=["openstay:terms_summary"],
-                proposed_params=obs_params,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
                 expires_at="200",
             ),
             idempotency_key="r13-wait-obs-sam",
@@ -235,9 +241,9 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
                 proposal_id="r13-wait-obs-alex",
                 action_kind=ActionKind.OBSERVE,
                 recipient_authority_id="sam",
-                purpose="openstay:observe",
+                purpose="openstay:checkout",
                 data_scope=["openstay:terms_summary"],
-                proposed_params=obs_params,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
                 expires_at="200",
             ),
             idempotency_key="r13-wait-obs-alex",
@@ -521,7 +527,12 @@ def test_r13_slow_final_vs_drop_ack_once_and_wait_limit_reconcile(
     )
     try:
         cluster_ok.ledger_backend.simulated_quorum_ms = 6500
-        pinned1 = _setup_accepted_terms(cluster_ok, suffix="slow-ok-1")
+        pinned1 = _setup_accepted_terms(
+            cluster_ok,
+            suffix="slow-ok-1",
+            primary_amount="100000000",
+            refundable_amount="50000000",
+        )
 
         # 1. Ordinary slow FINAL must NOT be shown as a lost acknowledgement.
         pay_ok = cluster_ok.sam.app_client.submit_draft(
@@ -542,7 +553,13 @@ def test_r13_slow_final_vs_drop_ack_once_and_wait_limit_reconcile(
         assert pay_ok.signer_invoked is True
 
         # 2. Lost-ack demo (drop_ack_once) MUST still produce UNKNOWN and reconcile cleanly.
-        pinned2 = _setup_accepted_terms(cluster_ok, suffix="slow-drop-2")
+        pinned2 = _setup_accepted_terms(
+            cluster_ok,
+            suffix="slow-drop-2",
+            ensure_mandates=False,
+            primary_amount="100000000",
+            refundable_amount="50000000",
+        )
         cluster_ok.sam.hooks_client.trigger_node_fault(
             NodeFaultRequest(fault="drop_ack_once", active=True),
             idempotency_key="r13-drop-ack-arm",

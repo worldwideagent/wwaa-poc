@@ -1674,6 +1674,7 @@ class GateRunner:
                             operation_id=operation_id,
                             envelope=saved_env,
                             await_finality=True,
+                            wait_ms=self._engine.config.ledger_wait_ms,
                         ),
                         idempotency_key=f"idem-{operation_id[:64]}",
                     )
@@ -1799,6 +1800,7 @@ class GateRunner:
                     operation_id=op_id,
                     envelope=signed_env,
                     await_finality=True,
+                    wait_ms=self._engine.config.ledger_wait_ms,
                 ),
                 idempotency_key=f"idem-{op_id[:64]}",
             )
