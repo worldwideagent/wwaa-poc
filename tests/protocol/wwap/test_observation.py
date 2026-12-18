@@ -126,6 +126,50 @@ def test_finding_17_window_audience_and_reuse_are_checked(world) -> None:
     assert replayed.reason_code is ReasonCode.NONCE_REPLAY
 
 
+def _verify_pair(world, payload: dict, verifier_id: str, store):
+    return verify_cosigned(
+        payload,
+        slot=world.slot,
+        expected_key_ids=(world.sender_key_id, world.other_key_id),
+        keys=world.cosign_keys,
+        ledger_epoch=world.ledger_epoch,
+        verifier_id=verifier_id,
+        nonce_store=store,
+        declared_slots=_pinned_slots(),
+    )
+
+
+def test_ruling_19_peer_audiences_are_refused(world) -> None:
+    """Blocks addressed to each other match no single verifier."""
+    blocks = world.peer_cosigned["att"]
+    assert blocks[0]["ctx"]["audience"] == world.audience
+    assert blocks[1]["ctx"]["audience"] == world.sender
+    for verifier_id in (world.sender, world.audience):
+        report = _verify_pair(world, world.peer_cosigned, verifier_id, MemoryNonceStore())
+        assert not report.ok
+        assert report.reason_code is ReasonCode.RECIPIENT_NOT_ALLOWED
+
+
+def test_ruling_19_ledger_audience_verifies_only_for_the_ledger(world) -> None:
+    """Both blocks name the ledger. That verifier accepts; either party is refused.
+
+    A party refusal records no nonce, so the same store still accepts the ledger.
+    The successful check is what records the nonces.
+    """
+    assert {block["ctx"]["audience"] for block in world.ledger_cosigned["att"]} == {world.ledger_id}
+    store = MemoryNonceStore()
+    for party in (world.sender, world.audience):
+        refused = _verify_pair(world, world.ledger_cosigned, party, store)
+        assert not refused.ok
+        assert refused.reason_code is ReasonCode.RECIPIENT_NOT_ALLOWED
+    accepted = _verify_pair(world, world.ledger_cosigned, world.ledger_id, store)
+    assert accepted.ok
+    assert accepted.reason_code is None
+    replayed = _verify_pair(world, world.ledger_cosigned, world.ledger_id, store)
+    assert not replayed.ok
+    assert replayed.reason_code is ReasonCode.NONCE_REPLAY
+
+
 def test_slot_outside_pinned_terms_is_refused(world) -> None:
     declared = _pinned_slots()
     payload = copy.deepcopy(world.cosigned)

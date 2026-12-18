@@ -118,9 +118,6 @@ def test_quote_and_acceptance_bind_the_pinned_id() -> None:
     accepted = acceptance(
         term_cid=pinned.term_cid,
         quote_payload=quoted,
-        action_intent_digest=D(35),
-        authorization_digest=D(37),
-        dispatch_envelope_digest=D(62),
         max_total=500_000_000,
     )["payload"]
     assert quote_binds(quoted, pinned.term_cid)
@@ -154,9 +151,6 @@ def test_acceptance_refuses_a_quote_for_a_different_terms_id() -> None:
         acceptance(
             term_cid=D(99),
             quote_payload=quoted,
-            action_intent_digest=D(35),
-            authorization_digest=D(37),
-            dispatch_envelope_digest=D(62),
             max_total=500_000_000,
         )
     assert caught.value.decision is Decision.DENY
