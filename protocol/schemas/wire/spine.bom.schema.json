@@ -227,7 +227,8 @@
               "PROMOTION_REQUESTED",
               "PROMOTED",
               "REJECTED",
-              "SUPERSEDED"
+              "SUPERSEDED",
+              "GENESIS_SEEDED"
             ],
             "type": "string"
           }
