@@ -744,19 +744,25 @@ def test_node_raw_draft_reaches_the_strict_parser() -> None:
     raw = entry["raw"]
     assert isinstance(raw, str)
     stub = build_act1_stub_node()
-    port, _recorder = _bind(stub)
+    port, recorder = _bind(stub)
     try:
         with pytest.raises(SchemaInvalidError) as caught:
             port.submit_raw_draft(raw.encode("utf-8"), idempotency_key="raw-p4-node")
+        assert recorder.calls[-1][2] == raw.encode("utf-8")
+        with AgentClient(base_url=_NODE, token=stub.token, transport=stub.transport()) as client:
+            operations = client.list_operations().operations
     finally:
         port.close()
     error = caught.value
-    assert error.status_code == 400
-    assert error.code == "SCHEMA_INVALID"
+    assert error.status_code == entry["expected_http_status"]
+    assert error.code == entry["expected_error_code"]
     assert error.problem is not None
-    assert error.problem.status == 400
-    assert error.problem.code == "SCHEMA_INVALID"
-    assert error.reason_codes == ("UNTYPED_PROPOSAL",)
+    assert error.problem.status == entry["expected_http_status"]
+    assert error.problem.code == entry["expected_error_code"]
+    assert error.reason_codes == (entry["expected_reason_code"],)
+    assert entry["expected_decision"] is None
+    assert entry["expected_signer_calls"] == 0
+    assert operations == []
 
 
 def test_agent_catalogue_is_absent_in_node_mode() -> None:
