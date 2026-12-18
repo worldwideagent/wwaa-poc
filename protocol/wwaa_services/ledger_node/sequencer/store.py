@@ -543,6 +543,26 @@ class SequencerStore:
         ).fetchone()
         return None if row is None else self._row_to_op(row)
 
+    def get_operation_by_scope_and_op_id(
+        self, account_scope: str, operation_id: str
+    ) -> StoredOpRecord | None:
+        row = self._conn.execute(
+            "SELECT store_key, account_scope, operation_id, idempotency_key, "
+            "body_digest, envelope_digest, status, response_json "
+            "FROM operations WHERE account_scope = ? AND operation_id = ? LIMIT 1",
+            (account_scope, operation_id),
+        ).fetchone()
+        return None if row is None else self._row_to_op(row)
+
+    def get_operations_by_id(self, operation_id: str) -> list[StoredOpRecord]:
+        rows = self._conn.execute(
+            "SELECT store_key, account_scope, operation_id, idempotency_key, "
+            "body_digest, envelope_digest, status, response_json "
+            "FROM operations WHERE operation_id = ? ORDER BY rowid ASC",
+            (operation_id,),
+        ).fetchall()
+        return [self._row_to_op(row) for row in rows]
+
     def get_operation(self, operation_id: str) -> StoredOpRecord | None:
         row = self._conn.execute(
             "SELECT store_key, account_scope, operation_id, idempotency_key, "

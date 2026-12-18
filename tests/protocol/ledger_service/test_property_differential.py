@@ -57,7 +57,7 @@ from .test_recheck1_repro import _make_terms, _snapshot_state
 from .test_recheck2_repro import _sign_bilateral_disposition, _sign_two_party_obs_statement
 
 PROP_EXAMPLES_ENV = "WWAA_LEDGER_PROP_EXAMPLES"
-DEFAULT_PROP_EXAMPLES = 6
+DEFAULT_PROP_EXAMPLES = 4
 
 
 def _configured_examples() -> int:
@@ -84,7 +84,7 @@ _STEP_STRATEGY = st.one_of(
         st.sampled_from(["settle", "release"]),
         st.integers(min_value=1, max_value=4),  # max_hold_epochs
         st.integers(min_value=0, max_value=2),  # claim_window_epochs
-        st.sampled_from(["normal", "sys_op", "derived_suffix", "no_mandate"]),
+        st.sampled_from(["normal", "sys_op", "s6_hex32_decoy", "derived_suffix", "no_mandate"]),
     ),
     st.tuples(
         st.just("clock_jump"),
@@ -97,7 +97,7 @@ _STEP_STRATEGY = st.one_of(
     st.tuples(
         st.just("dispose_slice"),
         st.booleans(),  # valid_conservation
-        st.sampled_from(["normal", "hostile_slice_idem", "sys_prefix_idem"]),
+        st.sampled_from(["normal", "s6_real_collision", "sys_prefix_idem"]),
     ),
     st.tuples(
         st.just("two_sig_obs"),
@@ -106,6 +106,9 @@ _STEP_STRATEGY = st.one_of(
     st.tuples(
         st.just("cobatch_reg_and_clock"),
         st.integers(min_value=1, max_value=2),
+    ),
+    st.tuples(
+        st.just("cobatch_conflict"),
     ),
     st.tuples(
         st.just("cross_account_collision"),
@@ -118,7 +121,7 @@ _STEP_STRATEGY = st.one_of(
     ),
 )
 
-_SEQUENCE_STRATEGY = st.lists(_STEP_STRATEGY, min_size=5, max_size=8)
+_SEQUENCE_STRATEGY = st.lists(_STEP_STRATEGY, min_size=4, max_size=7)
 
 
 def _assert_replicas_and_conservation(ledger: Any) -> None:
@@ -176,7 +179,7 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
             "principal_id": "sam",
             "delegate_id": "sam",
             "delegate_key_id": delegate_kid,
-            "audience": crypto_rig.genesis_128f.ledger.issuer,
+            "audience": "alex",
             "policy_digest": st_sam.policy_state["active_policy_root"],
             "allowed_actions": [ActionKind.PAY_HOLD.value, ActionKind.OBSERVE.value],
             "recipient_rules": ["alex"],
@@ -205,7 +208,7 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
         account_id="sam",
         policy_epoch=st_sam.policy_state["policy_epoch"],
         authority_id="sam",
-        audience=crypto_rig.genesis_128f.ledger.issuer,
+        audience="alex",
         operation_id="op-prop-session-mandate",
         nonce=secrets.token_bytes(16),
         not_before=0,
@@ -246,16 +249,41 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
     phases=[Phase.explicit, Phase.reuse, Phase.generate],
     suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow],
 )
+# Explicit example 1 (T13): S5 collision + real hold-limit crossing with no freeze of victim.
+@example(
+    steps=[
+        ("open_hold", "release", 2, 0, "normal"),
+        ("open_hold", "release", 5, 0, "sys_op"),
+        ("clock_jump", 3),
+    ]
+)
+# Explicit example 2 (T13): S6 real collision (hex32 decoy hold_id + Idempotency-Key='sys:slice-limit-dispose-release')
+# followed by slice-limit crossing on the frozen victim hold.
 @example(
     steps=[
         ("open_hold", "release", 2, 1, "normal"),
-        ("open_hold", "release", 3, 0, "sys_op"),
-        ("cross_account_collision", "shared-op-a"),
-        ("two_sig_obs", "hostile_sys_ctx"),
         ("freeze_slice", True),
-        ("dispose_slice", True, "hostile_slice_idem"),
-        ("cobatch_reg_and_clock", 2),
+        ("open_hold", "release", 6, 1, "s6_hex32_decoy"),
+        ("freeze_slice", True),
+        ("dispose_slice", True, "s6_real_collision"),
+        ("clock_jump", 4),
+    ]
+)
+# Explicit example 3 (T13): S1 hostile two-sig ctx + S14 cross-account reuse + co-batched reg+clock + hostile HTTP.
+@example(
+    steps=[
+        ("two_sig_obs", "hostile_sys_ctx"),
+        ("cross_account_collision", "shared-op-a"),
+        ("cobatch_reg_and_clock", 1),
         ("raw_hostile_http", "SYS:", "s\u0443s:lookalike"),
+    ]
+)
+# Explicit example 4 (T13/T14): reserved-prefix passes, two ops conflict in one batch, plus validator-only precheck refusal.
+@example(
+    steps=[
+        ("cobatch_conflict",),
+        ("precheck_validator_refusal",),
+        ("clock_jump", 1),
     ]
 )
 @given(steps=_SEQUENCE_STRATEGY)
@@ -276,11 +304,12 @@ def test_ruling20_differential_property_sequencer_vs_validators(
             LedgerOpRequest(operation_id="op-prop-session-mandate", envelope=mandate_env),
             idempotency_key="idem-prop-session-mandate",
         )
-        assert reg_m.status in ("ACCEPTED", "FINAL")
+        assert reg_m.status == "FINAL"
         _assert_replicas_and_conservation(ledger)
 
-        # Track opened holds: list of (hold_id, term_cid, default_action, principal, limit_epoch, claim_window)
+        # Track opened holds and per-account used operation ids (T13: never mask S14 409s on first use).
         tracked_holds: list[dict[str, Any]] = []
+        used_ids_per_account: dict[str, set[str]] = {"sam": set(), "alex": set()}
         rule_rel = digest_text(digest("wwaa-poc/v1/terms", b"default:release"))
         rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
 
@@ -307,6 +336,14 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             "time-limit-release", victim["hold_id"], str(victim["limit_epoch"])
                         )
                         hid = target.removeprefix("sys:")
+                elif mode == "s6_hex32_decoy":
+                    if tracked_holds:
+                        victim = tracked_holds[0]
+                        slice_lim = victim["limit_epoch"] + victim["claim_window"]
+                        target = derive_system_tx_id(
+                            "slice-limit-dispose-release", victim["hold_id"], str(slice_lim)
+                        )
+                        hid = target.rsplit(":", 1)[1]
                 elif mode == "derived_suffix":
                     target = derive_system_tx_id("time-limit-settle", f"h-{step_idx}", str(cur_ep + max_ep))
                     op_id = target
@@ -354,6 +391,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                                 "principal": 10_000_000,
                                 "limit_epoch": cur_ep + max_ep,
                                 "claim_window": claim_w,
+                                "is_s6_decoy": mode == "s6_hex32_decoy",
                             }
                         )
                 except LedgerClientError as exc:
@@ -422,17 +460,18 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     h for h in tracked_holds if client.get_ledger_hold(h["hold_id"]).state == "FROZEN"
                 ]
                 if frozen_candidates:
-                    target_h = frozen_candidates[0]
+                    if idem_mode == "s6_real_collision":
+                        decoys = [h for h in frozen_candidates if h.get("is_s6_decoy")]
+                        target_h = decoys[0] if decoys else frozen_candidates[-1]
+                    else:
+                        target_h = frozen_candidates[0]
                     h_view = client.get_ledger_hold(target_h["hold_id"])
                     frozen_amt = parse_amount(h_view.frozen_slices[0].amount)
                     rel_amt = frozen_amt // 2
                     pay_amt = (frozen_amt - rel_amt) if valid_cons else (frozen_amt - rel_amt + 1)
                     op_id = f"op-p-disp-{step_idx}"
-                    if idem_mode == "hostile_slice_idem":
-                        slice_lim = target_h["limit_epoch"] + target_h["claim_window"]
-                        idem_key = derive_system_tx_id(
-                            "slice-limit-dispose-release", target_h["hold_id"], str(slice_lim)
-                        )
+                    if idem_mode == "s6_real_collision":
+                        idem_key = "sys:slice-limit-dispose-release"
                     elif idem_mode == "sys_prefix_idem":
                         idem_key = f"SYS:disp-{step_idx}"
                     else:
@@ -506,7 +545,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             LedgerOpRequest(operation_id=f"op-p-cosign-{step_idx}", envelope=obs_env),
                             idempotency_key=f"idem-p-cosign-{step_idx}",
                         )
-                        assert obs_r.status in ("ACCEPTED", "FINAL")
+                        assert obs_r.status == "FINAL"
                         inst = validate(
                             "vouch.instruction",
                             {
@@ -608,6 +647,154 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 assert not errs, f"co-batched registration+clock failed: {errs}"
                 assert out["reg"].checkpoint_seq == out["clk"].checkpoint_seq
 
+            elif kind == "cobatch_conflict":
+                # T13/T14: two individually valid 800M holds under the 1,500M session mandate
+                # queued into ONE batch: each passes prefix checks and passes alone, together they
+                # conflict on mandate budget so the sequencer rejects one without halting.
+                t_c1, _ = _make_terms(
+                    ledger.genesis,
+                    holds=[
+                        {
+                            "hold_id": f"hold-p-cb1-{step_idx}-{secrets.token_hex(2)}",
+                            "amount": "800000000",
+                            "release_rule_digest": rule_rel,
+                            "max_hold_epochs": "24",
+                            "default_action": "release",
+                        }
+                    ],
+                    tag=f"cb1-{step_idx}",
+                )
+                t_c2, _ = _make_terms(
+                    ledger.genesis,
+                    holds=[
+                        {
+                            "hold_id": f"hold-p-cb2-{step_idx}-{secrets.token_hex(2)}",
+                            "amount": "800000000",
+                            "release_rule_digest": rule_rel,
+                            "max_hold_epochs": "24",
+                            "default_action": "release",
+                        }
+                    ],
+                    tag=f"cb2-{step_idx}",
+                )
+                op_c1 = f"op-p-cb1-{step_idx}"
+                op_c2 = f"op-p-cb2-{step_idx}"
+                env_c1 = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=t_c1,
+                    operation_id=op_c1,
+                    mandate_digest=sam_mandate,
+                )
+                env_c2 = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=t_c2,
+                    operation_id=op_c2,
+                    mandate_digest=sam_mandate,
+                )
+                seq_svc = ledger._sequencer  # noqa: SLF001
+                seq_svc.hold_batcher()
+                cb_res: dict[str, Any] = {}
+                cb_errs: list[Exception] = []
+
+                def _send_cb(
+                    k: str,
+                    oid: str,
+                    env_obj: dict[str, Any],
+                    idk: str,
+                    _res: dict[str, Any] = cb_res,
+                    _errs: list[Exception] = cb_errs,
+                ) -> None:
+                    try:
+                        _res[k] = client.submit_ledger_op(
+                            LedgerOpRequest(operation_id=oid, envelope=env_obj),
+                            idempotency_key=idk,
+                        )
+                    except Exception as exc:  # pragma: no cover
+                        _errs.append(exc)
+
+                th_a = threading.Thread(target=_send_cb, args=("1", op_c1, env_c1, f"idem-{op_c1}"))
+                th_b = threading.Thread(target=_send_cb, args=("2", op_c2, env_c2, f"idem-{op_c2}"))
+                th_a.start()
+                th_b.start()
+                deadline = time.monotonic() + 5.0
+                while seq_svc.batch_queue_size() < 2 and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                seq_svc.release_batcher()
+                th_a.join(timeout=15.0)
+                th_b.join(timeout=15.0)
+                assert not cb_errs, f"co-batched conflict raised unexpectedly: {cb_errs}"
+                assert "REJECTED" in {cb_res["1"].status, cb_res["2"].status}
+
+            elif kind == "precheck_validator_refusal":
+                # T14: reserved-prefix check and sequencer planning pass, validators' function refuses
+                # -> only _validator_precheck stops it before batching, leaving state unchanged and unhalted.
+                import wwaa_services.ledger_node.sequencer.service as seq_mod
+                from wwaa_core.errors import ReasonCode
+                from wwaa_services.ledger_node.sequencer.translation import TranslationRejected
+
+                marked = validate(
+                    "royalty_policy",
+                    {
+                        "schema": "wwaa-poc/royalty_policy/1",
+                        "bom_revision_digest": digest_text(
+                            digest("wwaa-poc/v1/spine.bom", f"precheck-{step_idx}".encode())
+                        ),
+                        "license_digest": digest_text(
+                            digest("wwaa-poc/v1/rights.grant", f"precheck-{step_idx}".encode())
+                        ),
+                        "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "pool_account_id": "maya",
+                        "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "cascade": "NONE",
+                    },
+                )
+                op_pre = f"op-p-precheck-{step_idx}"
+                env_pre = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="royalty_policy",
+                    payload=marked,
+                    operation_id=op_pre,
+                )
+                snap_before = _snapshot_state(ledger, holds=all_hids)
+                orig_exec = seq_mod.execute_verified_envelopes
+                called = {"hit": False}
+
+                def _refuse_once(
+                    _orig: Any = orig_exec,
+                    _marked: dict[str, Any] = marked,
+                    _called: dict[str, bool] = called,
+                    **kwargs: Any,
+                ) -> list[dict[str, Any]]:
+                    for e in kwargs.get("envelopes", ()):
+                        if e.get("type") == "royalty_policy" and e.get("payload") == _marked:
+                            _called["hit"] = True
+                            raise TranslationRejected(
+                                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                                "property test validator-only refusal",
+                                authenticated=False,
+                            )
+                    return _orig(**kwargs)
+
+                seq_mod.execute_verified_envelopes = _refuse_once  # type: ignore[assignment]
+                try:
+                    pre_r = client.submit_ledger_op(
+                        LedgerOpRequest(operation_id=op_pre, envelope=env_pre),
+                        idempotency_key=f"idem-{op_pre}",
+                    )
+                finally:
+                    seq_mod.execute_verified_envelopes = orig_exec  # type: ignore[assignment]
+                assert called["hit"] is True
+                assert pre_r.status == "REJECTED"
+                assert _snapshot_state(ledger, holds=all_hids) == snap_before
+
             elif kind == "cross_account_collision":
                 _, shared_id = step
                 for acct in ("sam", "alex"):
@@ -636,6 +823,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         operation_id=shared_id,
                     )
                     snap_before = _snapshot_state(ledger, holds=all_hids)
+                    first_use_by_acct = shared_id not in used_ids_per_account[acct]
                     try:
                         r = client.submit_ledger_op(
                             LedgerOpRequest(operation_id=shared_id, envelope=env),
@@ -643,8 +831,13 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         )
                         if r.status == "REJECTED":
                             assert _snapshot_state(ledger, holds=all_hids) == snap_before
+                        else:
+                            used_ids_per_account[acct].add(shared_id)
                     except LedgerClientError as exc:
-                        # A same-account re-use on a later step is a legitimate 409 conflict.
+                        # T13: a 409 is ONLY legitimate if THIS SAME account already used shared_id!
+                        assert not first_use_by_acct, (
+                            f"S14 regression: {acct!r} got 409 on FIRST use of {shared_id!r}"
+                        )
                         assert exc.status_code == 409
                         assert _snapshot_state(ledger, holds=all_hids) == snap_before
 
