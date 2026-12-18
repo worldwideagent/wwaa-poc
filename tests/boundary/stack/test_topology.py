@@ -79,6 +79,14 @@ def test_wrong_application_network_fails():
     assert "wwaaa-client-app" in result.detail and "app-alex" in result.detail
 
 
+def test_undeclared_bridge_network_fails():
+    stack = clean_stack()
+    stack.document("sam-node")["NetworkSettings"]["Networks"]["bridge"] = {"IPAddress": "172.17.0.2"}
+    result = run_probe(stack, "topology.networks")
+    assert result.status == "FAIL"
+    assert "undeclared network bridge" in result.detail
+
+
 @pytest.mark.parametrize("network", ["wwaa-poc_mesh", "wwaa-poc_app-sam"])
 def test_non_internal_network_fails(network):
     stack = clean_stack()
