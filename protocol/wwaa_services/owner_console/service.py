@@ -40,7 +40,12 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerApprovalSubmission,
     OwnerClient,
 )
-from wwaa_services.cold_device.client import ColdCallResult, ColdDeviceClient, ColdDeviceClientError
+from wwaa_services.cold_device.client import (
+    ColdCallResult,
+    ColdDeviceClient,
+    ColdDeviceClientError,
+    build_approval_binding,
+)
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
     LedgerClientError,
@@ -737,12 +742,18 @@ class OwnerConsoleService:
         approval_request_digest: str,
         approval_code: str,
         verified_card: VerifiedApprovalCard,
+        approval_binding: Mapping[str, str] | None = None,
     ) -> ApprovalOutcomeResult:
         """Cold-sign, self-verify, deliver to node, and log an owner approval.
 
         Finding 1 / Ruling 14: ``verified_card`` is required and this method
         never fetches from a node. The cold root signs ONLY the exact verified
         card the caller holds and checked the approval code against.
+
+        Finding 22 / Contract Amendment 9: builds (or forwards when already built
+        from the verified card and consumed code) the ``approval_binding`` object
+        via ``wwaa_services.cold_device.client.build_approval_binding`` and sends
+        it on every cold-device signing call.
 
         Finding 11: once the cold device signs, every outcome (``APPROVED``,
         ``SIGNATURE_VERIFY_FAILED``, ``SUBMISSION_FAILED``, ``DELIVERY_FAILED``)
@@ -805,11 +816,31 @@ class OwnerConsoleService:
             current_epoch=current_epoch,
         )
         signed_ctx = build_signed_context(card=card, acct_ctx=acct_ctx)
+        if approval_binding is not None:
+            resolved_binding: dict[str, str] = dict(approval_binding)
+        else:
+            try:
+                resolved_binding = build_approval_binding(
+                    approval_code=approval_code,
+                    account_id=card.account_id,
+                    node_id=card.node_id,
+                    kind=card.kind,
+                    payload_digest=signed_ctx["payload_digest"],
+                )
+            except ValueError as exc:
+                raise ConsoleProblemError(
+                    status=403,
+                    code="DENIED",
+                    title="Invalid Approval Binding",
+                    detail=f"Cannot build cold-device approval binding: {exc}",
+                    reason_codes=(ReasonCode.APPROVAL_REQUIRED,),
+                ) from exc
 
         cold_res = self._call_cold_device(
             card=card,
             signed_ctx=signed_ctx,
             approval_code=approval_code,
+            approval_binding=resolved_binding,
         )
         if not cold_res.ok or cold_res.signature is None or cold_res.key_id is None:
             reason = cold_res.code or ReasonCode.APPROVAL_REQUIRED
@@ -1071,6 +1102,7 @@ class OwnerConsoleService:
         card: VerifiedApprovalCard,
         signed_ctx: dict[str, Any],
         approval_code: str,
+        approval_binding: Mapping[str, str],
     ) -> ColdCallResult:
         try:
             if card.cold_op is SignerOp.SIGN_ROOT_MANDATE:
@@ -1079,6 +1111,7 @@ class OwnerConsoleService:
                     m=signed_ctx,
                     payload=card.signed_record,
                     approval_code=approval_code,
+                    approval_binding=approval_binding,
                 )
             if card.cold_op is SignerOp.SIGN_POLICY_UPDATE:
                 return self.cold_client.sign_policy_update(
@@ -1086,6 +1119,7 @@ class OwnerConsoleService:
                     m=signed_ctx,
                     payload=card.signed_record,
                     approval_code=approval_code,
+                    approval_binding=approval_binding,
                     payload_type=card.signed_record_type,
                 )
             if card.cold_op is SignerOp.SIGN_APPROVAL:
@@ -1094,6 +1128,7 @@ class OwnerConsoleService:
                     m=signed_ctx,
                     payload=card.signed_record,
                     approval_code=approval_code,
+                    approval_binding=approval_binding,
                 )
             raise ConsoleProblemError(
                 status=400,

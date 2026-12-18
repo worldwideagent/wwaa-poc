@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/amount.html" import show as amount %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Bring my stay from another app</h1>
@@ -177,23 +178,25 @@
   <dl class="nm-kv">
     <div class="nm-kv-row">
       <dt>Mandate cap</dt>
-      <dd class="nm-amount">{{ bundle.carried_budget.cap_micro | knc }}</dd>
+      <dd>{{ amount(bundle.carried_budget.cap_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
       <dt>Active holds</dt>
-      <dd class="nm-amount">{{ bundle.carried_budget.active_holds_micro | knc_short }}</dd>
+      <dd>{{ amount(bundle.carried_budget.active_holds_micro) }}</dd>
     </div>
+    {% if bundle.carried_budget.carry_buffers_micro %}
     <div class="nm-kv-row">
       <dt>Carry buffers</dt>
-      <dd class="nm-amount">{{ bundle.carried_budget.carry_buffers_micro | knc_short }}</dd>
+      <dd>{{ amount(bundle.carried_budget.carry_buffers_micro) }}</dd>
     </div>
+    {% endif %}
     <div class="nm-kv-row">
       <dt>Settled</dt>
-      <dd class="nm-amount">{{ bundle.carried_budget.settled_micro | knc_short }}</dd>
+      <dd>{{ amount(bundle.carried_budget.settled_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
       <dt>Remaining budget</dt>
-      <dd class="nm-amount">{{ bundle.carried_budget.remaining_micro | knc_short }}</dd>
+      <dd>{{ amount(bundle.carried_budget.remaining_micro) }}</dd>
     </div>
   </dl>
 </section>
@@ -214,20 +217,24 @@
       </div>
       <div class="nm-kv-row">
         <dt>Total locked (P + carry)</dt>
-        <dd class="nm-amount">{{ hold.total_locked_micro | knc_short }}</dd>
+        <dd>{{ amount(hold.total_locked_micro) }}</dd>
       </div>
       <div class="nm-kv-row">
         <dt>Live value at watermark</dt>
-        <dd class="nm-amount">{{ hold.live_value_micro | knc_short }}</dd>
+        <dd>{{ amount(hold.live_value_micro) }}</dd>
       </div>
+      {% if hold.undisputed_micro %}
       <div class="nm-kv-row">
         <dt>Undisputed part</dt>
-        <dd class="nm-amount">{{ hold.undisputed_micro | knc_short }}</dd>
+        <dd>{{ amount(hold.undisputed_micro) }}</dd>
       </div>
+      {% endif %}
+      {% if hold.frozen_slice_micro %}
       <div class="nm-kv-row">
         <dt>Frozen dispute slice</dt>
-        <dd class="nm-amount">{{ hold.frozen_slice_micro | knc_short }}</dd>
+        <dd>{{ amount(hold.frozen_slice_micro) }}</dd>
       </div>
+      {% endif %}
     </dl>
   {% endfor %}
 </section>
@@ -243,7 +250,7 @@
         <dd>
           <span class="nm-badge">{{ liab.status }}</span>
           {% if liab.amount_micro %}
-            <span class="nm-amount">{{ liab.amount_micro | knc_short }}</span>
+            <span>{{ amount(liab.amount_micro) }}</span>
           {% endif %}
         </dd>
       </div>

@@ -500,3 +500,40 @@ These were decided by the integrator when a merged package or a cross-check rais
       checks the whole schema, not one table.
     - **Tests prove nothing moved** [R15]. A test of a refused operation asserts that balances,
       holds, bonds, registrations and the journal's row count are unchanged, not only the status.
+19. **A co-signed observation is addressed to the ledger** (raised by the agent node's round 3,
+    change request CR-GATE-01 / CR-WWAP-01; decided after three independent read-only
+    assessments, by security, by consistency with reviewed code, and by protocol meaning, all of
+    which chose this option).
+    - The conflict: the gate's effect table made each party address its block of an
+      `obs.statement` to the other party, while `verify_cosigned`, the ledger and
+      `dispute.disposition` require every block to be addressed to the verifier that acts on it.
+      No pair could verify, so settlement on a co-signed observation could never happen (it failed
+      closed; nothing was exploitable).
+    - **The rule.** Every signature block over an `obs.statement`, sent alone or inside
+      `obs.cosigned`, names the genesis ledger issuer as its audience. The ledger is the party that
+      moves money on it; the counterparty is where the block is delivered and pre-verified, not its
+      audience. `verify_cosigned` is unchanged. This settles trust-path review 1 finding 17's "one
+      stated audience rule" for observations, and refines ruling 14's "its audience is the real
+      recipient": for an observation, the recipient that matters is the ledger.
+    - **The counterparty's border** verifies an incoming `obs.statement` exactly as the ledger will
+      (audience equal to the genesis ledger issuer, window, keys), for this record type only; every
+      other type keeps "addressed to me". Before it captures an Episode or raises an event it
+      refuses the block unless it holds pinned terms for `subject_ref`, the slot is declared in
+      them, and the sender is the counterparty those terms or its known holds name (having sent a
+      quote naming the terms is not enough). A forwarded statement from a non-party is refused with
+      no Episode and no event.
+    - **One body per coordinate.** A node that has signed a statement for (key, `term_cid`, slot)
+      re-signs that exact body on any retry and never builds a different one (a second body would
+      hand the counterparty equivocation evidence against it). It records its own block as soon as
+      the signed envelope is stored, not only on the peer's acknowledgement, so the payee can
+      complete the pair and settle without waiting for the payer.
+    - **Two ledger guards, preconditions of this rule, not follow-ups.** (1) Before any nonce is
+      recorded, a pair is registered only if `subject_ref` names pinned terms, the slot is one of
+      their observation slots, and the two signers are exactly that payer and payee; otherwise it
+      is refused and nothing changes. (2) Registering a lone statement body (kept for equivocation
+      evidence) records no nonce. Without them, the holder of one honest block could burn its nonce
+      and leave the hold to its default.
+    - **The pair is evidence, not a ticket.** The ledger accepts evidence already registered for
+      the same statement digest and the same two parties as registered (idempotent), derives the
+      settle operation's id in its own namespace (ruling 18, R2), and checks the writer fence of
+      each block, as the disposition path does.

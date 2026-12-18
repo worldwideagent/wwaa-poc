@@ -14,9 +14,11 @@ restart (existing volumes) and idle memory. Proves:
 - Inspector answers GET and refuses POST (405); owner console answers its inbox
   page with required security headers.
 - Stopping one validator leaves the sequencer healthy.
-- Ruling 10: after >= 45 s idle, every signer and cold-device audit log has 0
-  healthcheck entries and accepted_connections == 1 on the single allowed peer
-  GET_STATS read.
+- Ruling 10: after >= 45 s idle, every signer audit log has 0 healthcheck
+  entries, cold-device's audit log holds only the seed-declared
+  SIGN_GENESIS_ACCEPTANCE entries (unchanged byte-for-byte across the idle
+  window), and accepted_connections == 1 on the single allowed peer GET_STATS
+  read.
 - Application token hand-off across all four node/app pairs.
 - Second up with existing volumes reuses all keys, genesis and Block 0.
 
@@ -27,6 +29,8 @@ Host tool: Python 3.9 standard library and the docker CLI.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -46,14 +50,17 @@ LOG_PATH = "/tmp/wwaa-topo-smoke.log"
 # existing SQLite DBs) is merged so full-stack warm restart is enforced.
 ENFORCE_LEDGER_WARM_RESTART = False
 
-# Flip to True once SIGNER lands cold_device WWAA_SEED_FILE support emitting
-# cold_acceptances.json so strict bootstrap writes genesis.json (CR-BOOT-07 /
-# CR-0D-COLD-ACCEPT-01).
-ENFORCE_SIGNED_GENESIS_ACCEPTANCES = False
+# Enforced since Round 6: cold-device signs seed acceptances (CR-BOOT-06) and
+# strict bootstrap verifies every signature into genesis.json.
+ENFORCE_SIGNED_GENESIS_ACCEPTANCES = True
 
 # Flip to True once A3's CR-0D-NOMAD-01 fix (principal_view handling empty
 # budgets on a fresh node before Act 3 rebind) is merged.
 ENFORCE_NOMAD_EMPTY_NODE_PAGE = False
+
+# Flip to True once NODE populates `<field>_display` on amount-bearing Local
+# Agent API responses (Ruling 17 / CR-0D-NODE-02, e.g. GET /agent/v1/balances).
+ENFORCE_PUBLISHER_NODE_DISPLAY = False
 
 # Exact public and secret key lengths (bytes) from protocol/wwaa_core/crypto_pq.
 PUBLIC_KEY_LEN = {
@@ -132,6 +139,19 @@ def walk(val, path="$"):
                 secret_hits.append(f"sklen:{path}:{len(val)//2}")
 
 walk(doc)
+acceptances = []
+for acc in g.initial_acceptances:
+    sig_blk = acc.signature_block
+    sig_hex = (sig_blk or {}).get("sig", "")
+    acceptances.append({
+        "acceptance_id": acc.acceptance_id,
+        "account_id": acc.account_id,
+        "cold_root_key_id": acc.cold_root_key_id,
+        "has_signature": sig_blk is not None,
+        "alg": (sig_blk or {}).get("alg"),
+        "key_id": (sig_blk or {}).get("key_id"),
+        "sig_len": len(bytes.fromhex(sig_hex)) if isinstance(sig_hex, str) and sig_hex else 0,
+    })
 print(json.dumps({
     "ok": not secret_hits,
     "secret_hits": secret_hits,
@@ -142,6 +162,8 @@ print(json.dumps({
     "initial_ops": len(g.initial_ledger_ops),
     "bytes": len(g.canonical_bytes),
     "hooks_enabled": g.demo_flags.hooks_enabled,
+    "unsigned_acceptances_allowed": g.demo_flags.unsigned_acceptances_allowed,
+    "acceptances": acceptances,
 }, sort_keys=True))
 """
 
@@ -480,6 +502,324 @@ def validate_validator_public_export(
     if not str(doc.get("key_id", "")).startswith("s512:"):
         return False, "bad key_id %r" % (doc.get("key_id"),)
     return True, "ok 128s public key (%d bytes)" % len(raw_text)
+
+
+def read_container_bytes(root: str, service: str, path: str) -> Tuple[int, bytes]:
+    """Read exact raw bytes of a file inside a running container via base64."""
+    res = compose(
+        root,
+        [
+            "exec",
+            "-T",
+            service,
+            "python",
+            "-S",
+            "-c",
+            "import base64, sys; sys.stdout.write(base64.b64encode(open(sys.argv[1], 'rb').read()).decode('ascii'))",
+            path,
+        ],
+    )
+    if res.returncode != 0:
+        return res.returncode, b""
+    try:
+        return 0, base64.b64decode((res.stdout or "").strip(), validate=True)
+    except ValueError:
+        return 1, b""
+
+
+def service_logs_text(root: str, service: str) -> str:
+    """Return full stdout/stderr log text of one compose service (without prefix)."""
+    res = compose(root, ["logs", "--no-color", "--no-log-prefix", service])
+    return res.stdout or ""
+
+
+def expected_seed_acceptances(seed_doc: Dict[str, Any]) -> Tuple[int, Dict[str, int]]:
+    """Derive expected height-zero acceptance count and per-owner counts from a seed document.
+
+    Reads `royalty_acceptances[*].accepting_accounts` from the seed file baked
+    into the image rather than hard-coding counts or owner names.
+    """
+    if not isinstance(seed_doc, dict):
+        raise ValueError("seed document must be a JSON object")
+    raw_list = seed_doc.get("royalty_acceptances")
+    if not isinstance(raw_list, list):
+        raise ValueError("seed.royalty_acceptances must be a list")
+    owners: Dict[str, int] = {}
+    total = 0
+    for idx, entry in enumerate(raw_list):
+        if not isinstance(entry, dict):
+            raise ValueError("seed.royalty_acceptances[%d] must be an object" % idx)
+        accts = entry.get("accepting_accounts")
+        if not isinstance(accts, list):
+            raise ValueError("seed.royalty_acceptances[%d].accepting_accounts must be a list" % idx)
+        for aidx, acct in enumerate(accts):
+            if not isinstance(acct, str) or not acct.strip():
+                raise ValueError(
+                    "seed.royalty_acceptances[%d].accepting_accounts[%d] must be a non-empty string"
+                    % (idx, aidx)
+                )
+            owners[acct] = owners.get(acct, 0) + 1
+            total += 1
+    return total, owners
+
+
+def validate_cold_seed_audit(
+    audit_bytes_before: bytes,
+    audit_bytes_after: bytes,
+    seed_doc: Dict[str, Any],
+) -> Tuple[bool, str]:
+    """Validate cold-device audit across the Ruling 10 idle window.
+
+    Requirements:
+    - Byte-for-byte unchanged before and after the idle window (health checks
+      never connect to cold.sock or add audit lines).
+    - Holds exactly one SIGN_GENESIS_ACCEPTANCE line per acceptance entry
+      declared in the seed file, for those exact payee owners, and no other
+      line of any op.
+    """
+    if audit_bytes_before != audit_bytes_after:
+        return (
+            False,
+            "idle window changed cold_audit.jsonl (%d -> %d bytes, sha256 %s -> %s)"
+            % (
+                len(audit_bytes_before),
+                len(audit_bytes_after),
+                hashlib.sha256(audit_bytes_before).hexdigest()[:16],
+                hashlib.sha256(audit_bytes_after).hexdigest()[:16],
+            ),
+        )
+    try:
+        expected_count, expected_owners = expected_seed_acceptances(seed_doc)
+    except ValueError as exc:
+        return False, "invalid seed: %s" % exc
+
+    if expected_count == 0:
+        if audit_bytes_after:
+            return False, "seed declares 0 acceptances but audit has %d bytes" % len(audit_bytes_after)
+        return True, "bytes=0 lines=0 expected=0 owners=[] idle_unchanged=True"
+
+    try:
+        text = audit_bytes_after.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return False, "non-utf8 cold audit: %s" % exc
+    raw_lines = text.splitlines()
+    if any(not line.strip() for line in raw_lines):
+        return False, "blank line in cold_audit.jsonl"
+
+    actual_owners: Dict[str, int] = {}
+    for idx, line in enumerate(raw_lines, 1):
+        try:
+            entry = json.loads(line)
+        except ValueError as exc:
+            return False, "malformed JSON on audit line %d: %s" % (idx, exc)
+        if not isinstance(entry, dict):
+            return False, "non-object JSON on audit line %d" % idx
+        op = entry.get("op")
+        if op != "SIGN_GENESIS_ACCEPTANCE":
+            return False, "unexpected op %r on audit line %d (only SIGN_GENESIS_ACCEPTANCE allowed)" % (op, idx)
+        if entry.get("seq") != idx:
+            return False, "non-sequential audit seq %r on line %d" % (entry.get("seq"), idx)
+        if entry.get("result") != "SIGNED" or entry.get("code") is not None:
+            return False, "unexpected result=%r code=%r on line %d" % (entry.get("result"), entry.get("code"), idx)
+        if entry.get("peer_uid") is not None:
+            return False, "unexpected peer_uid=%r on seed acceptance line %d" % (entry.get("peer_uid"), idx)
+        owner = entry.get("account_id")
+        if not isinstance(owner, str) or not owner:
+            return False, "missing account_id on audit line %d" % idx
+        actual_owners[owner] = actual_owners.get(owner, 0) + 1
+
+    unexpected_owners = sorted(set(actual_owners) - set(expected_owners))
+    if unexpected_owners:
+        return (
+            False,
+            "acceptance(s) for owner(s) not declared in seed: %s (expected %s)"
+            % (unexpected_owners, sorted(expected_owners)),
+        )
+    if len(raw_lines) != expected_count or actual_owners != expected_owners:
+        return (
+            False,
+            "acceptance mismatch: lines=%d owners=%s expected_lines=%d expected_owners=%s"
+            % (len(raw_lines), sorted(actual_owners.items()), expected_count, sorted(expected_owners.items())),
+        )
+    return (
+        True,
+        "bytes=%d lines=%d expected=%d owners=%s idle_unchanged=True sha256=%s"
+        % (
+            len(audit_bytes_after),
+            len(raw_lines),
+            expected_count,
+            sorted(actual_owners.items()),
+            hashlib.sha256(audit_bytes_after).hexdigest()[:16],
+        ),
+    )
+
+
+def validate_cold_stats_after_once(
+    stats: Dict[str, Any], seed_doc: Dict[str, Any]
+) -> Tuple[bool, str]:
+    """Validate cold-device GET_STATS after the single allowed-peer stats call."""
+    try:
+        expected_count, expected_owners = expected_seed_acceptances(seed_doc)
+    except ValueError as exc:
+        return False, "invalid seed: %s" % exc
+    if not isinstance(stats, dict):
+        return False, "stats is not an object"
+
+    expected_ops: Dict[str, int] = {"GET_STATS": 1}
+    if expected_count > 0:
+        expected_ops["SIGN_GENESIS_ACCEPTANCE"] = expected_count
+
+    sig_by_owner = stats.get("signatures_by_owner")
+    if not isinstance(sig_by_owner, dict) or any(
+        type(v) is not int or v < 0 for v in sig_by_owner.values()
+    ):
+        return False, "invalid signatures_by_owner: %r" % (sig_by_owner,)
+    nonzero_owners = {k: v for k, v in sig_by_owner.items() if v > 0}
+
+    problems: List[str] = []
+    if stats.get("accepted_connections") != 1:
+        problems.append("accepted_connections=%r!=1" % (stats.get("accepted_connections"),))
+    if stats.get("op_connections") != 0:
+        problems.append("op_connections=%r!=0" % (stats.get("op_connections"),))
+    if stats.get("refused_count") != 0:
+        problems.append("refused_count=%r!=0" % (stats.get("refused_count"),))
+    if stats.get("audit_lines") != expected_count + 1:
+        problems.append("audit_lines=%r!=%d" % (stats.get("audit_lines"), expected_count + 1))
+    if stats.get("signed_count") != expected_count:
+        problems.append("signed_count=%r!=%d" % (stats.get("signed_count"), expected_count))
+    if stats.get("ops") != expected_ops:
+        problems.append("ops=%r!=%r" % (stats.get("ops"), expected_ops))
+    if nonzero_owners != expected_owners:
+        problems.append("nonzero_signatures=%r!=%r" % (nonzero_owners, expected_owners))
+    if problems:
+        return False, "%s stats=%s" % ("; ".join(problems), stats)
+    return True, "expected_audit_lines=%d stats=%s" % (expected_count + 1, stats)
+
+
+def validate_genesis_signed_acceptances(
+    g_info: Dict[str, Any], seed_doc: Dict[str, Any]
+) -> Tuple[bool, str]:
+    """Assert genesis.json carries verified 128s cold-root signatures on every seed acceptance."""
+    try:
+        expected_count, expected_owners = expected_seed_acceptances(seed_doc)
+    except ValueError as exc:
+        return False, "invalid seed: %s" % exc
+    if g_info.get("unsigned_acceptances_allowed") is not False:
+        return False, "unsigned_acceptances_allowed=%r" % (g_info.get("unsigned_acceptances_allowed"),)
+    accs = g_info.get("acceptances")
+    if not isinstance(accs, list):
+        return False, "missing acceptances list"
+    actual_owners: Dict[str, int] = {}
+    for item in accs:
+        if not isinstance(item, dict):
+            return False, "non-dict acceptance entry"
+        acct = item.get("account_id")
+        if not isinstance(acct, str) or not acct:
+            return False, "missing account_id in genesis acceptance"
+        actual_owners[acct] = actual_owners.get(acct, 0) + 1
+        if item.get("has_signature") is not True:
+            return False, "unsigned acceptance for %s (%s)" % (acct, item.get("acceptance_id"))
+        if item.get("alg") != "slh-dsa-shake-128s":
+            return False, "wrong signature alg %r on %s" % (item.get("alg"), item.get("acceptance_id"))
+        if item.get("sig_len") != SLH_128S_SIG_LEN:
+            return False, "wrong sig_len %r on %s" % (item.get("sig_len"), item.get("acceptance_id"))
+        kid = item.get("key_id")
+        if not isinstance(kid, str) or not kid.startswith("s512:") or kid != item.get("cold_root_key_id"):
+            return False, "key_id mismatch on %s: %r vs %r" % (
+                item.get("acceptance_id"),
+                kid,
+                item.get("cold_root_key_id"),
+            )
+    if len(accs) != expected_count or actual_owners != expected_owners:
+        return (
+            False,
+            "genesis acceptances count/owners mismatch: got %d %s expected %d %s"
+            % (len(accs), sorted(actual_owners.items()), expected_count, sorted(expected_owners.items())),
+        )
+    return (
+        True,
+        "count=%d unsigned_allowed=False alg=slh-dsa-shake-128s sig_len=%d owners=%s"
+        % (len(accs), SLH_128S_SIG_LEN, sorted(actual_owners.items())),
+    )
+
+
+def validate_bootstrap_log(log_text: str) -> Tuple[bool, str]:
+    """Assert bootstrap's structured log proves zero refusals and strict acceptance signing."""
+    events: List[Dict[str, Any]] = []
+    for line in log_text.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "event" in obj:
+            events.append(obj)
+    if not events:
+        return False, "no structured JSON event in bootstrap logs"
+    bad = [e for e in events if not e.get("ok") or e.get("event") in ("genesis_error", "genesis_conflict")]
+    if bad:
+        return False, "bootstrap reported refusal/error: %r" % (bad,)
+    last = events[-1]
+    if last.get("event") not in ("genesis_written", "genesis_unchanged"):
+        return False, "unexpected bootstrap event %r" % (last.get("event"),)
+    if last.get("unsigned_acceptances_allowed") is not False:
+        return False, "bootstrap allowed unsigned acceptances: %r" % (last,)
+    return (
+        True,
+        "event=%s ok=%s unsigned_acceptances_allowed=%s bytes=%s"
+        % (last.get("event"), last.get("ok"), last.get("unsigned_acceptances_allowed"), last.get("bytes")),
+    )
+
+
+def classify_publisher_node_display_error(
+    http_status: int, maya_node_logs: str
+) -> Tuple[bool, str]:
+    """Identify CR-0D-NODE-02: maya-node failing validation for missing `<field>_display` fields.
+
+    Returns `(True, summary)` ONLY when HTTP 502 on turnover-oracle-app is backed by
+    a Pydantic ValidationError for missing `*_display` fields in maya-node's own logs.
+    Any other failure returns `(False, reason)` so unrelated bugs stay FAIL.
+    """
+    if http_status != 502:
+        return False, "http status %s != 502" % http_status
+    if "ValidationError" not in maya_node_logs:
+        return False, "maya-node logs show no ValidationError"
+    lines = maya_node_logs.splitlines()
+    missing_display: List[str] = []
+    for idx, line in enumerate(lines):
+        match = re.match(r"^\s*([a-z][a-z0-9_]*_display)\s*$", line)
+        if not match:
+            continue
+        next_line = lines[idx + 1] if idx + 1 < len(lines) else ""
+        if "Field required" in next_line or "type=missing" in next_line:
+            field_name = match.group(1)
+            if field_name not in missing_display:
+                missing_display.append(field_name)
+    if not missing_display:
+        return False, "ValidationError in maya-node logs has no missing *_display fields"
+
+    route = None
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("{") and '"path"' in stripped:
+            try:
+                rec = json.loads(stripped)
+            except ValueError:
+                continue
+            if rec.get("status") == 500 and isinstance(rec.get("path"), str):
+                route = "%s %s" % (rec.get("method", "GET"), rec["path"])
+    if route is None:
+        if "get_balances" in maya_node_logs or "BalanceEntry" in maya_node_logs:
+            route = "GET /agent/v1/balances"
+        else:
+            route = "unknown /agent/v1 route"
+    return (
+        True,
+        "route=%s missing=%s (maya-node HTTP 500 ValidationError -> publisher HTTP 502)"
+        % (route, ",".join(missing_display)),
+    )
 
 
 class _Stop(Exception):
@@ -866,6 +1206,33 @@ def main() -> int:
             "all M1 services plus M2/M3 real nodes and apps healthy",
         )
 
+        # Capture cold-device's baked seed file and cold_audit.jsonl BEFORE the
+        # Ruling 10 idle window so we can prove byte-for-byte immutability later.
+        seed_rc, seed_bytes = read_container_bytes(root, "cold-device", "/etc/wwaa/seed/seed.v1.json")
+        cold_seed_doc: Dict[str, Any] = {}
+        if seed_rc == 0:
+            try:
+                parsed_seed = json.loads(seed_bytes.decode("utf-8"))
+                if isinstance(parsed_seed, dict):
+                    cold_seed_doc = parsed_seed
+            except (UnicodeDecodeError, ValueError):
+                cold_seed_doc = {}
+        note(
+            report,
+            "cold-device-seed-read",
+            seed_rc == 0 and bool(cold_seed_doc),
+            "bytes=%d" % len(seed_bytes),
+        )
+        cold_before_rc, cold_audit_before = read_container_bytes(
+            root, "cold-device", "/var/lib/wwaa/keys/cold_audit.jsonl"
+        )
+        cold_idle_start_t = time.monotonic()
+        report["notes"]["cold_audit_before"] = {
+            "rc": cold_before_rc,
+            "bytes": len(cold_audit_before),
+            "sha256": hashlib.sha256(cold_audit_before).hexdigest(),
+        }
+
         rows = states(root)
         running = sorted(name for name, st, _code in rows if st == "running")
         expected = sorted(
@@ -882,6 +1249,10 @@ def main() -> int:
                 len(match) == 1 and match[0][1] == "exited" and match[0][2] == 0,
                 repr(match),
             )
+        boot_logs = service_logs_text(root, "bootstrap")
+        ok_boot_log, boot_log_detail = validate_bootstrap_log(boot_logs)
+        report["notes"]["bootstrap_log"] = [ln for ln in boot_logs.splitlines() if ln.strip()]
+        note(report, "bootstrap-log-ok", ok_boot_log, boot_log_detail)
         present = {row[0] for row in rows}
         note(report, "profiles-off", "edge-lan" not in present and "ollama-gateway" not in present, "lan/ollama absent")
 
@@ -961,6 +1332,8 @@ def main() -> int:
         )
         code, genesis_first = probe(root, probe_src, "ledger-sequencer", "read", "/etc/wwaa/genesis/genesis.json")
         note(report, "genesis-read", code == 0 and len(genesis_first) == g_info.get("bytes"), "bytes=%d" % len(genesis_first))
+        ok_gen_acc, gen_acc_detail = validate_genesis_signed_acceptances(g_info, cold_seed_doc)
+        note(report, "genesis-signed-acceptances", ok_gen_acc, gen_acc_detail)
 
         # 4. Sequencer health, status route and finalized Block 0 (with real 128s validator signatures)
         code, seq_hz_raw = probe(root, probe_src, "owner-console", "http", "http://ledger-sequencer:7200/healthz")
@@ -1222,6 +1595,36 @@ def main() -> int:
                     msg = "CR-0D-NOMAD-01: principal_view raises ValueError on empty budgets (http %s)" % p_st
                     report["notes"]["nomad_page_known_failure"] = msg
                     print("known-failure host-page-%d %s" % (port, msg), flush=True)
+            elif backend == "turnover-oracle-app":
+                try:
+                    p_st, _p_hdrs, p_body = host_request(port, page_path, "GET")
+                except OSError as exc:
+                    note(report, "host-page-%d" % port, False, str(exc))
+                else:
+                    title = _extract_title(p_body)
+                    if p_st == 200 and want_title.lower() in title.lower():
+                        note(report, "host-page-%d" % port, True, "http %d title=%r" % (p_st, title))
+                    else:
+                        app_logs = service_logs_text(root, "turnover-oracle-app")
+                        maya_logs = service_logs_text(root, "maya-node")
+                        report["notes"]["publisher_page_logs"] = {
+                            "status": p_st,
+                            "title": title,
+                            "turnover_oracle_app": [ln for ln in app_logs.splitlines() if ln.strip()],
+                            "maya_node": [ln for ln in maya_logs.splitlines() if ln.strip()],
+                        }
+                        is_display_err, reason = classify_publisher_node_display_error(p_st, maya_logs)
+                        if not ENFORCE_PUBLISHER_NODE_DISPLAY and is_display_err:
+                            msg = "CR-0D-NODE-02: %s" % reason
+                            report["notes"]["publisher_page_known_failure"] = msg
+                            print("known-failure host-page-%d %s" % (port, msg), flush=True)
+                        else:
+                            note(
+                                report,
+                                "host-page-%d" % port,
+                                False,
+                                "http %d title=%r (%s)" % (p_st, title, reason),
+                            )
             else:
                 try:
                     p_st, _p_hdrs, p_body = host_request(port, page_path, "GET")
@@ -1312,14 +1715,15 @@ def main() -> int:
             "v3=%s seq_status=%s seq=%s" % (v3_state, seq_hz2.get("status"), seq_hz2.get("latest_checkpoint_seq")),
         )
 
-        # 11. Ruling 10: wait until >= 45 s idle since stack ready, then verify ZERO healthcheck
-        #     audit entries and accepted_connections == 1 on the single allowed peer GET_STATS read.
-        elapsed_since_ready = time.monotonic() - stack_ready_t
+        # 11. Ruling 10: wait until >= 45 s idle since cold_audit_before capture, then verify ZERO
+        #     healthcheck audit entries on signers, byte-for-byte unchanged seed-only audit on
+        #     cold-device, and accepted_connections == 1 on the single allowed peer GET_STATS read.
+        elapsed_since_ready = time.monotonic() - cold_idle_start_t
         if elapsed_since_ready < 45.0:
             sleep_for = 45.0 - elapsed_since_ready
             print("waiting %.1fs to complete 45s Ruling 10 idle window" % sleep_for, flush=True)
             time.sleep(sleep_for)
-        idle_window_s = round(time.monotonic() - stack_ready_t, 2)
+        idle_window_s = round(time.monotonic() - cold_idle_start_t, 2)
         report["notes"]["ruling10_idle_window_s"] = idle_window_s
         print("ruling10_idle_window_s %s" % idle_window_s, flush=True)
 
@@ -1406,26 +1810,44 @@ def main() -> int:
         code, cold_ready = probe(root, probe_src, "cold-device", "read", "/tmp/cold.ready")
         note(report, "ready-cold", code == 0 and cold_ready.strip() == "ready", cold_ready.strip())
 
-        cold_audit_size = next((item["size"] for item in cold_entries if item["name"] == "cold_audit.jsonl"), 0)
+        cold_after_rc, cold_audit_after = read_container_bytes(
+            root, "cold-device", "/var/lib/wwaa/keys/cold_audit.jsonl"
+        )
+        report["notes"]["cold_audit_after"] = {
+            "rc": cold_after_rc,
+            "bytes": len(cold_audit_after),
+            "sha256": hashlib.sha256(cold_audit_after).hexdigest(),
+        }
+        if cold_before_rc == 0 and cold_after_rc == 0 and cold_seed_doc:
+            ok_cold_audit, cold_audit_detail = validate_cold_seed_audit(
+                cold_audit_before, cold_audit_after, cold_seed_doc
+            )
+        else:
+            ok_cold_audit = False
+            cold_audit_detail = "read failed before_rc=%s after_rc=%s seed=%s" % (
+                cold_before_rc,
+                cold_after_rc,
+                bool(cold_seed_doc),
+            )
         note(
             report,
-            "ruling10-audit-empty-cold",
-            cold_audit_size == 0,
-            "idle=%.1fs audit_bytes=%d" % (idle_window_s, cold_audit_size),
+            "ruling10-audit-seed-only-cold",
+            ok_cold_audit,
+            "idle=%.1fs %s" % (idle_window_s, cold_audit_detail),
         )
         scode, stext = probe(root, probe_src, "owner-console", "signer-stats", "/run/wwaa/cold.sock", "sam")
         creply = json.loads(stext) if scode == 0 and stext.startswith("{") else {}
         cstats = creply.get("stats") or {}
+        if scode == 0 and creply.get("result") == "SIGNED" and cold_seed_doc:
+            ok_cold_stats, cold_stats_detail = validate_cold_stats_after_once(cstats, cold_seed_doc)
+        else:
+            ok_cold_stats = False
+            cold_stats_detail = "scode=%s result=%r stats=%s" % (scode, creply.get("result"), cstats)
         note(
             report,
             "ruling10-accepted-once-cold",
-            scode == 0
-            and creply.get("result") == "SIGNED"
-            and cstats.get("accepted_connections") == 1
-            and cstats.get("refused_count") == 0
-            and cstats.get("op_connections") == 0
-            and cstats.get("audit_lines") == 1,
-            "stats=%s" % cstats,
+            ok_cold_stats,
+            cold_stats_detail,
         )
 
         code, ls_cold_pub = probe(root, probe_src, "cold-device", "ls", "/var/lib/wwaa/pub")
