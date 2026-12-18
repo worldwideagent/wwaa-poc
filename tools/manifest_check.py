@@ -76,6 +76,16 @@ TOKEN_PAIRS = {
     "nomad-token": ("nomad-node", "nomad-client-app"),
     "maya-token": ("maya-node", "turnover-oracle-app"),
 }
+HOOKS_TOKEN_SERVICES = {
+    "sam-node",
+    "nomad-node",
+    "alex-node",
+    "maya-node",
+    "ledger-sequencer",
+}
+CONTROL_TOKEN_SERVICES = {"scenario-runner"}
+HOOKS_TOKEN_EXPR = "${WWAA_HOOKS_TOKEN:-}"
+DEMO_HOOKS_EXPR = "${WWAA_DEMO_HOOKS:-0}"
 _MODULE_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
@@ -178,9 +188,18 @@ def validate_manifest(manifest):
         if service.get("cap_add") and name != "vol-init":
             bad("%s adds capabilities" % name)
         senv = service.get("environment") or {}
-        for secret_env in ("WWAA_APP_TOKEN", "WWAA_HOOKS_TOKEN", "WWAA_CONTROL_TOKEN"):
-            if secret_env in senv:
-                bad("%s must not set secret env %s" % (name, secret_env))
+        if "WWAA_APP_TOKEN" in senv:
+            bad("%s must not set secret env WWAA_APP_TOKEN" % name)
+        if "WWAA_HOOKS_TOKEN" in senv:
+            if name not in HOOKS_TOKEN_SERVICES:
+                bad("%s must not set WWAA_HOOKS_TOKEN" % name)
+            elif str(senv.get("WWAA_HOOKS_TOKEN")) != HOOKS_TOKEN_EXPR:
+                bad("%s WWAA_HOOKS_TOKEN must be %s (never a literal value)" % (name, HOOKS_TOKEN_EXPR))
+        if "WWAA_CONTROL_TOKEN" in senv:
+            if name not in CONTROL_TOKEN_SERVICES:
+                bad("%s must not set WWAA_CONTROL_TOKEN" % name)
+            elif str(senv.get("WWAA_CONTROL_TOKEN")) != HOOKS_TOKEN_EXPR:
+                bad("%s WWAA_CONTROL_TOKEN must be %s (never a literal value)" % (name, HOOKS_TOKEN_EXPR))
         if service.get("milestone") == "M1":
             for dep in service.get("depends_on") or []:
                 dep_svc = services.get(dep.get("service")) or {}
@@ -214,8 +233,18 @@ def validate_manifest(manifest):
             ):
                 if req_key not in senv or not str(senv.get(req_key)).strip():
                     bad("%s missing required agent_node env %s" % (name, req_key))
-            if str(senv.get("WWAA_DEMO_HOOKS")) != "0":
-                bad("%s must keep WWAA_DEMO_HOOKS=0 in this round" % name)
+            if str(senv.get("WWAA_DEMO_HOOKS")) != DEMO_HOOKS_EXPR:
+                bad("%s must set WWAA_DEMO_HOOKS=%s (off by default, PLAN rule 14)" % (name, DEMO_HOOKS_EXPR))
+            if str(senv.get("WWAA_HOOKS_TOKEN")) != HOOKS_TOKEN_EXPR:
+                bad("%s must set WWAA_HOOKS_TOKEN=%s" % (name, HOOKS_TOKEN_EXPR))
+        if name == "ledger-sequencer" and service.get("image") != "wwaa-poc/stub:local":
+            if str(senv.get("WWAA_DEMO_HOOKS")) != DEMO_HOOKS_EXPR:
+                bad("%s must set WWAA_DEMO_HOOKS=%s (off by default, PLAN rule 14)" % (name, DEMO_HOOKS_EXPR))
+            if str(senv.get("WWAA_HOOKS_TOKEN")) != HOOKS_TOKEN_EXPR:
+                bad("%s must set WWAA_HOOKS_TOKEN=%s" % (name, HOOKS_TOKEN_EXPR))
+        if name == "scenario-runner" and service.get("image") != "wwaa-poc/stub:local":
+            if str(senv.get("WWAA_CONTROL_TOKEN")) != HOOKS_TOKEN_EXPR:
+                bad("%s must set WWAA_CONTROL_TOKEN=%s" % (name, HOOKS_TOKEN_EXPR))
         if service.get("image") != "wwaa-poc/stub:local" and service.get("plane") == "application":
             for req_key in ("WWAA_NODE_URL", "WWAA_APP_TOKEN_FILE", "WWAA_PUBLIC_ORIGIN"):
                 if not str(senv.get(req_key) or "").strip():

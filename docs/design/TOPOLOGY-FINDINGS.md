@@ -14,6 +14,60 @@ the compose split and the token hand-off volumes come from the PoC brief
 
 ---
 
+## Round 7: Interpolated demo hooks, `make web`, and `/demo/v1/log` smoke probe (Ruling 22)
+
+Round 7 wires governed demo hooks through Compose so one host invocation (`make web`)
+enables `bootstrap`, `ledger-sequencer`, the four agent nodes, and `scenario-runner`
+together with an ephemeral per-run bearer token while plain `make up` stays hooks-off
+(PLAN.md rule 14, `SERVICE-CONTRACTS.md`, and Ruling 22):
+
+- **Compose environment interpolation (instead of a token file)**:
+  - `sam-node`, `nomad-node`, `alex-node`, `maya-node`: `"WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}"`
+    and `"WWAA_HOOKS_TOKEN": "${WWAA_HOOKS_TOKEN:-}"`.
+  - `ledger-sequencer`: keeps `"WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}"` and adds
+    `"WWAA_HOOKS_TOKEN": "${WWAA_HOOKS_TOKEN:-}"`.
+  - `scenario-runner`: keeps `"WWAA_DEMO_FIXTURE_STATE": "off"` and adds
+    `"WWAA_CONTROL_TOKEN": "${WWAA_HOOKS_TOKEN:-}"` plus IP-literal hook base URLs on the
+    `hooks` network matching `WWAA_LEDGER_URL` (`WWAA_SEQUENCER_HOOK_URL` `.19:7900`,
+    `WWAA_SAM_HOOK_URL` `.20:7900`, `WWAA_ALEX_HOOK_URL` `.22:7900`).
+  - Why environment interpolation rather than a mounted token file: the Rule 14 stack probe
+    (`tools/stack_probe/hooks.py`) reads `WWAA_HOOKS_TOKEN` from `ledger-sequencer`'s
+    environment, and the Rule 9 runner-isolation probe (`tools/stack_probe/snippets.py`)
+    flags any token file in `scenario-runner`. Host `docker inspect` visibility of this
+    per-run demo token is recorded as a local demo limitation per Ruling 22; application
+    bearer tokens (`WWAA_APP_TOKEN`) remain strictly file-only on per-pair `*-token`
+    volumes and are banned from every service environment.
+- **Manifest enforcement (`tools/manifest_check.py`)**:
+  - `WWAA_HOOKS_TOKEN` is accepted only as the exact interpolation string
+    `${WWAA_HOOKS_TOKEN:-}` and only on `sam-node`, `nomad-node`, `alex-node`, `maya-node`,
+    and `ledger-sequencer`.
+  - `WWAA_CONTROL_TOKEN` is accepted only as `${WWAA_HOOKS_TOKEN:-}` and only on
+    `scenario-runner`.
+  - Any literal value, non-empty default, or token key on any other service fails validation;
+    `WWAA_APP_TOKEN` remains banned everywhere.
+  - All four real agent nodes and `ledger-sequencer` must declare
+    `WWAA_DEMO_HOOKS=${WWAA_DEMO_HOOKS:-0}` (hard-coded `"0"` or `"1"` fails).
+- **`make web` target (`mk/0D.mk`)**:
+  - Invokes `WWAA_DEMO_HOOKS=1 WWAA_HOOKS_TOKEN=$$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))') $(MAKE) up`.
+  - Never wipes volumes and never writes the token to `.env` or into the repository.
+  - Prints a notice that switching an existing hooks-off stack requires `make down VOLUMES=1`
+    first, preserving `bootstrap`'s refusal when `genesis.json` already records a different
+    `demo_flags.hooks_enabled` value (`protocol/wwaa_services/bootstrap/genesis.py`).
+  - Plain `make up` leaves `WWAA_DEMO_HOOKS` unset (`0`) and `WWAA_HOOKS_TOKEN` empty.
+- **Smoke route fix (`deploy/smoke/topo_smoke.py`)**:
+  - Updated lines 1542 and 1546 to probe `/demo/v1/log` (the frozen hooks contract path)
+    rather than `/hooks/v1/log`.
+- **Merge-order dependency (`CTRL`)**:
+  - `CTRL` (round updating `scenarios/control/__main__.py` so empty `WWAA_CONTROL_TOKEN`
+    with configured hook URLs falls back to `InMemoryControlPort.for_state("off")`) must
+    land before running plain `make up` against these compose files; otherwise the older
+    `build_runtime_port` raises `ValueError` and leaves `scenario-runner` unhealthy.
+- **Stack verification**: Not run in this round per brief (the integrator builds images and
+  runs `make down VOLUMES=1 && make web`, Act 1, and `make boundaries-stack RULE=14` for
+  both hooks-on and hooks-off).
+
+---
+
 ## Round 6: Signed genesis acceptances enforced, cold-device Ruling 10 seed-audit check, `CR-0D-NODE-02`, and published-page addressing
 
 Round 6 integrates `SIGNER` round 5 (seed-time `SIGN_GENESIS_ACCEPTANCE` signing in

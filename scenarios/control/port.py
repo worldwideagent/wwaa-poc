@@ -1,16 +1,15 @@
 """ControlPort: the narrow boundary between the demo control page and demo hooks.
 
-Because the node-side and sequencer-side demo-control listeners (separate
-listener on the harness-only ``hooks`` network, closed list of controls, own
-token, forward-only clock, every use recorded in the ledger journal; PLAN.md
-Rule 14) are built in later work packages, the demo control page depends only
-on this small ``Protocol`` interface.
+The demo control page depends only on this small ``Protocol``. It does not
+import protocol code. PLAN.md rule 14 still holds: separate listener, own
+token, closed list, forward-only clock, every use journaled, 404 when off.
 
 Implementations:
 - ``InMemoryControlPort`` (``scenarios.control.fixture_port``): deterministic
   in-memory fixture for tests and standalone demo mode.
-- ``HttpControlPort`` (``scenarios.control.http_port``): HTTP adapter targeting
-  the ``hooks`` and ``harness`` endpoints defined in Reference C3 section 8.
+- ``HttpControlPort`` (``scenarios.control.http_port``): HTTP adapter for the
+  frozen hooks routes (``GET /demo/v1/log``, ``POST /demo/v1/clock/advance``,
+  ``POST /demo/v1/faults``) and the red-team actor on the harness network.
 
 There is deliberately NO method on ``ControlPort`` to move the clock backwards
 or to call any application endpoint.

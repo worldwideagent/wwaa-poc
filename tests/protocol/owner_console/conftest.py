@@ -36,10 +36,13 @@ from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import build_root_mandate, key_id_for_record, make_key_record
 from wwaa_core.types import record_digest, validate
 from wwaa_ledger.quorum import SigningProfile
+from wwaa_services.agent_node.api_contract import ApprovalStatusName
 from wwaa_services.agent_node.border_contract import ServiceProblemError, SyncASGITransport
 from wwaa_services.agent_node.mesh_contract import (
     ActionApprovalCard,
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
+    ApprovalRequestSummary,
     AssetLimitSummary,
     MandateApprovalCard,
     OwnerApprovalAck,
@@ -357,6 +360,24 @@ class FakeOwnerBackend:
 
     def add_card(self, card: ApprovalRequestCardResponse) -> None:
         self.cards[card.approval_request_digest] = card
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        return ApprovalRequestsListResponse(
+            requests=[
+                ApprovalRequestSummary(
+                    approval_request_digest=card.approval_request_digest,
+                    kind=card.kind,
+                    account_id=card.account_id,
+                    status=card.status,
+                )
+                for card in self.cards.values()
+                if status is None or card.status == status
+            ]
+        )
 
     def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         card = self.cards.get(approval_request_digest)

@@ -2,3 +2,4 @@
 # Entries are case-insensitive whole tokens and must name a specific non-application meaning.
 # Example (inactive): protocol/wwaa_services/network.py<TAB>host<TAB>TCP endpoint hostname, not a party.
 # Every active entry must match at least one occurrence; stale entries fail the lint.
+protocol/wwaa_services/inspector/static/vendor/htmx.min.js	host	Vendored htmx 2.0.11 (0BSD), byte-identical to third_party/htmx/htmx.min.js (checked by HTMX002): the browser URL host (location.host), not a party.

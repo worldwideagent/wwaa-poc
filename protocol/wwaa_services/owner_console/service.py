@@ -684,30 +684,77 @@ class OwnerConsoleService:
             ) from exc
         return card
 
+    def _discover_pending_digests(
+        self,
+        *,
+        owner_filter: str | None,
+        poll_nodes: list[str],
+    ) -> list[tuple[str, str]]:
+        """Poll nodes via ``GET /owner/v1/approval-requests?status=PENDING`` (Ruling 22).
+
+        Summaries are discovery hints only; every returned digest still passes
+        through ``fetch_verified_card`` for authorization and canonical-bytes
+        verification (Ruling 14). Unreachable or erroring nodes are skipped so
+        the inbox renders HTTP 200 with reachable nodes' items.
+        """
+        discovered: list[tuple[str, str]] = []
+        for node_id in poll_nodes:
+            client = self._owner_clients.get(node_id)
+            if client is None:
+                continue
+            try:
+                pending_resp = client.list_approval_requests(status="PENDING")
+            except (ServiceClientError, httpx.HTTPError):
+                continue
+            for summary in pending_resp.requests:
+                if owner_filter is not None and summary.account_id != owner_filter:
+                    continue
+                if summary.status != "PENDING":
+                    continue
+                discovered.append((summary.approval_request_digest, node_id))
+        return discovered
+
     def list_inbox(
         self,
         *,
         owner_filter: str | None = None,
     ) -> tuple[list[InboxItemView], list[OutcomeEntry]]:
         """Return verified inbox items and recent audit entries, optionally filtered by owner."""
+        candidate_nodes_for_owner = (
+            self._candidate_nodes_for_owner(owner_filter)
+            if owner_filter is not None
+            else None
+        )
+        allowed_nodes = (
+            set(candidate_nodes_for_owner)
+            if candidate_nodes_for_owner is not None
+            else None
+        )
+
+        if self._pending_digests_provider is not None:
+            discovered = self._pending_digests_provider(owner_filter)
+        else:
+            poll_nodes = (
+                candidate_nodes_for_owner
+                if candidate_nodes_for_owner is not None
+                else sorted(self._owner_clients)
+            )
+            discovered = self._discover_pending_digests(
+                owner_filter=owner_filter,
+                poll_nodes=poll_nodes,
+            )
+
         candidates: list[tuple[str, str]] = []
         seen: set[str] = set()
-        if self._pending_digests_provider is not None:
-            for dig, nid in self._pending_digests_provider(owner_filter):
-                if dig not in seen:
-                    seen.add(dig)
-                    self._known_digests[dig] = nid
-                    candidates.append((dig, nid))
+        for dig, nid in discovered:
+            if dig not in seen:
+                seen.add(dig)
+                self._known_digests[dig] = nid
+                candidates.append((dig, nid))
         for dig, nid in list(self._known_digests.items()):
             if dig not in seen:
                 seen.add(dig)
                 candidates.append((dig, nid))
-
-        allowed_nodes = (
-            set(self._candidate_nodes_for_owner(owner_filter))
-            if owner_filter is not None
-            else None
-        )
 
         items: list[InboxItemView] = []
         for dig, nid in candidates:

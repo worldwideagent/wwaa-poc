@@ -347,7 +347,7 @@ def create_app(
 
     @app.get("/static/vendor/htmx.min.js", include_in_schema=False)
     def htmx() -> FileResponse:
-        asset = Path(__file__).resolve().parents[3] / "third_party" / "htmx" / "htmx.min.js"
+        asset = _PACKAGE_DIR / "static" / "vendor" / "htmx.min.js"
         if not asset.is_file():
             raise HTTPException(status_code=503, detail="Vendored polling asset is unavailable")
         return FileResponse(asset, media_type="text/javascript")

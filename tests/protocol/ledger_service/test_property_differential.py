@@ -11,8 +11,9 @@ on every step:
 4. No caller input ever puts the sequencer into a halted state.
 
 Environment variable ``WWAA_LEDGER_PROP_EXAMPLES`` controls the Hypothesis
-``max_examples`` count (default ``6`` for the fast tier; set higher for deeper
-property runs).
+``max_examples`` count (default ``6`` random sequences of ``5-8`` steps for
+the fast tier, plus the explicit ``@example`` sequences that always run; set
+higher for deeper property runs).
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from __future__ import annotations
 import os
 import secrets
 import threading
-import time
 from collections import defaultdict
 from typing import Any
 
@@ -57,7 +57,7 @@ from .test_recheck1_repro import _make_terms, _snapshot_state
 from .test_recheck2_repro import _sign_bilateral_disposition, _sign_two_party_obs_statement
 
 PROP_EXAMPLES_ENV = "WWAA_LEDGER_PROP_EXAMPLES"
-DEFAULT_PROP_EXAMPLES = 4
+DEFAULT_PROP_EXAMPLES = 6
 
 
 def _configured_examples() -> int:
@@ -121,7 +121,7 @@ _STEP_STRATEGY = st.one_of(
     ),
 )
 
-_SEQUENCE_STRATEGY = st.lists(_STEP_STRATEGY, min_size=4, max_size=7)
+_SEQUENCE_STRATEGY = st.lists(_STEP_STRATEGY, min_size=5, max_size=8)
 
 
 def _assert_replicas_and_conservation(ledger: Any) -> None:
@@ -638,77 +638,227 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 t2 = threading.Thread(target=_send_clk)
                 t1.start()
                 t2.start()
-                deadline = time.monotonic() + 5.0
-                while seq_svc.batch_queue_size() < 2 and time.monotonic() < deadline:
-                    time.sleep(0.005)
-                seq_svc.release_batcher()
-                t1.join(timeout=15.0)
-                t2.join(timeout=15.0)
+                try:
+                    seq_svc.wait_for_batch_queue(2)
+                    assert seq_svc.batch_queue_size() == 2
+                finally:
+                    seq_svc.release_batcher()
+                    t1.join()
+                    t2.join()
                 assert not errs, f"co-batched registration+clock failed: {errs}"
                 assert out["reg"].checkpoint_seq == out["clk"].checkpoint_seq
 
             elif kind == "cobatch_conflict":
-                # T13/T14: two individually valid 800M holds under the 1,500M session mandate
-                # queued into ONE batch: each passes prefix checks and passes alone, together they
-                # conflict on mandate budget so the sequencer rejects one without halting.
-                t_c1, _ = _make_terms(
-                    ledger.genesis,
-                    holds=[
-                        {
-                            "hold_id": f"hold-p-cb1-{step_idx}-{secrets.token_hex(2)}",
-                            "amount": "800000000",
-                            "release_rule_digest": rule_rel,
-                            "max_hold_epochs": "24",
-                            "default_action": "release",
-                        }
-                    ],
-                    tag=f"cb1-{step_idx}",
-                )
-                t_c2, _ = _make_terms(
-                    ledger.genesis,
-                    holds=[
-                        {
-                            "hold_id": f"hold-p-cb2-{step_idx}-{secrets.token_hex(2)}",
-                            "amount": "800000000",
-                            "release_rule_digest": rule_rel,
-                            "max_hold_epochs": "24",
-                            "default_action": "release",
-                        }
-                    ],
-                    tag=f"cb2-{step_idx}",
-                )
-                op_c1 = f"op-p-cb1-{step_idx}"
-                op_c2 = f"op-p-cb2-{step_idx}"
-                env_c1 = sign_wwap_envelope(
-                    crypto_rig,
-                    ledger.genesis,
-                    account_id="sam",
-                    payload_type="terms",
-                    payload=t_c1,
-                    operation_id=op_c1,
-                    mandate_digest=sam_mandate,
-                )
-                env_c2 = sign_wwap_envelope(
-                    crypto_rig,
-                    ledger.genesis,
-                    account_id="sam",
-                    payload_type="terms",
-                    payload=t_c2,
-                    operation_id=op_c2,
-                    mandate_digest=sam_mandate,
-                )
+                # T13/U9: two individually valid holds queued into ONE batch whose sum exceeds
+                # the mandate's remaining budget so staged execution refuses the second with
+                # BUDGET_EXCEEDED in that same block without halting.
                 seq_svc = ledger._sequencer  # noqa: SLF001
-                seq_svc.hold_batcher()
-                cb_res: dict[str, Any] = {}
-                cb_errs: list[Exception] = []
+                b_row = seq_svc._journal.budget_for("sam", sam_mandate)  # noqa: SLF001
+                sam_acct = client.get_ledger_account("sam")
+                spendable_live = sum(
+                    parse_amount(a.live) for a in sam_acct.accounts if a.kind == "spendable"
+                )
+                rem_budget = (
+                    0 if b_row is None else max(0, b_row.cap - (b_row.in_flight + b_row.spent))
+                )
+                # Pick hold_amt so one hold fits within both remaining budget and spendable balance
+                # (including carry), while two holds together exceed remaining budget.
+                hold_amt = (rem_budget * 6) // 10
+                if hold_amt >= 1_000_000 and spendable_live >= hold_amt + (hold_amt // 50) + 1000:
+                    t_c1, _ = _make_terms(
+                        ledger.genesis,
+                        holds=[
+                            {
+                                "hold_id": f"hold-p-cb1-{step_idx}-{secrets.token_hex(2)}",
+                                "amount": str(hold_amt),
+                                "release_rule_digest": rule_rel,
+                                "max_hold_epochs": "24",
+                                "default_action": "release",
+                            }
+                        ],
+                        tag=f"cb1-{step_idx}",
+                    )
+                    t_c2, _ = _make_terms(
+                        ledger.genesis,
+                        holds=[
+                            {
+                                "hold_id": f"hold-p-cb2-{step_idx}-{secrets.token_hex(2)}",
+                                "amount": str(hold_amt),
+                                "release_rule_digest": rule_rel,
+                                "max_hold_epochs": "24",
+                                "default_action": "release",
+                            }
+                        ],
+                        tag=f"cb2-{step_idx}",
+                    )
+                    op_c1 = f"op-p-cb1-{step_idx}"
+                    op_c2 = f"op-p-cb2-{step_idx}"
+                    env_c1 = sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_c1,
+                        operation_id=op_c1,
+                        mandate_digest=sam_mandate,
+                    )
+                    env_c2 = sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_c2,
+                        operation_id=op_c2,
+                        mandate_digest=sam_mandate,
+                    )
+                    head_before_cb = parse_index(client.get_latest_checkpoint().body["sequence"])
+                    seq_svc.hold_batcher()
+                    cb_res: dict[str, Any] = {}
+                    cb_errs: list[Exception] = []
 
-                def _send_cb(
+                    def _send_cb(
+                        k: str,
+                        oid: str,
+                        env_obj: dict[str, Any],
+                        idk: str,
+                        _res: dict[str, Any] = cb_res,
+                        _errs: list[Exception] = cb_errs,
+                    ) -> None:
+                        try:
+                            _res[k] = client.submit_ledger_op(
+                                LedgerOpRequest(operation_id=oid, envelope=env_obj),
+                                idempotency_key=idk,
+                            )
+                        except Exception as exc:  # pragma: no cover
+                            _errs.append(exc)
+
+                    th_a = threading.Thread(target=_send_cb, args=("1", op_c1, env_c1, f"idem-{op_c1}"))
+                    th_b = threading.Thread(target=_send_cb, args=("2", op_c2, env_c2, f"idem-{op_c2}"))
+                    th_a.start()
+                    th_b.start()
+                    try:
+                        seq_svc.wait_for_batch_queue(2)
+                        assert seq_svc.batch_queue_size() == 2
+                    finally:
+                        seq_svc.release_batcher()
+                        th_a.join()
+                        th_b.join()
+                    assert not cb_errs, f"co-batched conflict raised unexpectedly: {cb_errs}"
+                    assert sorted([cb_res["1"].status, cb_res["2"].status]) == ["FINAL", "REJECTED"]
+                    fin_cb = cb_res["1"] if cb_res["1"].status == "FINAL" else cb_res["2"]
+                    rej_cb = cb_res["1"] if cb_res["1"].status == "REJECTED" else cb_res["2"]
+                    from wwaa_core.errors import ReasonCode
+
+                    assert ReasonCode.BUDGET_EXCEEDED in rej_cb.reason_codes
+                    assert parse_index(fin_cb.checkpoint_seq or "0") == head_before_cb + 1
+                    assert parse_index(client.get_latest_checkpoint().body["sequence"]) == head_before_cb + 1
+                    prop_cb = seq_svc._store.get_proposal_archive(head_before_cb + 1)  # noqa: SLF001
+                    assert prop_cb is not None and len(prop_cb["transactions"]) == 1
+
+            elif kind == "precheck_validator_refusal":
+                # T14/U9: two individually valid ops co-batched into ONE block; both pass
+                # prefix checks and sequencer planning, and _validator_precheck refuses the
+                # second op when the first is already present, leaving op 1 FINAL and unhalted.
+                import wwaa_services.ledger_node.sequencer.service as seq_mod
+                from wwaa_core.errors import ReasonCode
+                from wwaa_services.ledger_node.sequencer.translation import TranslationRejected
+
+                marked_a = validate(
+                    "royalty_policy",
+                    {
+                        "schema": "wwaa-poc/royalty_policy/1",
+                        "bom_revision_digest": digest_text(
+                            digest("wwaa-poc/v1/spine.bom", f"precheck-a-{step_idx}".encode())
+                        ),
+                        "license_digest": digest_text(
+                            digest("wwaa-poc/v1/rights.grant", f"precheck-a-{step_idx}".encode())
+                        ),
+                        "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "pool_account_id": "maya",
+                        "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "cascade": "NONE",
+                    },
+                )
+                marked_b = validate(
+                    "royalty_policy",
+                    {
+                        "schema": "wwaa-poc/royalty_policy/1",
+                        "bom_revision_digest": digest_text(
+                            digest("wwaa-poc/v1/spine.bom", f"precheck-b-{step_idx}".encode())
+                        ),
+                        "license_digest": digest_text(
+                            digest("wwaa-poc/v1/rights.grant", f"precheck-b-{step_idx}".encode())
+                        ),
+                        "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "pool_account_id": "maya",
+                        "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "cascade": "NONE",
+                    },
+                )
+                op_pre_a = f"op-p-precheck-a-{step_idx}"
+                op_pre_b = f"op-p-precheck-b-{step_idx}"
+                env_pre_a = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="royalty_policy",
+                    payload=marked_a,
+                    operation_id=op_pre_a,
+                )
+                env_pre_b = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="royalty_policy",
+                    payload=marked_b,
+                    operation_id=op_pre_b,
+                )
+                head_before_pre = parse_index(client.get_latest_checkpoint().body["sequence"])
+                orig_exec = seq_mod.execute_verified_envelopes
+                called = {"first": False, "refused_second": False}
+
+                def _refuse_second(
+                    _orig: Any = orig_exec,
+                    _ma: dict[str, Any] = marked_a,
+                    _mb: dict[str, Any] = marked_b,
+                    _called: dict[str, bool] = called,
+                    **kwargs: Any,
+                ) -> list[dict[str, Any]]:
+                    meta_arg = kwargs.get("meta")
+                    existing_boms = {
+                        str(p.get("bom_revision_digest", ""))
+                        for p in getattr(meta_arg, "royalty_policies", {}).values()
+                    }
+                    for e in kwargs.get("envelopes", ()):
+                        if e.get("type") == "royalty_policy":
+                            bom = str(e["payload"]["bom_revision_digest"])
+                            if bom in {_ma["bom_revision_digest"], _mb["bom_revision_digest"]}:
+                                other = (
+                                    _mb["bom_revision_digest"]
+                                    if bom == _ma["bom_revision_digest"]
+                                    else _ma["bom_revision_digest"]
+                                )
+                                if other in existing_boms:
+                                    _called["refused_second"] = True
+                                    raise TranslationRejected(
+                                        ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                                        "property test same-batch precheck refusal",
+                                        authenticated=False,
+                                    )
+                                _called["first"] = True
+                    return _orig(**kwargs)
+
+                seq_svc = ledger._sequencer  # noqa: SLF001
+                pre_res: dict[str, Any] = {}
+                pre_errs: list[Exception] = []
+
+                def _send_pre(
                     k: str,
                     oid: str,
                     env_obj: dict[str, Any],
                     idk: str,
-                    _res: dict[str, Any] = cb_res,
-                    _errs: list[Exception] = cb_errs,
+                    _res: dict[str, Any] = pre_res,
+                    _errs: list[Exception] = pre_errs,
                 ) -> None:
                     try:
                         _res[k] = client.submit_ledger_op(
@@ -718,82 +868,31 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     except Exception as exc:  # pragma: no cover
                         _errs.append(exc)
 
-                th_a = threading.Thread(target=_send_cb, args=("1", op_c1, env_c1, f"idem-{op_c1}"))
-                th_b = threading.Thread(target=_send_cb, args=("2", op_c2, env_c2, f"idem-{op_c2}"))
-                th_a.start()
-                th_b.start()
-                deadline = time.monotonic() + 5.0
-                while seq_svc.batch_queue_size() < 2 and time.monotonic() < deadline:
-                    time.sleep(0.005)
-                seq_svc.release_batcher()
-                th_a.join(timeout=15.0)
-                th_b.join(timeout=15.0)
-                assert not cb_errs, f"co-batched conflict raised unexpectedly: {cb_errs}"
-                assert "REJECTED" in {cb_res["1"].status, cb_res["2"].status}
-
-            elif kind == "precheck_validator_refusal":
-                # T14: reserved-prefix check and sequencer planning pass, validators' function refuses
-                # -> only _validator_precheck stops it before batching, leaving state unchanged and unhalted.
-                import wwaa_services.ledger_node.sequencer.service as seq_mod
-                from wwaa_core.errors import ReasonCode
-                from wwaa_services.ledger_node.sequencer.translation import TranslationRejected
-
-                marked = validate(
-                    "royalty_policy",
-                    {
-                        "schema": "wwaa-poc/royalty_policy/1",
-                        "bom_revision_digest": digest_text(
-                            digest("wwaa-poc/v1/spine.bom", f"precheck-{step_idx}".encode())
-                        ),
-                        "license_digest": digest_text(
-                            digest("wwaa-poc/v1/rights.grant", f"precheck-{step_idx}".encode())
-                        ),
-                        "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
-                        "pool_account_id": "maya",
-                        "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
-                        "cascade": "NONE",
-                    },
-                )
-                op_pre = f"op-p-precheck-{step_idx}"
-                env_pre = sign_wwap_envelope(
-                    crypto_rig,
-                    ledger.genesis,
-                    account_id="sam",
-                    payload_type="royalty_policy",
-                    payload=marked,
-                    operation_id=op_pre,
-                )
-                snap_before = _snapshot_state(ledger, holds=all_hids)
-                orig_exec = seq_mod.execute_verified_envelopes
-                called = {"hit": False}
-
-                def _refuse_once(
-                    _orig: Any = orig_exec,
-                    _marked: dict[str, Any] = marked,
-                    _called: dict[str, bool] = called,
-                    **kwargs: Any,
-                ) -> list[dict[str, Any]]:
-                    for e in kwargs.get("envelopes", ()):
-                        if e.get("type") == "royalty_policy" and e.get("payload") == _marked:
-                            _called["hit"] = True
-                            raise TranslationRejected(
-                                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                                "property test validator-only refusal",
-                                authenticated=False,
-                            )
-                    return _orig(**kwargs)
-
-                seq_mod.execute_verified_envelopes = _refuse_once  # type: ignore[assignment]
+                seq_mod.execute_verified_envelopes = _refuse_second  # type: ignore[assignment]
                 try:
-                    pre_r = client.submit_ledger_op(
-                        LedgerOpRequest(operation_id=op_pre, envelope=env_pre),
-                        idempotency_key=f"idem-{op_pre}",
+                    seq_svc.hold_batcher()
+                    th_pa = threading.Thread(
+                        target=_send_pre, args=("a", op_pre_a, env_pre_a, f"idem-{op_pre_a}")
                     )
+                    th_pb = threading.Thread(
+                        target=_send_pre, args=("b", op_pre_b, env_pre_b, f"idem-{op_pre_b}")
+                    )
+                    th_pa.start()
+                    th_pb.start()
+                    try:
+                        seq_svc.wait_for_batch_queue(2)
+                        assert seq_svc.batch_queue_size() == 2
+                    finally:
+                        seq_svc.release_batcher()
+                        th_pa.join()
+                        th_pb.join()
                 finally:
                     seq_mod.execute_verified_envelopes = orig_exec  # type: ignore[assignment]
-                assert called["hit"] is True
-                assert pre_r.status == "REJECTED"
-                assert _snapshot_state(ledger, holds=all_hids) == snap_before
+                assert not pre_errs, f"same-batch precheck raised unexpectedly: {pre_errs}"
+                assert called["first"] is True and called["refused_second"] is True
+                assert sorted([pre_res["a"].status, pre_res["b"].status]) == ["FINAL", "REJECTED"]
+                fin_pre = pre_res["a"] if pre_res["a"].status == "FINAL" else pre_res["b"]
+                assert parse_index(fin_pre.checkpoint_seq or "0") == head_before_pre + 1
 
             elif kind == "cross_account_collision":
                 _, shared_id = step
