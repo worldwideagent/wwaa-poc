@@ -379,3 +379,36 @@ def test_limitations_ruling22_23_and_web_disclosures_required(document_repo: Pat
         "- Before the refundable hold's time limit, the payee alone releases it via `HOLD_RELEASE` (ruling 23).\n",
     )
     assert docs_check.check_repository(document_repo).ok
+
+
+def test_readme_requires_stack_targets_and_rejects_stale_standalone_claims(document_repo: Path) -> None:
+    (document_repo / "mk/0D.mk").write_text(
+        "images:\n\t@true\nup:\n\t@true\nweb:\n\t@true\ndown:\n\t@true\n",
+        encoding="utf-8",
+    )
+    (document_repo / "deploy").mkdir(parents=True)
+    (document_repo / "deploy/compose.apps.yml").write_text("{}", encoding="utf-8")
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- `make web` passes a per-run token visible to `docker inspect`.\n"
+        "- Resetting needs `make down VOLUMES=1` because genesis records it.\n",
+    )
+    append(
+        document_repo / "README.md",
+        "There is no node-connected application or ledger stack. Apps are not yet connected to a node "
+        "using `sdk/wwaa_app_sdk` (planned).\n",
+    )
+
+    bad_report = docs_check.check_repository(document_repo)
+    assert not bad_report.ok
+    assert any("make images" in error for error in bad_report.errors)
+    assert any("make up" in error for error in bad_report.errors)
+    assert any("make web" in error for error in bad_report.errors)
+    assert any("There is no node-connected".lower() in error.lower() for error in bad_report.errors)
+
+    (document_repo / "README.md").write_text(
+        f"# Fixture\n\nAn independent fixture. {NO_AFFILIATION}\n\n"
+        "Run `make docs-check`, `make images`, `make up`, and `make down VOLUMES=1` then `make web`.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok

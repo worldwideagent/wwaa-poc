@@ -463,6 +463,25 @@ def _check_ruling_disclosures(
             )
 
 
+def _check_stack_consistency(
+    documents: Mapping[str, str], root: Path, errors: List[str]
+) -> None:
+    targets = _make_targets(root)
+    readme = " ".join(documents.get("README.md", "").split()).lower()
+    if {"images", "up", "web"}.issubset(targets) and (root / "deploy/compose.apps.yml").is_file():
+        for command in ("make images", "make up", "make web", "make down volumes=1"):
+            if command not in readme:
+                errors.append("README.md: missing stack command documentation: %s" % command)
+        stale_readme = (
+            "there is no node-connected application or ledger stack",
+            "not yet connected to a node",
+            "using `sdk/wwaa_app_sdk` (planned)",
+        )
+        for phrase in stale_readme:
+            if phrase in readme:
+                errors.append("README.md: stale claim contradicted by the compose stack: %s" % phrase)
+
+
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""
     root = root.resolve()
@@ -485,6 +504,7 @@ def check_repository(root: Path) -> CheckReport:
     _check_affiliation(documents, errors)
     _check_addresses_and_paths(documents, errors)
     _check_ruling_disclosures(documents, root, errors)
+    _check_stack_consistency(documents, root, errors)
     return CheckReport(tuple(errors), planned_exemptions, not_in_repository_exemptions)
 
 
