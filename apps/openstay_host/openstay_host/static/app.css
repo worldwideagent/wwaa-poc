@@ -32,6 +32,8 @@ h3 { font-size: 1rem; }
 code { overflow-wrap: anywhere; word-break: break-word; }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .stay-event { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+.door-sent { font-weight: 650; overflow-wrap: anywhere; }
+.secondary-action { margin-top: 0.75rem; }
 
 .skip-link { position: absolute; left: 0.5rem; top: -5rem; padding: 0.75rem; background: var(--card); }
 .skip-link:focus { top: 0.5rem; z-index: 20; }

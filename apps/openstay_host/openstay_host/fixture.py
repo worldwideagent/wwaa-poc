@@ -366,6 +366,27 @@ class InMemoryHostDataPort:
             events.append(
                 _event(
                     seq=7,
+                    event_id="event-sealed-sent-1",
+                    kind="operation.updated",
+                    operation_id="op-access-delivery-1",
+                    episode_id="episode-sealed-1",
+                    verification="FIXTURE_ONLY",
+                    app_schema_cid="fixture:app-schema:openstay-act1:v1",
+                    deadline="fixture:none",
+                    counterparty_authority_id="fixture:authority:sam",
+                    sender_authority_id=None,
+                    counterparty_text="Door code sent",
+                    term_cid=_TERM_REFERENCE,
+                    payload={
+                        "action_kind": "DELIVER_SEALED",
+                        "stage": "CONFIRMED",
+                        "decision": "ALLOW",
+                    },
+                )
+            )
+            events.append(
+                _event(
+                    seq=8,
                     event_id="event-observation-request-1",
                     kind="request.observation",
                     operation_id="op-access-delivery-1",
@@ -382,7 +403,7 @@ class InMemoryHostDataPort:
         if self._at_least(FixtureState.OBSERVED):
             events.append(
                 _event(
-                    seq=8,
+                    seq=9,
                     event_id="event-observation-1",
                     kind="hold.updated",
                     operation_id="op-observation-1",
@@ -408,7 +429,7 @@ class InMemoryHostDataPort:
         if self._at_least(FixtureState.SETTLED):
             events.append(
                 _event(
-                    seq=9,
+                    seq=10,
                     event_id="event-settled-1",
                     kind="receipt.final",
                     operation_id="op-hold-settle-1",
@@ -431,7 +452,7 @@ class InMemoryHostDataPort:
         if self._at_least(FixtureState.RELEASED):
             events.append(
                 _event(
-                    seq=10,
+                    seq=11,
                     event_id="event-released-1",
                     kind="hold.updated",
                     operation_id="op-hold-release-1",

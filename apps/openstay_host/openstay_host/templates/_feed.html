@@ -6,20 +6,17 @@
         <p>Guest: {{ stay.guest }}</p>
       </header>
       {% if stay.access_event_id %}
-        <form class="action-panel" method="post" action="/stays/{{ stay.access_event_id }}/access" hx-post="/stays/{{ stay.access_event_id }}/access" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}' hx-history="false">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
-          <input type="hidden" name="episode_id" value="{{ stay.access_episode_id }}">
-          <input type="hidden" name="recipient_authority_id" value="{{ stay.access_recipient }}">
-          <input type="hidden" name="term_cid" value="{{ stay.term_cid }}">
-          <input type="hidden" name="valid_not_before" value="">
-          <input type="hidden" name="valid_expires_at" value="">
-          <h2>Send access code</h2>
-          <p>The app hands plaintext to its own node; the node performs sealed delivery. This code is <strong>static, not person-bound</strong>.</p>
-          <label for="access-code-{{ stay.access_event_id }}">Access code</label>
-          <input id="access-code-{{ stay.access_event_id }}" name="access_code" type="password" required maxlength="80" autocomplete="off">
-          <button type="submit">Send through node sealed delivery</button>
-        </form>
+        {% if stay.access_sent %}
+          <p class="door-sent">Door code sent · sealed to {{ stay.access_recipient }}'s key · static, not person-bound</p>
+          {% if stay.access_another %}
+            <details class="secondary-action">
+              <summary>Send a new code</summary>
+              {% with heading=false %}{% include "_access_form.html" %}{% endwith %}
+            </details>
+          {% endif %}
+        {% else %}
+          {% with heading=true %}{% include "_access_form.html" %}{% endwith %}
+        {% endif %}
       {% endif %}
       {% for item in stay.events %}
         <div class="stay-event">

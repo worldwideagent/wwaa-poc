@@ -56,6 +56,8 @@ _RELEASE_UNPUBLISHED = "Publish the offer before releasing a hold"
 _RELEASE_NO_LINE = "The pinned terms have no refundable hold."
 
 _LEDGER_ISSUER = "ledger-sequencer"
+_CONFIRMED_STAGES = frozenset({OperationStage.CONFIRMED.value, OperationStage.SETTLED.value})
+_FINAL_HOLD_STATES = frozenset({"OPEN", "FROZEN", "SETTLED", "RELEASED"})
 
 
 @asynccontextmanager
@@ -185,6 +187,8 @@ class StayCard:
     access_event_id: str | None
     access_episode_id: str
     access_recipient: str
+    access_sent: bool = False
+    access_another: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +260,40 @@ def _event_row(
         sealed_form=fixture_mode and event.kind == "sealed.received" and listing.terms_draft is not None,
         observation_slot=_observation_slot(event, listing),
     )
+
+
+def _payload_text(event: Event, key: str) -> str | None:
+    value = event.payload.get(key)
+    return value if isinstance(value, str) and value else None
+
+
+def _confirmed_action(event: Event, operation: Operation | None, action_kind: str) -> bool:
+    """True when this operation update is a confirmed, non-denied action of one kind."""
+    if event.kind != "operation.updated" or _payload_text(event, "action_kind") != action_kind:
+        return False
+    stage = _payload_text(event, "stage")
+    if stage is None and operation is not None:
+        stage = operation.stage.value
+    decision = _payload_text(event, "decision")
+    if decision is None and operation is not None:
+        decision = operation.decision.value
+    return stage in _CONFIRMED_STAGES and decision != Decision.DENY.value
+
+
+def _term_allows_another_delivery(
+    term_cid: str,
+    holds: tuple[HoldView, ...],
+    events: tuple[Event, ...],
+) -> bool:
+    """A second sealed delivery is signed only while a hold for the term is finalized."""
+    if any(hold.term_cid == term_cid and hold.state in _FINAL_HOLD_STATES for hold in holds):
+        return True
+    for event in events:
+        if event.kind != "hold.updated" or event.term_cid != term_cid:
+            continue
+        if _payload_text(event, "state") in _FINAL_HOLD_STATES:
+            return True
+    return False
 
 
 def _stay_title(listing: Listing, term_cid: str) -> str:
@@ -393,6 +431,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         for term_cid, acceptance in acceptances.items():
             rows = tuple(grouped.get(term_cid, ()))
             guest = acceptance.counterparty_authority_id or "unknown"
+            sent = any(_confirmed_action(row.event, row.operation, "DELIVER_SEALED") for row in rows)
             stays.append(
                 StayCard(
                     term_cid=term_cid,
@@ -403,6 +442,8 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
                     access_event_id=acceptance.event_id,
                     access_episode_id=acceptance.episode_id or "",
                     access_recipient=guest if guest != "unknown" else "",
+                    access_sent=sent,
+                    access_another=sent and _term_allows_another_delivery(term_cid, holds, feed.events),
                 )
             )
         release_form, release_reason = _release_panel(
