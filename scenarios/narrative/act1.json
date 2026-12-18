@@ -114,7 +114,7 @@
       "action": "fill_submit",
       "button": "Search this region",
       "fields": {"Coarse region": "{region}"},
-      "expectation": ["{listing_title}", "Total to be locked {locked_total}"]
+      "expectation": ["{listing_title}", "from host, unverified"]
     },
     {
       "id": "alex-open-stays-for-quote",
@@ -236,7 +236,7 @@
       "page": "guest",
       "action": "click",
       "label": "Access code",
-      "expectation": ["{access_code_label}", "Open sealed delivery"]
+      "expectation": ["From alex", "{listing_title}", "Open sealed delivery"]
     },
     {
       "id": "guest-open-access",
