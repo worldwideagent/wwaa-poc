@@ -71,6 +71,8 @@ def _pin_terms_on_alex(cluster: NodeTestCluster, *, suffix: str) -> Any:
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
     proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    if cluster.genesis.initial_bond_terms:
+        proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     return cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(
             protocol_terms=ProtocolTermsInput.model_validate(proto_terms),

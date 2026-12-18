@@ -6,7 +6,6 @@ import copy
 from pathlib import Path
 from typing import Any
 
-import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import Decision, ReasonCode
@@ -85,14 +84,20 @@ def _run_pay_hold_with_app_body(
                 signature=m_sig,
                 epoch=0,
                 active=True,
+                ledger_registered=True,
+                ledger_registration_status="FINAL",
             )
+            cluster.ledger_backend.registered_mandates[m_digest] = dict(m_body)
         schema = cluster.alex.app_client.register_app_schema(
             AppSchemaRegisterRequest(schema_document={"type": "object"}),
             idempotency_key=f"inv-schema-{tag}",
         )
+        proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+        if cluster.genesis.initial_bond_terms:
+            proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
         pinned = cluster.alex.app_client.submit_terms_draft(
             TermsDraftRequest(
-                protocol_terms=ProtocolTermsInput.model_validate(copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)),
+                protocol_terms=ProtocolTermsInput.model_validate(proto_terms),
                 app_terms=AppTermsObject(app_schema_cid=schema.app_schema_cid, body=app_body),
             ),
             idempotency_key=f"inv-terms-{tag}",
@@ -236,9 +241,12 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
+    proto_s5 = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    if cluster.genesis.initial_bond_terms:
+        proto_s5["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     pinned = cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(
-            protocol_terms=ProtocolTermsInput.model_validate(copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)),
+            protocol_terms=ProtocolTermsInput.model_validate(proto_s5),
             app_terms=AppTermsObject.model_validate(app_terms),
         ),
         idempotency_key="s5-terms",
@@ -371,12 +379,8 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
     assert len(fetched_bom.dependencies) == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CHANGE REQUEST (SPINE): protocol/wwaa_core/spine/_crypto.py:97-102 expects node_id/proposal_id/store.position instead of OwnerConsoleService signed.context (TRUST-PATH-REVIEW-1 finding 13)",
-)
 def test_stage5_procedures_commit_via_real_owner_console(cluster: NodeTestCluster) -> None:
-    """Dependent on SPINE Finding 13: committing a PROCEDURES promotion signed by real OwnerConsoleService."""
+    """Committing a PROCEDURES promotion signed by real OwnerConsoleService (SPINE Finding 13 resolved)."""
     cluster.ensure_alex_provider_mandate()
     schema = cluster.alex.app_client.register_app_schema(
         AppSchemaRegisterRequest(schema_document={"type": "object"}),

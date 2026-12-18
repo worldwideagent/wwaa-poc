@@ -126,6 +126,9 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
             == "APPROVED"
         )
         assert cluster.cold_root_signatures("sam") - initial_cold_sigs == 1
+        # Ruling 18: registering Sam's cold-root mandate seals 1 checkpoint before economic blocks begin.
+        after_mandate_cp_seq = int(cluster.ledger_backend.get_latest_checkpoint().body["sequence"])
+        assert after_mandate_cp_seq - initial_cp_seq == 1
 
         sam_principal = cluster.sam.app_client.get_principal()
         assert len(sam_principal.mandates) == 1
@@ -145,9 +148,12 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         )
         app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
         app_terms["app_schema_cid"] = schema.app_schema_cid
+        proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+        if cluster.genesis.initial_bond_terms:
+            proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
         pinned = cluster.alex.app_client.submit_terms_draft(
             TermsDraftRequest(
-                protocol_terms=ProtocolTermsInput.model_validate(copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)),
+                protocol_terms=ProtocolTermsInput.model_validate(proto_terms),
                 app_terms=AppTermsObject.model_validate(app_terms),
             ),
             idempotency_key="act1-alex-terms",
@@ -476,11 +482,11 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         assert accepted_receipt.checkpoint_seq is not None
         assert receipt_events[-1].payload["bom_revision_digest"] == bom.bom_revision_digest
 
-        # Ledger journal is double-entry sum-zero and finalized in exactly 2 blocks (ACT1_BLOCK_BUDGET).
+        # Ledger journal is double-entry sum-zero and economic settlement finalized in 2 blocks (ACT1_BLOCK_BUDGET).
         journal_page = cluster.ledger_backend.get_ledger_journal(limit=200)
         assert journal_page.sum_zero_verified is True
         latest_cp = cluster.ledger_backend.get_latest_checkpoint()
-        assert int(latest_cp.body["sequence"]) - initial_cp_seq == 2
+        assert int(latest_cp.body["sequence"]) - after_mandate_cp_seq == 2
         assert cluster.sam.engine.status.verify_latest_checkpoint() is not None
 
         # Boundary rule 10 / Ruling 15: signer accepts equal ALLOW decisions 1-to-1 on BOTH nodes!
