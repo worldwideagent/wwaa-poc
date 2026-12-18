@@ -142,9 +142,13 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_ALEX_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
+        "WWAA_CONTROL_TOKEN": "${WWAA_HOOKS_TOKEN:-}",
         "WWAA_DEMO_FIXTURE_STATE": "off",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}/healthz",
         "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
+        "WWAA_SAM_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
+        "WWAA_SEQUENCER_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
         "WWAA_SERVICE": "scenario-runner",
         "WWAA_UID": "30002",
         "WWAA_UI_BIND": "${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}"

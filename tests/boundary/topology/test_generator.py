@@ -133,6 +133,8 @@ def test_real_bootstrap_ledger_console_and_inspector_rendered_from_manifest():
     assert seq["command"] == ["python", "-m", "wwaa_services.ledger_node", "sequencer"]
     assert seq["environment"]["WWAA_SEQUENCER_BIND"].endswith(":7200")
     assert seq["environment"]["WWAA_HOOKS_BIND"].endswith(":7900")
+    assert seq["environment"]["WWAA_DEMO_HOOKS"] == "${WWAA_DEMO_HOOKS:-0}"
+    assert seq["environment"]["WWAA_HOOKS_TOKEN"] == "${WWAA_HOOKS_TOKEN:-}"
     assert ":7200/healthz" in seq["environment"]["WWAA_HEALTH"]
     assert ":7900/healthz" not in seq["environment"]["WWAA_HEALTH"]
 
@@ -177,12 +179,13 @@ def test_real_agent_nodes_apps_and_scenario_runner_rendered_correctly():
         assert env["WWAA_LEDGER_URL"].endswith(".6:7200")
         assert env["WWAA_APP_TOKEN_FILE"] == "/run/wwaa-token/app.token"
         assert env["WWAA_MAX_STATUS_AGE"] == "10"
-        assert env["WWAA_DEMO_HOOKS"] == "0"
+        assert env["WWAA_DEMO_HOOKS"] == "${WWAA_DEMO_HOOKS:-0}"
+        assert env["WWAA_HOOKS_TOKEN"] == "${WWAA_HOOKS_TOKEN:-}"
         assert env["WWAA_API_BIND"].endswith(":7100")
         assert env["WWAA_BORDER_BIND"].endswith(":7000")
         assert env["WWAA_HOOKS_BIND"].endswith(":7900")
         assert "WWAA_APP_TOKEN" not in env
-        assert "WWAA_HOOKS_TOKEN" not in env
+        assert "WWAA_CONTROL_TOKEN" not in env
         assert "WWAA_LISTEN" not in env
         # CR-NODE-05: agent_node health check probes ONLY mesh :7000/healthz.
         health_urls = env["WWAA_HEALTH"].split(",")
@@ -216,7 +219,12 @@ def test_real_agent_nodes_apps_and_scenario_runner_rendered_correctly():
     assert runner["image"] == "wwaa-poc/harness:local"
     assert runner["command"] == ["python", "-m", "scenarios.control"]
     assert runner["environment"]["WWAA_DEMO_FIXTURE_STATE"] == "off"
-    assert "WWAA_CONTROL_TOKEN" not in runner["environment"]
+    assert runner["environment"]["WWAA_CONTROL_TOKEN"] == "${WWAA_HOOKS_TOKEN:-}"
+    assert runner["environment"]["WWAA_SEQUENCER_HOOK_URL"] == "http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900"
+    assert runner["environment"]["WWAA_SAM_HOOK_URL"] == "http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900"
+    assert runner["environment"]["WWAA_ALEX_HOOK_URL"] == "http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900"
+    assert "WWAA_HOOKS_TOKEN" not in runner["environment"]
+    assert "WWAA_APP_TOKEN" not in runner["environment"]
     assert "redteam-actor" not in (runner.get("depends_on") or {})
     assert "redteam-actor" not in (protocol["bootstrap"].get("depends_on") or {})
 

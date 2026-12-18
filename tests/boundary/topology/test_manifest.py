@@ -208,14 +208,43 @@ def test_no_m0_or_m1_service_uses_stub_and_later_stubs_have_reason():
 
 def test_no_secret_tokens_in_manifest_environment():
     checker = load_checker()
-    for svc, var in (
-        ("wwaaa-client-app", "WWAA_APP_TOKEN"),
-        ("sam-node", "WWAA_HOOKS_TOKEN"),
-        ("scenario-runner", "WWAA_CONTROL_TOKEN"),
+    # WWAA_APP_TOKEN is banned everywhere, literal or interpolated.
+    for svc, val in (
+        ("wwaaa-client-app", "not-allowed"),
+        ("wwaaa-client-app", "${WWAA_APP_TOKEN:-}"),
+        ("sam-node", "not-allowed"),
     ):
         doc = manifest()
-        doc["services"][svc]["environment"][var] = "not-allowed"
-        assert any("secret env" in e for e in checker.validate_manifest(doc))
+        doc["services"][svc]["environment"]["WWAA_APP_TOKEN"] = val
+        assert any("WWAA_APP_TOKEN" in e for e in checker.validate_manifest(doc))
+
+    # Literal values or non-empty defaults on hooks/control tokens are rejected.
+    for svc, var, bad_val in (
+        ("sam-node", "WWAA_HOOKS_TOKEN", "not-allowed"),
+        ("sam-node", "WWAA_HOOKS_TOKEN", "${WWAA_HOOKS_TOKEN:-default}"),
+        ("ledger-sequencer", "WWAA_HOOKS_TOKEN", "literal-token"),
+        ("scenario-runner", "WWAA_CONTROL_TOKEN", "not-allowed"),
+        ("scenario-runner", "WWAA_CONTROL_TOKEN", "${WWAA_CONTROL_TOKEN:-}"),
+    ):
+        doc = manifest()
+        doc["services"][svc]["environment"][var] = bad_val
+        assert any(var in e for e in checker.validate_manifest(doc))
+
+    # Even the exact interpolation string is rejected on any service outside the six allowed.
+    for svc, var in (
+        ("wwaaa-client-app", "WWAA_HOOKS_TOKEN"),
+        ("wwaaa-client-app", "WWAA_CONTROL_TOKEN"),
+        ("inspector", "WWAA_HOOKS_TOKEN"),
+        ("owner-console", "WWAA_CONTROL_TOKEN"),
+        ("validator-1", "WWAA_HOOKS_TOKEN"),
+        ("sam-signer", "WWAA_HOOKS_TOKEN"),
+        ("sam-node", "WWAA_CONTROL_TOKEN"),
+        ("ledger-sequencer", "WWAA_CONTROL_TOKEN"),
+        ("scenario-runner", "WWAA_HOOKS_TOKEN"),
+    ):
+        doc = manifest()
+        doc["services"][svc]["environment"][var] = "${WWAA_HOOKS_TOKEN:-}"
+        assert any(var in e for e in checker.validate_manifest(doc))
 
 
 def test_m1_cannot_depend_on_later_milestone_service():
@@ -227,15 +256,55 @@ def test_m1_cannot_depend_on_later_milestone_service():
     assert any("must not depend on later-milestone" in e for e in checker.validate_manifest(doc))
 
 
-def test_real_agent_node_requires_explicit_config_and_hooks_off():
+def test_real_agent_node_requires_explicit_config_and_interpolated_hooks():
     checker = load_checker()
     doc = manifest()
     del doc["services"]["sam-node"]["environment"]["WWAA_ACCOUNT_ID"]
     assert any("missing required agent_node env WWAA_ACCOUNT_ID" in e for e in checker.validate_manifest(doc))
 
-    doc2 = manifest()
-    doc2["services"]["sam-node"]["environment"]["WWAA_DEMO_HOOKS"] = "1"
-    assert any("WWAA_DEMO_HOOKS=0" in e for e in checker.validate_manifest(doc2))
+    for bad_hooks in ("0", "1", "${WWAA_DEMO_HOOKS:-1}"):
+        doc2 = manifest()
+        doc2["services"]["sam-node"]["environment"]["WWAA_DEMO_HOOKS"] = bad_hooks
+        assert any("WWAA_DEMO_HOOKS" in e for e in checker.validate_manifest(doc2))
+
+    # Nodes, sequencer and runner must carry the exact hooks interpolation strings.
+    doc3 = manifest()
+    for node_name in ("sam-node", "nomad-node", "alex-node", "maya-node"):
+        env = doc3["services"][node_name]["environment"]
+        assert env["WWAA_DEMO_HOOKS"] == "${WWAA_DEMO_HOOKS:-0}"
+        assert env["WWAA_HOOKS_TOKEN"] == "${WWAA_HOOKS_TOKEN:-}"
+    seq_env = doc3["services"]["ledger-sequencer"]["environment"]
+    assert seq_env["WWAA_DEMO_HOOKS"] == "${WWAA_DEMO_HOOKS:-0}"
+    assert seq_env["WWAA_HOOKS_TOKEN"] == "${WWAA_HOOKS_TOKEN:-}"
+    runner_env = doc3["services"]["scenario-runner"]["environment"]
+    assert runner_env["WWAA_CONTROL_TOKEN"] == "${WWAA_HOOKS_TOKEN:-}"
+    assert runner_env["WWAA_SEQUENCER_HOOK_URL"] == "http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900"
+    assert runner_env["WWAA_SAM_HOOK_URL"] == "http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900"
+    assert runner_env["WWAA_ALEX_HOOK_URL"] == "http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900"
+    assert runner_env["WWAA_DEMO_FIXTURE_STATE"] == "off"
+
+
+def test_make_web_target_enables_hooks_without_wiping_volumes_or_writing_env():
+    with open(os.path.join(ROOT, "mk", "0D.mk"), encoding="utf-8") as handle:
+        mk_text = handle.read()
+    assert "web:" in mk_text
+    assert "WWAA_DEMO_HOOKS=1" in mk_text
+    assert "WWAA_HOOKS_TOKEN=" in mk_text
+    assert "secrets.token_urlsafe(32)" in mk_text
+    assert "$(MAKE) up" in mk_text
+    assert "make down VOLUMES=1" in mk_text
+    assert ".env" not in mk_text
+    # Plain `up:` must not set WWAA_DEMO_HOOKS=1.
+    up_block = mk_text.split("\nup:\n", 1)[1].split("\n\n", 1)[0]
+    assert "WWAA_DEMO_HOOKS" not in up_block
+    assert "WWAA_HOOKS_TOKEN" not in up_block
+
+
+def test_topo_smoke_probes_demo_v1_log_route():
+    with open(os.path.join(ROOT, "deploy", "smoke", "topo_smoke.py"), encoding="utf-8") as handle:
+        smoke_text = handle.read()
+    assert "/hooks/v1/log" not in smoke_text
+    assert "/demo/v1/log" in smoke_text
 
 
 def test_signers_require_genesis_path_and_standby_nomad_omits_account_id():
