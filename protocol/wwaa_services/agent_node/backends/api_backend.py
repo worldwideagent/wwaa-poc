@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from wwaa_core.errors import Stage
 
 from wwaa_services.agent_node.api_contract import (
+    AllocationResponse,
     ApprovalHandoff,
     AppSchemaRegisterRequest,
     AppSchemaRegisterResponse,
@@ -16,6 +17,7 @@ from wwaa_services.agent_node.api_contract import (
     BomResponse,
     BundleExportRequest,
     BundleImportRequest,
+    BundleImportsListResponse,
     BundleResponse,
     CallerAuth,
     DraftDecisionResponse,
@@ -36,6 +38,7 @@ from wwaa_services.agent_node.api_contract import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
     SealedOpenRequest,
@@ -141,7 +144,7 @@ class AgentApiBackend:
     def get_approval(self, caller: CallerAuth, approval_request_digest: str) -> ApprovalHandoff:
         return self._engine.get_approval(caller, approval_request_digest)
 
-    def get_events(
+    async def get_events(
         self,
         caller: CallerAuth,
         *,
@@ -150,7 +153,7 @@ class AgentApiBackend:
         limit: int = 50,
         kinds: Sequence[EventKindName] | None = None,
     ) -> EventFeedResponse:
-        return self._engine.get_events(
+        return await self._engine.get_events_async(
             caller,
             cursor=cursor,
             wait_ms=wait_ms,
@@ -264,8 +267,30 @@ class AgentApiBackend:
     ) -> BundleResponse:
         return self._engine.request_bundle_import(caller, body, idempotency_key=idempotency_key)
 
+    def list_bundle_imports(
+        self,
+        caller: CallerAuth,
+        *,
+        limit: int = 50,
+    ) -> BundleImportsListResponse:
+        return self._engine.list_bundle_imports(caller, limit=limit)
+
     def get_bundle(self, caller: CallerAuth, bundle_id: str) -> BundleResponse:
         return self._engine.get_bundle(caller, bundle_id)
+
+    def get_royalty_policy(
+        self,
+        caller: CallerAuth,
+        royalty_policy_digest: str,
+    ) -> RoyaltyPolicyResponse:
+        return self._engine.get_royalty_policy(caller, royalty_policy_digest)
+
+    def get_allocation(
+        self,
+        caller: CallerAuth,
+        allocation_digest: str,
+    ) -> AllocationResponse:
+        return self._engine.get_allocation(caller, allocation_digest)
 
 
 __all__ = ["AgentApiBackend"]

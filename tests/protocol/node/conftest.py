@@ -9,7 +9,6 @@ assertions are made.
 
 from __future__ import annotations
 
-import base64
 import os
 import secrets
 import shutil
@@ -25,13 +24,12 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, format_index, loads_strict
+from wwaa_core.canonical import dumps, format_index
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.secret import KeyPair, generate_sig_keypair
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
-from wwaa_core.mandates import build_mandate_signed_context, make_key_record
-from wwaa_core.types import record_digest, validate
-from wwaa_core.types.signing import SignPurpose
+from wwaa_core.mandates import make_key_record
+from wwaa_core.types import record_digest
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node import (
     AgentNodeConfig,
@@ -57,7 +55,6 @@ from wwaa_services.agent_node.api_contract import (
     OperationsListResponse,
     PinnedTermsResponse,
     PrincipalResponse,
-    ProblemDetail,
     PromotionProposalRequest,
     PromotionProposalResponse,
     SealedCreateRequest,
@@ -71,7 +68,6 @@ from wwaa_services.agent_node.border_contract import BorderClient
 from wwaa_services.agent_node.hooks_contract import NodeHooksClient
 from wwaa_services.agent_node.mesh_contract import (
     InspectClient,
-    OwnerApprovalSubmission,
     OwnerClient,
 )
 from wwaa_services.bootstrap import (
@@ -86,8 +82,14 @@ from wwaa_services.ledger_node.contract import (
     SyncASGITransport,
     create_sequencer_app,
 )
+from wwaa_services.ledger_node.core import InProcessLedger
+from wwaa_services.ledger_node.validator.keystore import ValidatorKeystore
+from wwaa_services.owner_console.audit import OutcomeAuditLog
+from wwaa_services.owner_console.config import OwnerConsoleConfig
+from wwaa_services.owner_console.directory import GenesisDirectory
+from wwaa_services.owner_console.service import OwnerConsoleService
 
-from tests.protocol.node.fake_ledger import FakeLedgerSequencer
+from tests.protocol.node.fake_ledger import FakeLedgerSequencer, LocalApiError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SEED_PATH = REPO_ROOT / "deploy" / "seed" / "seed.v1.json"
@@ -184,7 +186,12 @@ class SessionCryptoCluster:
     redteam_pub_dir: Path
     genesis_128f_path: Path
     genesis_128s_path: Path
+    inproc_validator_keys_dirs: dict[str, Path]
+    genesis_inproc_128f_path: Path
     cached_alex_mandate: tuple[dict[str, Any], dict[str, Any]] | None = None
+    cached_alex_inproc_mandate: tuple[dict[str, Any], dict[str, Any]] | None = None
+    cached_sam_mandate: tuple[dict[str, Any], dict[str, Any]] | None = None
+    cached_sam_inproc_mandate: tuple[dict[str, Any], dict[str, Any]] | None = None
 
     def spawn_signer_clone(self, holder_id: str, dest_dir: Path) -> SignerHandle:
         """Clone an existing signer's 0600 keys into ``dest_dir`` and launch a fresh daemon.
@@ -389,6 +396,21 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
             val_128s_kps[vid] = kp
             val_128s_pubs[vid] = pdir
 
+        # 3b. Pre-create ValidatorKeystore dirs for real InProcessLedger (fast reuse across tests).
+        inproc_val_keys: dict[str, Path] = {}
+        inproc_val_pubs: dict[str, Path] = {}
+        for vid in VALIDATOR_IDS:
+            kdir = base / "inproc_val_keys" / vid
+            pdir = base / "inproc_val_pubs" / vid
+            ValidatorKeystore(
+                validator_id=vid,
+                keys_dir=kdir,
+                pub_dir=pdir,
+                signing_profile=SigningProfile.TEST_128F,
+            )
+            inproc_val_keys[vid] = kdir
+            inproc_val_pubs[vid] = pdir
+
         rt_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
         rt_pub = base / "pub_redteam" / "redteam-actor"
         write_actor_public_records(rt_pub, {"k_old": make_key_record(SUITE_SLH_DSA_128F, rt_kp.public_key)})
@@ -408,6 +430,11 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
             base / "genesis_128s",
             signing_profile="production-128s",
         )
+        genesis_inproc_128f = _run_bootstrap(
+            common_pubs + list(inproc_val_pubs.values()),
+            base / "genesis_inproc_128f",
+            signing_profile="test-128f",
+        )
 
         yield SessionCryptoCluster(
             base_dir=base,
@@ -419,25 +446,12 @@ def crypto_cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Session
             redteam_pub_dir=rt_pub,
             genesis_128f_path=genesis_128f,
             genesis_128s_path=genesis_128s,
+            inproc_validator_keys_dirs=inproc_val_keys,
+            genesis_inproc_128f_path=genesis_inproc_128f,
         )
     finally:
         for proc in procs:
             _stop_proc(proc)
-
-
-class LocalApiError(Exception):
-    """Non-2xx response from the Local Agent API listener."""
-
-    def __init__(self, status_code: int, body: dict[str, Any] | str) -> None:
-        self.status_code = status_code
-        self.body = body
-        self.problem: ProblemDetail | None = None
-        if isinstance(body, dict):
-            try:
-                self.problem = ProblemDetail.model_validate(body)
-            except Exception:
-                self.problem = None
-        super().__init__(f"HTTP {status_code}: {body}")
 
 
 class LocalApiClient:
@@ -668,10 +682,24 @@ class NodeHandle:
     signer_client: IsolatedSignerClient
 
     def signer_stats(self) -> dict[str, Any]:
-        """Fetch live counters from the real isolated signer daemon."""
+        """Fetch live delegate-socket counters from the real isolated signer daemon."""
         res = self.signer_client.get_stats("delegate", account_id=self.account_id)
         assert res.stats is not None
         return dict(res.stats)
+
+    def adjudicator_stats(self) -> dict[str, Any]:
+        """Fetch live adjudicator-socket counters from the real isolated signer daemon."""
+        res = self.signer_client.get_stats("adjudicator", account_id=self.account_id)
+        assert res.stats is not None
+        return dict(res.stats)
+
+    def delegate_sign_count(self) -> int:
+        """Exact count of ``SIGN_WWAP_ENVELOPE`` signatures issued on ``delegate.sock``."""
+        return int(self.signer_stats().get("ops", {}).get("SIGN_WWAP_ENVELOPE", 0))
+
+    def adjudicator_sign_count(self) -> int:
+        """Exact count of ``SIGN_SPINE_DECISION`` signatures issued on ``adjudicator.sock``."""
+        return int(self.adjudicator_stats().get("ops", {}).get("SIGN_SPINE_DECISION", 0))
 
     def close(self) -> None:
         self.app_client.close()
@@ -683,7 +711,14 @@ class NodeHandle:
 
 
 class NodeTestCluster:
-    """Two real agent nodes (``sam`` and ``alex``) wired to one in-process ledger via ASGI transports."""
+    """Two real agent nodes (``sam`` and ``alex``) wired to one in-process ledger via ASGI transports.
+
+    When ``use_real_ledger=True``, uses the real ``InProcessLedger`` assembly
+    (one keyless ``SequencerService`` + three real ``ValidatorService`` replicas).
+    When ``use_real_ledger=False``, uses ``FakeLedgerSequencer`` (which supports
+    configurable fault injection for REJECTED, ACCEPTED-non-final, drop-after-apply,
+    and forged/regressed checkpoints).
+    """
 
     def __init__(
         self,
@@ -695,32 +730,67 @@ class NodeTestCluster:
         defer_settle_checkpoint: bool = False,
         sam_signer_override: SignerHandle | None = None,
         alex_signer_override: SignerHandle | None = None,
+        use_real_ledger: bool = False,
+        shared_inproc_ledger: InProcessLedger | None = None,
     ) -> None:
         self.tmp_path = tmp_path
         self.crypto = crypto
         self.signing_profile = signing_profile
-        self.genesis_path = (
-            crypto.genesis_128s_path
-            if signing_profile is SigningProfile.PRODUCTION_128S
-            else crypto.genesis_128f_path
-        )
-        self.genesis = load_genesis(self.genesis_path)
-        val_bundle = (
-            crypto.validators_128s
-            if signing_profile is SigningProfile.PRODUCTION_128S
-            else crypto.validators_128f
-        )
+        self.use_real_ledger = use_real_ledger or (shared_inproc_ledger is not None)
+        self.demo_hooks = demo_hooks
+        self.inproc_ledger: InProcessLedger | None = None
+        self._owns_inproc_ledger = False
+        self.ledger_backend: Any = None
 
-        # In-process ledger backed by real Journal, Apply, Chain, and PQ verification.
-        self.ledger_backend = FakeLedgerSequencer(
-            db_path=tmp_path / "ledger.sqlite3",
-            genesis=self.genesis,
-            validator_keypairs=val_bundle.keypairs,
-            signing_profile=signing_profile,
-            defer_settle_checkpoint=defer_settle_checkpoint,
-        )
-        self.ledger_app = create_sequencer_app(self.ledger_backend)
-        self._ledger_transport = SyncASGITransport(self.ledger_app)
+        if shared_inproc_ledger is not None:
+            self.genesis_path = crypto.genesis_inproc_128f_path
+            self.genesis = shared_inproc_ledger.genesis
+            self.inproc_ledger = shared_inproc_ledger
+            self._owns_inproc_ledger = False
+            self.ledger_app = shared_inproc_ledger.sequencer_app
+            self._ledger_transport = SyncASGITransport(self.ledger_app)
+            self.ledger_client = shared_inproc_ledger.client
+        elif use_real_ledger:
+            assert signing_profile is SigningProfile.TEST_128F
+            self.genesis_path = crypto.genesis_inproc_128f_path
+            self.genesis = load_genesis(self.genesis_path)
+            self.inproc_ledger = InProcessLedger(
+                genesis=self.genesis,
+                validator_keys_dirs=crypto.inproc_validator_keys_dirs,
+                signing_profile=SigningProfile.TEST_128F,
+                demo_hooks=True,
+                base_dir=tmp_path / "inproc_ledger",
+            )
+            self.inproc_ledger.start()
+            self._owns_inproc_ledger = True
+            self.ledger_app = self.inproc_ledger.sequencer_app
+            self._ledger_transport = SyncASGITransport(self.ledger_app)
+            self.ledger_client = self.inproc_ledger.client
+        else:
+            self.genesis_path = (
+                crypto.genesis_128s_path
+                if signing_profile is SigningProfile.PRODUCTION_128S
+                else crypto.genesis_128f_path
+            )
+            self.genesis = load_genesis(self.genesis_path)
+            val_bundle = (
+                crypto.validators_128s
+                if signing_profile is SigningProfile.PRODUCTION_128S
+                else crypto.validators_128f
+            )
+            self.ledger_backend = FakeLedgerSequencer(
+                db_path=tmp_path / "ledger.sqlite3",
+                genesis=self.genesis,
+                validator_keypairs=val_bundle.keypairs,
+                signing_profile=signing_profile,
+                defer_settle_checkpoint=defer_settle_checkpoint,
+            )
+            self.ledger_app = create_sequencer_app(self.ledger_backend)
+            self._ledger_transport = SyncASGITransport(self.ledger_app)
+            self.ledger_client = SequencerClient(
+                base_url="http://ledger-sequencer:7200",
+                transport=self._ledger_transport,
+            )
 
         self.sam_signer = sam_signer_override or crypto.signers["sam-signer"]
         self.alex_signer = alex_signer_override or crypto.signers["alex-signer"]
@@ -741,7 +811,10 @@ class NodeTestCluster:
             demo_hooks=demo_hooks,
         )
 
-        # Wire bidirectional border transports via in-process ASGI transports.
+        self._wire_peers()
+        self._console_seq = 0
+
+    def _wire_peers(self) -> None:
         self.sam.engine.register_peer(
             account_id="alex",
             node_id="alex-node",
@@ -754,6 +827,91 @@ class NodeTestCluster:
             base_url="http://sam-node:7000",
             transport=self.sam.mesh_transport,
         )
+
+    def restart_node(self, which: str) -> NodeHandle:
+        """Close and restart ``sam`` or ``alex`` on the exact same durable ``data_dir``."""
+        if which == "sam":
+            self.sam.close()
+            self.sam = self._build_node(
+                account_id="sam",
+                node_id="sam-node",
+                runtime_id="sam",
+                signer=self.sam_signer,
+                demo_hooks=self.demo_hooks,
+            )
+            self._wire_peers()
+            return self.sam
+        if which == "alex":
+            self.alex.close()
+            self.alex = self._build_node(
+                account_id="alex",
+                node_id="alex-node",
+                runtime_id="alex",
+                signer=self.alex_signer,
+                demo_hooks=self.demo_hooks,
+            )
+            self._wire_peers()
+            return self.alex
+        raise ValueError(f"unknown node {which!r}")
+
+    def build_owner_console(self, *, with_sequencer: bool = True) -> OwnerConsoleService:
+        """Build a real ``OwnerConsoleService`` wired to both nodes and the real cold device."""
+        self._console_seq += 1
+        audit_dir = self.tmp_path / f"owner-console-{self._console_seq}"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        cfg = OwnerConsoleConfig(
+            cold_socket=self.crypto.cold.socket_path,
+            genesis_file=self.genesis_path,
+            data_dir=audit_dir,
+            ledger_url="http://ledger-sequencer:7200" if with_sequencer else None,
+            max_status_age=24,
+        )
+        directory = GenesisDirectory.from_genesis(self.genesis, source_path=self.genesis_path)
+        audit_log = OutcomeAuditLog(audit_dir / "outcomes.jsonl")
+        seq_client = (
+            SequencerClient(
+                base_url="http://ledger-sequencer:7200",
+                transport=self._ledger_transport,
+            )
+            if with_sequencer
+            else None
+        )
+        return OwnerConsoleService(
+            config=cfg,
+            directory=directory,
+            audit_log=audit_log,
+            cold_client=self.crypto.cold.client,
+            owner_clients={
+                "sam-node": self.sam.owner_client,
+                "alex-node": self.alex.owner_client,
+            },
+            sequencer_client=seq_client,
+            logical_clock_provider=(
+                None if with_sequencer else lambda: int(self.ledger_client.get_healthz().current_epoch)
+            ),
+        )
+
+    def approve_via_owner_console(
+        self,
+        node: NodeHandle,
+        approval_request_digest: str,
+        *,
+        approval_code: str | None = None,
+        with_sequencer: bool = True,
+    ) -> Any:
+        """Complete an owner approval through the real ``OwnerConsoleService`` (no hand-built sigs)."""
+        if approval_code is None:
+            approval_code = f"APPROVE-{secrets.token_hex(8)}"
+        console = self.build_owner_console(with_sequencer=with_sequencer)
+        console.register_pending_digest(approval_request_digest, node.node_id)
+        try:
+            return console.approve_request(
+                approval_request_digest=approval_request_digest,
+                approval_code=approval_code,
+            )
+        finally:
+            if console.sequencer_client is not None:
+                console.sequencer_client.close()
 
     def _build_node(
         self,
@@ -848,137 +1006,20 @@ class NodeTestCluster:
         *,
         approval_code: str | None = None,
     ) -> Any:
-        """Complete an owner approval via ``mesh_app`` and the real ``cold_device`` subprocess."""
-        if approval_code is None:
-            approval_code = f"APPROVE-{secrets.token_hex(8)}"
-        card = node.owner_client.get_approval_request(approval_request_digest)
-        raw_payload = base64.b64decode(card.canonical_payload_b64)
-        payload = loads_strict(raw_payload, reject_noncanonical=True)
-        status = self.ledger_backend.get_account_status(node.account_id)
-        cold_kid = status.keyset["cold_root_key_id"]
-        now_epoch = self.ledger_backend.journal.clock()
-
-        if card.kind == "MANDATE_ISSUE":
-            record_type = "auth.mandate"
-            m_ctx = build_mandate_signed_context(
-                payload,
-                execution_domain_digest=status.execution_domain_digest,
-                policy_epoch=int(status.policy_state["policy_epoch"]),
-                keyset_commitment_digest=status.policy_state["keyset_commitment"],
-                authority_id=node.account_id,
-                operation_id=f"cold-mandate-{secrets.token_hex(6)}",
-                nonce=secrets.token_bytes(32).hex(),
-                not_before=now_epoch,
-                expires_at=int(payload["expires_at"]),
-            )
-            cold_res = self.crypto.cold.client.sign_root_mandate(
-                account_id=node.account_id,
-                m=m_ctx,
-                payload=payload,
-                approval_code=approval_code,
-            )
-        elif card.kind in {"EPOCH_BUMP", "CLIENT_REBIND"}:
-            record_type = "client.rebind" if card.kind == "CLIENT_REBIND" else "auth.policy_update"
-            purpose = (
-                SignPurpose.CLIENT_REBIND.value
-                if record_type == "client.rebind"
-                else SignPurpose.POLICY_UPDATE.value
-            )
-            m_ctx = validate(
-                "signed.context",
-                {
-                    "schema": "wwaa-poc/signed.context/1",
-                    "protocol_id": "wwaa-poc",
-                    "profile_version": "1",
-                    "suite_id": SUITE_SLH_DSA_128S,
-                    "execution_domain_digest": status.execution_domain_digest,
-                    "account_id": node.account_id,
-                    "policy_epoch": status.policy_state["policy_epoch"],
-                    "authority_id": node.account_id,
-                    "purpose": purpose,
-                    "audience": self.genesis.ledger.issuer,
-                    "operation_id": f"cold-polupd-{secrets.token_hex(6)}",
-                    "nonce": secrets.token_bytes(32).hex(),
-                    "validity_and_fence": {
-                        "not_before": format_index(now_epoch),
-                        "expires_at": format_index(now_epoch + 168),
-                        "writer_fence": payload.get("writer_fence"),
-                    },
-                    "keyset_commitment": status.policy_state["keyset_commitment"],
-                    "payload_digest": digest_text(record_digest(record_type, payload)),
-                },
-            )
-            cold_res = self.crypto.cold.client.sign_policy_update(
-                account_id=node.account_id,
-                m=m_ctx,
-                payload=payload,
-                approval_code=approval_code,
-                payload_type=record_type,
-            )
-        elif card.kind == "PROMOTION_APPROVAL":
-            record_type = "spine.owner_approval"
-            assert card.promotion_card is not None
-            m_ctx = validate(
-                "signed.context",
-                {
-                    "schema": "wwaa-poc/signed.context/1",
-                    "protocol_id": "wwaa-poc",
-                    "profile_version": "1",
-                    "suite_id": SUITE_SLH_DSA_128S,
-                    "execution_domain_digest": status.execution_domain_digest,
-                    "account_id": node.account_id,
-                    "policy_epoch": status.policy_state["policy_epoch"],
-                    "authority_id": node.node_id,
-                    "purpose": SignPurpose.APPROVAL.value,
-                    "audience": node.node_id,
-                    "operation_id": card.promotion_card.proposal_id,
-                    "nonce": secrets.token_bytes(32).hex(),
-                    "validity_and_fence": {
-                        "not_before": "0",
-                        "expires_at": format_index(max(168, int(card.expires_at))),
-                        "writer_fence": None,
-                    },
-                    "keyset_commitment": status.policy_state["keyset_commitment"],
-                    "payload_digest": digest_text(record_digest("spine.owner_approval", payload)),
-                },
-            )
-            cold_res = self.crypto.cold.client.sign_approval(
-                account_id=node.account_id,
-                m=m_ctx,
-                payload=payload,
-                approval_code=approval_code,
-            )
-        else:
-            raise AssertionError(f"unsupported approval card kind: {card.kind}")
-
-        assert cold_res.ok, f"cold device refused {card.kind}: {cold_res}"
-        assert cold_res.signature is not None
-        sig_block = validate(
-            "signature.block",
-            {
-                "schema": "wwaa-poc/signature.block/1",
-                "alg": SUITE_SLH_DSA_128S,
-                "key_id": cold_res.key_id or cold_kid,
-                "sig": cold_res.signature.hex(),
-                "ctx": m_ctx,
-            },
-        )
-        return node.owner_client.submit_owner_approval(
-            OwnerApprovalSubmission(
-                approval_request_digest=approval_request_digest,
-                kind=card.kind,
-                outcome="APPROVED",
-                signed_record_type=record_type,  # type: ignore[arg-type]
-                signed_record=payload,
-                signature=sig_block,
-            ),
-            idempotency_key=f"idem-approve-{approval_request_digest[:24]}",
+        """Complete an owner approval via the real ``OwnerConsoleService`` (no hand-built sigs)."""
+        return self.approve_via_owner_console(
+            node,
+            approval_request_digest,
+            approval_code=approval_code,
+            with_sequencer=True,
         )
 
     def ensure_alex_provider_mandate(self) -> None:
         """Provision Alex's provider mandate (signed once per session on real cold device)."""
-        if self.crypto.cached_alex_mandate is not None:
-            m_body, m_sig = self.crypto.cached_alex_mandate
+        cache_attr = "cached_alex_inproc_mandate" if self.use_real_ledger else "cached_alex_mandate"
+        cached = getattr(self.crypto, cache_attr)
+        if cached is not None:
+            m_body, m_sig = cached
             m_digest = digest_text(record_digest("auth.mandate", m_body))
             self.alex.engine.store.save_mandate(
                 mandate_digest=m_digest,
@@ -986,7 +1027,7 @@ class NodeTestCluster:
                 parent_digest=m_body["attenuation"]["parent_mandate_digest"],
                 body=m_body,
                 signature=m_sig,
-                epoch=self.ledger_backend.journal.clock(),
+                epoch=int(self.ledger_client.get_healthz().current_epoch),
                 active=True,
             )
             return
@@ -1022,14 +1063,89 @@ class NodeTestCluster:
             ),
             idempotency_key="alex-provider-mandate-setup",
         )
-        self.approve_on_console(self.alex, req.approval.approval_request_digest)
+        self.approve_via_owner_console(self.alex, req.approval.approval_request_digest)
         saved = self.alex.engine.store.list_mandates(active_only=True)
         assert saved
-        self.crypto.cached_alex_mandate = (saved[-1]["body"], saved[-1]["signature"])
+        setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
+
+    def ensure_sam_buyer_mandate(self) -> str:
+        """Provision Sam's standard buyer mandate via the real OwnerConsoleService (cached per session)."""
+        cache_attr = "cached_sam_inproc_mandate" if self.use_real_ledger else "cached_sam_mandate"
+        cached = getattr(self.crypto, cache_attr)
+        if cached is not None:
+            m_body, m_sig = cached
+            m_digest = digest_text(record_digest("auth.mandate", m_body))
+            epoch = int(self.ledger_client.get_healthz().current_epoch)
+            self.sam.engine.store.save_mandate(
+                mandate_digest=m_digest,
+                mandate_id=m_body["mandate_id"],
+                parent_digest=m_body["attenuation"]["parent_mandate_digest"],
+                body=m_body,
+                signature=m_sig,
+                epoch=epoch,
+                active=True,
+            )
+            rev = self.sam.engine.memory.spine.capture(
+                m_body["mandate_id"],
+                {
+                    "mandate_id": m_body["mandate_id"],
+                    "mandate_digest": m_digest,
+                    "budget_authority_id": m_body["budget_authority_id"],
+                    "expires_at": m_body["expires_at"],
+                },
+                capabilities=("ingest",),
+                author_principal="sam",
+                purpose="protocol:mandate",
+                compartment="PRIVATE",
+                valid_from=format_index(epoch),
+            )
+            self.sam.engine.store.set_meta(f"mandate_rev:{m_body['mandate_id']}", rev.revision_id)
+            return str(m_body["mandate_id"])
+
+        req = self.sam.app_client.request_mandate(
+            MandateRequestInput(
+                allowed_actions=[
+                    ActionKind.DISCOVER,
+                    ActionKind.QUOTE_ACCEPT,
+                    ActionKind.PAY_HOLD,
+                    ActionKind.OBSERVE,
+                    ActionKind.HOLD_RELEASE,
+                ],
+                recipient_rules=["alex"],
+                purpose_rules=[
+                    "openstay:discover",
+                    "openstay:quote",
+                    "openstay:book",
+                    "openstay:checkout",
+                    "openstay:checkin_code",
+                ],
+                data_scope=["openstay:region_coarse", "openstay:terms_summary"],
+                per_asset_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="600000000")],
+                fee_limits=[],
+                window_epochs="240",
+                expires_at="240",
+            ),
+            idempotency_key=f"sam-buyer-mandate-{secrets.token_hex(6)}",
+        )
+        self.approve_via_owner_console(self.sam, req.approval.approval_request_digest)
+        saved = self.sam.engine.store.list_mandates(active_only=True)
+        assert saved
+        setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
+        return str(saved[-1]["body"]["mandate_id"])
 
     def advance_clock(self, hours: int) -> int:
         """Advance logical ledger clock and synchronize both nodes."""
-        new_epoch = self.ledger_backend.advance_clock(hours)
+        if self.inproc_ledger is not None:
+            from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
+
+            assert self.inproc_ledger.hooks_client is not None
+            resp = self.inproc_ledger.hooks_client.advance_clock(
+                ClockAdvanceRequest(hours=str(hours)),
+                idempotency_key=f"clock-{secrets.token_hex(8)}",
+            )
+            new_epoch = int(resp.new_epoch)
+        else:
+            new_epoch = self.ledger_backend.advance_clock(hours)
         self.sam.engine.status.sync_holds_and_clock()
         self.alex.engine.status.sync_holds_and_clock()
         return new_epoch
@@ -1050,13 +1166,67 @@ class NodeTestCluster:
     def close(self) -> None:
         self.sam.close()
         self.alex.close()
-        self.ledger_backend.close()
+        if self.inproc_ledger is not None:
+            if self._owns_inproc_ledger:
+                self.inproc_ledger.stop()
+        else:
+            self.ledger_client.close()
+            self.ledger_backend.close()
+
+
+@pytest.fixture(scope="session")
+def shared_inproc_ledger(
+    tmp_path_factory: pytest.TempPathFactory,
+    crypto_cluster: SessionCryptoCluster,
+) -> Iterator[InProcessLedger]:
+    """Session-scoped real ``InProcessLedger`` for read/border/gate tests that do not advance clock or open holds."""
+    genesis = load_genesis(crypto_cluster.genesis_inproc_128f_path)
+    ledger = InProcessLedger(
+        genesis=genesis,
+        validator_keys_dirs=crypto_cluster.inproc_validator_keys_dirs,
+        signing_profile=SigningProfile.TEST_128F,
+        demo_hooks=True,
+        base_dir=tmp_path_factory.mktemp("shared_inproc_ledger"),
+    )
+    ledger.start()
+    try:
+        yield ledger
+    finally:
+        ledger.stop()
 
 
 @pytest.fixture()
 def cluster(tmp_path: Path, crypto_cluster: SessionCryptoCluster) -> Iterator[NodeTestCluster]:
-    """Fresh two-node + real-journal ledger cluster using fast real ``test-128f`` checkpoints."""
-    c = NodeTestCluster(tmp_path=tmp_path, crypto=crypto_cluster)
+    """Fresh two-node + configurable test-ledger cluster using fast real ``test-128f`` checkpoints."""
+    c = NodeTestCluster(tmp_path=tmp_path, crypto=crypto_cluster, use_real_ledger=False)
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+@pytest.fixture()
+def real_cluster(
+    tmp_path: Path,
+    crypto_cluster: SessionCryptoCluster,
+    shared_inproc_ledger: InProcessLedger,
+) -> Iterator[NodeTestCluster]:
+    """Fresh two-node cluster wired to the session-scoped real ``InProcessLedger`` (sequencer + 3 validators)."""
+    c = NodeTestCluster(
+        tmp_path=tmp_path,
+        crypto=crypto_cluster,
+        shared_inproc_ledger=shared_inproc_ledger,
+    )
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+@pytest.fixture()
+def fresh_real_cluster(tmp_path: Path, crypto_cluster: SessionCryptoCluster) -> Iterator[NodeTestCluster]:
+    """Fresh two-node + dedicated fresh real ``InProcessLedger`` (for tests that open holds or advance clock)."""
+    c = NodeTestCluster(tmp_path=tmp_path, crypto=crypto_cluster, use_real_ledger=True)
     try:
         yield c
     finally:

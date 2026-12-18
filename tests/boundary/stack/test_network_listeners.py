@@ -1,0 +1,143 @@
+# ruff: noqa: UP006, UP031, UP035, UP045
+from __future__ import annotations
+
+import pytest
+
+from tests.boundary.stack.fixtures import clean_stack, run_probe
+
+NETWORK_PROBES = ("reachability.matrix", "reachability.no-default-routes")
+LISTENER_PROBES = (
+    "listeners.separation",
+    "listeners.tokens",
+    "listeners.runner-isolation",
+    "listeners.capabilities",
+)
+
+
+@pytest.mark.parametrize("name", NETWORK_PROBES + LISTENER_PROBES)
+def test_clean_network_and_listeners(name):
+    result = run_probe(clean_stack(), name)
+    assert result.status == "PASS", result.detail
+
+
+def test_app_can_connect_to_other_apps_node_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("wwaaa-client-app", "10.213.77.58", 7100))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    assert "wwaaa-client-app" in result.detail and "10.213.77.58" in result.detail
+
+
+def test_mesh_container_can_connect_to_api_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("inspector", "10.213.77.42", 7100))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    assert "inspector" in result.detail and "7100" in result.detail
+
+
+def test_unexpected_dns_answer_fails():
+    stack = clean_stack()
+    stack.dns_cells.add(("wwaaa-client-app", "alex-node", 7100))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    assert "alex-node" in result.detail and "dns=True" in result.detail
+
+
+@pytest.mark.parametrize("service", ["sam-node", "alex-node"])
+def test_default_route_in_node_fails(service):
+    stack = clean_stack()
+    stack.default_routes.add(service)
+    result = run_probe(stack, "reachability.no-default-routes")
+    assert result.status == "FAIL"
+    assert service in result.detail
+
+
+def test_clean_optional_egress_connect():
+    stack = clean_stack()
+    stack.options.egress_connect = True
+    assert run_probe(stack, "reachability.egress-connect").status == "PASS"
+
+
+@pytest.mark.parametrize("service", ["sam-node", "wwaaa-client-app"])
+def test_optional_egress_connect_success_fails(service):
+    stack = clean_stack()
+    stack.options.egress_connect = True
+    stack.open_cells.add((service, "192.0.2.1", 80))
+    result = run_probe(stack, "reachability.egress-connect")
+    assert result.status == "FAIL"
+    assert service in result.detail and "192.0.2.1" in result.detail
+
+
+def test_app_reaches_own_border_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("wwaaa-client-app", "10.213.77.2", 7000))
+    result = run_probe(stack, "listeners.separation")
+    assert result.status == "FAIL"
+    assert "wwaaa-client-app" in result.detail and "7000" in result.detail
+
+
+def test_mesh_reaches_api_fails():
+    stack = clean_stack()
+    stack.open_cells.add(("owner-console", "10.213.77.42", 7100))
+    result = run_probe(stack, "listeners.separation")
+    assert result.status == "FAIL"
+    assert "owner-console" in result.detail and "API" in result.detail
+
+
+def test_wrong_token_answering_200_fails():
+    stack = clean_stack()
+    stack.auth_overrides[("wwaaa-client-app", "wrong")] = 200
+    result = run_probe(stack, "listeners.tokens")
+    assert result.status == "FAIL"
+    assert "wrong token" in result.detail and "wwaaa-client-app" in result.detail
+
+
+def test_other_apps_token_answering_200_fails():
+    stack = clean_stack()
+    stack.auth_overrides[("wwaaa-client-app", "foreign")] = 200
+    result = run_probe(stack, "listeners.tokens")
+    assert result.status == "FAIL"
+    assert "another app" in result.detail and "200" in result.detail
+
+
+def test_missing_own_token_success_is_reported():
+    stack = clean_stack()
+    stack.auth_overrides[("openstay-host-app", "own")] = 401
+    result = run_probe(stack, "listeners.tokens")
+    assert result.status == "FAIL"
+    assert "openstay-host-app" in result.detail and "own token" in result.detail
+
+
+def test_token_file_in_scenario_runner_fails():
+    stack = clean_stack()
+    stack.runner_token_files.append("/run/wwaa-token/app.token")
+    result = run_probe(stack, "listeners.runner-isolation")
+    assert result.status == "FAIL"
+    assert "/run/wwaa-token/app.token" in result.detail
+
+
+def test_node_name_resolving_in_scenario_runner_fails():
+    stack = clean_stack()
+    stack.runner_nodes.append("sam-node")
+    result = run_probe(stack, "listeners.runner-isolation")
+    assert result.status == "FAIL"
+    assert "sam-node" in result.detail
+
+
+def test_signing_capability_in_snapshot_fails():
+    stack = clean_stack()
+    operation = stack.options.snapshots["api"]["paths"]["/agent/v1/health"]["get"]
+    operation["x-wwaa-capability"] = "sign"
+    result = run_probe(stack, "listeners.capabilities")
+    assert result.status == "FAIL"
+    assert "/agent/v1/health" in result.detail and "sign" in result.detail
+
+
+def test_missing_capability_annotation_fails():
+    stack = clean_stack()
+    operation = stack.options.snapshots["api"]["paths"]["/agent/v1/balances"]["get"]
+    del operation["x-wwaa-capability"]
+    result = run_probe(stack, "listeners.capabilities")
+    assert result.status == "FAIL"
+    assert "/agent/v1/balances" in result.detail and "missing" in result.detail

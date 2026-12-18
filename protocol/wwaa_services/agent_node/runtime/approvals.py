@@ -31,6 +31,7 @@ from wwaa_core.types.signing import SignPurpose
 from wwaa_services.agent_node.api_contract import (
     ApiProblemError,
     ApprovalHandoff,
+    ApprovalStatusName,
     CallerAuth,
     MandateRequestInput,
     MandateRequestResponse,
@@ -38,6 +39,8 @@ from wwaa_services.agent_node.api_contract import (
 from wwaa_services.agent_node.border_contract import ServiceProblemError
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
+    ApprovalRequestSummary,
     AssetLimitSummary,
     MandateApprovalCard,
     OwnerApprovalAck,
@@ -46,7 +49,7 @@ from wwaa_services.agent_node.mesh_contract import (
     PromotionApprovalCard,
 )
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
-from wwaa_services.ledger_node.contract import PolicyUpdateRequest
+from wwaa_services.ledger_node.contract import LedgerClientError, PolicyUpdateRequest
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
@@ -244,6 +247,25 @@ class ApprovalManager:
             status=row["status"],
         )
 
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        """List stored approval request summaries for the owner console inbox."""
+        rows = self._engine.store.list_approvals(status=status)
+        return ApprovalRequestsListResponse(
+            requests=[
+                ApprovalRequestSummary(
+                    approval_request_digest=r["approval_request_digest"],
+                    kind=r["kind"],
+                    account_id=self._engine.account_id,
+                    status=r["status"],
+                )
+                for r in rows
+            ]
+        )
+
     def get_approval_request_card(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         """Return canonical bytes and typed card fields for ``owner-console``."""
         row = self._engine.store.get_approval(approval_request_digest)
@@ -292,12 +314,49 @@ class ApprovalManager:
                 f"approval request {body.approval_request_digest} not found"
             )
 
+        # Single-use, immutable, kind-matched, unexpired checks (Ruling 15 / Findings #24, #25).
+        if req["status"] != "PENDING":
+            raise ServiceProblemError(
+                code="REVISION_CONFLICT",
+                status=409,
+                title="Approval Already Resolved",
+                detail=f"approval request {body.approval_request_digest} is already {req['status']}",
+            )
+        if body.kind != req["kind"]:
+            raise ServiceProblemError(
+                code="SCHEMA_INVALID",
+                status=400,
+                title="Approval Kind Mismatch",
+                detail=f"submission kind {body.kind!r} does not match stored request kind {req['kind']!r}",
+            )
+        try:
+            current_epoch = self._engine.status.current_ledger_epoch(allow_cached=False)
+        except StatusUnavailableError as exc:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.VERIFICATION_UNAVAILABLE,
+                f"cannot verify approval expiry without ledger clock: {exc}",
+            ) from exc
+        if current_epoch > parse_index(req["expires_at"]):
+            raise ServiceProblemError.from_reason(
+                ReasonCode.VALIDITY_EXPIRED,
+                f"approval request expired at epoch {req['expires_at']} (current {current_epoch})",
+            )
+
         if body.outcome == "REJECTED":
-            self._engine.store.resolve_approval(
+            # Stated limitation (Ruling 15): mesh REJECTED submissions are not cold-root signed;
+            # guarded UPDATE ensures only PENDING requests can transition and cold-root evidence is never wiped.
+            updated = self._engine.store.resolve_approval(
                 approval_request_digest=body.approval_request_digest,
                 status="REJECTED",
                 rejection_note=body.rejection_note,
             )
+            if not updated:
+                raise ServiceProblemError(
+                    code="REVISION_CONFLICT",
+                    status=409,
+                    title="Approval Already Resolved",
+                    detail=f"approval request {body.approval_request_digest} is no longer PENDING",
+                )
             self._emit_approval_resolved(body.approval_request_digest, "REJECTED")
             ack = OwnerApprovalAck(
                 approval_request_digest=body.approval_request_digest,
@@ -384,7 +443,7 @@ class ApprovalManager:
                 owner_signature=body.signature,
             )
 
-        self._engine.store.resolve_approval(
+        updated = self._engine.store.resolve_approval(
             approval_request_digest=body.approval_request_digest,
             status="APPROVED",
             signed_record_type=body.signed_record_type,
@@ -392,6 +451,13 @@ class ApprovalManager:
             signature=body.signature,
             verified_cold_root_key_id=cold_root_key_id,
         )
+        if not updated:
+            raise ServiceProblemError(
+                code="REVISION_CONFLICT",
+                status=409,
+                title="Approval Already Resolved",
+                detail=f"approval request {body.approval_request_digest} was already resolved",
+            )
         self._emit_approval_resolved(body.approval_request_digest, "APPROVED")
         ack = OwnerApprovalAck(
             approval_request_digest=body.approval_request_digest,
@@ -446,8 +512,53 @@ class ApprovalManager:
         status: Any,
         epoch: int,
     ) -> None:
+        """Apply a cold-root policy update ledger-FIRST, then isolated signer (Finding #7)."""
         update_digest = digest_text(record_digest(record_type, policy_body))
         new_epoch = parse_index(policy_body["policy_epoch"])
+        cur_ledger_epoch = parse_index(status.policy_state["policy_epoch"])
+        already_on_ledger = (
+            cur_ledger_epoch == new_epoch
+            and status.policy_state.get("predecessor_update_digest") == update_digest
+        )
+
+        # 1. Commit to the ledger FIRST (skipping if owner-console or a prior retry already finalized it).
+        checkpoint_seq: str | None = status.checkpoint_seq
+        if not already_on_ledger:
+            try:
+                resp = self._engine.ledger.submit_policy_update(
+                    PolicyUpdateRequest(
+                        record_type=record_type,  # type: ignore[arg-type]
+                        body=policy_body,
+                        signature=cold_sig,
+                        await_finality=True,
+                    ),
+                    idempotency_key=f"idem-polupd-{update_digest[:24]}",
+                )
+            except LedgerClientError as exc:
+                raise ServiceProblemError(
+                    code="VERIFICATION_UNAVAILABLE" if exc.status_code >= 500 else "POLICY_EPOCH_CAS_CONFLICT",
+                    status=exc.status_code,
+                    title="Ledger Policy Update Failed",
+                    detail=f"ledger rejected or failed policy update before signer advance: {exc}",
+                    reason_codes=exc.reason_codes,
+                    retryable=exc.status_code >= 500,
+                ) from exc
+            except Exception as exc:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.VERIFICATION_UNAVAILABLE,
+                    f"ledger unavailable during policy update: {exc}",
+                ) from exc
+            if resp.status == "REJECTED":
+                code = resp.reason_codes[0] if resp.reason_codes else ReasonCode.POLICY_EPOCH_CAS_CONFLICT
+                raise ServiceProblemError.from_reason(code, "ledger rejected policy update")
+            if resp.status != "FINAL":
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.VERIFICATION_UNAVAILABLE,
+                    f"ledger policy update not yet finalized (status={resp.status})",
+                )
+            checkpoint_seq = resp.checkpoint_seq
+
+        # 2. Only AFTER the ledger is finalized at new_epoch, advance the isolated signer.
         delegate_key_id = status.keyset["delegate_key_ids"][0]
         suite_id = status.keys[delegate_key_id]["suite_id"]
         ack_ctx = validate(
@@ -481,33 +592,26 @@ class ApprovalManager:
             cold_root_signature=cold_sig,
         )
         if not sign_res.ok:
-            raise ServiceProblemError.from_reason(
-                sign_res.code or ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
-                "isolated signer refused policy update",
-            )
+            # Idempotent retry: accept if signer is already at new_epoch.
+            stats_res = self._engine.signer.get_stats("delegate", account_id=self._engine.account_id)
+            signer_epoch = None if not stats_res.stats else str(stats_res.stats.get("policy_epoch"))
+            if signer_epoch != format_index(new_epoch):
+                raise ServiceProblemError.from_reason(
+                    sign_res.code or ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
+                    "isolated signer refused policy update",
+                )
 
-        resp = self._engine.ledger.submit_policy_update(
-            PolicyUpdateRequest(
-                record_type=record_type,  # type: ignore[arg-type]
-                body=policy_body,
-                signature=cold_sig,
-                await_finality=True,
-            ),
-            idempotency_key=f"idem-polupd-{update_digest[:24]}",
-        )
-        if resp.status == "REJECTED":
-            code = resp.reason_codes[0] if resp.reason_codes else ReasonCode.POLICY_EPOCH_CAS_CONFLICT
-            raise ServiceProblemError.from_reason(code, "ledger rejected policy update")
-        self._engine.store.set_meta("policy_epoch", resp.policy_epoch)
+        new_epoch_str = format_index(new_epoch)
+        self._engine.store.set_meta("policy_epoch", new_epoch_str)
         self._engine.emit_event(
             kind="policy.epoch_changed",
             verification={
                 "verified": True,
                 "sender_authority_id": self._engine.genesis.ledger.issuer,
-                "policy_epoch": resp.policy_epoch,
-                "checkpoint_seq": resp.checkpoint_seq,
+                "policy_epoch": new_epoch_str,
+                "checkpoint_seq": checkpoint_seq,
             },
-            payload={"policy_epoch": resp.policy_epoch, "record_type": record_type},
+            payload={"policy_epoch": new_epoch_str, "record_type": record_type},
         )
 
     def _emit_approval_resolved(self, approval_request_digest: str, status_val: str) -> None:

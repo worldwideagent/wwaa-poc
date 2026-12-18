@@ -40,12 +40,15 @@ from wwaa_core.crypto_pq import (
 from wwaa_core.dst import digest_text
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.model import ID_PATTERN
+from wwaa_core.types.signing import SignPurpose
 
 with contextlib.redirect_stdout(sys.stderr):
     from wwaa_ledger.quorum import SigningProfile  # noqa: E402
 
 from wwaa_services.bootstrap._pending_contract import (
     ACTOR_PUBLIC_FILENAME,
+    COLD_ACCEPTANCES_FILENAME,
+    COLD_ACCEPTANCES_SCHEMA,
     COLD_PUBLIC_FILENAME,
     SIGNER_PUBLIC_FILENAME,
     VALIDATOR_PUBLIC_FILENAME,
@@ -119,11 +122,22 @@ class SignerPublicRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ColdAcceptanceSignature:
+    """One cold-root-signed height-zero royalty acceptance exported by the cold device."""
+
+    acceptance_id: str
+    account_id: str
+    acceptance_digest: str
+    signature: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class ColdDevicePublicRecord:
-    """Validated 128s cold-root public keys exported by the cold device."""
+    """Validated 128s cold-root public keys and optional signed acceptances from the cold device."""
 
     holder_id: str
     owners: Mapping[str, PublicKeyRecord]
+    acceptances: Mapping[str, ColdAcceptanceSignature] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,24 +191,36 @@ def _scan_for_secret_indicators(value: Any, path: Path, field_path: str = "$") -
                 )
 
 
-def _check_directory_clean(pub_dir: Path, expected_filename: str) -> Path:
-    """Ensure ``pub_dir`` exists, is not a symlink, and contains only ``expected_filename``."""
+def _check_directory_clean(
+    pub_dir: Path,
+    expected_filename: str,
+    *,
+    optional_filenames: frozenset[str] = frozenset(),
+) -> Path:
+    """Ensure ``pub_dir`` exists, is not a symlink, and contains only allowed files."""
     if pub_dir.is_symlink():
         raise PublicRecordError(pub_dir, "public directory must not be a symlink")
     if not pub_dir.is_dir():
         raise PublicRecordError(pub_dir, "public directory does not exist")
+    allowed = frozenset({expected_filename}) | optional_filenames
     entries = sorted(pub_dir.iterdir(), key=lambda p: p.name)
     for entry in entries:
-        if entry.name != expected_filename:
+        if entry.name not in allowed:
             raise PublicRecordError(
                 entry,
-                f"unexpected file in public directory (expected only {expected_filename!r})",
+                f"unexpected file in public directory (expected only {sorted(allowed)!r})",
             )
     target = pub_dir / expected_filename
     if target.is_symlink():
         raise PublicRecordError(target, "public record file must not be a symlink")
     if not target.is_file():
         raise PublicRecordError(target, f"missing required public record file {expected_filename!r}")
+    for opt_name in sorted(optional_filenames):
+        opt_path = pub_dir / opt_name
+        if opt_path.is_symlink():
+            raise PublicRecordError(opt_path, "public record file must not be a symlink")
+        if opt_path.exists() and not opt_path.is_file():
+            raise PublicRecordError(opt_path, f"optional public record {opt_name!r} must be a regular file")
     return target
 
 
@@ -363,13 +389,153 @@ def read_signer_public_record(pub_dir: Path | str, *, holder_id: str | None = No
     )
 
 
+def format_cold_acceptances_record(
+    acceptances: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Build a canonical cold-device genesis-acceptances export dict (``wwaa-poc/cold.acceptances/1``)."""
+    out_entries: dict[str, Any] = {}
+    for acc_id in sorted(acceptances):
+        if not isinstance(acc_id, str) or _ID_RE.fullmatch(acc_id) is None:
+            raise ValueError(f"invalid acceptance_id {acc_id!r}")
+        raw = acceptances[acc_id]
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"acceptance {acc_id!r}: expected mapping")
+        expected = frozenset({"acceptance_id", "account_id", "acceptance_digest", "signature"})
+        if set(raw) != expected:
+            raise ValueError(
+                f"acceptance {acc_id!r}: fields must be exactly {sorted(expected)}"
+            )
+        if raw["acceptance_id"] != acc_id:
+            raise ValueError(f"acceptance {acc_id!r}: acceptance_id must match map key")
+        acct_id = raw["account_id"]
+        if not isinstance(acct_id, str) or _ID_RE.fullmatch(acct_id) is None:
+            raise ValueError(f"acceptance {acc_id!r}: invalid account_id {acct_id!r}")
+        validated_sig = validate("signature.block", dict(raw["signature"]))
+        if validated_sig["alg"] != SUITE_SLH_DSA_128S:
+            raise ValueError(
+                f"acceptance {acc_id!r}: cold acceptance signature must use {SUITE_SLH_DSA_128S!r}"
+            )
+        out_entries[acc_id] = {
+            "acceptance_id": acc_id,
+            "account_id": acct_id,
+            "acceptance_digest": raw["acceptance_digest"],
+            "signature": validated_sig,
+        }
+    return {
+        "schema": COLD_ACCEPTANCES_SCHEMA,
+        "acceptances": out_entries,
+    }
+
+
+def write_cold_acceptances_record(
+    pub_dir: Path | str,
+    acceptances: Mapping[str, Mapping[str, Any]],
+) -> Path:
+    """Atomically write ``cold_acceptances.json`` into ``pub_dir`` (mode 0644)."""
+    doc = format_cold_acceptances_record(acceptances)
+    dest = Path(pub_dir) / COLD_ACCEPTANCES_FILENAME
+    _atomic_write_public(dest, dumps(doc))
+    return dest
+
+
+def read_cold_acceptances_record(
+    file_path: Path | str,
+    *,
+    known_owners: Mapping[str, PublicKeyRecord] | None = None,
+) -> Mapping[str, ColdAcceptanceSignature]:
+    """Read and strictly validate ``cold_acceptances.json``."""
+    target = Path(file_path)
+    if target.is_symlink():
+        raise PublicRecordError(target, "cold acceptances file must not be a symlink")
+    doc = _load_canonical_json_object(target)
+    expected_top = frozenset({"schema", "acceptances"})
+    unknown_top = sorted(set(doc) - expected_top)
+    if unknown_top:
+        raise PublicRecordError(target, f"unexpected fields: {', '.join(unknown_top)}")
+    missing_top = sorted(expected_top - set(doc))
+    if missing_top:
+        raise PublicRecordError(target, f"missing required fields: {', '.join(missing_top)}")
+    if doc["schema"] != COLD_ACCEPTANCES_SCHEMA:
+        raise PublicRecordError(
+            target,
+            f"schema mismatch: expected {COLD_ACCEPTANCES_SCHEMA!r}, got {doc['schema']!r}",
+        )
+    raw_map = doc["acceptances"]
+    if not isinstance(raw_map, Mapping):
+        raise PublicRecordError(target, "acceptances: expected a JSON object")
+
+    parsed: dict[str, ColdAcceptanceSignature] = {}
+    expected_entry = frozenset({"acceptance_id", "account_id", "acceptance_digest", "signature"})
+    for acc_id in sorted(raw_map):
+        if _ID_RE.fullmatch(acc_id) is None:
+            raise PublicRecordError(target, f"invalid acceptance_id {acc_id!r}")
+        entry = raw_map[acc_id]
+        if not isinstance(entry, Mapping):
+            raise PublicRecordError(target, f"acceptances.{acc_id}: expected an object")
+        unknown_e = sorted(set(entry) - expected_entry)
+        if unknown_e:
+            raise PublicRecordError(
+                target, f"acceptances.{acc_id}: unexpected fields: {', '.join(unknown_e)}"
+            )
+        missing_e = sorted(expected_entry - set(entry))
+        if missing_e:
+            raise PublicRecordError(
+                target, f"acceptances.{acc_id}: missing fields: {', '.join(missing_e)}"
+            )
+        if entry["acceptance_id"] != acc_id:
+            raise PublicRecordError(
+                target, f"acceptances.{acc_id}.acceptance_id must match map key"
+            )
+        acct_id = entry["account_id"]
+        if not isinstance(acct_id, str) or _ID_RE.fullmatch(acct_id) is None:
+            raise PublicRecordError(target, f"acceptances.{acc_id}: invalid account_id {acct_id!r}")
+        acc_digest = entry["acceptance_digest"]
+        if not isinstance(acc_digest, str) or not acc_digest.startswith("s512:"):
+            raise PublicRecordError(target, f"acceptances.{acc_id}: invalid acceptance_digest")
+        try:
+            sig_block = validate("signature.block", dict(entry["signature"]))
+        except (SchemaError, CanonicalError, TypeError, ValueError) as exc:
+            raise PublicRecordError(target, f"acceptances.{acc_id}.signature: {exc}") from exc
+        sig_ctx = sig_block["ctx"]
+        if (
+            sig_block["alg"] != SUITE_SLH_DSA_128S
+            or sig_ctx["suite_id"] != SUITE_SLH_DSA_128S
+            or sig_ctx["purpose"] != SignPurpose.APPROVAL.value
+            or sig_ctx["account_id"] != acct_id
+            or sig_ctx["authority_id"] != acct_id
+            or sig_ctx["payload_digest"] != acc_digest
+        ):
+            raise PublicRecordError(
+                target,
+                f"acceptances.{acc_id}.signature: cold-root signature context mismatch",
+            )
+        if known_owners is not None:
+            owner_key = known_owners.get(acct_id)
+            if owner_key is None or sig_block["key_id"] != owner_key.key_id:
+                raise PublicRecordError(
+                    target,
+                    f"acceptances.{acc_id}.signature: key_id does not match enrolled cold root for {acct_id!r}",
+                )
+        parsed[acc_id] = ColdAcceptanceSignature(
+            acceptance_id=acc_id,
+            account_id=acct_id,
+            acceptance_digest=acc_digest,
+            signature=MappingProxyType(sig_block),
+        )
+    return MappingProxyType(parsed)
+
+
 def read_cold_device_public_record(
     pub_dir: Path | str, *, holder_id: str | None = None
 ) -> ColdDevicePublicRecord:
-    """Read and strictly validate the cold device's ``cold_public_keys.json``."""
+    """Read and strictly validate the cold device's ``cold_public_keys.json`` and optional ``cold_acceptances.json``."""
     directory = Path(pub_dir)
     resolved_holder = holder_id or directory.name
-    file_path = _check_directory_clean(directory, COLD_PUBLIC_FILENAME)
+    file_path = _check_directory_clean(
+        directory,
+        COLD_PUBLIC_FILENAME,
+        optional_filenames=frozenset({COLD_ACCEPTANCES_FILENAME}),
+    )
     doc = _load_canonical_json_object(file_path)
     if not doc:
         raise PublicRecordError(file_path, "cold device public record contains no accounts")
@@ -390,7 +556,17 @@ def read_cold_device_public_record(
         seen_kids.add(rec.key_id)
         owners[owner_id] = rec
 
-    return ColdDevicePublicRecord(holder_id=resolved_holder, owners=MappingProxyType(owners))
+    owners_view = MappingProxyType(owners)
+    acceptances: Mapping[str, ColdAcceptanceSignature] = MappingProxyType({})
+    acc_file = directory / COLD_ACCEPTANCES_FILENAME
+    if acc_file.exists():
+        acceptances = read_cold_acceptances_record(acc_file, known_owners=owners_view)
+
+    return ColdDevicePublicRecord(
+        holder_id=resolved_holder,
+        owners=owners_view,
+        acceptances=acceptances,
+    )
 
 
 def format_validator_public_record(
@@ -708,11 +884,14 @@ def read_public_directories(
 
 __all__ = [
     "ACTOR_PUBLIC_FILENAME",
+    "COLD_ACCEPTANCES_FILENAME",
+    "COLD_ACCEPTANCES_SCHEMA",
     "COLD_PUBLIC_FILENAME",
     "SIGNER_PUBLIC_FILENAME",
     "VALIDATOR_PUBLIC_FILENAME",
     "VALIDATOR_PUBLIC_SCHEMA",
     "ActorPublicRecord",
+    "ColdAcceptanceSignature",
     "ColdDevicePublicRecord",
     "PublicKeyBundle",
     "PublicKeyRecord",
@@ -720,12 +899,15 @@ __all__ = [
     "SignerPublicRecord",
     "ValidatorPublicRecord",
     "format_actor_public_records",
+    "format_cold_acceptances_record",
     "format_validator_public_record",
     "read_actor_public_record",
+    "read_cold_acceptances_record",
     "read_cold_device_public_record",
     "read_public_directories",
     "read_signer_public_record",
     "read_validator_public_record",
     "write_actor_public_records",
+    "write_cold_acceptances_record",
     "write_validator_public_record",
 ]

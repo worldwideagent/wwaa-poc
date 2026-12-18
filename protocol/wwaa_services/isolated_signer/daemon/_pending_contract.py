@@ -1,43 +1,29 @@
 """Pending contract extensions for the isolated signer socket protocol.
 
-The core wire records ``signer.request`` and ``signer.response`` are frozen by
-package 0B (``wwaa_core.types.signing`` and
-``wwaa_services.isolated_signer.protocol``). Several operations required by the
-isolated signer need additional structured fields not yet present on those
-frozen records:
+Contract Amendment 5 froze almost every field that previously lived here inside
+``wwaa_core.types.signing`` (``payload_type``, ``payload``, ``recheck_context``
+on ``SIGN_CHILD_MANDATE``, ``evidence.action_intent``, ``evidence.authorization``,
+``envelope`` + ``sender_key`` on ``KEM_DECAPSULATE`` with the 131 KiB
+``wwap.envelope`` cap, ``policy_update`` + ``cold_root_signature`` +
+``activate_pending_key`` on ``APPLY_POLICY_UPDATE``, ``owner_approval_signature``
+on ``SIGN_SPINE_DECISION``, and ``signer.stats`` on ``signer.response``).
+All of those now validate directly through frozen ``wwaa_core.types`` and
+``wwaa_services.isolated_signer.protocol``.
 
-1. Payload binding verification on signing operations:
-   - ``payload_type`` (registered record type in ``wwaa_core.dst.RECORD_TYPES``)
-   - ``payload`` (canonical JSON record whose ``record_digest`` must equal
-     ``m["payload_digest"]``)
-2. Stateless re-check evidence on ``SIGN_DISPATCH`` and ``SIGN_CHILD_MANDATE``:
-   - ``recheck_context`` (optional canonical JSON dict; the daemon reads only
-     ``mandate_chain`` and non-cold-root intermediate ``public_keys``, and
-     ignores caller-asserted ``current_epoch``, ``amount``, ``fee_amount``,
-     ``asset_id``, ``action_kind``, and ``per_action_limits``)
-3. Enclosing signed envelope verification on ``KEM_DECAPSULATE``:
-   - ``envelope`` (``wwap.envelope`` wrapping an ``access.release`` record whose
-     9,752-byte FrodoKEM ciphertext currently exceeds ``WwapEnvelope``'s 8,192 B
-     opaque cap in frozen ``wwaa_core.types.commerce``)
-   - ``sender_key`` (``key`` record of the envelope sender)
-4. Cold-root verification on ``APPLY_POLICY_UPDATE``:
-   - ``policy_update`` (``auth.policy_update`` or ``client.rebind``)
-   - ``cold_root_signature`` (``signature.block`` signed by the pinned cold root)
-   - ``activate_pending_key`` (optional bool to promote a prepared delegate key)
-5. Owner approval on ``SIGN_SPINE_DECISION``:
-   - ``owner_approval`` (optional ``spine.owner_approval`` record; required for
-     ``PROCEDURES`` ``PROMOTE`` decisions to bind ``subject_digest`` to
-     ``payload.target_revision_digest``)
-   - ``owner_approval_signature`` (optional ``signature.block`` signed by the
-     pinned cold root)
-6. Counter snapshot on ``GET_STATS`` responses:
-   - ``stats`` (object carrying socket accept, signature, refusal, and audit
-     counters plus the current policy epoch)
-
-Every request's core 8 fields are still validated through the frozen
-``admit_delegate`` / ``admit_adjudicator`` / ``admit_kem`` functions, and every
-response's core 9 fields are validated through frozen ``validate("signer.response", ...)``.
-No unknown field outside this closed set is ever accepted.
+Only three items remain pending here (filed under CHANGE REQUESTS for 0B):
+1. ``recheck_context`` on ``SIGN_WWAP_ENVELOPE``: carries signed
+   ``mandate_chain`` ``[{body, signature}, ...]`` records and optional
+   non-cold-root intermediate delegate ``public_keys`` for ``recheck_gated_send``
+   (frozen ``signing.py`` currently allows only ``payload_type`` and ``payload``
+   on ``SIGN_WWAP_ENVELOPE``, while ``evidence.mandate_chain`` holds digest
+   strings only).
+2. ``owner_approval`` (``spine.owner_approval``) on ``SIGN_SPINE_DECISION``:
+   required by Finding 10 / Ruling 14 to bind ``owner_approval.subject_digest``
+   to ``payload.target_revision_digest`` and verify the owner-console context.
+3. Optional ``delegate_key_id`` (``s512:`` digest) on ``auth.mandate`` and
+   ``auth.child_mandate`` bodies (Contract Amendment 6 / Ruling 16). Once 0B
+   freezes ``delegate_key_id`` in ``wwaa_core.types.auth``, the compatibility
+   helpers delegate directly to frozen ``validate(...)`` and ``record_digest(...)``.
 """
 
 from __future__ import annotations
@@ -48,138 +34,92 @@ from typing import Any
 from wwaa_core.canonical import (
     MAX_FRAME_BODY,
     CanonicalError,
-    FrameError,
-    decode_frame,
     dumps,
     encode_frame,
     loads_strict,
-    parse_amount,
 )
-from wwaa_core.dst import RECORD_TYPES
-from wwaa_core.types import SchemaError, validate
+from wwaa_core.dst import DigestError, digest_text, object_digest, parse_digest_text
+from wwaa_core.types import REGISTRY, SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignerOp
 
-FROZEN_REQUEST_KEYS: frozenset[str] = frozenset(
-    {
-        "schema",
-        "v",
-        "req_id",
-        "type",
-        "account_id",
-        "m",
-        "kem_ciphertext",
-        "evidence",
-    }
-)
-
-FROZEN_RESPONSE_KEYS: frozenset[str] = frozenset(
-    {
-        "schema",
-        "req_id",
-        "result",
-        "code",
-        "key_id",
-        "signature",
-        "audit_seq",
-        "shared_secret",
-        "public_key",
-    }
-)
-
-# Per-operation allow-list of pending extension request fields.
-ALLOWED_REQUEST_EXTENSIONS: dict[SignerOp, frozenset[str]] = {
-    SignerOp.SIGN_DISPATCH: frozenset({"payload_type", "payload", "recheck_context"}),
-    SignerOp.SIGN_WWAP_ENVELOPE: frozenset({"payload_type", "payload"}),
-    SignerOp.SIGN_CHILD_MANDATE: frozenset({"payload_type", "payload", "recheck_context"}),
-    SignerOp.SIGN_SPINE_DECISION: frozenset(
-        {"payload_type", "payload", "owner_approval", "owner_approval_signature"}
-    ),
-    SignerOp.APPLY_POLICY_UPDATE: frozenset(
-        {"policy_update", "cold_root_signature", "activate_pending_key"}
-    ),
-    SignerOp.KEM_DECAPSULATE: frozenset({"envelope", "sender_key"}),
-    SignerOp.PREPARE_ROTATION: frozenset(),
-    SignerOp.GET_PUBLIC: frozenset(),
-    SignerOp.GET_STATS: frozenset(),
-}
-
-# Closed field set inside ``recheck_context`` for stateless re-check evidence.
-ALLOWED_RECHECK_CONTEXT_KEYS: frozenset[str] = frozenset(
-    {
-        "mandate_chain",
-        "public_keys",
-        "current_epoch",
-        "amount",
-        "fee_amount",
-        "asset_id",
-        "action_kind",
-        "per_action_limits",
-    }
-)
-
-# Expected payload_type per signing op (None means any registered record type).
-REQUIRED_PAYLOAD_TYPE: dict[SignerOp, str | None] = {
-    SignerOp.SIGN_DISPATCH: "dispatch.envelope",
-    SignerOp.SIGN_CHILD_MANDATE: "auth.child_mandate",
-    SignerOp.SIGN_SPINE_DECISION: "spine.promotion_decision",
-    SignerOp.SIGN_WWAP_ENVELOPE: None,
-}
-
-POLICY_UPDATE_SCHEMAS: dict[str, str] = {
-    "wwaa-poc/auth.policy_update/1": "auth.policy_update",
-    "wwaa-poc/client.rebind/1": "client.rebind",
-}
-
-_RECORD_TYPE_SET: frozenset[str] = frozenset(RECORD_TYPES)
 _MANDATE_SCHEMAS: dict[str, str] = {
     "wwaa-poc/auth.mandate/1": "auth.mandate",
     "wwaa-poc/auth.child_mandate/1": "auth.child_mandate",
 }
+_ENVELOPE_RECHECK_KEYS: frozenset[str] = frozenset({"mandate_chain", "public_keys"})
 
 
-def validate_recheck_context(ctx: Any) -> dict[str, Any]:
-    """Validate structured stateless re-check evidence carried in ``recheck_context``."""
+def mandate_has_frozen_delegate_key_id() -> bool:
+    """Return True once frozen ``auth.mandate`` and ``auth.child_mandate`` include ``delegate_key_id``."""
+    for type_id in ("auth.mandate", "auth.child_mandate"):
+        rec = REGISTRY.get(type_id)
+        if rec is None or not any(f.name == "delegate_key_id" for f in rec.fields):
+            return False
+    return True
+
+
+def validate_mandate_body_compat(type_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate ``auth.mandate`` or ``auth.child_mandate`` accepting pending ``delegate_key_id``."""
+    raw = dict(body)
+    if mandate_has_frozen_delegate_key_id() or "delegate_key_id" not in raw:
+        return validate(type_id, raw)
+    dkid = raw.pop("delegate_key_id")
+    validated = validate(type_id, raw)
+    if not isinstance(dkid, str):
+        raise SchemaError(f"{type_id}.delegate_key_id", "expected an s512 digest")
+    try:
+        parse_digest_text(dkid)
+    except DigestError as exc:
+        raise SchemaError(f"{type_id}.delegate_key_id", str(exc)) from exc
+    validated["delegate_key_id"] = dkid
+    return validated
+
+
+def mandate_digest_compat(body: Mapping[str, Any]) -> str:
+    """Compute canonical ``s512:...`` object digest for a root or child mandate body."""
+    schema = body.get("schema")
+    type_id = _MANDATE_SCHEMAS.get(schema) if isinstance(schema, str) else None
+    if type_id is None:
+        raise SchemaError("mandate.schema", "expected auth.mandate or auth.child_mandate schema")
+    validated = validate_mandate_body_compat(type_id, body)
+    if mandate_has_frozen_delegate_key_id() or "delegate_key_id" not in validated:
+        return digest_text(record_digest(type_id, validated))
+    return digest_text(object_digest(type_id, validated))
+
+
+def validate_envelope_recheck_context(ctx: Any) -> dict[str, Any]:
+    """Validate pending ``recheck_context`` on ``SIGN_WWAP_ENVELOPE`` (mandate_chain + public_keys only)."""
     if type(ctx) is not dict:
         raise SchemaError("signer.request.recheck_context", "expected an object or null")
-    unknown = sorted(set(ctx) - ALLOWED_RECHECK_CONTEXT_KEYS)
+    unknown = sorted(set(ctx) - _ENVELOPE_RECHECK_KEYS)
     if unknown:
         raise SchemaError(
             "signer.request.recheck_context",
             "unknown fields: " + ", ".join(unknown),
         )
     out: dict[str, Any] = {}
-
     if "mandate_chain" in ctx and ctx["mandate_chain"] is not None:
         raw_chain = ctx["mandate_chain"]
         if type(raw_chain) is not list:
             raise SchemaError("signer.request.recheck_context.mandate_chain", "expected a list")
         validated_chain: list[dict[str, Any]] = []
         for idx, item in enumerate(raw_chain):
+            path = f"signer.request.recheck_context.mandate_chain[{idx}]"
             if type(item) is not dict or set(item) != {"body", "signature"}:
-                raise SchemaError(
-                    f"signer.request.recheck_context.mandate_chain[{idx}]",
-                    "expected {body, signature}",
-                )
+                raise SchemaError(path, "expected {body, signature}")
             body = item["body"]
             if type(body) is not dict:
-                raise SchemaError(
-                    f"signer.request.recheck_context.mandate_chain[{idx}].body",
-                    "expected an object",
-                )
+                raise SchemaError(f"{path}.body", "expected an object")
             m_type = _MANDATE_SCHEMAS.get(body.get("schema", ""))
             if m_type is None:
-                raise SchemaError(
-                    f"signer.request.recheck_context.mandate_chain[{idx}].body.schema",
-                    "expected auth.mandate or auth.child_mandate schema",
-                )
+                raise SchemaError(f"{path}.body.schema", "expected auth.mandate or auth.child_mandate schema")
             validated_chain.append(
                 {
-                    "body": validate(m_type, body),
+                    "body": validate_mandate_body_compat(m_type, body),
                     "signature": validate("signature.block", item["signature"]),
                 }
             )
         out["mandate_chain"] = validated_chain
-
     if "public_keys" in ctx and ctx["public_keys"] is not None:
         raw_pks = ctx["public_keys"]
         if type(raw_pks) is not dict:
@@ -187,89 +127,9 @@ def validate_recheck_context(ctx: Any) -> dict[str, Any]:
         validated_pks: dict[str, dict[str, Any]] = {}
         for kid, rec in raw_pks.items():
             if not isinstance(kid, str):
-                raise SchemaError(
-                    "signer.request.recheck_context.public_keys", "key ids must be strings"
-                )
+                raise SchemaError("signer.request.recheck_context.public_keys", "key ids must be strings")
             validated_pks[kid] = validate("key", rec)
         out["public_keys"] = validated_pks
-
-    if "current_epoch" in ctx and ctx["current_epoch"] is not None:
-        val = ctx["current_epoch"]
-        if type(val) is not int or val < 0:
-            raise SchemaError(
-                "signer.request.recheck_context.current_epoch",
-                "expected a non-negative integer",
-            )
-        out["current_epoch"] = val
-
-    for amt_field in ("amount", "fee_amount"):
-        if amt_field in ctx and ctx[amt_field] is not None:
-            val = ctx[amt_field]
-            if type(val) is int and val >= 0:
-                out[amt_field] = val
-            elif isinstance(val, str):
-                try:
-                    out[amt_field] = parse_amount(val)
-                except CanonicalError as exc:
-                    raise SchemaError(f"signer.request.recheck_context.{amt_field}", str(exc)) from exc
-            else:
-                raise SchemaError(
-                    f"signer.request.recheck_context.{amt_field}",
-                    "expected a non-negative integer or amount string",
-                )
-
-    for str_field in ("asset_id", "action_kind"):
-        if str_field in ctx and ctx[str_field] is not None:
-            val = ctx[str_field]
-            if not isinstance(val, str) or not val:
-                raise SchemaError(
-                    f"signer.request.recheck_context.{str_field}",
-                    "expected a non-empty string",
-                )
-            out[str_field] = val
-
-    if "per_action_limits" in ctx and ctx["per_action_limits"] is not None:
-        raw_pal = ctx["per_action_limits"]
-        if type(raw_pal) is not dict:
-            raise SchemaError(
-                "signer.request.recheck_context.per_action_limits", "expected an object"
-            )
-        validated_pal: dict[str, list[dict[str, Any]]] = {}
-        for digest_key, rows in raw_pal.items():
-            if not isinstance(digest_key, str) or type(rows) is not list:
-                raise SchemaError(
-                    "signer.request.recheck_context.per_action_limits",
-                    "expected mapping of digest string to list of limit rows",
-                )
-            validated_rows: list[dict[str, Any]] = []
-            for row in rows:
-                if type(row) is not dict or set(row) != {"action_kind", "asset_id", "max_amount"}:
-                    raise SchemaError(
-                        "signer.request.recheck_context.per_action_limits",
-                        "each row must carry action_kind, asset_id, max_amount",
-                    )
-                if not isinstance(row["action_kind"], str) or not isinstance(row["asset_id"], str):
-                    raise SchemaError(
-                        "signer.request.recheck_context.per_action_limits",
-                        "action_kind and asset_id must be strings",
-                    )
-                max_amt = row["max_amount"]
-                if not ((type(max_amt) is int and max_amt >= 0) or isinstance(max_amt, str)):
-                    raise SchemaError(
-                        "signer.request.recheck_context.per_action_limits",
-                        "max_amount must be a non-negative integer or amount string",
-                    )
-                if isinstance(max_amt, str):
-                    try:
-                        parse_amount(max_amt)
-                    except CanonicalError as exc:
-                        raise SchemaError(
-                            "signer.request.recheck_context.per_action_limits", str(exc)
-                        ) from exc
-                validated_rows.append(dict(row))
-            validated_pal[digest_key] = validated_rows
-        out["per_action_limits"] = validated_pal
-
     try:
         dumps(ctx)
     except CanonicalError as exc:
@@ -277,229 +137,88 @@ def validate_recheck_context(ctx: Any) -> dict[str, Any]:
     return out
 
 
-def validate_access_release_envelope(envelope: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate an enclosing signed ``wwap.envelope`` carrying an ``access.release``.
-
-    Frozen ``WwapEnvelope`` caps its opaque ``payload`` at 8,192 bytes, which is
-    smaller than a hex-encoded 9,752-byte FrodoKEM-640-SHAKE ciphertext (~20 KiB).
-    This pending helper validates the exact same outer fields and signature
-    blocks while validating ``payload`` directly against ``access.release``.
-    """
-    if type(envelope) is not dict:
-        raise SchemaError("envelope", "expected an object")
-    expected_keys = {"schema", "v", "type", "payload", "att"}
-    unknown = sorted(set(envelope) - expected_keys)
-    if unknown:
-        raise SchemaError("envelope", "unknown fields: " + ", ".join(unknown))
-    missing = sorted(expected_keys - set(envelope))
-    if missing:
-        raise SchemaError("envelope", "missing fields: " + ", ".join(missing))
-    if envelope["schema"] != "wwaa-poc/wwap.envelope/1":
-        raise SchemaError("envelope.schema", "expected 'wwaa-poc/wwap.envelope/1'")
-    if type(envelope["v"]) is not int or envelope["v"] != 1:
-        raise SchemaError("envelope.v", "expected 1")
-    if envelope["type"] != "access.release":
-        raise SchemaError("envelope.type", "KEM_DECAPSULATE requires an access.release envelope")
-
-    validated_payload = validate("access.release", envelope["payload"])
-
-    raw_att = envelope["att"]
-    if type(raw_att) is not list or not (1 <= len(raw_att) <= 8):
-        raise SchemaError("envelope.att", "expected 1..8 signature blocks")
-    validated_att = [validate("signature.block", item) for item in raw_att]
-
-    validated_env = {
-        "schema": "wwaa-poc/wwap.envelope/1",
-        "v": 1,
-        "type": "access.release",
-        "payload": validated_payload,
-        "att": validated_att,
-    }
-    return validated_env, validated_payload
+def _strip_pending_mandate_delegate_key_ids(
+    raw_chain: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Validate a raw mandate chain with pending ``delegate_key_id`` and return ``(full, stripped)``."""
+    if type(raw_chain) is not list:
+        raise SchemaError("signer.request.recheck_context.mandate_chain", "expected a list")
+    full_chain: list[dict[str, Any]] = []
+    stripped_chain: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_chain):
+        path = f"signer.request.recheck_context.mandate_chain[{idx}]"
+        if type(item) is not dict or set(item) != {"body", "signature"}:
+            raise SchemaError(path, "expected {body, signature}")
+        body = item["body"]
+        if type(body) is not dict:
+            raise SchemaError(f"{path}.body", "expected an object")
+        m_type = _MANDATE_SCHEMAS.get(body.get("schema", ""))
+        if m_type is None:
+            raise SchemaError(f"{path}.body.schema", "expected auth.mandate or auth.child_mandate schema")
+        val_body = validate_mandate_body_compat(m_type, body)
+        val_sig = validate("signature.block", item["signature"])
+        full_chain.append({"body": val_body, "signature": val_sig})
+        body_no_dkid = {k: v for k, v in val_body.items() if k != "delegate_key_id"}
+        stripped_chain.append({"body": body_no_dkid, "signature": val_sig})
+    return full_chain, stripped_chain
 
 
-def split_request(raw: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Separate a parsed request dict into frozen core fields and validated pending fields.
+def split_pending_request(raw: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Strip and validate only the fields not yet frozen in ``wwaa_core.types.signing``.
 
-    Raises ``SchemaError`` if any unknown field is present or if a pending field
-    is not permitted for ``raw["type"]`` or fails validation.
+    Returns ``(frozen_request, pending)`` so ``frozen_request`` can be passed
+    straight into frozen ``admit_delegate`` / ``admit_adjudicator`` / ``admit_kem``.
     """
     if not isinstance(raw, Mapping):
         raise SchemaError("signer.request", "expected an object")
-    raw_dict = dict(raw)
-    op_name = raw_dict.get("type")
-    if not isinstance(op_name, str):
-        raise SchemaError("signer.request.type", "missing or invalid operation type")
-    try:
-        op = SignerOp(op_name)
-    except ValueError as exc:
-        raise SchemaError("signer.request.type", "value is outside the closed set") from exc
+    frozen = dict(raw)
+    pending: dict[str, Any] = {}
+    op_name = frozen.get("type")
 
-    allowed_ext = ALLOWED_REQUEST_EXTENSIONS.get(op, frozenset())
-    extra_keys = set(raw_dict) - FROZEN_REQUEST_KEYS
-    unknown = sorted(extra_keys - allowed_ext)
-    if unknown:
-        raise SchemaError("signer.request", "unknown fields: " + ", ".join(unknown))
+    if op_name == SignerOp.SIGN_WWAP_ENVELOPE.value and "recheck_context" in frozen:
+        raw_rc = frozen.pop("recheck_context")
+        if raw_rc is not None:
+            pending["recheck_context"] = validate_envelope_recheck_context(raw_rc)
+        else:
+            pending["recheck_context"] = None
 
-    core = {key: raw_dict[key] for key in raw_dict if key in FROZEN_REQUEST_KEYS}
-    ext = _validate_request_extensions(op, {key: raw_dict[key] for key in extra_keys})
-    return core, ext
+    if op_name == SignerOp.SIGN_SPINE_DECISION.value and "owner_approval" in frozen:
+        raw_oa = frozen.pop("owner_approval")
+        if raw_oa is not None:
+            pending["owner_approval"] = validate("spine.owner_approval", raw_oa)
+        else:
+            pending["owner_approval"] = None
 
-
-def _validate_request_extensions(op: SignerOp, ext: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    if op in REQUIRED_PAYLOAD_TYPE:
-        if "payload_type" not in ext or "payload" not in ext:
-            raise SchemaError(
-                "signer.request",
-                f"{op.value} requires payload_type and payload to verify payload_digest",
-            )
-        payload_type = ext["payload_type"]
-        if not isinstance(payload_type, str) or payload_type not in _RECORD_TYPE_SET:
-            raise SchemaError("signer.request.payload_type", "unknown record type")
-        expected_type = REQUIRED_PAYLOAD_TYPE[op]
-        if expected_type is not None and payload_type != expected_type:
-            raise SchemaError(
-                "signer.request.payload_type",
-                f"{op.value} requires payload_type {expected_type!r}",
-            )
-        out["payload_type"] = payload_type
-        out["payload"] = validate(payload_type, ext["payload"])
-
-        if "recheck_context" in ext and ext["recheck_context"] is not None:
-            out["recheck_context"] = validate_recheck_context(ext["recheck_context"])
-        elif "recheck_context" in ext:
-            out["recheck_context"] = None
-
-        if "owner_approval" in ext and ext["owner_approval"] is not None:
-            out["owner_approval"] = validate("spine.owner_approval", ext["owner_approval"])
-        elif "owner_approval" in ext:
-            out["owner_approval"] = None
-
-        if "owner_approval_signature" in ext and ext["owner_approval_signature"] is not None:
-            out["owner_approval_signature"] = validate(
-                "signature.block", ext["owner_approval_signature"]
-            )
-        elif "owner_approval_signature" in ext:
-            out["owner_approval_signature"] = None
-
-    elif op is SignerOp.APPLY_POLICY_UPDATE:
-        if "policy_update" not in ext or "cold_root_signature" not in ext:
-            raise SchemaError(
-                "signer.request",
-                "APPLY_POLICY_UPDATE requires policy_update and cold_root_signature",
-            )
-        raw_update = ext["policy_update"]
-        if type(raw_update) is not dict:
-            raise SchemaError("signer.request.policy_update", "expected an object")
-        update_schema = raw_update.get("schema")
-        update_type = POLICY_UPDATE_SCHEMAS.get(update_schema) if isinstance(update_schema, str) else None
-        if update_type is None:
-            raise SchemaError(
-                "signer.request.policy_update.schema",
-                "expected auth.policy_update or client.rebind schema",
-            )
-        out["policy_update_type"] = update_type
-        out["policy_update"] = validate(update_type, raw_update)
-        out["cold_root_signature"] = validate("signature.block", ext["cold_root_signature"])
-        activate = ext.get("activate_pending_key", False)
-        if type(activate) is not bool:
-            raise SchemaError("signer.request.activate_pending_key", "expected a boolean")
-        out["activate_pending_key"] = activate
-
-    elif op is SignerOp.KEM_DECAPSULATE:
-        if "envelope" not in ext or "sender_key" not in ext:
-            raise SchemaError(
-                "signer.request",
-                "KEM_DECAPSULATE requires envelope and sender_key",
-            )
-        validated_env, validated_payload = validate_access_release_envelope(ext["envelope"])
-        out["envelope"] = validated_env
-        out["access_release"] = validated_payload
-        out["sender_key"] = validate("key", ext["sender_key"])
-
-    return out
-
-
-def validate_stats_object(stats: Any) -> dict[str, Any]:
-    """Validate the pending ``stats`` object carried on ``GET_STATS`` responses."""
-    if type(stats) is not dict:
-        raise SchemaError("signer.response.stats", "expected an object")
-    required_ints = (
-        "accepted_connections",
-        "op_connections",
-        "signed_count",
-        "decapsulated_count",
-        "refused_count",
-        "indeterminate_count",
-        "audit_lines",
-    )
-    for key in required_ints:
-        val = stats.get(key)
-        if type(val) is not int or val < 0:
-            raise SchemaError(f"signer.response.stats.{key}", "expected a non-negative integer")
-    if not isinstance(stats.get("policy_epoch"), str):
-        raise SchemaError("signer.response.stats.policy_epoch", "expected an index string")
-    for mapping_key in ("ops", "sockets"):
-        mapping = stats.get(mapping_key)
-        if type(mapping) is not dict:
-            raise SchemaError(f"signer.response.stats.{mapping_key}", "expected an object")
-        for k, v in mapping.items():
-            if not isinstance(k, str) or type(v) is not int or v < 0:
-                raise SchemaError(
-                    f"signer.response.stats.{mapping_key}",
-                    "expected string keys with non-negative integer values",
+    if op_name == SignerOp.SIGN_CHILD_MANDATE.value and not mandate_has_frozen_delegate_key_id():
+        raw_payload = frozen.get("payload")
+        if type(raw_payload) is dict and "delegate_key_id" in raw_payload:
+            val_child = validate_mandate_body_compat("auth.child_mandate", raw_payload)
+            pending["child_payload_full"] = val_child
+            frozen["payload"] = {k: v for k, v in val_child.items() if k != "delegate_key_id"}
+        raw_rc = frozen.get("recheck_context")
+        if type(raw_rc) is dict and type(raw_rc.get("mandate_chain")) is list:
+            if any(
+                type(item) is dict
+                and type(item.get("body")) is dict
+                and "delegate_key_id" in item["body"]
+                for item in raw_rc["mandate_chain"]
+            ):
+                full_chain, stripped_chain = _strip_pending_mandate_delegate_key_ids(
+                    raw_rc["mandate_chain"]
                 )
-    try:
-        dumps(stats)
-    except CanonicalError as exc:
-        raise SchemaError("signer.response.stats", str(exc)) from exc
-    return dict(stats)
+                pending["mandate_chain_full"] = full_chain
+                rc_copy = dict(raw_rc)
+                rc_copy["mandate_chain"] = stripped_chain
+                frozen["recheck_context"] = rc_copy
+
+    return frozen, pending
 
 
-def encode_request_ext(obj: Mapping[str, Any]) -> bytes:
-    """Validate a core or extended signer request and return one canonical frame."""
-    core, _ext = split_request(obj)
-    validate("signer.request", core)
+def encode_request_pending(obj: Mapping[str, Any]) -> bytes:
+    """Validate a signer request (frozen fields + pending extensions) and return one canonical frame."""
+    frozen, _pending = split_pending_request(obj)
+    validate("signer.request", frozen)
     return encode_frame(dict(obj))
-
-
-def decode_request_raw(buf: bytes) -> tuple[dict[str, Any], int]:
-    """Decode one strictly canonical JSON request frame without stripping pending fields."""
-    value, consumed = decode_frame(buf)
-    if type(value) is not dict:
-        raise FrameError("request frame body must be a JSON object")
-    return value, consumed
-
-
-def encode_response_ext(obj: Mapping[str, Any]) -> bytes:
-    """Validate a core or stats-extended signer response and return one canonical frame."""
-    raw = dict(obj)
-    extra = set(raw) - FROZEN_RESPONSE_KEYS
-    unknown = sorted(extra - {"stats"})
-    if unknown:
-        raise SchemaError("signer.response", "unknown fields: " + ", ".join(unknown))
-    core = {k: raw[k] for k in raw if k in FROZEN_RESPONSE_KEYS}
-    validated_core = validate("signer.response", core)
-    if "stats" in raw:
-        validated_core["stats"] = validate_stats_object(raw["stats"])
-    return encode_frame(validated_core)
-
-
-def decode_response_ext(buf: bytes) -> tuple[dict[str, Any], int]:
-    """Decode one canonical signer response frame, allowing the pending ``stats`` field."""
-    value, consumed = decode_frame(buf)
-    if type(value) is not dict:
-        raise FrameError("response frame body must be a JSON object")
-    extra = set(value) - FROZEN_RESPONSE_KEYS
-    unknown = sorted(extra - {"stats"})
-    if unknown:
-        raise SchemaError("signer.response", "unknown fields: " + ", ".join(unknown))
-    core = {k: value[k] for k in value if k in FROZEN_RESPONSE_KEYS}
-    validated = validate("signer.response", core)
-    if "stats" in value:
-        validated["stats"] = validate_stats_object(value["stats"])
-    return validated, consumed
 
 
 def loads_canonical_object(raw_body: bytes) -> dict[str, Any]:
@@ -511,19 +230,11 @@ def loads_canonical_object(raw_body: bytes) -> dict[str, Any]:
 
 
 __all__ = [
-    "ALLOWED_RECHECK_CONTEXT_KEYS",
-    "ALLOWED_REQUEST_EXTENSIONS",
-    "FROZEN_REQUEST_KEYS",
-    "FROZEN_RESPONSE_KEYS",
-    "POLICY_UPDATE_SCHEMAS",
-    "REQUIRED_PAYLOAD_TYPE",
-    "decode_request_raw",
-    "decode_response_ext",
-    "encode_request_ext",
-    "encode_response_ext",
+    "encode_request_pending",
     "loads_canonical_object",
-    "split_request",
-    "validate_access_release_envelope",
-    "validate_recheck_context",
-    "validate_stats_object",
+    "mandate_digest_compat",
+    "mandate_has_frozen_delegate_key_id",
+    "split_pending_request",
+    "validate_envelope_recheck_context",
+    "validate_mandate_body_compat",
 ]

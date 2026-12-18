@@ -34,17 +34,17 @@ from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.crypto_pq.selftest import run_selftest
 from wwaa_core.dst import digest, digest_text
 from wwaa_core.errors import DecisionError, ReasonCode
-from wwaa_core.types import SchemaError, record_digest
+from wwaa_core.types import SchemaError
 from wwaa_core.types.model import ID_PATTERN
 from wwaa_core.types.signing import SignerOp, SignerResult
 
 from wwaa_services.cold_device.daemon._pending_contract import (
-    encode_cold_response_ext,
+    cold_payload_digest,
     loads_canonical_object,
-    split_cold_request,
+    split_cold_pending_request,
 )
 from wwaa_services.cold_device.daemon.keystore import ColdKeyStore
-from wwaa_services.cold_device.protocol import COLD_SOCKET, admit_cold
+from wwaa_services.cold_device.protocol import COLD_OPS, COLD_SOCKET, admit_cold, encode_response
 from wwaa_services.isolated_signer.daemon.audit import AuditLog
 
 _ID_RE = re.compile(ID_PATTERN)
@@ -281,7 +281,7 @@ class ColdDeviceDaemon:
 
     @staticmethod
     def _send_response(conn: socket.socket, response: Mapping[str, Any]) -> None:
-        frame = encode_cold_response_ext(response)
+        frame = encode_response(response)
         try:
             conn.sendall(frame)
         except OSError:
@@ -377,11 +377,27 @@ class ColdDeviceDaemon:
             else None
         )
 
+        # Refuse any recognized SignerOp that is not allow-listed for cold.sock
+        # with GRANT_RESTRICTED before extension schema checks run.
         try:
-            core_only = {k: v for k, v in parsed.items() if k in {
-                "schema", "v", "req_id", "type", "account_id", "m", "kem_ciphertext", "evidence"
-            }}
-            admitted_core = admit_cold(core_only)
+            parsed_op = SignerOp(raw_op)
+        except ValueError:
+            parsed_op = None
+        if parsed_op is not None and parsed_op not in COLD_OPS:
+            return self._refuse(
+                peer_uid=peer_uid,
+                req_id=req_id,
+                op=raw_op,
+                account_id=raw_account,
+                key_id=None,
+                purpose=raw_purpose,
+                payload_digest=raw_pdigest,
+                code=ReasonCode.GRANT_RESTRICTED,
+            )
+
+        try:
+            frozen_req, full_mandate = split_cold_pending_request(parsed)
+            admitted = admit_cold(frozen_req)
         except DecisionError as exc:
             return self._refuse(
                 peer_uid=peer_uid,
@@ -405,26 +421,15 @@ class ColdDeviceDaemon:
                 code=ReasonCode.UNTYPED_PROPOSAL,
             )
 
-        try:
-            _core, ext = split_cold_request(parsed)
-        except SchemaError:
-            return self._refuse(
-                peer_uid=peer_uid,
-                req_id=admitted_core["req_id"],
-                op=admitted_core["type"],
-                account_id=admitted_core["account_id"],
-                key_id=None,
-                purpose=raw_purpose,
-                payload_digest=raw_pdigest,
-                code=ReasonCode.UNTYPED_PROPOSAL,
-            )
+        if full_mandate is not None:
+            admitted["payload"] = full_mandate
 
-        op = SignerOp(admitted_core["type"])
+        op = SignerOp(admitted["type"])
         if op is SignerOp.GET_PUBLIC:
-            return self._op_get_public(peer_uid, admitted_core)
+            return self._op_get_public(peer_uid, admitted)
         if op is SignerOp.GET_STATS:
-            return self._op_get_stats(peer_uid, admitted_core)
-        return self._op_sign(peer_uid, op, admitted_core, ext)
+            return self._op_get_stats(peer_uid, admitted)
+        return self._op_sign(peer_uid, op, admitted)
 
     def _op_get_public(self, peer_uid: int, core: dict[str, Any]) -> dict[str, Any]:
         assert self.keystore is not None
@@ -509,7 +514,6 @@ class ColdDeviceDaemon:
         peer_uid: int,
         op: SignerOp,
         core: dict[str, Any],
-        ext: dict[str, Any],
     ) -> dict[str, Any]:
         assert self.keystore is not None
         owner = core["account_id"]
@@ -554,7 +558,7 @@ class ColdDeviceDaemon:
                 code=ReasonCode.GRANT_RESTRICTED,
             )
 
-        approval_code: str | None = ext.get("approval_code")
+        approval_code: str | None = core.get("approval_code")
         if not approval_code:
             return self._refuse(
                 peer_uid=peer_uid,
@@ -601,9 +605,21 @@ class ColdDeviceDaemon:
                 approval_code_digest=code_digest,
             )
 
-        payload_type: str = ext["payload_type"]
-        payload: dict[str, Any] = ext["payload"]
-        expected_digest = digest_text(record_digest(payload_type, payload))
+        payload_type: str | None = core.get("payload_type")
+        payload: dict[str, Any] | None = core.get("payload")
+        if not payload_type or payload is None:
+            return self._refuse(
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=op.value,
+                account_id=owner,
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.UNTYPED_PROPOSAL,
+                approval_code_digest=code_digest,
+            )
+        expected_digest = cold_payload_digest(payload_type, payload)
         if pdigest != expected_digest:
             return self._refuse(
                 peer_uid=peer_uid,

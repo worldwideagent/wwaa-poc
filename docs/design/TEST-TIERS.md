@@ -109,21 +109,25 @@ slow list. The planner's LPT result is the quiet-machine model to be refreshed b
 - Serial measurement: 27 runnable packages, 1,739 tests, 314.460 seconds summed across all test
   phases and 805.026 seconds summed package wall time. Median empty-container startup was 1.102
   seconds. ACC remains collection-only and NODE has no collected suite, as in the existing runner.
-- Committed plan: 1,695 fast tests and 44 slow tests. Predicted four-slot fast wall clock:
-  **39.753 seconds** against the 40-second planning target.
+- Committed plan: 1,771 fast test IDs and 60 slow test IDs. Predicted four-slot fast wall clock:
+  **39.993 seconds** against the 40-second planning target.
 - First `make test-fast TIER_NO_TIMEBOX=1`: **362.521 seconds** measured by Make; 1,695 run, 44
   deselected, zero stale packages.
 - Second `make test-fast TIER_NO_TIMEBOX=1`: **838.086 seconds** measured by Make; 1,695 run, 44
   deselected, zero stale packages.
 - Both fast runs report the existing CHAIN failure described below; the timebox was disabled so
   the complete counts and timing could be collected on the loaded machine.
+- Round 2, after the integrated package refresh: **263.054 seconds** measured by Make. Pytest
+  reported 1,775 run, 0 failed, 0 errors, 60 deselected, 0 stale, and 0 count unknown. The actual
+  run count comes from pytest summary lines and can differ from planning metadata within the
+  stale-count tolerance.
 
-### Existing CHAIN failure
+### Historical CHAIN failure, fixed in integrated main
 
 `tests/protocol/chain/test_evidence.py::test_observation_slot_equivocation_true_and_false_cases`
 failed in the full measurement, in an isolated CHAIN re-measurement, and when run alone. The
 observation branch of `build_equivocation_evidence` constructs a record without the required
 `observation_slot` field, so schema validation raises `EvidenceError`. This is outside TIER's
-ownership. It remains selected in the fast tier and is recorded in `measurement_failures` in
-`tests/tiers.json`; it is not deselected to make the tier appear green. The full tier has the same
-failure until CHAIN fixes the record construction.
+ownership. It remained selected in the fast tier and is retained as historical status in
+`measurement_failures` in `tests/tiers.json`; it was not deselected to make the tier appear green.
+The integrated main contains the fix, and the Round 2 fast run passed all 51 selected CHAIN tests.

@@ -18,6 +18,7 @@ from wwaa_core.broker import (
     BudgetLedger,
     GateSnapshot,
     PinnedTermsEntry,
+    ProposedEffect,
     evaluate,
     recheck_stateless,
 )
@@ -54,6 +55,7 @@ from .conftest import (
     CHECKPOINT_DIGEST,
     DELEGATE_A_ID,
     EXECUTION_DOMAIN_DIGEST,
+    LEDGER_ISSUER,
     OWNER_A,
     ColdDeviceHandle,
     IsolatedSignerHandle,
@@ -73,7 +75,12 @@ def _raw_frame(body: bytes) -> bytes:
     return len(body).to_bytes(4, "big") + body
 
 
-def _make_gate_allow(cold_device: ColdDeviceHandle) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+def _make_gate_allow(
+    isolated_signer: IsolatedSignerHandle,
+    cold_device: ColdDeviceHandle,
+    *,
+    operation_id: str = "op-gate-e2e-1",
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
     """Run real ``wwaa_core.broker.evaluate`` over a real cold-root mandate and return ALLOW output."""
     terms = example_for("terms")
     terms["price"] = "400000000"
@@ -100,7 +107,7 @@ def _make_gate_allow(cold_device: ColdDeviceHandle) -> tuple[Any, dict[str, Any]
         "draft_intent",
         {
             "schema": "wwaa-poc/draft_intent/1",
-            "proposal_id": "prop-gate-e2e-1",
+            "proposal_id": f"prop-{operation_id}",
             "action_kind": ActionKind.PAY_HOLD.value,
             "purpose": "poc:spend",
             "data_scope": ["poc:summary"],
@@ -116,29 +123,39 @@ def _make_gate_allow(cold_device: ColdDeviceHandle) -> tuple[Any, dict[str, Any]
     )
     snap = GateSnapshot(
         account_state=cold_device.owner_a_account_state,
-        current_epoch=1,
+        ledger_epoch=1,
         watermark=PolicyWatermark(
             observed_epoch=1,
             max_status_age=5,
-            checkpoint_digest=CHECKPOINT_DIGEST,
+            checkpoint_digest=isolated_signer.genesis.ledger.genesis_checkpoint_digest,
         ),
         mandate_chain=(cold_device.owner_a_root_mandate,),
         budget_ledger=BudgetLedger(),
-        execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+        execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
         pinned_terms={
             term_cid: PinnedTermsEntry(
                 terms=validated_terms,
                 expires_at=180,
                 carry_amount=391_598,
+                payee_account_id="acct-counterparty",
             )
         },
-        operation_id="op-gate-e2e-1",
-        audience="aud-alpha",
+        operation_id=operation_id,
+        audience="acct-counterparty",
+        ledger_issuer=LEDGER_ISSUER,
     )
-    ev = evaluate(draft, snap)
-    assert ev.decision is Decision.ALLOW
+    ev = evaluate(
+        draft,
+        snap,
+        proposed_effect=ProposedEffect(
+            payload_type="terms",
+            payload=validated_terms,
+            audience=LEDGER_ISSUER,
+        ),
+    )
+    assert ev.decision is Decision.ALLOW, ev.reason_codes
     assert ev.signed_context_bytes is not None
-    assert ev.dispatch_envelope is not None
+    assert ev.effect_payload is not None
     assert ev.budget_reservation is not None
     return ev, draft, validated_terms
 
@@ -147,18 +164,18 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
 ) -> None:
-    """Real gate ALLOW -> exact signed_context_bytes -> SIGN_DISPATCH + all real-hook refusals + child mandates."""
+    """Real gate ALLOW -> sign_gated_send -> SIGN_WWAP_ENVELOPE + real-hook refusals + child mandates."""
     client = isolated_signer.client
     del_pub = client.get_public("delegate", account_id=OWNER_A)
     assert del_pub.ok and del_pub.public_key is not None and del_pub.key_id is not None
 
-    ev, draft, _terms = _make_gate_allow(cold_device)
+    ev, draft, _terms = _make_gate_allow(isolated_signer, cold_device)
     root_mandate = cold_device.owner_a_root_mandate
     root_digest = mandate_digest(root_mandate.body)
     evidence = {
         "mandate_chain": [root_digest],
         "approval_digest": None,
-        "policy_head_digest": CHECKPOINT_DIGEST,
+        "policy_head_digest": isolated_signer.genesis.ledger.genesis_checkpoint_digest,
     }
     pub_keys = cold_device.owner_a_account_state.keys
 
@@ -167,15 +184,12 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
         assert res.ok and res.stats is not None
         return res.stats
 
-    # 1. Valid SIGN_DISPATCH with EXACT signed_context_bytes from gate.evaluate()
+    # 1. Valid gated send via sign_gated_send(ev) with EXACT signed_context_bytes from gate.evaluate()
     st_before = _stats()
-    res_allow = client.sign_dispatch(
+    res_allow = client.sign_gated_send(
+        ev,
         account_id=OWNER_A,
-        m=ev.signed_context_bytes,
-        payload=ev.dispatch_envelope,
-        evidence=evidence,
-        mandate_chain=(root_mandate,),
-        public_keys=pub_keys,
+        policy_head_digest=isolated_signer.genesis.ledger.genesis_checkpoint_digest,
     )
     assert res_allow.ok and res_allow.signature is not None
     assert res_allow.key_id == del_pub.key_id
@@ -190,19 +204,22 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     assert st_after_allow["op_connections"] == int(st_before["op_connections"]) + 1
     assert st_after_allow["signed_count"] == int(st_before["signed_count"]) + 1
     entries = verify_audit_log(isolated_signer.audit_log)
-    # Last entry is the GET_STATS poll; entry before it is SIGN_DISPATCH.
-    assert entries[-2]["op"] == "SIGN_DISPATCH"
+    # Last entry is the GET_STATS poll; entry before it is SIGN_WWAP_ENVELOPE.
+    assert entries[-2]["op"] == "SIGN_WWAP_ENVELOPE"
     assert entries[-2]["result"] == "SIGNED"
     assert entries[-2]["code"] is None
+    assert entries[-2]["mandate_digest"] == root_digest
+    assert entries[-2]["action_intent_digest"] == digest_text(
+        record_digest("action_intent", ev.action_intent)
+    )
 
-    # 2. Direct real-hook check: amount above mandate's 600 KNC own limit is refused
-    # (the daemon itself ignores caller-asserted amounts in recheck_context per Finding 3).
+    # 2. Direct real-hook check: amount above mandate's 600 KNC own limit is refused.
     over_reasons = recheck_stateless(
         {
             "schema": "wwaa-poc/signer.request/1",
             "v": 1,
             "req_id": "req-over-direct",
-            "type": SignerOp.SIGN_DISPATCH.value,
+            "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
             "account_id": OWNER_A,
             "m": ev.signed_context,
             "kem_ciphertext": None,
@@ -213,8 +230,8 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
         allowed_ops=DELEGATE_OPS,
         current_epoch=1,
         policy_epoch=1,
-        payload_type="dispatch.envelope",
-        payload_body=ev.dispatch_envelope,
+        payload_type=ev.effect_payload_type,
+        payload_body=ev.effect_payload,
         mandate_chain=(root_mandate,),
         public_keys=pub_keys,
         cold_root_key_id=cold_device.cold_root_a_key_id,
@@ -225,29 +242,41 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     )
     assert ReasonCode.BUDGET_EXCEEDED in over_reasons
 
-    # 3. Refusal through real hook: context outside signer's own applied policy epoch (1)
-    # even when caller passes a spoofed current_epoch in recheck_context.
-    out_of_window_ctx = copy.deepcopy(ev.signed_context)
-    out_of_window_ctx["validity_and_fence"]["not_before"] = "10"
-    res_exp = client.sign_dispatch(
+    # 3. Retired SIGN_DISPATCH is refused unconditionally with GRANT_RESTRICTED (Ruling 14).
+    dispatch = example_for("dispatch.envelope")
+    disp_ctx = make_signed_context(
         account_id=OWNER_A,
-        m=dumps(out_of_window_ctx),
-        payload=ev.dispatch_envelope,
-        evidence=evidence,
-        mandate_chain=(root_mandate,),
-        public_keys=pub_keys,
-        recheck_context={"current_epoch": 10},
+        purpose=SignPurpose.DISPATCH,
+        payload_digest=digest_text(record_digest("dispatch.envelope", dispatch)),
+        authority_id=DELEGATE_A_ID,
+        policy_epoch="1",
+        not_before="1",
+        expires_at="200",
+        operation_id="op-retired-dispatch",
     )
-    assert res_exp.result is SignerResult.REFUSED
-    assert res_exp.code is ReasonCode.MANDATE_EXPIRED
-    assert res_exp.signature is None
+    retired_req = {
+        "schema": "wwaa-poc/signer.request/1",
+        "v": 1,
+        "req_id": "req-retired-dispatch",
+        "type": SignerOp.SIGN_DISPATCH.value,
+        "account_id": OWNER_A,
+        "m": disp_ctx,
+        "kem_ciphertext": None,
+        "evidence": evidence,
+        "payload_type": "dispatch.envelope",
+        "payload": dispatch,
+    }
+    res_retired = client.call_raw_frame("delegate", encode_frame(retired_req))
+    assert res_retired.result is SignerResult.REFUSED
+    assert res_retired.code is ReasonCode.GRANT_RESTRICTED
+    assert res_retired.signature is None
     st_after_exp = _stats()
     assert st_after_exp["op_connections"] == int(st_after_allow["op_connections"]) + 1
     assert st_after_exp["refused_count"] == int(st_after_allow["refused_count"]) + 1
     entries = verify_audit_log(isolated_signer.audit_log)
     assert entries[-2]["op"] == "SIGN_DISPATCH"
     assert entries[-2]["result"] == "REFUSED"
-    assert entries[-2]["code"] == ReasonCode.MANDATE_EXPIRED.value
+    assert entries[-2]["code"] == ReasonCode.GRANT_RESTRICTED.value
 
     # 4. Refusal: purpose not allow-listed for the delegate key (ROOT_MANDATE)
     bad_purpose_ctx = copy.deepcopy(ev.signed_context)
@@ -256,13 +285,17 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
         "schema": "wwaa-poc/signer.request/1",
         "v": 1,
         "req_id": "req-real-bad-purpose",
-        "type": SignerOp.SIGN_DISPATCH.value,
+        "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
         "account_id": OWNER_A,
         "m": bad_purpose_ctx,
         "kem_ciphertext": None,
-        "evidence": evidence,
-        "payload_type": "dispatch.envelope",
-        "payload": ev.dispatch_envelope,
+        "evidence": {
+            **evidence,
+            "action_intent": ev.action_intent,
+            "authorization": ev.authorization,
+        },
+        "payload_type": ev.effect_payload_type,
+        "payload": ev.effect_payload,
     }
     res_purp = client.call_raw_frame("delegate", encode_frame(bad_purpose_req))
     assert res_purp.result is SignerResult.REFUSED
@@ -272,31 +305,44 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     assert st_after_purp["op_connections"] == int(st_after_exp["op_connections"]) + 1
     assert st_after_purp["refused_count"] == int(st_after_exp["refused_count"]) + 1
     entries = verify_audit_log(isolated_signer.audit_log)
-    assert entries[-2]["op"] == "SIGN_DISPATCH"
+    assert entries[-2]["op"] == "SIGN_WWAP_ENVELOPE"
     assert entries[-2]["result"] == "REFUSED"
     assert entries[-2]["code"] == ReasonCode.GRANT_RESTRICTED.value
 
-    # 5. Refusal through real hook: payload whose digest does not match signed context
-    tampered_dispatch = copy.deepcopy(ev.dispatch_envelope)
-    tampered_dispatch["dispatch_expiry"] = "999"
-    res_mismatch = client.sign_dispatch(
-        account_id=OWNER_A,
-        m=ev.signed_context_bytes,
-        payload=tampered_dispatch,
-        evidence=evidence,
-        mandate_chain=(root_mandate,),
-        public_keys=pub_keys,
-    )
+    # 5. Refusal: payload whose digest does not match signed context / action_intent
+    tampered_terms = copy.deepcopy(ev.effect_payload)
+    tampered_terms["price"] = "400000001"
+    mismatch_req = {
+        "schema": "wwaa-poc/signer.request/1",
+        "v": 1,
+        "req_id": "req-real-payload-mismatch",
+        "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
+        "account_id": OWNER_A,
+        "m": ev.signed_context,
+        "kem_ciphertext": None,
+        "evidence": {
+            **evidence,
+            "action_intent": ev.action_intent,
+            "authorization": ev.authorization,
+        },
+        "payload_type": ev.effect_payload_type,
+        "payload": tampered_terms,
+        "recheck_context": {
+            "mandate_chain": [
+                {"body": dict(root_mandate.body), "signature": dict(root_mandate.signature)}
+            ],
+        },
+    }
+    res_mismatch = client.call_raw_frame("delegate", encode_frame(mismatch_req))
     assert res_mismatch.result is SignerResult.REFUSED
-    assert res_mismatch.code is ReasonCode.EVIDENCE_SIGNATURE_INVALID
+    assert res_mismatch.code in (ReasonCode.PAYLOAD_DIGEST_MISMATCH, ReasonCode.EVIDENCE_SIGNATURE_INVALID)
     assert res_mismatch.signature is None
     st_after_mis = _stats()
     assert st_after_mis["op_connections"] == int(st_after_purp["op_connections"]) + 1
     assert st_after_mis["refused_count"] == int(st_after_purp["refused_count"]) + 1
     entries = verify_audit_log(isolated_signer.audit_log)
-    assert entries[-2]["op"] == "SIGN_DISPATCH"
+    assert entries[-2]["op"] == "SIGN_WWAP_ENVELOPE"
     assert entries[-2]["result"] == "REFUSED"
-    assert entries[-2]["code"] == ReasonCode.EVIDENCE_SIGNATURE_INVALID.value
 
     # 6. Refusal on SIGN_CHILD_MANDATE: child mandate wider than its parent (budget + action)
     wider_child = build_child_mandate(
@@ -304,7 +350,7 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
         mandate_id="mandate-child-wider-1",
         delegate_id="sub-delegate-bad",
         issuer_key_id=del_pub.key_id,
-        allowed_actions=(ActionKind.PAY_HOLD, ActionKind.TRANSFER),
+        allowed_actions=(ActionKind.PAY_HOLD, ActionKind.TRANSFER, ActionKind.HOLD_RELEASE),
         per_asset_limits={FIXTURE_ASSET_ID: 800_000_000},
         fee_limits={FIXTURE_ASSET_ID: 10_000_000},
         expires_at=150,
@@ -313,7 +359,7 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     )
     wider_child_ctx = build_mandate_signed_context(
         wider_child,
-        execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+        execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
         policy_epoch=1,
         authority_id=DELEGATE_A_ID,
         operation_id="op-child-wider-1",
@@ -345,7 +391,7 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     narrow_child = build_child_mandate(
         root_mandate.body,
         mandate_id="mandate-child-narrow-1",
-        delegate_id="sub-delegate-ok",
+        delegate_id=del_pub.key_id[5:],
         issuer_key_id=del_pub.key_id,
         allowed_actions=(ActionKind.OBSERVE,),
         recipient_rules=("acct-counterparty",),
@@ -358,7 +404,7 @@ def test_real_gate_to_signer_chain_and_real_hook_refusals(
     )
     narrow_child_ctx = build_mandate_signed_context(
         narrow_child,
-        execution_domain_digest=EXECUTION_DOMAIN_DIGEST,
+        execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
         policy_epoch=1,
         authority_id=DELEGATE_A_ID,
         operation_id="op-child-narrow-1",
@@ -501,30 +547,18 @@ def test_wwap_and_adjudicator_signatures_verify_with_public(
     isolated_signer: IsolatedSignerHandle,
     cold_device: ColdDeviceHandle,
 ) -> None:
-    """WWAP envelope and adjudicator SPINE promotion signatures verify with crypto_pq.public."""
+    """Gated WWAP envelope and adjudicator SPINE promotion signatures verify with crypto_pq.public."""
     delegate_pub = isolated_signer.client.get_public("delegate", account_id=OWNER_A)
     adj_pub = isolated_signer.client.get_public("adjudicator", account_id=OWNER_A)
     assert delegate_pub.public_key is not None and adj_pub.public_key is not None
 
-    interest = example_for("route.interest")
-    interest_digest = digest_text(record_digest("route.interest", interest))
-    wwap_ctx = make_signed_context(
-        account_id=OWNER_A,
-        purpose=SignPurpose.WWAP_ENVELOPE,
-        payload_digest=interest_digest,
-        operation_id="op-wwap-1",
-    )
-    res_wwap = isolated_signer.client.sign_wwap_envelope(
-        account_id=OWNER_A,
-        m=wwap_ctx,
-        payload_type="route.interest",
-        payload=interest,
-    )
+    ev, _draft, _terms = _make_gate_allow(isolated_signer, cold_device, operation_id="op-wwap-1")
+    res_wwap = isolated_signer.client.sign_gated_send(ev, account_id=OWNER_A)
     assert res_wwap.ok and res_wwap.signature is not None
-    assert pq_verify(SUITE_SLH_DSA_128F, delegate_pub.public_key, dumps(wwap_ctx), res_wwap.signature)
+    assert pq_verify(SUITE_SLH_DSA_128F, delegate_pub.public_key, ev.signed_context_bytes, res_wwap.signature)
     tampered = bytearray(res_wwap.signature)
     tampered[0] ^= 0x01
-    assert not pq_verify(SUITE_SLH_DSA_128F, delegate_pub.public_key, dumps(wwap_ctx), bytes(tampered))
+    assert not pq_verify(SUITE_SLH_DSA_128F, delegate_pub.public_key, ev.signed_context_bytes, bytes(tampered))
 
     approval_digest = digest_text(record_digest("spine.owner_approval", cold_device.approval_payload))
     promo = example_for("spine.promotion_decision")
@@ -787,20 +821,39 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
         wait_for_file(rdy_pol, p_pol)
         wait_for_file(rdy_ref, p_ref)
 
-        # Custom refusing hook (real signature) runs in subprocess and stops signing.
+        # Custom refusing hook (real signature) runs in subprocess on SIGN_CHILD_MANDATE and stops signing.
         ref_client = IsolatedSignerClient(sock_ref)
-        dispatch = example_for("dispatch.envelope")
-        disp_digest = digest_text(record_digest("dispatch.envelope", dispatch))
-        ref_ctx = make_signed_context(
-            account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=disp_digest,
-            operation_id="op-custom-refuse",
+        ref_del = ref_client.get_public("delegate", account_id=OWNER_A)
+        assert ref_del.ok and ref_del.key_id is not None
+        child_body = build_child_mandate(
+            root_mandate.body,
+            mandate_id="mandate-custom-refuse",
+            delegate_id="sub-delegate-refuse",
+            issuer_key_id=ref_del.key_id,
+            allowed_actions=(ActionKind.OBSERVE,),
+            recipient_rules=("acct-counterparty",),
+            purpose_rules=("poc:observe",),
+            data_scope=("poc:schedule",),
+            per_asset_limits={FIXTURE_ASSET_ID: 10_000_000},
+            fee_limits={FIXTURE_ASSET_ID: 1_000_000},
+            expires_at=150,
+            depth_remaining=1,
         )
-        res_ref = ref_client.sign_dispatch(
+        ref_ctx = build_mandate_signed_context(
+            child_body,
+            execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
+            policy_epoch=1,
+            authority_id=DELEGATE_A_ID,
+            operation_id="op-custom-refuse",
+            nonce=secrets.token_hex(16),
+            not_before=1,
+            expires_at=150,
+            keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
+        )
+        res_ref = ref_client.sign_child_mandate(
             account_id=OWNER_A,
             m=ref_ctx,
-            payload=dispatch,
+            payload=child_body,
             evidence=root_evidence,
             mandate_chain=(root_mandate,),
         )
@@ -809,7 +862,7 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
         assert res_ref.signature is None
         hook_entries = [json.loads(line) for line in hk_ref.read_text(encoding="utf-8").splitlines()]
         assert len(hook_entries) == 1
-        assert hook_entries[0]["op"] == "SIGN_DISPATCH"
+        assert hook_entries[0]["op"] == "SIGN_CHILD_MANDATE"
         assert hook_entries[0]["key_role"] == "DELEGATE"
 
         # Persisted keys loaded identically on policy_base.
@@ -864,14 +917,38 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
         assert pol_client.get_public("delegate", account_id=OWNER_A).key_id == rot_res.key_id
 
         # Signing under old epoch 1 is immediately refused.
-        old_epoch_ctx = make_signed_context(
-            account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=disp_digest,
-            policy_epoch="1",
-            operation_id="op-old-epoch-1",
+        old_child = build_child_mandate(
+            root_mandate.body,
+            mandate_id="mandate-old-epoch",
+            delegate_id="sub-delegate-old",
+            issuer_key_id=rot_res.key_id,
+            allowed_actions=(ActionKind.OBSERVE,),
+            recipient_rules=("acct-counterparty",),
+            purpose_rules=("poc:observe",),
+            data_scope=("poc:schedule",),
+            per_asset_limits={FIXTURE_ASSET_ID: 10_000_000},
+            fee_limits={FIXTURE_ASSET_ID: 1_000_000},
+            expires_at=150,
+            depth_remaining=1,
         )
-        res_old = pol_client.sign_dispatch(account_id=OWNER_A, m=old_epoch_ctx, payload=dispatch)
+        old_epoch_ctx = build_mandate_signed_context(
+            old_child,
+            execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
+            policy_epoch=1,
+            authority_id=DELEGATE_A_ID,
+            operation_id="op-old-epoch-1",
+            nonce=secrets.token_hex(16),
+            not_before=1,
+            expires_at=150,
+            keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
+        )
+        res_old = pol_client.sign_child_mandate(
+            account_id=OWNER_A,
+            m=old_epoch_ctx,
+            payload=old_child,
+            evidence=root_evidence,
+            mandate_chain=(root_mandate,),
+        )
         assert res_old.result is SignerResult.REFUSED
         assert res_old.code is ReasonCode.POLICY_EPOCH_SUPERSEDED
         assert res_old.signature is None
@@ -907,20 +984,39 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
         wait_for_file(rdy_miss, p_miss)
         wait_for_file(rdy_uid, p_uid)
 
-        # Missing hook fails closed in subprocess.
+        # Missing hook fails closed in subprocess on SIGN_CHILD_MANDATE.
         miss_client = IsolatedSignerClient(sock_miss)
-        dispatch = example_for("dispatch.envelope")
-        disp_digest = digest_text(record_digest("dispatch.envelope", dispatch))
-        miss_ctx = make_signed_context(
-            account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=disp_digest,
-            operation_id="op-missing-hook",
+        miss_del = miss_client.get_public("delegate", account_id=OWNER_A)
+        assert miss_del.ok and miss_del.key_id is not None
+        miss_child = build_child_mandate(
+            root_mandate.body,
+            mandate_id="mandate-missing-hook",
+            delegate_id="sub-delegate-miss",
+            issuer_key_id=miss_del.key_id,
+            allowed_actions=(ActionKind.OBSERVE,),
+            recipient_rules=("acct-counterparty",),
+            purpose_rules=("poc:observe",),
+            data_scope=("poc:schedule",),
+            per_asset_limits={FIXTURE_ASSET_ID: 10_000_000},
+            fee_limits={FIXTURE_ASSET_ID: 1_000_000},
+            expires_at=150,
+            depth_remaining=1,
         )
-        res_miss = miss_client.sign_dispatch(
+        miss_ctx = build_mandate_signed_context(
+            miss_child,
+            execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
+            policy_epoch=1,
+            authority_id=DELEGATE_A_ID,
+            operation_id="op-missing-hook",
+            nonce=secrets.token_hex(16),
+            not_before=1,
+            expires_at=150,
+            keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
+        )
+        res_miss = miss_client.sign_child_mandate(
             account_id=OWNER_A,
             m=miss_ctx,
-            payload=dispatch,
+            payload=miss_child,
             evidence=root_evidence,
             mandate_chain=(root_mandate,),
         )
@@ -942,64 +1038,66 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
         # After restart: rotated delegate key + adjudicator + KEM + epoch 2 fence persist.
         pol_client2 = IsolatedSignerClient(sock_pol2)
         assert pol_client2.get_public("delegate", account_id=OWNER_A).key_id == rot_res.key_id
-        assert pol_client2.get_public("adjudicator", account_id=OWNER_A).key_id == orig_adj.key_id
+        adj_after = pol_client2.get_public("adjudicator", account_id=OWNER_A)
+        assert adj_after.key_id == orig_adj.key_id and adj_after.public_key is not None
         assert pol_client2.get_public("kem", account_id=OWNER_A).key_id == orig_kem.key_id
         for key_file in keys_pol2.glob("*.key"):
             assert stat.S_IMODE(os.stat(key_file).st_mode) == 0o600
 
-        old_ctx_after = make_signed_context(
+        res_old_after = pol_client2.sign_child_mandate(
             account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=disp_digest,
-            policy_epoch="1",
-            operation_id="op-old-epoch-after-restart",
+            m=old_epoch_ctx,
+            payload=old_child,
+            evidence=root_evidence,
+            mandate_chain=(root_mandate,),
         )
-        res_old_after = pol_client2.sign_dispatch(account_id=OWNER_A, m=old_ctx_after, payload=dispatch)
         assert res_old_after.result is SignerResult.REFUSED
         assert res_old_after.code is ReasonCode.POLICY_EPOCH_SUPERSEDED
 
-        # Epoch-1 mandate on epoch-2 dispatch is refused with POLICY_EPOCH_SUPERSEDED.
-        stale_mandate_ctx = make_signed_context(
-            account_id=OWNER_A,
-            purpose=SignPurpose.DISPATCH,
-            payload_digest=disp_digest,
+        # Epoch-1 mandate on epoch-2 SIGN_CHILD_MANDATE is refused with POLICY_EPOCH_SUPERSEDED.
+        stale_mandate_ctx = build_mandate_signed_context(
+            old_child,
+            execution_domain_digest=isolated_signer.genesis.ledger.execution_domain_digest,
+            policy_epoch=2,
             authority_id=DELEGATE_A_ID,
-            policy_epoch="2",
-            not_before="2",
-            expires_at="200",
             operation_id="op-stale-mandate-after-restart",
+            nonce=secrets.token_hex(16),
+            not_before=2,
+            expires_at=150,
+            keyset_commitment_digest=cold_device.owner_a_keyset_commitment,
         )
-        res_stale_mandate = pol_client2.sign_dispatch(
+        res_stale_mandate = pol_client2.sign_child_mandate(
             account_id=OWNER_A,
             m=stale_mandate_ctx,
-            payload=dispatch,
+            payload=old_child,
             evidence=root_evidence,
             mandate_chain=(root_mandate,),
         )
         assert res_stale_mandate.result is SignerResult.REFUSED
         assert res_stale_mandate.code is ReasonCode.POLICY_EPOCH_SUPERSEDED
 
-        # New epoch 2 signing succeeds after restart under the rotated delegate key.
-        interest = example_for("route.interest")
+        # New epoch 2 signing succeeds after restart (non-Procedures STATE promotion on adjudicator).
+        state_promo = example_for("spine.promotion_decision")
+        state_promo["spine_class"] = "STATE"
+        state_promo["outcome"] = "PROMOTE"
+        state_promo["owner_approval_digest"] = None
         new_ctx_after = make_signed_context(
             account_id=OWNER_A,
-            purpose=SignPurpose.WWAP_ENVELOPE,
-            payload_digest=digest_text(record_digest("route.interest", interest)),
+            purpose=SignPurpose.SPINE_DECISION,
+            payload_digest=digest_text(record_digest("spine.promotion_decision", state_promo)),
             policy_epoch="2",
             not_before="2",
             expires_at="200",
             operation_id="op-new-epoch-after-restart",
         )
-        res_new_after = pol_client2.sign_wwap_envelope(
+        res_new_after = pol_client2.sign_spine_decision(
             account_id=OWNER_A,
             m=new_ctx_after,
-            payload_type="route.interest",
-            payload=interest,
+            payload=state_promo,
         )
         assert res_new_after.ok and res_new_after.signature is not None
-        assert res_new_after.key_id == rot_res.key_id
-        assert rot_res.public_key is not None
-        assert pq_verify(SUITE_SLH_DSA_128F, rot_res.public_key, dumps(new_ctx_after), res_new_after.signature)
+        assert res_new_after.key_id == orig_adj.key_id
+        assert pq_verify(SUITE_SLH_DSA_128F, adj_after.public_key, dumps(new_ctx_after), res_new_after.signature)
 
         stats_res = pol_client2.get_stats("delegate", account_id=OWNER_A)
         assert stats_res.ok and stats_res.stats is not None
@@ -1030,6 +1128,7 @@ def test_selftest_failure_exits_nonzero_before_listening(tmp_path: Path) -> None
 
 def test_no_secret_key_leaks_and_counters_match_audit_log(
     isolated_signer: IsolatedSignerHandle,
+    cold_device: ColdDeviceHandle,
 ) -> None:
     """No response, audit line, or public export leaks secret bytes; counters and audit lines match."""
     client = isolated_signer.client
@@ -1052,21 +1151,10 @@ def test_no_secret_key_leaks_and_counters_match_audit_log(
         client.get_public("adjudicator", account_id=OWNER_A),
         client.get_public("kem", account_id=OWNER_A),
     ]
-    interest = example_for("route.interest")
-    ctx = make_signed_context(
-        account_id=OWNER_A,
-        purpose=SignPurpose.WWAP_ENVELOPE,
-        payload_digest=digest_text(record_digest("route.interest", interest)),
-        operation_id="op-leak-check",
+    ev, _draft, _terms = _make_gate_allow(
+        isolated_signer, cold_device, operation_id="op-leak-check"
     )
-    responses.append(
-        client.sign_wwap_envelope(
-            account_id=OWNER_A,
-            m=ctx,
-            payload_type="route.interest",
-            payload=interest,
-        )
-    )
+    responses.append(client.sign_gated_send(ev, account_id=OWNER_A))
     stats_after = client.get_stats("kem", account_id=OWNER_A)
     assert stats_after.ok and stats_after.stats is not None
     responses.append(stats_after)

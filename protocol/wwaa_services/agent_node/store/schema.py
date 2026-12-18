@@ -272,6 +272,37 @@ CREATE TABLE IF NOT EXISTS bundles (
     recorded_epoch INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS inbound_border_ops (
+    operation_id TEXT PRIMARY KEY,
+    sender_account_id TEXT NOT NULL,
+    envelope_type TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason_codes_json TEXT NOT NULL,
+    episode_digest TEXT,
+    recorded_epoch INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS consumed_observations (
+    statement_digest TEXT PRIMARY KEY,
+    hold_id TEXT NOT NULL,
+    term_cid TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    recorded_epoch INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS royalty_policies (
+    royalty_policy_digest TEXT PRIMARY KEY,
+    policy_json TEXT NOT NULL,
+    recorded_epoch INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS royalty_allocations (
+    allocation_digest TEXT PRIMARY KEY,
+    allocation_json TEXT NOT NULL,
+    recorded_epoch INTEGER NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS flow_log_no_update BEFORE UPDATE ON flow_log
 BEGIN SELECT RAISE(ABORT, 'flow_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS flow_log_no_delete BEFORE DELETE ON flow_log
@@ -303,10 +334,12 @@ ALL_TABLES: tuple[str, ...] = (
     "budget_reservations",
     "budget_spent",
     "bundles",
+    "consumed_observations",
     "events",
     "flow_log",
     "hook_log",
     "idempotency_keys",
+    "inbound_border_ops",
     "known_holds",
     "mandates",
     "node_meta",
@@ -317,6 +350,8 @@ ALL_TABLES: tuple[str, ...] = (
     "pinned_terms",
     "promotion_proposals",
     "quotes",
+    "royalty_allocations",
+    "royalty_policies",
     "sealed_deliveries",
 )
 

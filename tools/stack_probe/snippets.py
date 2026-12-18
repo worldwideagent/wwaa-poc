@@ -1,0 +1,128 @@
+# ruff: noqa: UP006, UP031, UP035, UP045
+"""Standard-library Python snippets executed inside project containers."""
+from __future__ import annotations
+
+NET = r'''# probe: net
+import json, socket, sys
+request = json.load(sys.stdin)
+host = request["host"]
+port = int(request["port"])
+answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None}
+if request.get("lookup", True):
+    try:
+        socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        answer["dns"] = True
+    except OSError as exc:
+        answer["dns"] = False
+        answer["dns_error"] = type(exc).__name__
+try:
+    connection = socket.create_connection((host, port), timeout=1.0)
+    connection.close()
+    answer["tcp"] = True
+except OSError as exc:
+    answer["tcp_error"] = type(exc).__name__
+print(json.dumps(answer, sort_keys=True))
+'''
+
+ROUTES = r'''# probe: routes
+import json
+rows = []
+try:
+    with open("/proc/net/route", "r", encoding="ascii") as handle:
+        next(handle, None)
+        for line in handle:
+            fields = line.split()
+            if len(fields) >= 4 and fields[1] == "00000000" and int(fields[3], 16) & 2:
+                rows.append({"interface": fields[0], "gateway": fields[2]})
+except OSError as exc:
+    print(json.dumps({"error": type(exc).__name__}))
+else:
+    print(json.dumps({"default_routes": rows}))
+'''
+
+HTTP = r'''# probe: http
+import json, os, sys, urllib.error, urllib.request
+request = json.load(sys.stdin)
+headers = dict(request.get("headers") or {})
+if request.get("token_file"):
+    with open(os.environ["WWAA_APP_TOKEN_FILE"], "r", encoding="utf-8") as handle:
+        headers["Authorization"] = "Bearer " + handle.read().strip()
+if request.get("token_stdin"):
+    headers["Authorization"] = "Bearer " + str(request["token_stdin"]).strip()
+body = request.get("body")
+data = body.encode("utf-8") if isinstance(body, str) else None
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, response_headers, newurl):
+        return None
+req = urllib.request.Request(request["url"], data=data, headers=headers, method=request.get("method", "GET"))
+try:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=3.0) as response:
+        raw = response.read(4194305)
+        answer = {"status": response.status, "headers": {k.lower(): v for k, v in response.headers.items()},
+                  "body": raw.decode("utf-8", "replace"), "too_large": len(raw) > 4194304}
+except urllib.error.HTTPError as exc:
+    raw = exc.read(4194305)
+    answer = {"status": exc.code, "headers": {k.lower(): v for k, v in exc.headers.items()},
+              "body": raw.decode("utf-8", "replace"), "too_large": len(raw) > 4194304}
+except (OSError, urllib.error.URLError) as exc:
+    answer = {"status": 0, "error": type(exc).__name__, "headers": {}, "body": ""}
+print(json.dumps(answer, sort_keys=True))
+'''
+
+TOKEN_READ = r'''# probe: token-read
+import json, os
+try:
+    with open(os.environ["WWAA_APP_TOKEN_FILE"], "r", encoding="utf-8") as handle:
+        value = handle.read().strip()
+except (KeyError, OSError):
+    print(json.dumps({"available": False}))
+else:
+    print(json.dumps({"available": bool(value), "token": value}))
+'''
+
+ENV_READ = r'''# probe: env-read
+import json, os, sys
+request = json.load(sys.stdin)
+value = os.environ.get(request["name"], "")
+print(json.dumps({"available": bool(value), "value": value}))
+'''
+
+RUNNER = r'''# probe: runner-isolation
+import json, os, socket, sys
+request = json.load(sys.stdin)
+token_files = []
+for root in ("/run", "/tmp", "/var/lib", "/etc/wwaa"):
+    if not os.path.exists(root):
+        continue
+    for directory, subdirs, files in os.walk(root):
+        subdirs[:] = [name for name in subdirs if name not in ("proc", "sys")]
+        for name in files:
+            lower = name.lower()
+            if "token" in lower or lower.endswith(".bearer"):
+                token_files.append(os.path.join(directory, name))
+resolved = []
+for name in request.get("nodes") or []:
+    try:
+        socket.getaddrinfo(name, 7100, socket.AF_INET, socket.SOCK_STREAM)
+        resolved.append(name)
+    except OSError:
+        pass
+print(json.dumps({"token_files": sorted(token_files), "resolved_nodes": sorted(resolved)}))
+'''
+
+AUDIT = r'''# probe: audit
+import json, os
+path = os.environ.get("WWAA_AUDIT_LOG", "/var/lib/wwaa/keys/audit.jsonl")
+entries = []
+error = None
+try:
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                entries.append(json.loads(line))
+except FileNotFoundError:
+    pass
+except (OSError, ValueError) as exc:
+    error = type(exc).__name__
+print(json.dumps({"entries": entries, "error": error, "path": path}))
+'''

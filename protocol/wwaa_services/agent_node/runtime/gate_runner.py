@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker import (
     GateEvaluation,
@@ -30,6 +32,8 @@ from wwaa_core.broker import (
 )
 from wwaa_core.broker import evaluate as gate_evaluate
 from wwaa_core.broker import reserve as budget_reserve
+from wwaa_core.broker.budget import BudgetError, BudgetLedger
+from wwaa_core.broker.budget import release as budget_release
 from wwaa_core.canonical import dumps, format_index, parse_amount, parse_hex
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, HASH_SUITE, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
@@ -39,7 +43,6 @@ from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.wwap import (
     Operation,
     OpEvent,
-    ReconcileOutcome,
     apply_event,
     attach_signature,
     operation_id_for_draft,
@@ -47,7 +50,6 @@ from wwaa_core.wwap import (
 )
 from wwaa_core.wwap import begin as begin_operation
 from wwaa_core.wwap import pin as pin_terms
-from wwaa_core.wwap import reconcile as wwap_reconcile
 from wwaa_core.wwap.envelope import payload_digest_for, unsigned_envelope
 from wwaa_core.wwap.messages import acceptance as build_acceptance_env
 from wwaa_core.wwap.messages import discovery_offer as build_advert_env
@@ -56,6 +58,8 @@ from wwaa_core.wwap.messages import hold_instruction as build_hold_instruction_e
 from wwaa_core.wwap.messages import quote as build_quote_env
 
 from wwaa_services.agent_node.api_contract import (
+    DIGEST_PATTERN,
+    ID_PATTERN,
     ApiProblemError,
     AppSchemaRegisterRequest,
     AppSchemaRegisterResponse,
@@ -71,8 +75,13 @@ from wwaa_services.agent_node.api_contract import (
     TermsDraftRequest,
     TermsHoldPreview,
 )
+from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.runtime.border_intake import compute_terms_previews
+from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
+
+_ID_RE = re.compile(ID_PATTERN)
+_DIGEST_RE = re.compile(DIGEST_PATTERN)
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
@@ -175,24 +184,62 @@ class GateRunner:
             source_account_id=self._engine.account_id,
             epoch=epoch,
         )
-        # Promote the node's own verified pinned-terms record into SPINE STATE via adjudicator.sock.
-        self._engine.memory.promote_own_state_record(
-            object_id=f"terms-{pinned.term_cid[5:21]}",
-            purpose="protocol:pinned_terms",
-            payload={"term_cid": pinned.term_cid, "protocol_view": pinned.protocol_view},
-            epoch=epoch,
-        )
+        # Ruling 15: an application request alone never reaches adjudicator.sock.
+        # Pinned terms enter SPINE STATE only after ledger finality on PAY_HOLD.
         resp = self._pinned_row_to_response(self._engine.store.get_pinned_terms(pinned.term_cid))
         self._engine.store.save_idempotency(
             "submit_terms_draft", idempotency_key, body_digest, 201, resp.model_dump(mode="json")
         )
         return resp
 
+    def _find_advert_terms(
+        self,
+        term_cid: str,
+        *,
+        issuer_account_id: str | None = None,
+    ) -> tuple[Any, str] | None:
+        """Resolve verified candidate terms from a captured peer ``route.advert`` Episode without pinning."""
+        for adv in reversed(self._engine.store.list_adverts()):
+            if adv.get("term_cid") != term_cid:
+                continue
+            if issuer_account_id is not None and adv.get("issuer_account_id") != issuer_account_id:
+                continue
+            synopsis = adv.get("advert", {}).get("app_synopsis")
+            if not isinstance(synopsis, dict) or not isinstance(synopsis.get("terms"), dict):
+                continue
+            try:
+                validated = validate("terms", synopsis["terms"])
+                app_terms = validated["app_terms"]
+                proto = {k: v for k, v in validated.items() if k != "app_terms"}
+                pinned = pin_terms(proto, app_terms)
+            except (SchemaError, TypeError, ValueError):
+                continue
+            if pinned.term_cid == term_cid:
+                return pinned, str(adv["issuer_account_id"])
+        return None
+
     def get_terms(self, caller: CallerAuth, term_cid: str) -> PinnedTermsResponse:
         row = self._engine.store.get_pinned_terms(term_cid)
-        if row is None:
+        if row is not None:
+            return self._pinned_row_to_response(row)
+        # Read-only preview of unpinned peer-advertised terms (marked signed=False).
+        found = self._find_advert_terms(term_cid)
+        if found is None:
             raise ApiProblemError.not_found(f"pinned terms {term_cid} not found")
-        return self._pinned_row_to_response(row)
+        pinned, _issuer = found
+        epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+        previews, all_in_total, carry_total = compute_terms_previews(pinned.terms, opened_epoch=epoch)
+        return self._pinned_row_to_response(
+            {
+                "term_cid": pinned.term_cid,
+                "terms": pinned.terms,
+                "protocol_view": pinned.protocol_view,
+                "all_in_total": str(all_in_total),
+                "carry_total": str(carry_total),
+                "hold_previews": previews,
+                "signed": False,
+            }
+        )
 
     @staticmethod
     def _pinned_row_to_response(row: dict[str, Any] | None) -> PinnedTermsResponse:
@@ -301,24 +348,56 @@ class GateRunner:
         body: DraftIntentRequest,
         *,
         zero_amount: bool = False,
+        app_id: str | None = None,
+        exclude_reserved_op_id: str | None = None,
     ) -> tuple[GateEvaluation, str, int, tuple[SignedMandate, ...]]:
         """Run the pure deterministic broker gate without mutating state or calling the signer."""
-        wire_draft = self._to_wire_draft(body)
+        wire_draft = self._to_wire_draft(body, app_id=app_id)
         op_id = operation_id_for_draft(wire_draft)
         account_state, watermark, ledger_epoch, exec_domain = self._engine.status.get_gate_context()
         mandate_chain = self._select_mandate_chain(body.action_kind, body.recipient_authority_id)
         budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
+        if exclude_reserved_op_id is not None:
+            budget_ledger = BudgetLedger(
+                spent=budget_ledger.spent,
+                reservations=tuple(
+                    (rid, res)
+                    for rid, res in budget_ledger.reservations
+                    if res.operation_id != exclude_reserved_op_id
+                ),
+                confirmed_ids=budget_ledger.confirmed_ids,
+            )
 
         pinned_map: dict[str, PinnedTermsEntry] = {}
         term_cid = body.proposed_params.term_cid
         if term_cid is not None:
             row = self._engine.store.get_pinned_terms(term_cid)
             if row is not None:
-                pinned_map[term_cid] = PinnedTermsEntry(
-                    terms=row["terms"],
-                    expires_at=None,
-                    carry_amount=parse_amount(row["carry_total"]),
+                src = row.get("source_account_id")
+                # Enforce counterparty binding on peer-sourced terms for buyer commitments.
+                counterparty_ok = (
+                    src in {None, self._engine.account_id, body.recipient_authority_id}
+                    or body.action_kind not in {ActionKind.QUOTE_ACCEPT, ActionKind.PAY_HOLD}
                 )
+                if counterparty_ok:
+                    pinned_map[term_cid] = PinnedTermsEntry(
+                        terms=row["terms"],
+                        expires_at=None,
+                        carry_amount=parse_amount(row["carry_total"]),
+                    )
+            elif body.action_kind is ActionKind.QUOTE_ACCEPT:
+                # Candidate terms from a verified advert issued by recipient_authority_id (not yet pinned).
+                found = self._find_advert_terms(term_cid, issuer_account_id=body.recipient_authority_id)
+                if found is not None:
+                    cand_pinned, _issuer = found
+                    _prevs, _all_in, carry_tot = compute_terms_previews(
+                        cand_pinned.terms, opened_epoch=ledger_epoch
+                    )
+                    pinned_map[term_cid] = PinnedTermsEntry(
+                        terms=cand_pinned.terms,
+                        expires_at=None,
+                        carry_amount=carry_tot,
+                    )
 
         # Resolve target audience to match the mandate's audience namespace while keeping
         # recipient_rules strictly enforced on draft.recipient_authority_id.
@@ -369,9 +448,11 @@ class GateRunner:
 
         ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
         op_id = digest(tag_for("draft_intent"), dumps({"idem": idempotency_key, "raw": raw_draft})).hex()
-        proposal_id = str(raw_draft.get("proposal_id") or f"untyped-{op_id[:16]}")
-        if len(proposal_id) > 128:
-            proposal_id = proposal_id[:128]
+        raw_pid = raw_draft.get("proposal_id")
+        if isinstance(raw_pid, str) and len(raw_pid) <= 128 and _ID_RE.fullmatch(raw_pid) is not None:
+            proposal_id = raw_pid
+        else:
+            proposal_id = f"untyped-{op_id[:16]}"
         raw_action = raw_draft.get("action_kind")
         try:
             action_kind = ActionKind(raw_action)
@@ -379,11 +460,29 @@ class GateRunner:
             action_kind = ActionKind.TRANSFER
 
         intent_digest = digest_text(digest(tag_for("action_intent"), dumps(raw_draft)))
-        term_cid = None
+        term_cid: str | None = None
         pp = raw_draft.get("proposed_params")
-        if isinstance(pp, dict) and isinstance(pp.get("term_cid"), str):
-            term_cid = pp["term_cid"]
+        if isinstance(pp, dict):
+            raw_tc = pp.get("term_cid")
+            if isinstance(raw_tc, str) and _DIGEST_RE.fullmatch(raw_tc) is not None:
+                term_cid = raw_tc
 
+        # Validate response model BEFORE persisting anything so malformed fields can never poison the store.
+        resp = DraftDecisionResponse(
+            operation_id=op_id,
+            original_operation_id=op_id,
+            proposal_id=proposal_id,
+            decision=Decision.DENY,
+            sub_state=None,
+            reason_codes=[ReasonCode.UNTYPED_PROPOSAL],
+            stage=Stage.DENIED,
+            action_intent_digest=intent_digest,
+            term_cid=term_cid,
+            approval=None,
+            signer_invoked=False,
+            bom_revision_digest=None,
+            next_poll_ms=None,
+        )
         op_record = {
             "operation_id": op_id,
             "original_operation_id": op_id,
@@ -428,25 +527,67 @@ class GateRunner:
             signer_invoked=False,
             epoch=ledger_epoch,
         )
-        resp = DraftDecisionResponse(
-            operation_id=op_id,
-            original_operation_id=op_id,
-            proposal_id=proposal_id,
-            decision=Decision.DENY,
-            sub_state=None,
-            reason_codes=[ReasonCode.UNTYPED_PROPOSAL],
-            stage=Stage.DENIED,
-            action_intent_digest=intent_digest,
-            term_cid=term_cid,
-            approval=None,
-            signer_invoked=False,
-            bom_revision_digest=None,
-            next_poll_ms=None,
-        )
         self._engine.store.save_idempotency(
             "submit_draft", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
         )
         return resp
+
+    def _release_budget_reservation(self, reservation_record: dict[str, Any] | None) -> None:
+        """Release a single budget reservation idempotently when signing or ledger execution fails."""
+        if not reservation_record or not reservation_record.get("reservation_id"):
+            return
+        budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
+        try:
+            updated = budget_release(budget_ledger, str(reservation_record["reservation_id"]))
+            self._engine.store.save_budget_ledger(updated)
+        except BudgetError:
+            pass
+
+    def _draft_response_from_op(self, op: dict[str, Any]) -> DraftDecisionResponse:
+        return DraftDecisionResponse(
+            operation_id=op["operation_id"],
+            original_operation_id=op["original_operation_id"],
+            proposal_id=op["proposal_id"],
+            decision=Decision(op["decision"]),
+            sub_state=None if op["sub_state"] is None else SubState(op["sub_state"]),
+            reason_codes=[ReasonCode(r) for r in op["reason_codes"]],
+            stage=Stage(op["stage"]),
+            action_intent_digest=op["action_intent_digest"],
+            term_cid=op["term_cid"],
+            approval=op["approval"],
+            signer_invoked=bool(op["signer_invoked"]),
+            bom_revision_digest=op["bom_revision_digest"],
+            next_poll_ms=500 if op["stage"] == Stage.UNKNOWN.value else None,
+        )
+
+    def _pin_accepted_peer_terms(
+        self,
+        *,
+        term_cid: str,
+        counterparty_account_id: str,
+        ledger_epoch: int,
+    ) -> None:
+        """Pin peer-advertised terms ONLY after this owner's ``QUOTE_ACCEPT`` is confirmed (Finding #11)."""
+        if self._engine.store.get_pinned_terms(term_cid) is not None:
+            return
+        found = self._find_advert_terms(term_cid, issuer_account_id=counterparty_account_id)
+        if found is None:
+            return
+        pinned, issuer = found
+        previews, all_in_total, carry_total = compute_terms_previews(
+            pinned.terms, opened_epoch=ledger_epoch
+        )
+        self._engine.store.save_pinned_terms(
+            term_cid=pinned.term_cid,
+            terms=pinned.terms,
+            protocol_view=pinned.protocol_view,
+            all_in_total=str(all_in_total),
+            carry_total=str(carry_total),
+            hold_previews=previews,
+            signed=True,
+            source_account_id=issuer,
+            epoch=ledger_epoch,
+        )
 
     def submit_draft(
         self,
@@ -455,22 +596,72 @@ class GateRunner:
         *,
         idempotency_key: str,
     ) -> DraftDecisionResponse:
-        """Evaluate an unsigned draft; dispatch through the signer ONLY on ``ALLOW``."""
+        """Evaluate an unsigned draft; persist before signing; dispatch through the signer ONLY on ``ALLOW``."""
         body_digest = digest_text(digest(tag_for("draft_intent"), dumps(body.model_dump(mode="json"))))
         cached = self._engine.check_idempotency("submit_draft", idempotency_key, body_digest)
         if cached is not None:
             return DraftDecisionResponse.model_validate(cached)
 
-        wire_draft = self._to_wire_draft(body)
+        wire_draft = self._to_wire_draft(body, app_id=caller.app_id)
         op_state = begin_operation(wire_draft)
-        gate_eval, op_id, ledger_epoch, mandate_chain = self.evaluate_only(body)
-        assert op_id == op_state.operation_id
-
-        intent_digest = gate_eval.decision_record["action_intent_digest"]
+        op_id = op_state.operation_id
         term_cid = body.proposed_params.term_cid
+
+        # One draft, one operation (Ruling 15 / Findings #13, #14): check existing op BEFORE gate/reserve/sign!
+        existing_op = self._engine.store.get_operation(op_id)
+        if existing_op is not None:
+            existing_stage = existing_op["stage"]
+            if existing_stage in {
+                Stage.CONFIRMED.value,
+                Stage.SETTLED.value,
+                Stage.DENIED.value,
+                Stage.UNKNOWN.value,
+            }:
+                resp = self._draft_response_from_op(existing_op)
+                self._engine.store.save_idempotency(
+                    "submit_draft",
+                    idempotency_key,
+                    body_digest,
+                    200 if existing_stage in {Stage.CONFIRMED.value, Stage.SETTLED.value, Stage.DENIED.value} else 202,
+                    resp.model_dump(mode="json"),
+                )
+                return resp
+            if existing_stage == Stage.DISPATCHED.value and existing_op.get("dispatched_envelope") is not None:
+                # Crash recovery after signing, before dispatch finished: NEVER re-sign!
+                return self._resume_dispatched_operation(
+                    op_record=existing_op,
+                    body=body,
+                    idempotency_key=idempotency_key,
+                    body_digest=body_digest,
+                )
+
+        resuming_reserved = (
+            existing_op is not None
+            and existing_op["stage"] == Stage.RESERVED.value
+            and existing_op.get("dispatched_envelope") is None
+        )
+
+        # When resuming a RESERVED op after a pre-sign crash, evaluate against a budget snapshot
+        # excluding this op's own persisted reservation, and NEVER reserve a second time.
+        gate_eval, eval_op_id, ledger_epoch, mandate_chain = self.evaluate_only(
+            body,
+            app_id=caller.app_id,
+            exclude_reserved_op_id=op_id if resuming_reserved else None,
+        )
+        assert eval_op_id == op_id
+
+        intent_digest = (
+            existing_op["action_intent_digest"]
+            if resuming_reserved and existing_op is not None and existing_op.get("action_intent_digest")
+            else gate_eval.decision_record["action_intent_digest"]
+        )
 
         # DENY or INDETERMINATE: stop immediately; NEVER contact the isolated signer!
         if gate_eval.decision is not Decision.ALLOW:
+            if resuming_reserved and existing_op is not None:
+                # Preserve existing RESERVED row if status became temporarily unavailable.
+                resp = self._draft_response_from_op(existing_op)
+                return resp
             if gate_eval.decision is Decision.DENY:
                 op_state = apply_event(op_state, OpEvent.DENY)
                 self._engine.store.append_operation_history(
@@ -541,52 +732,79 @@ class GateRunner:
             )
             return resp
 
-        # ALLOW path: advance DRAFT -> ELIGIBLE -> RESERVED.
+        # ALLOW path.
         assert gate_eval.signed_context is not None
         assert gate_eval.action_intent is not None
         assert gate_eval.authorization is not None
         assert gate_eval.dispatch_envelope is not None
         assert mandate_chain
-
-        op_state = self._advance(op_state, OpEvent.QUALIFY, ledger_epoch)
-        op_state = self._advance(op_state, OpEvent.RESERVE, ledger_epoch)
-
-        # Reserve budget ONLY for spending actions (PAY_HOLD, TRANSFER, etc.).
         leaf_mandate = mandate_chain[-1].body
-        exposure: list[dict[str, Any]] = []
-        reservation_record: dict[str, Any] | None = None
-        if (
-            body.action_kind in _SPENDING_ACTIONS
-            and gate_eval.budget_reservation is not None
-            and gate_eval.budget_reservation.amount > 0
-        ):
-            res = gate_eval.budget_reservation
-            limits = asset_limits_map(leaf_mandate["per_asset_limits"]) or {}
-            cap = limits[res.key.asset_id]
-            budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
-            updated_budget = budget_reserve(budget_ledger, res, cap)
-            self._engine.store.save_budget_ledger(updated_budget)
-            reservation_record = {
-                "reservation_id": res.reservation_id,
-                "budget_authority_id": res.key.budget_authority_id,
-                "asset_id": res.key.asset_id,
-                "amount": str(res.amount),
-                "fee_amount": str(res.fee_amount),
-            }
-            exposure = [
-                {
-                    "asset_id": res.key.asset_id,
-                    "exponent": FIXTURE_ASSET_EXPONENT,
-                    "amount": str(res.amount),
-                }
-            ]
 
-        # Build the exact wire payload and signed context for this action.
+        # Build the exact wire payload and check target route BEFORE reserving or signing (Finding #18).
         payload_type, unsigned_env, env_audience, target_kind = self._build_outbound_envelope(
             body=body,
             gate_eval=gate_eval,
             ledger_epoch=ledger_epoch,
         )
+        if target_kind != "ledger" and self._engine.peer_client_for(body.recipient_authority_id) is None:
+            op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+            refused_record = {
+                "operation_id": op_id,
+                "original_operation_id": op_id,
+                "proposal_id": body.proposal_id,
+                "action_kind": body.action_kind.value,
+                "decision": Decision.INDETERMINATE.value,
+                "sub_state": SubState.PENDING.value,
+                "reason_codes": [ReasonCode.VERIFICATION_UNAVAILABLE.value],
+                "stage": Stage.DRAFT.value,
+                "action_intent_digest": intent_digest,
+                "term_cid": term_cid,
+                "exposure": [],
+                "receipts": [],
+                "approval": None,
+                "signer_invoked": False,
+                "reconciled": False,
+                "bom_revision_digest": None,
+                "budget_reservation": None,
+                "dispatched_envelope": None,
+                "target_kind": target_kind,
+                "target_endpoint": body.recipient_authority_id,
+                "recorded_epoch": ledger_epoch,
+            }
+            self._engine.store.save_operation(refused_record)
+            self._engine.store.append_flow_log(
+                operation_id=op_id,
+                proposal_id=body.proposal_id,
+                action_kind=body.action_kind.value,
+                decision=Decision.INDETERMINATE.value,
+                sub_state=SubState.PENDING.value,
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE.value],
+                stage=Stage.DRAFT.value,
+                action_intent_digest=intent_digest,
+                term_cid=term_cid,
+                signer_invoked=False,
+                epoch=ledger_epoch,
+            )
+            resp = DraftDecisionResponse(
+                operation_id=op_id,
+                original_operation_id=op_id,
+                proposal_id=body.proposal_id,
+                decision=Decision.INDETERMINATE,
+                sub_state=SubState.PENDING,
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                stage=Stage.DRAFT,
+                action_intent_digest=intent_digest,
+                term_cid=term_cid,
+                approval=None,
+                signer_invoked=False,
+                bom_revision_digest=None,
+                next_poll_ms=500,
+            )
+            self._engine.store.save_idempotency(
+                "submit_draft", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+            )
+            return resp
+
         material = prepare_signed_context(
             suite_id=gate_eval.signed_context["suite_id"],
             execution_domain_digest=gate_eval.signed_context["execution_domain_digest"],
@@ -604,8 +822,68 @@ class GateRunner:
             writer_fence=gate_eval.signed_context["validity_and_fence"]["writer_fence"],
         )
 
-        # Boundary rule 10: increment allow_count and call the isolated signer ONCE.
-        self._engine.store.increment_counter("allow_count")
+        # Written down BEFORE signing (Ruling 15 / Finding #14): persist RESERVED + budget reservation first!
+        if resuming_reserved and existing_op is not None:
+            op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
+            exposure = list(existing_op["exposure"])
+            reservation_record = existing_op["budget_reservation"]
+            op_record = dict(existing_op)
+        else:
+            op_state = self._advance(op_state, OpEvent.QUALIFY, ledger_epoch)
+            op_state = self._advance(op_state, OpEvent.RESERVE, ledger_epoch)
+            exposure = []
+            reservation_record = None
+            if (
+                body.action_kind in _SPENDING_ACTIONS
+                and gate_eval.budget_reservation is not None
+                and gate_eval.budget_reservation.amount > 0
+            ):
+                res = gate_eval.budget_reservation
+                limits = asset_limits_map(leaf_mandate["per_asset_limits"]) or {}
+                cap = limits[res.key.asset_id]
+                budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
+                updated_budget = budget_reserve(budget_ledger, res, cap)
+                self._engine.store.save_budget_ledger(updated_budget)
+                reservation_record = {
+                    "reservation_id": res.reservation_id,
+                    "budget_authority_id": res.key.budget_authority_id,
+                    "asset_id": res.key.asset_id,
+                    "amount": str(res.amount),
+                    "fee_amount": str(res.fee_amount),
+                }
+                exposure = [
+                    {
+                        "asset_id": res.key.asset_id,
+                        "exponent": FIXTURE_ASSET_EXPONENT,
+                        "amount": str(res.amount),
+                    }
+                ]
+            op_record = {
+                "operation_id": op_id,
+                "original_operation_id": op_id,
+                "proposal_id": body.proposal_id,
+                "action_kind": body.action_kind.value,
+                "decision": Decision.ALLOW.value,
+                "sub_state": None,
+                "reason_codes": [],
+                "stage": Stage.RESERVED.value,
+                "action_intent_digest": intent_digest,
+                "term_cid": term_cid,
+                "exposure": exposure,
+                "receipts": [],
+                "approval": None,
+                "signer_invoked": False,
+                "reconciled": False,
+                "bom_revision_digest": None,
+                "budget_reservation": reservation_record,
+                "dispatched_envelope": None,
+                "target_kind": target_kind,
+                "target_endpoint": body.recipient_authority_id,
+                "recorded_epoch": ledger_epoch,
+            }
+            self._engine.store.save_operation(op_record)
+
+        # Call the isolated delegate signer ONCE (the ONLY delegate signing call site for drafts).
         sign_res = self._engine.signer.sign_wwap_envelope(
             account_id=self._engine.account_id,
             m=material.canonical_bytes,
@@ -614,6 +892,8 @@ class GateRunner:
         )
         if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
             self._engine.store.increment_counter("signer_refuse_count")
+            # Release the budget reservation ONCE on signer refusal (Finding #15).
+            self._release_budget_reservation(reservation_record)
             fail_code = sign_res.code or ReasonCode.VERIFICATION_UNAVAILABLE
             op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
             self._record_and_return_signer_refusal(
@@ -624,7 +904,7 @@ class GateRunner:
                 intent_digest=intent_digest,
                 ledger_epoch=ledger_epoch,
             )
-            return DraftDecisionResponse(
+            resp = DraftDecisionResponse(
                 operation_id=op_id,
                 original_operation_id=op_id,
                 proposal_id=body.proposal_id,
@@ -639,8 +919,11 @@ class GateRunner:
                 bom_revision_digest=None,
                 next_poll_ms=None,
             )
+            self._engine.store.save_idempotency(
+                "submit_draft", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
+            )
+            return resp
 
-        self._engine.store.increment_counter("signer_accept_count")
         signed_env = attach_signature(
             unsigned_env,
             material,
@@ -648,37 +931,118 @@ class GateRunner:
             signature=sign_res.signature,
         )
 
-        # Advance RESERVED -> DISPATCHED.
-        op_state = self._advance(op_state, OpEvent.DISPATCH, ledger_epoch)
+        # Boundary rule 10 + Finding #14: record allow_count == signer_accept_count and persist
+        # DISPATCHED + signed_env BEFORE calling the network/target!
+        with self._engine.store.write_tx():
+            self._engine.store.increment_counter("allow_count")
+            self._engine.store.increment_counter("signer_accept_count")
+            op_state = self._advance(op_state, OpEvent.DISPATCH, ledger_epoch)
+            op_record["stage"] = Stage.DISPATCHED.value
+            op_record["signer_invoked"] = True
+            op_record["dispatched_envelope"] = signed_env
+            self._engine.store.save_operation(op_record)
 
-        # Dispatch to target (ledger or peer border) and apply drop_ack_once if armed.
+        return self._dispatch_and_finalize(
+            op_record=op_record,
+            op_state=op_state,
+            body=body,
+            signed_env=signed_env,
+            target_kind=target_kind,
+            policy_epoch=gate_eval.signed_context["policy_epoch"],
+            mandate_id=leaf_mandate["mandate_id"],
+            ledger_epoch=ledger_epoch,
+            idempotency_key=idempotency_key,
+            body_digest=body_digest,
+        )
+
+    def _resume_dispatched_operation(
+        self,
+        *,
+        op_record: dict[str, Any],
+        body: DraftIntentRequest,
+        idempotency_key: str,
+        body_digest: str,
+    ) -> DraftDecisionResponse:
+        """Resume a ``DISPATCHED`` operation after a crash between signing and dispatch without re-signing."""
+        signed_env = op_record["dispatched_envelope"]
+        assert signed_env is not None
+        target_kind = str(op_record.get("target_kind") or "ledger")
+        ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+        policy_epoch = str(
+            signed_env["att"][0]["ctx"]["policy_epoch"]
+            if signed_env.get("att")
+            else self._engine.store.get_meta("policy_epoch", "1")
+        )
+        mandates = self._engine.store.list_mandates(active_only=True)
+        mandate_id = mandates[-1]["mandate_id"] if mandates else "mandate-unknown"
+        return self._dispatch_and_finalize(
+            op_record=dict(op_record),
+            op_state=Operation(operation_id=op_record["operation_id"], stage=Stage.DISPATCHED),
+            body=body,
+            signed_env=signed_env,
+            target_kind=target_kind,
+            policy_epoch=policy_epoch,
+            mandate_id=mandate_id,
+            ledger_epoch=ledger_epoch,
+            idempotency_key=idempotency_key,
+            body_digest=body_digest,
+        )
+
+    def _dispatch_and_finalize(
+        self,
+        *,
+        op_record: dict[str, Any],
+        op_state: Operation,
+        body: DraftIntentRequest,
+        signed_env: dict[str, Any],
+        target_kind: str,
+        policy_epoch: str,
+        mandate_id: str,
+        ledger_epoch: int,
+        idempotency_key: str,
+        body_digest: str,
+    ) -> DraftDecisionResponse:
+        op_id = op_record["operation_id"]
+        term_cid = body.proposed_params.term_cid
+        intent_digest = op_record["action_intent_digest"]
+        reservation_record = op_record.get("budget_reservation")
+
         final_decision = Decision.ALLOW
         final_sub_state: SubState | None = None
         final_reasons: list[ReasonCode] = []
         receipts: list[dict[str, Any]] = []
         bom_digest: str | None = None
+        next_stage: Stage
 
         drop_ack = self._engine.store.get_meta("drop_ack_once", "0") == "1"
         if drop_ack:
             self._engine.store.set_meta("drop_ack_once", "0")
 
-        dispatch_result = self._dispatch_signed_envelope(
-            body=body,
-            op_id=op_id,
-            signed_env=signed_env,
-            target_kind=target_kind,
-            ledger_epoch=ledger_epoch,
-        )
+        dispatch_error = False
+        dispatch_result: Any = None
+        try:
+            dispatch_result = self._dispatch_signed_envelope(
+                body=body,
+                op_id=op_id,
+                signed_env=signed_env,
+                target_kind=target_kind,
+                ledger_epoch=ledger_epoch,
+            )
+        except (httpx.HTTPError, LedgerClientError, ServiceClientError, OSError, TimeoutError) as exc:
+            logging.getLogger(__name__).warning("dispatch transport/HTTP error for %s: %s", op_id, exc)
+            dispatch_error = True
 
-        if drop_ack:
-            # Operation WAS dispatched; acknowledgement was dropped -> UNKNOWN (never re-dispatched).
+        if drop_ack or dispatch_error:
             op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
+            next_stage = op_state.stage
             final_decision = Decision.INDETERMINATE
             final_sub_state = SubState.PENDING
             final_reasons = [ReasonCode.EFFECT_UNKNOWN]
-        else:
-            op_state = self._advance(op_state, OpEvent.CONFIRM, ledger_epoch)
-            if target_kind == "ledger" and dispatch_result is not None:
+        elif target_kind == "ledger":
+            ledger_status = None if dispatch_result is None else getattr(dispatch_result, "status", None)
+            if ledger_status == "FINAL":
+                op_state = self._advance(op_state, OpEvent.CONFIRM, ledger_epoch)
+                next_stage = op_state.stage
                 receipts = self._extract_ledger_receipts(dispatch_result)
                 if body.action_kind is ActionKind.PAY_HOLD and term_cid is not None:
                     self._record_payer_holds_for_terms(
@@ -690,39 +1054,67 @@ class GateRunner:
                     bom_digest = self._build_spending_bom(
                         op_id=op_id,
                         term_cid=term_cid,
-                        mandate_id=leaf_mandate["mandate_id"],
+                        mandate_id=mandate_id,
                         epoch=ledger_epoch,
                     )
-            elif body.action_kind is ActionKind.OBSERVE and term_cid is not None:
-                self._record_local_observation(
-                    term_cid=term_cid,
-                    signed_env=signed_env,
-                    ledger_epoch=ledger_epoch,
+            elif ledger_status == "REJECTED":
+                # GAP: wwaa_core.wwap.operation does not yet define a DISPATCHED->DENIED rejection edge;
+                # record the ledger refusal directly and release the budget reservation ONCE (Findings #3, #17).
+                next_stage = Stage.DENIED
+                final_decision = Decision.DENY
+                final_sub_state = None
+                final_reasons = (
+                    list(dispatch_result.reason_codes)
+                    if getattr(dispatch_result, "reason_codes", None)
+                    else [ReasonCode.EFFECT_UNKNOWN]
                 )
+                self._release_budget_reservation(reservation_record)
+                op_record["budget_reservation"] = None
+                op_record["exposure"] = []
+                self._engine.store.append_operation_history(
+                    operation_id=op_id,
+                    from_stage=Stage.DISPATCHED.value,
+                    to_stage=Stage.DENIED.value,
+                    event_name="LEDGER_REJECTED",
+                    epoch=ledger_epoch,
+                )
+            else:
+                # ACCEPTED (not yet final) or None remains UNKNOWN until finality (Findings #3, #17).
+                op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
+                next_stage = op_state.stage
+                final_decision = Decision.INDETERMINATE
+                final_sub_state = SubState.PENDING
+                final_reasons = [ReasonCode.EFFECT_UNKNOWN]
+        else:
+            accepted = dispatch_result is not None and bool(getattr(dispatch_result, "accepted", False))
+            if accepted:
+                op_state = self._advance(op_state, OpEvent.CONFIRM, ledger_epoch)
+                next_stage = op_state.stage
+                if body.action_kind is ActionKind.QUOTE_ACCEPT and term_cid is not None:
+                    self._pin_accepted_peer_terms(
+                        term_cid=term_cid,
+                        counterparty_account_id=body.recipient_authority_id,
+                        ledger_epoch=ledger_epoch,
+                    )
+                elif body.action_kind is ActionKind.OBSERVE and term_cid is not None:
+                    self._record_local_observation(
+                        term_cid=term_cid,
+                        signed_env=signed_env,
+                        ledger_epoch=ledger_epoch,
+                    )
+            else:
+                op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
+                next_stage = op_state.stage
+                final_decision = Decision.INDETERMINATE
+                final_sub_state = SubState.PENDING
+                final_reasons = [ReasonCode.EFFECT_UNKNOWN]
 
-        op_record = {
-            "operation_id": op_id,
-            "original_operation_id": op_id,
-            "proposal_id": body.proposal_id,
-            "action_kind": body.action_kind.value,
-            "decision": final_decision.value,
-            "sub_state": None if final_sub_state is None else final_sub_state.value,
-            "reason_codes": [r.value for r in final_reasons],
-            "stage": op_state.stage.value,
-            "action_intent_digest": intent_digest,
-            "term_cid": term_cid,
-            "exposure": exposure,
-            "receipts": receipts,
-            "approval": None,
-            "signer_invoked": True,
-            "reconciled": False,
-            "bom_revision_digest": bom_digest,
-            "budget_reservation": reservation_record,
-            "dispatched_envelope": signed_env,
-            "target_kind": target_kind,
-            "target_endpoint": body.recipient_authority_id,
-            "recorded_epoch": ledger_epoch,
-        }
+        op_record["decision"] = final_decision.value
+        op_record["sub_state"] = None if final_sub_state is None else final_sub_state.value
+        op_record["reason_codes"] = [r.value for r in final_reasons]
+        op_record["stage"] = next_stage.value
+        op_record["receipts"] = receipts
+        op_record["bom_revision_digest"] = bom_digest
         self._engine.store.save_operation(op_record)
         self._engine.store.append_flow_log(
             operation_id=op_id,
@@ -731,7 +1123,7 @@ class GateRunner:
             decision=final_decision.value,
             sub_state=None if final_sub_state is None else final_sub_state.value,
             reason_codes=[r.value for r in final_reasons],
-            stage=op_state.stage.value,
+            stage=next_stage.value,
             action_intent_digest=intent_digest,
             term_cid=term_cid,
             signer_invoked=True,
@@ -744,13 +1136,13 @@ class GateRunner:
             verification={
                 "verified": True,
                 "sender_authority_id": self._engine.account_id,
-                "policy_epoch": gate_eval.signed_context["policy_epoch"],
+                "policy_epoch": policy_epoch,
                 "checkpoint_seq": None,
             },
             payload={
                 "operation_id": op_id,
                 "action_kind": body.action_kind.value,
-                "stage": op_state.stage.value,
+                "stage": next_stage.value,
                 "decision": final_decision.value,
             },
         )
@@ -761,22 +1153,113 @@ class GateRunner:
             decision=final_decision,
             sub_state=final_sub_state,
             reason_codes=final_reasons,
-            stage=op_state.stage,
+            stage=next_stage,
             action_intent_digest=intent_digest,
             term_cid=term_cid,
             approval=None,
             signer_invoked=True,
             bom_revision_digest=bom_digest,
-            next_poll_ms=500 if op_state.stage is Stage.UNKNOWN else None,
+            next_poll_ms=500 if next_stage is Stage.UNKNOWN else None,
         )
         self._engine.store.save_idempotency(
             "submit_draft",
             idempotency_key,
             body_digest,
-            200 if op_state.stage in {Stage.CONFIRMED, Stage.SETTLED} else 202,
+            200 if next_stage in {Stage.CONFIRMED, Stage.SETTLED, Stage.DENIED} else 202,
             resp.model_dump(mode="json"),
         )
         return resp
+
+    def _run_peer_post_confirm_hooks(self, op: dict[str, Any], ledger_epoch: int) -> None:
+        """Apply post-confirmation local hooks after a peer-targeted op is confirmed (or reconciled)."""
+        term_cid = op.get("term_cid")
+        signed_env = op.get("dispatched_envelope")
+        if op["action_kind"] == ActionKind.QUOTE_ACCEPT.value and term_cid and op.get("target_endpoint"):
+            self._pin_accepted_peer_terms(
+                term_cid=str(term_cid),
+                counterparty_account_id=str(op["target_endpoint"]),
+                ledger_epoch=ledger_epoch,
+            )
+        elif op["action_kind"] == ActionKind.OBSERVE.value and term_cid and isinstance(signed_env, dict):
+            self._record_local_observation(
+                term_cid=str(term_cid),
+                signed_env=signed_env,
+                ledger_epoch=ledger_epoch,
+            )
+
+    def _apply_ledger_reconcile_final(
+        self,
+        op: dict[str, Any],
+        *,
+        receipt_dict: dict[str, Any] | None,
+        checkpoint_seq: str | None,
+        ledger_epoch: int,
+    ) -> None:
+        op_id = op["operation_id"]
+        op["stage"] = Stage.CONFIRMED.value
+        op["decision"] = Decision.ALLOW.value
+        op["sub_state"] = None
+        op["reason_codes"] = []
+        op["reconciled"] = True
+        self._engine.store.append_operation_history(
+            operation_id=op_id,
+            from_stage=Stage.UNKNOWN.value,
+            to_stage=Stage.CONFIRMED.value,
+            event_name=OpEvent.CONFIRM.value,
+            epoch=ledger_epoch,
+        )
+        if isinstance(receipt_dict, dict):
+            op["receipts"] = [
+                {
+                    "receipt_digest": digest_text(record_digest("vouch.receipt", receipt_dict)),
+                    "accepted_contract_digest": receipt_dict["accepted_contract_digest"],
+                    "allocation_digest": receipt_dict["allocation_digest"],
+                    "status": receipt_dict["status"],
+                    "finality_basis": receipt_dict["finality_basis"],
+                    "checkpoint_seq": checkpoint_seq,
+                }
+            ]
+        if op["action_kind"] == ActionKind.PAY_HOLD.value and op.get("term_cid"):
+            self._record_payer_holds_for_terms(
+                term_cid=op["term_cid"],
+                payee_account_id=str(op.get("target_endpoint") or ""),
+                operation_id=op_id,
+                ledger_epoch=ledger_epoch,
+            )
+            mandates = self._engine.store.list_mandates(active_only=True)
+            mandate_id = mandates[-1]["mandate_id"] if mandates else "mandate-unknown"
+            op["bom_revision_digest"] = self._build_spending_bom(
+                op_id=op_id,
+                term_cid=op["term_cid"],
+                mandate_id=mandate_id,
+                epoch=ledger_epoch,
+            )
+        self._engine.store.save_operation(op)
+
+    def _apply_ledger_reconcile_rejected(
+        self,
+        op: dict[str, Any],
+        *,
+        reasons: list[ReasonCode],
+        ledger_epoch: int,
+    ) -> None:
+        op_id = op["operation_id"]
+        self._release_budget_reservation(op.get("budget_reservation"))
+        op["stage"] = Stage.DENIED.value
+        op["decision"] = Decision.DENY.value
+        op["sub_state"] = None
+        op["reason_codes"] = [r.value for r in reasons] or [ReasonCode.EFFECT_UNKNOWN.value]
+        op["reconciled"] = True
+        op["budget_reservation"] = None
+        op["exposure"] = []
+        self._engine.store.append_operation_history(
+            operation_id=op_id,
+            from_stage=Stage.UNKNOWN.value,
+            to_stage=Stage.DENIED.value,
+            event_name="LEDGER_REJECTED",
+            epoch=ledger_epoch,
+        )
+        self._engine.store.save_operation(op)
 
     def reconcile_operation(
         self,
@@ -786,7 +1269,7 @@ class GateRunner:
         *,
         idempotency_key: str,
     ) -> OperationResponse:
-        """Reconcile an ``UNKNOWN`` operation by original id without calling the signer."""
+        """Reconcile an ``UNKNOWN`` operation by original id without EVER calling the signer."""
         body_digest = digest_text(
             digest(tag_for("draft_intent"), dumps({"op": operation_id, "body": body.model_dump(mode="json")}))
         )
@@ -798,8 +1281,7 @@ class GateRunner:
         if op is None:
             raise ApiProblemError.not_found(f"operation {operation_id} not found")
 
-        # Already confirmed or settled: return stored operation without touching signer.
-        if op["stage"] in {Stage.CONFIRMED.value, Stage.SETTLED.value}:
+        if op["stage"] in {Stage.CONFIRMED.value, Stage.SETTLED.value, Stage.DENIED.value}:
             resp = self._op_row_to_response(op)
             self._engine.store.save_idempotency(
                 "reconcile_operation", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
@@ -810,75 +1292,36 @@ class GateRunner:
             return self._op_row_to_response(op)
 
         ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+        target_kind = op.get("target_kind")
+        saved_env = op.get("dispatched_envelope")
 
-        def _lookup(orig_id: str) -> dict[str, Any] | None:
-            if op.get("target_kind") == "ledger":
-                try:
-                    st = self._engine.ledger.get_ledger_operation(orig_id)
-                except LedgerClientError:
-                    return None
-                if st.status in {"ACCEPTED", "FINAL"}:
-                    return st.model_dump(mode="json")
-                return None
-            peer = self._engine.peer_client_for(str(op.get("target_endpoint") or ""))
-            if peer is None:
-                return None
+        if target_kind == "ledger":
+            st_status: str | None = None
+            st_obj: Any = None
             try:
-                st_b = peer.get_border_operation(orig_id)
-                if st_b.stage in {Stage.CONFIRMED, Stage.SETTLED}:
-                    return st_b.model_dump(mode="json")
-            except Exception:
-                return None
-            return None
+                st_obj = self._engine.ledger.get_ledger_operation(operation_id)
+                st_status = st_obj.status
+            except (LedgerClientError, httpx.HTTPError, OSError):
+                st_status = None
 
-        op_state = Operation(operation_id=op["operation_id"], stage=Stage.UNKNOWN)
-        rec = wwap_reconcile(op_state, _lookup)
-
-        if rec.outcome is ReconcileOutcome.CONFIRMED and rec.effect is not None:
-            op["stage"] = Stage.CONFIRMED.value
-            op["decision"] = Decision.ALLOW.value
-            op["sub_state"] = None
-            op["reason_codes"] = []
-            op["reconciled"] = True
-            self._engine.store.append_operation_history(
-                operation_id=operation_id,
-                from_stage=Stage.UNKNOWN.value,
-                to_stage=Stage.CONFIRMED.value,
-                event_name=OpEvent.CONFIRM.value,
-                epoch=ledger_epoch,
-            )
-            receipt = rec.effect.get("receipt")
-            if isinstance(receipt, dict):
-                op["receipts"] = [
-                    {
-                        "receipt_digest": digest_text(record_digest("vouch.receipt", receipt)),
-                        "accepted_contract_digest": receipt["accepted_contract_digest"],
-                        "allocation_digest": receipt["allocation_digest"],
-                        "status": receipt["status"],
-                        "finality_basis": receipt["finality_basis"],
-                        "checkpoint_seq": rec.effect.get("checkpoint_seq"),
-                    }
-                ]
-            if op["action_kind"] == ActionKind.PAY_HOLD.value and op.get("term_cid"):
-                self._record_payer_holds_for_terms(
-                    term_cid=op["term_cid"],
-                    payee_account_id=str(op.get("target_endpoint") or ""),
-                    operation_id=operation_id,
+            if st_status == "FINAL" and st_obj is not None:
+                self._apply_ledger_reconcile_final(
+                    op,
+                    receipt_dict=st_obj.receipt,
+                    checkpoint_seq=st_obj.checkpoint_seq,
                     ledger_epoch=ledger_epoch,
                 )
-                mandates = self._engine.store.list_mandates(active_only=True)
-                mandate_id = mandates[-1]["mandate_id"] if mandates else "mandate-unknown"
-                op["bom_revision_digest"] = self._build_spending_bom(
-                    op_id=operation_id,
-                    term_cid=op["term_cid"],
-                    mandate_id=mandate_id,
-                    epoch=ledger_epoch,
+            elif st_status == "REJECTED" and st_obj is not None:
+                self._apply_ledger_reconcile_rejected(
+                    op,
+                    reasons=list(st_obj.reason_codes),
+                    ledger_epoch=ledger_epoch,
                 )
-            self._engine.store.save_operation(op)
-        else:
-            # Effect not found at target: re-send the ALREADY-SIGNED envelope (never calls signer!).
-            saved_env = op.get("dispatched_envelope")
-            if saved_env is not None and op.get("target_kind") == "ledger":
+            elif st_status == "ACCEPTED":
+                # Accepted but not yet finalized: remain UNKNOWN without re-dispatching.
+                pass
+            elif saved_env is not None:
+                # Effect absent on ledger -> re-send ALREADY-SIGNED envelope ONCE (0 signer calls).
                 try:
                     res = self._engine.ledger.submit_ledger_op(
                         LedgerOpRequest(
@@ -888,16 +1331,65 @@ class GateRunner:
                         ),
                         idempotency_key=f"idem-{operation_id[:64]}",
                     )
-                    if res.status in {"ACCEPTED", "FINAL"}:
-                        op["stage"] = Stage.CONFIRMED.value
-                        op["decision"] = Decision.ALLOW.value
-                        op["sub_state"] = None
-                        op["reason_codes"] = []
-                        op["reconciled"] = True
-                        op["receipts"] = self._extract_ledger_receipts(res)
-                        self._engine.store.save_operation(op)
-                except Exception as exc:
-                    logging.getLogger(__name__).debug("reconcile redispatch failed: %s", exc)
+                    if res.status == "FINAL":
+                        self._apply_ledger_reconcile_final(
+                            op,
+                            receipt_dict=res.receipt,
+                            checkpoint_seq=res.checkpoint_seq,
+                            ledger_epoch=ledger_epoch,
+                        )
+                    elif res.status == "REJECTED":
+                        self._apply_ledger_reconcile_rejected(
+                            op,
+                            reasons=list(res.reason_codes),
+                            ledger_epoch=ledger_epoch,
+                        )
+                except (LedgerClientError, httpx.HTTPError, OSError) as exc:
+                    logging.getLogger(__name__).debug("reconcile ledger redispatch failed: %s", exc)
+        else:
+            peer = self._engine.peer_client_for(str(op.get("target_endpoint") or ""))
+            if peer is not None:
+                confirmed_on_peer = False
+                try:
+                    st_b = peer.get_border_operation(operation_id)
+                    if st_b.stage in {Stage.CONFIRMED, Stage.SETTLED}:
+                        confirmed_on_peer = True
+                except (ServiceClientError, httpx.HTTPError, OSError):
+                    confirmed_on_peer = False
+
+                if not confirmed_on_peer and isinstance(saved_env, dict):
+                    # Re-send stored signed envelope to peer border; NONCE_REPLAY confirms prior receipt!
+                    try:
+                        if target_kind == "border_interest":
+                            b_resp = peer.post_route_interest(saved_env)
+                        elif target_kind == "border_quotes":
+                            b_resp = peer.post_quotes(saved_env)
+                        elif target_kind == "border_spine":
+                            b_resp = peer.post_spine_episode(saved_env)
+                        else:
+                            b_resp = peer.post_consultations(saved_env)
+                        confirmed_on_peer = bool(b_resp.accepted)
+                    except ServiceClientError as exc:
+                        if ReasonCode.NONCE_REPLAY in exc.reason_codes:
+                            confirmed_on_peer = True
+                    except (httpx.HTTPError, OSError):
+                        confirmed_on_peer = False
+
+                if confirmed_on_peer:
+                    op["stage"] = Stage.CONFIRMED.value
+                    op["decision"] = Decision.ALLOW.value
+                    op["sub_state"] = None
+                    op["reason_codes"] = []
+                    op["reconciled"] = True
+                    self._engine.store.append_operation_history(
+                        operation_id=operation_id,
+                        from_stage=Stage.UNKNOWN.value,
+                        to_stage=Stage.CONFIRMED.value,
+                        event_name=OpEvent.CONFIRM.value,
+                        epoch=ledger_epoch,
+                    )
+                    self._engine.store.save_operation(op)
+                    self._run_peer_post_confirm_hooks(op, ledger_epoch)
 
         resp = self._op_row_to_response(op)
         self._engine.store.save_idempotency(
@@ -1003,16 +1495,28 @@ class GateRunner:
             return "commerce.quote", env, body.recipient_authority_id, "border_quotes"
 
         if kind is ActionKind.QUOTE_ACCEPT:
-            assert term_cid is not None and pinned_row is not None
+            assert term_cid is not None
+            if pinned_row is None:
+                found = self._find_advert_terms(term_cid, issuer_account_id=body.recipient_authority_id)
+                assert found is not None
+                cand_pinned, _issuer = found
+                _prevs, all_in_cand, _carry = compute_terms_previews(
+                    cand_pinned.terms, opened_epoch=ledger_epoch
+                )
+                terms_for_accept = cand_pinned.terms
+                all_in_for_accept = str(all_in_cand)
+            else:
+                terms_for_accept = pinned_row["terms"]
+                all_in_for_accept = pinned_row["all_in_total"]
             assert gate_eval.action_intent is not None
             assert gate_eval.authorization is not None
             assert gate_eval.dispatch_envelope is not None
             quote_row = self._engine.store.get_quote_for_terms(term_cid)
-            if quote_row is not None:
+            if quote_row is not None and quote_row["issuer_account_id"] == body.recipient_authority_id:
                 quote_payload = quote_row["quote"]
             else:
-                # Synthesize matching quote reference from pinned terms when quote wasn't cached separately.
-                terms = pinned_row["terms"]
+                # Synthesize matching quote reference from candidate terms when quote wasn't cached separately.
+                terms = terms_for_accept
                 lines_q = (
                     [
                         {"line_id": f"line-{i}", "label": body.purpose, "amount": h["amount"]}
@@ -1039,9 +1543,9 @@ class GateRunner:
                 dispatch_envelope_digest=digest_text(
                     record_digest("dispatch.envelope", gate_eval.dispatch_envelope)
                 ),
-                max_total=pinned_row["all_in_total"],
-                asset_id=pinned_row["terms"]["asset_id"],
-                exponent=int(pinned_row["terms"]["exponent"]),
+                max_total=all_in_for_accept,
+                asset_id=terms_for_accept["asset_id"],
+                exponent=int(terms_for_accept["exponent"]),
             )
             return "commerce.acceptance", env, body.recipient_authority_id, "border_quotes"
 
@@ -1060,16 +1564,31 @@ class GateRunner:
                 if terms is not None and terms.get("observation_slots")
                 else body.purpose
             )
+            expected_meas = (
+                terms["completion_predicate_digest"]
+                if terms is not None
+                else digest_text(record_digest("draft_intent", self._to_wire_draft(body)))
+            )
             obs_key = f"{term_cid}:{slot}"
             existing_obs = self._engine.store.get_observation(obs_key)
+            can_cosign_existing = False
             if existing_obs is not None:
+                ex_stmt = existing_obs["statement"]
+                ex_signers = {
+                    s.get("ctx", {}).get("account_id") for s in existing_obs.get("signatures", [])
+                }
+                # Finding #29: co-sign a stored peer statement ONLY if every protocol field matches our terms
+                # and the existing signature belongs to the draft's recipient_authority_id.
+                can_cosign_existing = (
+                    ex_stmt.get("subject_ref") == term_cid
+                    and ex_stmt.get("observation_slot") == slot
+                    and ex_stmt.get("kind") == slot
+                    and ex_stmt.get("measurements_digest") == expected_meas
+                    and body.recipient_authority_id in ex_signers
+                )
+            if can_cosign_existing and existing_obs is not None:
                 stmt = dict(existing_obs["statement"])
             else:
-                meas_digest = (
-                    terms["completion_predicate_digest"]
-                    if terms is not None
-                    else digest_text(record_digest("draft_intent", self._to_wire_draft(body)))
-                )
                 stmt = validate(
                     "obs.statement",
                     {
@@ -1078,7 +1597,7 @@ class GateRunner:
                         "role": body.purpose,
                         "kind": slot,
                         "observed_at": format_index(ledger_epoch),
-                        "measurements_digest": meas_digest,
+                        "measurements_digest": expected_meas,
                         "previous_digest": None,
                         "observation_slot": slot,
                     },
@@ -1217,15 +1736,21 @@ class GateRunner:
                     "last_event_state": "OPEN",
                 }
             )
-        # Promote our confirmed hold record into SPINE STATE via adjudicator.sock.
+        # Promote our ledger-finalized hold and pinned-terms records into SPINE STATE (closed list).
         self._engine.memory.promote_own_state_record(
+            fact=NodeVerifiedStateFact.LEDGER_FINALIZED_HOLDS,
             object_id=f"holds-{operation_id[:24]}",
-            purpose="protocol:holds_confirmed",
             payload={
                 "operation_id": operation_id,
                 "term_cid": term_cid,
                 "hold_ids": [line["hold_id"] for line in terms.get("holds", [])],
             },
+            epoch=ledger_epoch,
+        )
+        self._engine.memory.promote_own_state_record(
+            fact=NodeVerifiedStateFact.FINALIZED_PINNED_TERMS,
+            object_id=f"terms-{term_cid[5:21]}",
+            payload={"term_cid": term_cid, "protocol_view": pinned["protocol_view"]},
             epoch=ledger_epoch,
         )
 

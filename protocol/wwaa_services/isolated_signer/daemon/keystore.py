@@ -172,6 +172,9 @@ class SignerState:
     policy_epoch: int = 1
     pinned_cold_root: dict[str, Any] | None = None
     pinned_cold_root_key_id: str | None = None
+    pinned_account_id: str | None = None
+    pinned_ledger_issuer: str | None = None
+    pinned_delegate_bindings: dict[str, str] = field(default_factory=dict)
     active_policy_root: str | None = None
     last_policy_update_digest: str | None = None
     pending_delegate_key_id: str | None = None
@@ -182,6 +185,9 @@ class SignerState:
             "policy_epoch": self.policy_epoch,
             "pinned_cold_root": self.pinned_cold_root,
             "pinned_cold_root_key_id": self.pinned_cold_root_key_id,
+            "pinned_account_id": self.pinned_account_id,
+            "pinned_ledger_issuer": self.pinned_ledger_issuer,
+            "pinned_delegate_bindings": dict(self.pinned_delegate_bindings),
             "active_policy_root": self.active_policy_root,
             "last_policy_update_digest": self.last_policy_update_digest,
             "pending_delegate_key_id": self.pending_delegate_key_id,
@@ -200,13 +206,30 @@ class SignerState:
             stored_kid = raw.get("pinned_cold_root_key_id")
             if stored_kid is not None and stored_kid != cold_key_id:
                 raise ValueError("persisted pinned_cold_root_key_id does not match key record")
+        raw_bindings = raw.get("pinned_delegate_bindings", {})
+        if type(raw_bindings) is not dict:
+            raise ValueError("corrupt persisted pinned_delegate_bindings")
+        bindings: dict[str, str] = {}
+        for label, kid in raw_bindings.items():
+            if not isinstance(label, str) or not isinstance(kid, str):
+                raise ValueError("corrupt persisted pinned_delegate_bindings entry")
+            bindings[label] = kid
         raw_counters = raw.get("counters", {})
         if type(raw_counters) is not dict:
             raise ValueError("corrupt persisted counters")
+        pinned_acct = raw.get("pinned_account_id")
+        if pinned_acct is not None and not isinstance(pinned_acct, str):
+            raise ValueError("corrupt persisted pinned_account_id")
+        pinned_issuer = raw.get("pinned_ledger_issuer")
+        if pinned_issuer is not None and not isinstance(pinned_issuer, str):
+            raise ValueError("corrupt persisted pinned_ledger_issuer")
         return cls(
             policy_epoch=epoch,
             pinned_cold_root=cold_root,
             pinned_cold_root_key_id=cold_key_id,
+            pinned_account_id=pinned_acct,
+            pinned_ledger_issuer=pinned_issuer,
+            pinned_delegate_bindings=bindings,
             active_policy_root=raw.get("active_policy_root"),
             last_policy_update_digest=raw.get("last_policy_update_digest"),
             pending_delegate_key_id=raw.get("pending_delegate_key_id"),
@@ -379,22 +402,45 @@ class SignerKeyStore:
         """Persist the current epoch, pin, and counter state atomically."""
         self._save_state(self.state)
 
-    def pin_cold_root(self, cold_root_record: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
-        """Validate and atomically persist the account's cold-root public key pin.
+    def pin_cold_root(
+        self,
+        cold_root_record: Mapping[str, Any],
+        *,
+        account_id: str | None = None,
+        ledger_issuer: str | None = None,
+        delegate_bindings: Mapping[str, str] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        """Validate and atomically persist the account's cold-root pin and genesis anchors.
 
-        Once persisted, the pin is immutable: re-pinning the same key is a no-op
-        and attempting to pin a different key raises ``ValueError``.
+        Once persisted, the cold-root pin is immutable: re-pinning the same key
+        only backfills unset genesis metadata (``account_id``, ``ledger_issuer``,
+        ``delegate_bindings``), and attempting to pin a different key raises
+        ``ValueError``.
         """
         validated, kid = _validate_cold_root_record(cold_root_record)
+        changed = False
         if self.state.pinned_cold_root_key_id is not None:
             if self.state.pinned_cold_root_key_id != kid:
                 raise ValueError("cannot replace an already-persisted cold root pin")
             assert self.state.pinned_cold_root is not None
-            return dict(self.state.pinned_cold_root), kid
-        self.state.pinned_cold_root = validated
-        self.state.pinned_cold_root_key_id = kid
-        self.save_state()
-        return dict(validated), kid
+        else:
+            self.state.pinned_cold_root = validated
+            self.state.pinned_cold_root_key_id = kid
+            changed = True
+
+        if account_id is not None and self.state.pinned_account_id is None:
+            self.state.pinned_account_id = account_id
+            changed = True
+        if ledger_issuer is not None and self.state.pinned_ledger_issuer is None:
+            self.state.pinned_ledger_issuer = ledger_issuer
+            changed = True
+        if delegate_bindings and not self.state.pinned_delegate_bindings:
+            self.state.pinned_delegate_bindings = dict(delegate_bindings)
+            changed = True
+
+        if changed:
+            self.save_state()
+        return dict(self.state.pinned_cold_root), kid
 
     def get_key(self, role: KeyRole) -> StoredKey:
         """Return the active key for ``role``."""
