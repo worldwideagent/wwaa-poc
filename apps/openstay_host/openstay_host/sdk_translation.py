@@ -14,6 +14,8 @@ from wwaa_app_sdk import (
 )
 
 from .models import (
+    EVENT_DISPLAY_LABELS,
+    EVENT_LABELS,
     AppTerms,
     Decision,
     DisplayAmount,
@@ -29,23 +31,8 @@ from .models import (
     TermsValue,
 )
 
-_EVENT_LABELS = {
-    "request.quote": "Quote request received",
-    "request.sealed_delivery": "Sealed-delivery request received",
-    "request.observation": "Observation request received",
-    "notice.acceptance": "Accepted quote",
-    "hold.updated": "Hold update",
-    "operation.updated": "Operation update",
-    "receipt.final": "Final receipt",
-    "sealed.received": "Sealed delivery received",
-}
 _TERMS_ROUTE = "GET /agent/v1/terms"
 _EVENTS_ROUTE = "GET /agent/v1/events"
-_EVENT_DISPLAY_LABELS = {
-    "principal_amount_display": "Hold principal",
-    "locked_amount_display": "Locked total",
-    "max_total_display": "Accepted maximum total",
-}
 
 
 def display_amount(display: str, route: str, pointer: str) -> DisplayAmount:
@@ -216,7 +203,7 @@ def event_from_sdk(event: AgentEvent, app_schema_cid: str) -> Event:
         payload.get("counterparty_text")
         or payload.get("summary")
         or body.get("title")
-        or _EVENT_LABELS.get(event.kind, "Node event")
+        or EVENT_LABELS.get(event.kind, "Node event")
     )
     sequence = int(event.seq)
     response_index = sequence - 1
@@ -229,7 +216,7 @@ def event_from_sdk(event: AgentEvent, app_schema_cid: str) -> Event:
                 f"/events/{response_index}/payload/{key}",
             ),
         )
-        for key, label in _EVENT_DISPLAY_LABELS.items()
+        for key, label in EVENT_DISPLAY_LABELS.items()
         if isinstance(payload.get(key), str)
     )
     return Event(
@@ -242,6 +229,8 @@ def event_from_sdk(event: AgentEvent, app_schema_cid: str) -> Event:
         app_schema_cid=app_schema,
         deadline=event.deadline,
         counterparty_authority_id=event.verification.sender_authority_id,
+        sender_authority_id=event.verification.sender_authority_id,
+        verified=bool(event.verification.verified),
         counterparty_text=str(text),
         term_cid=event.term_cid,
         sealed_id=event.sealed_id,

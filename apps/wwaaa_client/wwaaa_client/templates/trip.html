@@ -1,16 +1,40 @@
 {% extends "layout.html" %}
 {% block body %}
-<h1>Trip</h1>
+<h1>{% if title_text %}{{ title_text }}{% else %}Trip{% endif %}</h1>
+{% if host_id %}
+  <p>Host account {{ host_id }}</p>
+{% endif %}
 {% include "operation_panel.html" %}
+{% if operation %}
+  <form method="post" action="/trips/{{ operation.operation_id }}/reconcile" hidden>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  </form>
+{% endif %}
+{% if holds %}
+  <article class="card">
+    <h2>Holds</h2>
+    {% for hold in holds %}
+      <div class="hold-line">
+        {% if hold.label %}<p>{{ hold.label }}</p>{% endif %}
+        {% if hold.principal and hold.principal.display %}
+          <p>Principal <span data-wwaa-amount="{{ hold.principal.display }}" data-wwaa-node-route="{{ hold.principal.route }}" data-wwaa-node-pointer="{{ hold.principal.pointer }}">{{ hold.principal.display }}</span></p>
+        {% endif %}
+        {% if hold.locked and hold.locked.display %}
+          <p>Locked <span data-wwaa-amount="{{ hold.locked.display }}" data-wwaa-node-route="{{ hold.locked.route }}" data-wwaa-node-pointer="{{ hold.locked.pointer }}">{{ hold.locked.display }}</span></p>
+        {% endif %}
+        <p class="state-chip" data-state="{{ hold.state }}"><span class="mark" aria-hidden="true">{{ state_mark(hold.state) }}</span> {{ hold.state }}</p>
+      </div>
+    {% endfor %}
+    <a class="btn secondary touch" href="/wallet">Wallet</a>
+  </article>
+{% endif %}
 {% if ready %}
   <a class="btn secondary touch" href="/checkout/{{ operation.operation_id }}">Checkout</a>
 {% endif %}
 {% if has_receipt %}
   <a class="btn secondary touch" href="/receipts/{{ operation.operation_id }}">Receipt</a>
 {% endif %}
-{% for sealed_id in sealed_ids %}
-  <a class="btn secondary touch" href="/access/{{ sealed_id }}">Access code</a>
-{% endfor %}
 <h2>Timeline</h2>
 <ol class="timeline">
   {% for row in rows %}

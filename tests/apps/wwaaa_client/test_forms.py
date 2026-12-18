@@ -89,7 +89,8 @@ def test_book_shows_the_unsigned_draft_and_the_unknown_stage(client: TestClient,
     response = _post(client, "/quotes/offer-act1/book", quote.text)
     assert response.status_code == 200
     assert "UNSIGNED" in response.text
-    assert "Decision ALLOW" in response.text
+    assert "Decision INDETERMINATE" in response.text
+    assert "Sub-state PENDING" in response.text
     assert "Stage UNKNOWN" in response.text
     assert "EFFECT_UNKNOWN" in response.text
     assert "Signer calls 1" in response.text

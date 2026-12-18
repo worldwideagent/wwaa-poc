@@ -114,7 +114,7 @@ def test_request_provider_mandate_matches_pinned_shape(
         "fee_limits": [],
         "per_action_limits": [],
         "per_asset_limits": [{"asset_id": row.asset_id, "max_amount": "0"}],
-        "purpose_rules": ["app:draft"],
+        "purpose_rules": ["app:draft", "action:observe"],
         "recipient_rules": [peer.account_id for peer in peers.peers],
         "window_epochs": epochs,
     }

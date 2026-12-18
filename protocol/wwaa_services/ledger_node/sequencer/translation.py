@@ -2404,6 +2404,24 @@ def _plan_evidence_hold_settle(
             f"hold {hold_id!r} not found in pinned terms",
             authenticated=False,
         )
+    expected_asset_id = str(pinned.terms["asset_id"])
+    expected_exponent = int(pinned.terms["exponent"])
+    if (
+        str(inst["asset_id"]) != expected_asset_id
+        or str(inst["asset_id"]) != hold_row.asset_id
+        or str(inst["asset_id"]) != genesis.ledger.asset_id
+    ):
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"settle asset_id {inst['asset_id']!r} does not match pinned/genesis asset {expected_asset_id!r}",
+            authenticated=False,
+        )
+    if int(inst["exponent"]) != expected_exponent or int(inst["exponent"]) != genesis.ledger.exponent:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"settle exponent {inst['exponent']!r} does not match pinned/genesis exponent {expected_exponent!r}",
+            authenticated=False,
+        )
     if subject_ref != hold_row.term_cid:
         if subject_ref not in meta.pinned_terms:
             raise TranslationRejected(
@@ -3155,40 +3173,21 @@ def _plan_hold_instruction(
         )
 
     if inst_op == LedgerOp.HOLD_RELEASE.value:
-        # Ruling 9 & Ruling 12 (finding 13):
-        # - Payee may release at any time (when no slice is frozen).
-        # - Payer may release once the line's pinned claim_window_epochs has passed
-        #   with no frozen slice, OR at limit_epoch when default_action == "release".
+        # Ruling 23 (supersedes Ruling 9 & Ruling 12):
+        # Before the hold's time limit, ONLY pinned.payee_id may release (when no slice
+        # is frozen), whatever claim_window_epochs says. At limit_epoch the ledger itself
+        # executes the pinned default during clock advance.
         epoch = journal.clock()
-        raw_cw = hold_line.get("claim_window_epochs")
-        claim_window_passed = (
-            raw_cw is not None and epoch >= hold_row.opened_epoch + parse_index(raw_cw)
-        )
-        if signer_id == pinned.payee_id:
-            pass
-        elif signer_id == pinned.payer_id:
-            if hold_row.frozen_slice > 0:
-                raise TranslationRejected(
-                    ReasonCode.GRANT_RESTRICTED,
-                    f"hold {hold_id!r} has a frozen slice and cannot be released by payer",
-                )
-            if not (
-                claim_window_passed
-                or (epoch >= hold_row.limit_epoch and hold_row.default_action == "release")
-            ):
-                if raw_cw is not None or hold_row.default_action == "release":
-                    raise TranslationRejected(
-                        ReasonCode.NOT_YET_VALID,
-                        f"payer cannot release hold {hold_id!r} before claim window / limit at epoch {epoch}",
-                    )
-                raise TranslationRejected(
-                    ReasonCode.PRINCIPAL_MISMATCH,
-                    f"account {signer_id!r} is not authorized to release hold {hold_id!r} at epoch {epoch}",
-                )
-        else:
+        if signer_id != pinned.payee_id:
             raise TranslationRejected(
                 ReasonCode.PRINCIPAL_MISMATCH,
-                f"account {signer_id!r} is not authorized to release hold {hold_id!r} at epoch {epoch}",
+                f"account {signer_id!r} is not authorized to release hold {hold_id!r} at epoch {epoch}; "
+                "only the payee may release before the time limit",
+            )
+        if hold_row.frozen_slice > 0:
+            raise TranslationRejected(
+                ReasonCode.GRANT_RESTRICTED,
+                f"hold {hold_id!r} has a frozen slice and cannot be released",
             )
         try:
             computed = vouch_release(_as_vouch_hold(hold_row), epoch)

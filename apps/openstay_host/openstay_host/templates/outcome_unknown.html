@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Outcome unknown{% endblock %}
+{% block content %}
+  <section class="notice" aria-label="Operation result">
+    <h1>Outcome unknown: check the operation</h1>
+    <p>The node did not answer before the page stopped waiting. The draft may still complete. Check Stays before sending it again.</p>
+    <p><a href="/stays">Stays</a></p>
+  </section>
+{% endblock %}

@@ -6,7 +6,6 @@ given a region. DISCOVER carries the region only inside ``app_terms``.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote as url_quote
@@ -16,14 +15,21 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from wwaaa_client.context import booking_context
-from wwaaa_client.port import Money, QuoteView
+from wwaaa_client.port import Money
 from wwaaa_client.proposer import Goal
 from wwaaa_client.web.errors import ClientError
-from wwaaa_client.web.flow import offer_by_id, port_of, proposer_of, redirect_local, submit_prepared
+from wwaaa_client.web.flow import (
+    feed,
+    offer_by_id,
+    panel_context,
+    pin_quote_refs,
+    port_of,
+    proposer_of,
+    redirect_local,
+    submit_prepared,
+)
 from wwaaa_client.web.guards import cap_text, clean_region, form_text, require_csrf, require_key, valid_id
 from wwaaa_client.web.render import render_page
-
-_DIGEST = re.compile(r"^s512:[0-9a-f]{128}$")
 
 reads = APIRouter()
 writes = APIRouter(dependencies=[Depends(require_csrf)])
@@ -108,13 +114,25 @@ def quote_page(request: Request, offer_id: str) -> Response:
     quote = port.quote(offer_id)
     if offer is None or quote is None:
         return _missing(request, "Quote", "The node has no quote for that id.")
-    return render_page(
-        request,
-        "quote.html",
-        title="Quote",
-        quote=quote,
-        title_text=cap_text(offer.title),
-    )
+    context: dict[str, object] = {
+        "quote": quote,
+        "title_text": cap_text(offer.title),
+    }
+    accept = request.query_params.get("accept", "")
+    if valid_id(accept):
+        operation = port.operation(accept)
+        if operation is not None:
+            page = feed(port)
+            context.update(
+                panel_context(
+                    operation,
+                    panel_id="accept-panel",
+                    live_path=f"/agent/live?op={operation.operation_id}&",
+                    cursor=page.next_cursor,
+                    show_trip_link=True,
+                )
+            )
+    return render_page(request, "quote.html", title="Quote", **context)
 
 
 @writes.post("/quotes/{offer_id}/accept")
@@ -141,10 +159,10 @@ def accept_quote(request: Request, offer_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Agent", f"No draft was submitted. {detail}")
-    operation = submit_prepared(port, _pin_quote_refs(result.draft, quote), key)
+    operation = submit_prepared(port, pin_quote_refs(result.draft, quote), key)
     if not valid_id(operation.operation_id):
         return _missing(request, "Agent", "The node returned an operation id this app will not open.")
-    return redirect_local(f"/agent?op={operation.operation_id}")
+    return redirect_local(f"/quotes/{offer_id}?accept={operation.operation_id}")
 
 
 @writes.post("/quotes/{offer_id}/book")
@@ -173,7 +191,7 @@ def book(request: Request, offer_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Agent", f"No draft was submitted. {detail}")
-    operation = submit_prepared(port, _pin_quote_refs(result.draft, quote), key)
+    operation = submit_prepared(port, pin_quote_refs(result.draft, quote), key)
     if not valid_id(operation.operation_id):
         return _missing(request, "Agent", "The node returned an operation id this app will not open.")
     return redirect_local(f"/agent?op={operation.operation_id}")
@@ -186,7 +204,9 @@ def _cards(request: Request, region: str) -> list[ResultCard]:
         if offer.region_label != region:
             continue
         quote = port.quote(offer.offer_id)
-        total = None if quote is None else quote.total_to_lock
+        total = None
+        if quote is not None and not quote.waiting and quote.total_to_lock.display:
+            total = quote.total_to_lock
         cards.append(
             ResultCard(
                 offer_id=offer.offer_id,
@@ -223,21 +243,3 @@ def _with_recipient(draft: dict[str, Any], recipient: str) -> dict[str, Any]:
     return copied
 
 
-def _pin_quote_refs(draft: dict[str, Any], quote: QuoteView) -> dict[str, Any]:
-    """Fill term and reply from the quote when the draft does not already carry a digest."""
-    copied = dict(draft)
-    params = copied.get("proposed_params")
-    params = dict(params) if isinstance(params, dict) else {}
-    term = params.get("term_cid")
-    if _DIGEST.fullmatch(quote.term_cid) and not (isinstance(term, str) and _DIGEST.fullmatch(term)):
-        params["term_cid"] = quote.term_cid
-    elif (not isinstance(term, str) or term == "") and quote.term_cid:
-        params["term_cid"] = quote.term_cid
-    reply = params.get("in_reply_to")
-    episode = quote.episode_id
-    if _DIGEST.fullmatch(episode) and not (isinstance(reply, str) and _DIGEST.fullmatch(reply)):
-        params["in_reply_to"] = episode
-    elif (not isinstance(reply, str) or reply == "") and episode:
-        params["in_reply_to"] = episode
-    copied["proposed_params"] = params
-    return copied

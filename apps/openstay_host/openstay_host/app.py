@@ -1,7 +1,8 @@
 """FastAPI routes and server-rendered views for the OpenStay host Act 1 UI."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -10,17 +11,51 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
 from .fixture import InMemoryHostDataPort
 from .ids import operation_key
-from .models import AppTerms, DraftIntent, Operation, SealedDeliveryRequest, TermsDraft
+from .models import (
+    AppTerms,
+    Decision,
+    DisplayAmount,
+    DraftIntent,
+    Event,
+    HoldView,
+    Listing,
+    Operation,
+    OperationStage,
+    PageNotice,
+    SealedDeliveryRequest,
+    TermsDraft,
+    event_label,
+)
 from .ports import HostDataPort
-from .sdk_adapter import NodeAdapterError, SdkHostDataPort
+from .sdk_adapter import NodeAdapterError, OutcomeUnknown, SdkHostDataPort
 from .security import install_security, require_csrf
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
+
+_REASON_LINES = {
+    "TERMS_NOT_PINNED": "Sam's payment is not final on the ledger yet",
+    "TERM_CID_MISMATCH": "The draft terms do not match the pinned terms",
+    "DATA_SCOPE_EXCEEDED": "The co-signature purpose does not match the first statement",
+    "ACTION_NOT_IN_MANDATE": "This action is not in the provider mandate",
+    "PRINCIPAL_MISMATCH": "Only the payee may release this hold before its time limit",
+    "RECIPIENT_NOT_ALLOWED": "The release must be addressed to the payer",
+    "EFFECT_UNKNOWN": "The outcome is not known yet",
+}
+
+_RELEASE_NOT_SETTLED = "The stay hold is not settled yet"
+_RELEASE_NOT_OPEN = "The refundable hold is not open"
+_RELEASE_ALREADY = "The refundable hold is already released"
+_RELEASE_NO_GUEST = "No accepted quote names the guest"
+_RELEASE_UNPUBLISHED = "Publish the offer before releasing a hold"
+_RELEASE_NO_LINE = "The pinned terms have no refundable hold."
+
+_LEDGER_ISSUER = "ledger-sequencer"
 
 
 @asynccontextmanager
@@ -36,6 +71,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             close()
 
 
+def reason_line(code: str) -> str:
+    """Return the words a person should read for one gate reason code."""
+    return _REASON_LINES.get(code, code)
+
+
 def _templates() -> Jinja2Templates:
     environment = Environment(
         loader=FileSystemLoader(_PACKAGE_DIR / "templates"),
@@ -43,6 +83,7 @@ def _templates() -> Jinja2Templates:
         auto_reload=False,
     )
     environment.globals["new_operation_key"] = operation_key
+    environment.globals["reason_line"] = reason_line
     return Jinja2Templates(env=environment)
 
 
@@ -73,6 +114,202 @@ def _optional_form_text(form: Any, name: str, *, maximum: int = 500) -> str | No
     return _form_text(form, name, maximum=maximum)
 
 
+def _page_notice(
+    operation: Operation,
+    *,
+    kind: str = "generic",
+    recipient: str | None = None,
+) -> PageNotice:
+    """Turn a node operation into the words the page shows for that result."""
+    stage = operation.stage.value
+    decision = operation.decision.value
+    allowed = stage == OperationStage.CONFIRMED.value and decision == Decision.ALLOW.value
+    heading = None
+    lines: tuple[str, ...] = ()
+    who = recipient or "the guest"
+    if kind == "sealed":
+        if allowed:
+            heading = "Sealed delivery acknowledged"
+            lines = (
+                f"{who}'s node accepted the sealed envelope",
+                "static, not person-bound",
+                f"Sealed to {who}'s key · opened only on {who}'s node",
+            )
+        elif stage == OperationStage.UNKNOWN.value or decision == Decision.INDETERMINATE.value:
+            heading = "Not acknowledged yet; checking"
+    elif kind == "observe" and allowed:
+        lines = (
+            "End-of-stay observation co-signature recorded",
+            "Co-signed with the guest",
+        )
+    elif kind == "release" and allowed:
+        lines = (f"Refundable hold returned to {who}",)
+    return PageNotice(
+        stage=stage,
+        decision=decision,
+        operation_id=operation.operation_id,
+        sub_state=operation.sub_state,
+        reason_codes=operation.reason_codes,
+        heading=heading,
+        lines=lines,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EventRow:
+    """One feed event prepared for the stay inbox."""
+
+    event: Event
+    operation: Operation | None
+    label: str
+    provenance: str
+    booking_paid: DisplayAmount | None
+    settlement_payee: DisplayAmount | None
+    settlement_demurrage: DisplayAmount | None
+    state_word: str | None
+    quote_form: bool
+    observation_form: bool
+    sealed_form: bool
+    observation_slot: str
+
+
+@dataclass(frozen=True, slots=True)
+class StayCard:
+    """Events that share one accepted term."""
+
+    term_cid: str
+    title: str
+    guest: str
+    locked: DisplayAmount | None
+    events: tuple[EventRow, ...]
+    access_event_id: str | None
+    access_episode_id: str
+    access_recipient: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseForm:
+    """The single payee release draft. It carries no hold id and no app terms."""
+
+    recipient: str
+    episode_id: str
+    term_cid: str
+
+
+def _figure(event: Event, label: str) -> DisplayAmount | None:
+    for figure in event.display_amounts:
+        if figure.label == label:
+            return figure.amount
+    return None
+
+
+def _payload_state(event: Event) -> str | None:
+    state = event.payload.get("state")
+    if isinstance(state, str) and state:
+        return state
+    return None
+
+
+def _provenance(event: Event, account_id: str | None) -> str:
+    sender = event.sender_authority_id or event.counterparty_authority_id
+    if sender == _LEDGER_ISSUER:
+        return "from ledger, verified"
+    if sender is None or (account_id is not None and sender == account_id):
+        return "your node"
+    status = "verified" if event.verified else "unverified"
+    return f"from {sender}, {status}"
+
+
+def _observation_slot(event: Event, listing: Listing) -> str:
+    slot = event.payload.get("slot")
+    if isinstance(slot, str) and slot:
+        return slot
+    draft = listing.terms_draft
+    if draft is None or not draft.protocol_terms.observation_slots:
+        return ""
+    return draft.protocol_terms.observation_slots[0]
+
+
+def _event_row(
+    event: Event,
+    operation: Operation | None,
+    listing: Listing,
+    account_id: str | None,
+    *,
+    fixture_mode: bool,
+) -> EventRow:
+    state = _payload_state(event)
+    locked = _figure(event, "Locked total")
+    payee = _figure(event, "Stay settlement to Alex")
+    demurrage = _figure(event, "Demurrage to commons")
+    return EventRow(
+        event=event,
+        operation=operation,
+        label=event_label(event.kind),
+        provenance=_provenance(event, account_id),
+        booking_paid=locked if state == "OPEN" and locked is not None else None,
+        settlement_payee=payee if state == "SETTLED" else None,
+        settlement_demurrage=demurrage if state == "SETTLED" else None,
+        state_word=state,
+        quote_form=event.kind == "request.quote",
+        observation_form=event.kind == "request.observation",
+        sealed_form=fixture_mode and event.kind == "sealed.received" and listing.terms_draft is not None,
+        observation_slot=_observation_slot(event, listing),
+    )
+
+
+def _stay_title(listing: Listing, term_cid: str) -> str:
+    if listing.term_cid == term_cid and listing.title:
+        return listing.title
+    return "Stay"
+
+
+def _locked_total(rows: tuple[EventRow, ...], listing: Listing, term_cid: str) -> DisplayAmount | None:
+    for row in rows:
+        if row.booking_paid is not None:
+            return row.booking_paid
+    if listing.term_cid == term_cid:
+        return listing.all_in_total
+    return None
+
+
+def _release_panel(
+    listing: Listing,
+    holds: tuple[HoldView, ...],
+    acceptance: Event | None,
+) -> tuple[ReleaseForm | None, str | None]:
+    """Show the payee release only after the stay hold has settled and the refundable line is open."""
+    if listing.term_cid is None or listing.terms_draft is None:
+        return None, _RELEASE_UNPUBLISHED
+    lines = listing.terms_draft.protocol_terms.holds
+    settle = next((line for line in lines if line.settle_slot), None)
+    release = next(
+        (line for line in lines if line.default_action == "release" and not line.settle_slot),
+        None,
+    )
+    if release is None:
+        return None, _RELEASE_NO_LINE
+    if acceptance is None or acceptance.counterparty_authority_id is None:
+        return None, _RELEASE_NO_GUEST
+    term_holds = [hold for hold in holds if hold.term_cid == listing.term_cid]
+    settle_row = next((hold for hold in term_holds if settle is not None and hold.hold_id == settle.hold_id), None)
+    release_row = next((hold for hold in term_holds if hold.hold_id == release.hold_id), None)
+    if settle_row is None or settle_row.state != "SETTLED":
+        return None, _RELEASE_NOT_SETTLED
+    if release_row is None or release_row.state != "OPEN":
+        if release_row is not None and release_row.state == "RELEASED":
+            return None, _RELEASE_ALREADY
+        return None, _RELEASE_NOT_OPEN
+    return (
+        ReleaseForm(
+            recipient=acceptance.counterparty_authority_id,
+            episode_id=acceptance.episode_id or "",
+            term_cid=listing.term_cid,
+        ),
+        None,
+    )
+
+
 def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastAPI:
     """Build the documentation-free host application around one node data port."""
     app = FastAPI(
@@ -86,6 +323,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
     templates = _templates()
     app.mount("/static", StaticFiles(directory=_PACKAGE_DIR / "static"), name="static")
     install_security(app, public_origin)
+    fixture_mode = isinstance(port, InMemoryHostDataPort)
 
     def render(
         request: Request,
@@ -97,7 +335,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         values = {
             "request": request,
             "csrf_token": request.state.csrf_token,
-            "fixture_mode": isinstance(port, InMemoryHostDataPort),
+            "fixture_mode": fixture_mode,
             "node_mode": isinstance(port, SdkHostDataPort),
             "node_label": port.node_label if isinstance(port, SdkHostDataPort) else None,
             "node_error": port.error_message if isinstance(port, SdkHostDataPort) else None,
@@ -110,24 +348,84 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             status_code=status_code,
         )
 
-    def listing_page(
-        request: Request,
-        notice: Operation | None = None,
-        approval: object | None = None,
-    ) -> Response:
+    def _account_id() -> str | None:
+        account = getattr(port, "account_id", None)
+        return account if isinstance(account, str) else None
+
+    def _operation_for(event: Event) -> Operation | None:
+        if event.operation_id is None:
+            return None
+        try:
+            return port.get_operation(event.operation_id)
+        except NodeAdapterError as exc:
+            if exc.status_code != 404:
+                raise
+        return None
+
+    def _feed_context() -> dict[str, Any]:
+        feed = port.get_events()
         listing = port.get_listing()
-        if approval is None and not listing.has_mandate:
-            approval = port.pending_approval()
-        return render(
-            request,
-            "listing.html",
-            {
-                "listing": listing,
-                "notice": notice,
-                "approval": approval,
-                "active_nav": "listings",
-            },
+        holds = port.list_holds()
+        account_id = _account_id()
+        prepared: list[EventRow] = []
+        acceptances: dict[str, Event] = {}
+        for event in feed.events:
+            prepared.append(
+                _event_row(
+                    event,
+                    _operation_for(event),
+                    listing,
+                    account_id,
+                    fixture_mode=fixture_mode,
+                )
+            )
+            if event.kind == "notice.acceptance" and event.term_cid and event.term_cid not in acceptances:
+                acceptances[event.term_cid] = event
+        grouped: dict[str, list[EventRow]] = {term_cid: [] for term_cid in acceptances}
+        loose: list[EventRow] = []
+        for row in prepared:
+            term_cid = row.event.term_cid
+            if term_cid and term_cid in grouped:
+                grouped[term_cid].append(row)
+            else:
+                loose.append(row)
+        stays: list[StayCard] = []
+        for term_cid, acceptance in acceptances.items():
+            rows = tuple(grouped.get(term_cid, ()))
+            guest = acceptance.counterparty_authority_id or "unknown"
+            stays.append(
+                StayCard(
+                    term_cid=term_cid,
+                    title=_stay_title(listing, term_cid),
+                    guest=guest,
+                    locked=_locked_total(rows, listing, term_cid),
+                    events=rows,
+                    access_event_id=acceptance.event_id,
+                    access_episode_id=acceptance.episode_id or "",
+                    access_recipient=guest if guest != "unknown" else "",
+                )
+            )
+        release_form, release_reason = _release_panel(
+            listing,
+            holds,
+            acceptances.get(listing.term_cid) if listing.term_cid else None,
         )
+        return {
+            "stays": stays,
+            "loose": loose,
+            "next_cursor": feed.next_cursor,
+            "listing": listing,
+            "release_form": release_form,
+            "release_reason": release_reason,
+            "active_nav": "stays",
+        }
+
+    def _render_mutation(request: Request, notice: PageNotice | None, context: Mapping[str, Any]) -> Response:
+        hx = request.headers.get("hx-request") == "true"
+        values = {**context, "notice": notice, "oob": hx}
+        if hx:
+            return render(request, "_mutation.html", values)
+        return render(request, "stays.html", values)
 
     def error_page(request: Request, status_code: int, detail: object) -> Response:
         fragment = request.headers.get("hx-request") == "true"
@@ -143,54 +441,15 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             status_code=status_code,
         )
 
-    def event_rows(cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
-        feed = port.get_events(cursor)
-        rows: list[dict[str, Any]] = []
-        for event in feed.events:
-            operation = None
-            if event.operation_id is not None:
-                try:
-                    operation = port.get_operation(event.operation_id)
-                except NodeAdapterError as exc:
-                    if exc.status_code != 404:
-                        raise
-            rows.append({"event": event, "operation": operation})
-        return rows, feed.next_cursor
-
-    def stays_page(request: Request, notice: Operation | None = None) -> Response:
-        rows, next_cursor = event_rows()
+    @app.exception_handler(OutcomeUnknown)
+    async def outcome_unknown(request: Request, exc: OutcomeUnknown) -> Response:
+        del exc
         return render(
             request,
-            "stays.html",
-            {
-                "rows": rows,
-                "next_cursor": next_cursor,
-                "listing": port.get_listing(),
-                "notice": notice,
-                "active_nav": "stays",
-            },
+            "outcome_unknown.html",
+            {"active_nav": "stays"},
+            status_code=200,
         )
-
-    def feed_page(request: Request, cursor: str | None = None) -> Response:
-        if cursor is not None:
-            updates = port.get_events(cursor)
-            if not updates.events:
-                return Response(status_code=204)
-        rows, next_cursor = event_rows()
-        return render(
-            request,
-            "_feed.html",
-            {
-                "rows": rows,
-                "next_cursor": next_cursor,
-                "listing": port.get_listing(),
-            },
-        )
-
-    def mutation_response(request: Request, operation: Operation) -> Response:
-        if request.headers.get("hx-request") == "true":
-            return feed_page(request)
-        return stays_page(request, notice=operation)
 
     @app.exception_handler(NodeAdapterError)
     async def node_error(request: Request, exc: NodeAdapterError) -> Response:
@@ -223,185 +482,255 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
 
     @app.get("/listings", include_in_schema=False)
     async def listings(request: Request) -> Response:
-        return listing_page(request)
+        def _load() -> tuple[Listing, object | None]:
+            listing = port.get_listing()
+            approval = port.pending_approval() if not listing.has_mandate else None
+            return listing, approval
+
+        listing, approval = await run_in_threadpool(_load)
+        return render(
+            request,
+            "listing.html",
+            {"listing": listing, "notice": None, "approval": approval, "active_nav": "listings"},
+        )
 
     @app.post("/listings/mandate", include_in_schema=False)
     async def request_mandate(request: Request) -> Response:
         await require_csrf(request)
         form = await request.form()
-        approval = port.request_provider_mandate(
-            operation_key=_form_text(form, "operation_key", maximum=128),
+        key = _form_text(form, "operation_key", maximum=128)
+
+        def _load() -> tuple[Listing, object]:
+            approval = port.request_provider_mandate(operation_key=key)
+            return port.get_listing(), approval
+
+        listing, approval = await run_in_threadpool(_load)
+        return render(
+            request,
+            "listing.html",
+            {"listing": listing, "notice": None, "approval": approval, "active_nav": "listings"},
         )
-        return listing_page(request, approval=approval)
 
     @app.post("/listings/publish", include_in_schema=False)
     async def publish_listing(request: Request) -> Response:
         await require_csrf(request)
         form = await request.form()
         key = _form_text(form, "operation_key", maximum=128)
-        listing = port.get_listing()
-        if not listing.has_mandate:
-            raise HTTPException(
-                status_code=409,
-                detail="Request a provider mandate before publishing an offer",
-            )
-        body = {
-            "title": _form_text(form, "title", maximum=180),
-            "description": _form_text(form, "description", maximum=1200),
-            "region_coarse": _form_text(form, "coarse_region", maximum=180),
-            "access_code_kind": "static, not person-bound",
-        }
-        if listing.terms_draft is None:
-            app_terms = AppTerms(app_schema_cid="pending-node-schema", body=body)
-            terms = port.author_offer(app_terms, operation_key=f"{key}:terms")
-        else:
-            app_terms = AppTerms(
-                app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,
-                body=body,
-            )
-            terms = port.create_terms_draft(
-                TermsDraft(
-                    protocol_terms=listing.terms_draft.protocol_terms,
-                    app_terms=app_terms,
-                ),
-                operation_key=f"{key}:terms",
-            )
-        recipients = port.publish_recipients()
-        if not recipients:
-            raise HTTPException(status_code=409, detail="Node returned no counterparty")
-        operation: Operation | None = None
-        for index, recipient in enumerate(recipients):
-            draft_key = key if index == 0 else f"{key}:{recipient}"
-            operation = port.submit_draft(
-                DraftIntent(
-                    action_kind="PUBLISH",
-                    term_cid=terms.term_cid,
-                    in_reply_to=None,
-                    app_terms=app_terms,
-                    recipient_authority_id=recipient,
-                ),
-                operation_key=draft_key,
-            )
-        return listing_page(request, notice=operation)
+        title = _form_text(form, "title", maximum=180)
+        description = _form_text(form, "description", maximum=1200)
+        region = _form_text(form, "coarse_region", maximum=180)
+
+        def _publish() -> tuple[Listing, PageNotice | None]:
+            listing = port.get_listing()
+            if not listing.has_mandate:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Request a provider mandate before publishing an offer",
+                )
+            body = {
+                "title": title,
+                "description": description,
+                "region_coarse": region,
+                "access_code_kind": "static, not person-bound",
+            }
+            if listing.terms_draft is None:
+                app_terms = AppTerms(app_schema_cid="pending-node-schema", body=body)
+                terms = port.author_offer(app_terms, operation_key=f"{key}:terms")
+            else:
+                app_terms = AppTerms(
+                    app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,
+                    body=body,
+                )
+                terms = port.create_terms_draft(
+                    TermsDraft(
+                        protocol_terms=listing.terms_draft.protocol_terms,
+                        app_terms=app_terms,
+                    ),
+                    operation_key=f"{key}:terms",
+                )
+            recipients = port.publish_recipients()
+            if not recipients:
+                raise HTTPException(status_code=409, detail="Node returned no counterparty")
+            operation: Operation | None = None
+            for index, recipient in enumerate(recipients):
+                draft_key = key if index == 0 else f"{key}:{recipient}"
+                operation = port.submit_draft(
+                    DraftIntent(
+                        action_kind="PUBLISH",
+                        term_cid=terms.term_cid,
+                        in_reply_to=None,
+                        app_terms=app_terms,
+                        recipient_authority_id=recipient,
+                    ),
+                    operation_key=draft_key,
+                )
+            notice = _page_notice(operation) if operation is not None else None
+            return port.get_listing(), notice
+
+        listing, notice = await run_in_threadpool(_publish)
+        return render(
+            request,
+            "listing.html",
+            {"listing": listing, "notice": notice, "approval": None, "active_nav": "listings"},
+        )
 
     @app.get("/calendar", include_in_schema=False)
     async def calendar(request: Request) -> Response:
-        return render(
-            request,
-            "calendar.html",
-            {"calendar": port.get_calendar(), "active_nav": "calendar"},
-        )
+        calendar_view = await run_in_threadpool(port.get_calendar)
+        return render(request, "calendar.html", {"calendar": calendar_view, "active_nav": "calendar"})
 
     @app.get("/stays", include_in_schema=False)
     async def stays(request: Request) -> Response:
-        return stays_page(request)
+        context = await run_in_threadpool(_feed_context)
+        return render(request, "stays.html", {**context, "notice": None, "oob": False})
 
     @app.get("/stays/feed", include_in_schema=False)
     async def stay_feed(request: Request, cursor: str | None = None) -> Response:
-        return feed_page(request, cursor)
+        def _load() -> dict[str, Any] | None:
+            if cursor is not None:
+                updates = port.get_events(cursor)
+                if not updates.events:
+                    return None
+            return _feed_context()
+
+        context = await run_in_threadpool(_load)
+        if context is None:
+            return Response(status_code=204)
+        return render(request, "_feed.html", context)
 
     @app.post("/stays/{operation_id}/reconcile", include_in_schema=False)
     async def reconcile(request: Request, operation_id: str) -> Response:
         await require_csrf(request)
         form = await request.form()
-        operation = port.reconcile_operation(
-            operation_id,
-            operation_key=_form_text(form, "operation_key", maximum=128),
-        )
-        return mutation_response(request, operation)
+        key = _form_text(form, "operation_key", maximum=128)
+        operation = await run_in_threadpool(port.reconcile_operation, operation_id, operation_key=key)
+        context = await run_in_threadpool(_feed_context)
+        return _render_mutation(request, _page_notice(operation), context)
 
     @app.post("/stays/{operation_id}/quote", include_in_schema=False)
     async def issue_quote(request: Request, operation_id: str) -> Response:
+        del operation_id
         await require_csrf(request)
         form = await request.form()
-        listing = port.get_listing()
-        if listing.term_cid is None or listing.terms_draft is None:
-            raise HTTPException(status_code=409, detail="Publish the offer before issuing a quote")
-        operation = port.submit_draft(
-            DraftIntent(
-                action_kind="QUOTE_OFFER",
-                term_cid=listing.term_cid,
-                in_reply_to=_form_text(form, "episode_id", maximum=200),
-                app_terms=listing.terms_draft.app_terms,
-                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
-                expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
-            ),
-            operation_key=_form_text(form, "operation_key", maximum=128),
-        )
-        return mutation_response(request, operation)
+        episode_id = _form_text(form, "episode_id", maximum=200)
+        recipient = _form_text(form, "recipient_authority_id", maximum=200)
+        expires_at = _optional_form_text(form, "valid_expires_at", maximum=40)
+        key = _form_text(form, "operation_key", maximum=128)
+
+        def _quote() -> Operation:
+            listing = port.get_listing()
+            if listing.term_cid is None or listing.terms_draft is None:
+                raise HTTPException(status_code=409, detail="Publish the offer before issuing a quote")
+            return port.submit_draft(
+                DraftIntent(
+                    action_kind="QUOTE_OFFER",
+                    term_cid=listing.term_cid,
+                    in_reply_to=episode_id,
+                    app_terms=listing.terms_draft.app_terms,
+                    recipient_authority_id=recipient,
+                    expires_at=expires_at,
+                ),
+                operation_key=key,
+            )
+
+        operation = await run_in_threadpool(_quote)
+        context = await run_in_threadpool(_feed_context)
+        return _render_mutation(request, _page_notice(operation), context)
 
     @app.post("/stays/{operation_id}/access", include_in_schema=False)
     async def send_access(request: Request, operation_id: str) -> Response:
+        del operation_id
         await require_csrf(request)
         form = await request.form()
-        operation = port.seal_delivery(
-            SealedDeliveryRequest(
-                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
-                term_cid=_form_text(form, "term_cid", maximum=300),
-                in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
-                plaintext=_form_text(form, "access_code", maximum=80),
-                valid_not_before=_optional_form_text(form, "valid_not_before", maximum=40),
-                valid_expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
-            ),
-            operation_key=_form_text(form, "operation_key", maximum=128),
+        recipient = _form_text(form, "recipient_authority_id", maximum=200)
+        sealed = SealedDeliveryRequest(
+            recipient_authority_id=recipient,
+            term_cid=_form_text(form, "term_cid", maximum=300),
+            in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
+            plaintext=_form_text(form, "access_code", maximum=80),
+            valid_not_before=_optional_form_text(form, "valid_not_before", maximum=40),
+            valid_expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
         )
-        return mutation_response(request, operation)
+        key = _form_text(form, "operation_key", maximum=128)
+        operation = await run_in_threadpool(port.seal_delivery, sealed, operation_key=key)
+        context = await run_in_threadpool(_feed_context)
+        return _render_mutation(
+            request,
+            _page_notice(operation, kind="sealed", recipient=recipient),
+            context,
+        )
 
     @app.post("/stays/{operation_id}/observation", include_in_schema=False)
     async def co_sign_observation(request: Request, operation_id: str) -> Response:
+        del operation_id
         await require_csrf(request)
         form = await request.form()
-        listing = port.get_listing()
-        if listing.term_cid is None or listing.terms_draft is None:
-            raise HTTPException(status_code=409, detail="The offer has no terms reference")
-        app_terms = AppTerms(
-            app_schema_cid=_form_text(form, "app_schema_cid", maximum=300),
-            body={
-                "kind": "end_of_stay_observation",
-                "observation_slot": _form_text(form, "observation_slot", maximum=200),
-                "summary": _form_text(form, "observation_summary", maximum=1200),
-                "outcome": "co_signature_requested",
-            },
+        # The summary is confirmed by the person; term-bound drafts send no app_terms (ruling 23).
+        _form_text(form, "observation_summary", maximum=1200)
+        _optional_form_text(form, "observation_slot", maximum=200)
+        _optional_form_text(form, "app_schema_cid", maximum=300)
+        episode_id = _optional_form_text(form, "episode_id", maximum=200)
+        recipient = _form_text(form, "recipient_authority_id", maximum=200)
+        expires_at = _optional_form_text(form, "valid_expires_at", maximum=40)
+        key = _form_text(form, "operation_key", maximum=128)
+
+        def _observe() -> Operation:
+            listing = port.get_listing()
+            if listing.term_cid is None or listing.terms_draft is None:
+                raise HTTPException(status_code=409, detail="The offer has no terms reference")
+            return port.submit_draft(
+                DraftIntent(
+                    action_kind="OBSERVE",
+                    term_cid=listing.term_cid,
+                    in_reply_to=episode_id,
+                    app_terms=None,
+                    recipient_authority_id=recipient,
+                    expires_at=expires_at,
+                ),
+                operation_key=key,
+            )
+
+        operation = await run_in_threadpool(_observe)
+        context = await run_in_threadpool(_feed_context)
+        return _render_mutation(
+            request,
+            _page_notice(operation, kind="observe", recipient=recipient),
+            context,
         )
-        operation = port.submit_draft(
-            DraftIntent(
-                action_kind="OBSERVE",
-                term_cid=listing.term_cid,
-                in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
-                app_terms=app_terms,
-                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
-                expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
-            ),
-            operation_key=_form_text(form, "operation_key", maximum=128),
-        )
-        return mutation_response(request, operation)
 
     @app.post("/stays/{operation_id}/release", include_in_schema=False)
     async def release_hold(request: Request, operation_id: str) -> Response:
+        del operation_id
         await require_csrf(request)
         form = await request.form()
-        listing = port.get_listing()
-        if listing.term_cid is None or listing.terms_draft is None:
-            raise HTTPException(status_code=409, detail="The offer has no terms reference")
-        app_terms = AppTerms(
-            app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,
-            body={
-                "kind": "refundable_hold_release",
-                "hold_id": _form_text(form, "hold_id", maximum=200),
-            },
+        episode_id = _optional_form_text(form, "episode_id", maximum=200)
+        recipient = _form_text(form, "recipient_authority_id", maximum=200)
+        expires_at = _optional_form_text(form, "valid_expires_at", maximum=40)
+        key = _form_text(form, "operation_key", maximum=128)
+
+        def _release() -> Operation:
+            listing = port.get_listing()
+            if listing.term_cid is None or listing.terms_draft is None:
+                raise HTTPException(status_code=409, detail="The offer has no terms reference")
+            return port.submit_draft(
+                DraftIntent(
+                    action_kind="HOLD_RELEASE",
+                    term_cid=listing.term_cid,
+                    in_reply_to=episode_id,
+                    app_terms=None,
+                    recipient_authority_id=recipient,
+                    expires_at=expires_at,
+                ),
+                operation_key=key,
+            )
+
+        operation = await run_in_threadpool(_release)
+        context = await run_in_threadpool(_feed_context)
+        return _render_mutation(
+            request,
+            _page_notice(operation, kind="release", recipient=recipient),
+            context,
         )
-        operation = port.submit_draft(
-            DraftIntent(
-                action_kind="HOLD_RELEASE",
-                term_cid=listing.term_cid,
-                in_reply_to=_optional_form_text(form, "episode_id", maximum=200),
-                app_terms=app_terms,
-                recipient_authority_id=_form_text(form, "recipient_authority_id", maximum=200),
-                expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
-            ),
-            operation_key=_form_text(form, "operation_key", maximum=128),
-        )
-        return mutation_response(request, operation)
 
     @app.get("/modules", include_in_schema=False)
     async def modules(request: Request) -> Response:
@@ -409,10 +738,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
 
     @app.get("/earnings", include_in_schema=False)
     async def earnings(request: Request) -> Response:
-        return render(
-            request,
-            "earnings.html",
-            {"earnings": port.get_earnings(), "active_nav": "earnings"},
-        )
+        earnings_view = await run_in_threadpool(port.get_earnings)
+        return render(request, "earnings.html", {"earnings": earnings_view, "active_nav": "earnings"})
 
     return app

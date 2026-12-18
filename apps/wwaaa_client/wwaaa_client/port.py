@@ -80,6 +80,9 @@ class HoldView:
     state: str
     window_label: str
     note: str
+    label: str = ""
+    principal: Money | None = None
+    locked: Money | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +128,8 @@ class QuoteView:
     expiry_label: str
     recipient_authority_id: str
     accepted: bool = True
+    # True when the host has not issued a commerce.quote yet. The page waits.
+    waiting: bool = False
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,7 @@ class EventView:
     stage: str | None
     sealed_id: str | None
     summary: str
+    term_cid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +190,10 @@ class SealedView:
     sealed_id: str
     opened: bool
     plaintext: str | None
+    sender: str = ""
+    title: str = ""
+    disclosure: str = ""
+    secret: str = ""
 
 
 @dataclass(frozen=True)
@@ -220,6 +230,10 @@ class ReceiptView:
     held: tuple[LabelledMoney, ...]
     net_cost: Money | None
     bom: BillOfMaterials
+    booked_block: str = ""
+    verified_block: str = ""
+    interim: bool = False
+    detail_lines: tuple[LabelledMoney, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -256,7 +256,7 @@ def test_search_without_a_mandate_is_a_conflict_page() -> None:
 
 
 def test_discover_once_per_recipient_and_the_card_uses_the_terms_preview() -> None:
-    """One DISCOVER per peer. The card's title and total are the pinned terms."""
+    """One DISCOVER per peer. The card's title is the advert. The total waits for a quote."""
     stub = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
     _publish(stub, quote=False)
     port, recorder = _bind(stub)
@@ -280,8 +280,9 @@ def test_discover_once_per_recipient_and_the_card_uses_the_terms_preview() -> No
         inner = wrapped["body"]["app_terms"]
         assert inner == {"region": region}
     assert title in found.text
-    assert "Total to be locked " + _LOCKED in _visible(found.text)
-    assert f'data-wwaa-amount="{_LOCKED}"' in found.text
+    visible = _visible(found.text)
+    assert "Total to be locked" not in visible
+    assert _LOCKED not in visible
     assert 'href="/listings/' + _OFFER + '"' in found.text
     port.close()
 
@@ -356,7 +357,8 @@ def test_fixture_accept_then_book_and_the_ready_quote_stays_one_tap() -> None:
         again = client.get("/quotes/" + OFFER_ID)
         assert "Ask my agent to book" in again.text
         booked = _post(client, "/quotes/" + OFFER_ID + "/book", again.text)
-    assert "Decision ALLOW" in booked.text
+    assert "Decision INDETERMINATE" in booked.text
+    assert "Sub-state PENDING" in booked.text
     assert "Stage UNKNOWN" in booked.text
 
 

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
+from starlette.concurrency import run_in_threadpool
 from wwaa_ledger.quorum import SigningProfile
 
 from wwaa_services.agent_node.hooks_contract import HOOKS_ENV_VAR, HOOKS_PORT
@@ -356,6 +357,28 @@ def install_json_request_logging(app: FastAPI, *, service_id: str) -> FastAPI:
     return app
 
 
+class _AsyncThreadpoolBackendProxy:
+    """Wrap a synchronous FastAPI backend so contract ``_invoke`` runs methods off the event loop (TMO-07)."""
+
+    def __init__(self, target: Any) -> None:
+        self._target = target
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._target, name)
+        if not callable(attr):
+            return attr
+
+        async def _offloaded(*args: Any, **kwargs: Any) -> Any:
+            return await run_in_threadpool(attr, *args, **kwargs)
+
+        return _offloaded
+
+
+def async_threadpool_backend(target: Any) -> Any:
+    """Return an async proxy that runs ``target``'s sync methods in Starlette's threadpool."""
+    return _AsyncThreadpoolBackendProxy(target)
+
+
 def _opt_int(value: str | None) -> int | None:
     if value is None or not value.strip():
         return None
@@ -372,6 +395,7 @@ __all__ = [
     "DEFAULT_QUORUM_TIMEOUT_MS",
     "SequencerConfig",
     "ValidatorConfig",
+    "async_threadpool_backend",
     "install_json_request_logging",
     "parse_address_port",
     "parse_listen_entries",

@@ -175,6 +175,7 @@ def test_finding_4_5_restart_sequencer_and_validators_on_existing_data(
                         operation_id="op-restart-1",
                         mandate_digest=mandate_digest,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-restart-1",
             ).status
@@ -248,7 +249,7 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
         def _send(env: dict[str, Any]) -> Any:
             try:
                 return client.submit_ledger_op(
-                    LedgerOpRequest(operation_id="op-f6-dup", envelope=env),
+                    LedgerOpRequest(operation_id="op-f6-dup", envelope=env, wait_ms=0),
                     idempotency_key="idem-f6-dup",
                 )
             except LedgerClientError as exc:
@@ -338,6 +339,7 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
                     payload=royalty,
                     operation_id="op-act2-rpol",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-act2-rpol",
         )
@@ -354,6 +356,7 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
                     payload=use_receipt,
                     operation_id="op-act2-urec",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-act2-urec",
         )
@@ -391,6 +394,7 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
                         operation_id="op-act2-open",
                         mandate_digest=mandate_digest,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-act2-open",
             ).status
@@ -415,7 +419,7 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
         )
         assert (
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-act2-obs", envelope=obs_env),
+                LedgerOpRequest(operation_id="op-act2-obs", envelope=obs_env, wait_ms=0),
                 idempotency_key="idem-act2-obs",
             ).checkpoint_seq
             is not None
@@ -444,6 +448,7 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
                     payload=settle_payload,
                     operation_id="op-act2-settle",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-act2-settle",
         )
@@ -556,6 +561,7 @@ def test_finding_7_12_14_deterministic_rejection_stops_sequencer_per_ruling_18(
                         operation_id="op-det-reject",
                         mandate_digest=mandate_digest,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-det-reject",
             )
@@ -622,6 +628,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                             operation_id=op_id,
                             mandate_digest=mandate_digest_a,
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-{op_id}",
                 ).status
@@ -648,7 +655,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             crypto_rig, ledger, operation_id="op-cw-mandate"
         )
 
-        # Payer release after claim window (claim_window_epochs=2, limit=24).
+        # Ruling 23 (NLSEC-01): before limit_epoch only the payee may release, whatever claim_window_epochs.
         t_cw, _ = _single_hold_terms(
             ledger.genesis,
             hold_id="hold-claim-win",
@@ -670,6 +677,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         operation_id="op-cw-open",
                         mandate_digest=mandate_digest_c,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-cw-open",
             ).status
@@ -700,13 +708,15 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                     payload=early_rel,
                     operation_id="op-cw-early-rel",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-cw-early-rel",
         )
         assert early_res.status == "REJECTED"
-        assert ReasonCode.NOT_YET_VALID in early_res.reason_codes
+        assert ReasonCode.PRINCIPAL_MISMATCH in early_res.reason_codes
         assert _snapshot_state(ledger) == snap_before_early
 
+        # Even after opened_epoch + claim_window_epochs=2, payer (Sam) is STILL refused (Ruling 23).
         hooks.advance_clock(ClockAdvanceRequest(hours=2, reason="claim window passed"), idempotency_key="clk-cw-2")
         rel_payload = validate(
             "vouch.instruction",
@@ -720,7 +730,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                 "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"cw-passed")),
             },
         )
-        rel_res = client.submit_ledger_op(
+        payer_rel_res = client.submit_ledger_op(
             LedgerOpRequest(
                 operation_id="op-cw-payer-rel",
                 envelope=sign_wwap_envelope(
@@ -731,8 +741,29 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                     payload=rel_payload,
                     operation_id="op-cw-payer-rel",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-cw-payer-rel",
+        )
+        assert payer_rel_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in payer_rel_res.reason_codes
+        assert client.get_ledger_hold("hold-claim-win").state == "OPEN"
+
+        # Payee (Alex) releases the hold before limit_epoch.
+        rel_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-cw-payee-rel",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="vouch.instruction",
+                    payload=rel_payload,
+                    operation_id="op-cw-payee-rel",
+                ),
+                wait_ms=0,
+            ),
+            idempotency_key="idem-cw-payee-rel",
         )
         assert rel_res.status == "FINAL"
         assert client.get_ledger_hold("hold-claim-win").state == "RELEASED"
@@ -758,6 +789,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         operation_id="op-disp-open",
                         mandate_digest=mandate_digest_c,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-disp-open",
             ).status
@@ -796,6 +828,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                     payload=bad_intent,
                     operation_id="op-disp-freeze-bad",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-disp-freeze-bad",
         )
@@ -815,6 +848,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         payload=case_intent,
                         operation_id="op-disp-freeze",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-disp-freeze",
             ).status
@@ -832,7 +866,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             operation_id="op-disp-obs",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-disp-obs", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-disp-obs", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-disp-obs",
         )
         settle_around = validate(
@@ -859,6 +893,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         payload=settle_around,
                         operation_id="op-disp-settle",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-disp-settle",
             ).status
@@ -928,7 +963,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             },
         )
         single_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-disp-final", envelope=single_sig_env),
+            LedgerOpRequest(operation_id="op-disp-final", envelope=single_sig_env, wait_ms=0),
             idempotency_key="idem-disp-single-bad",
         )
         assert single_res.status == "REJECTED"
@@ -946,7 +981,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             },
         )
         disp_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-disp-final", envelope=disp_env),
+            LedgerOpRequest(operation_id="op-disp-final", envelope=disp_env, wait_ms=0),
             idempotency_key="idem-disp-final",
         )
         assert disp_res.status == "FINAL"
@@ -982,6 +1017,7 @@ def test_finding_16_17_22_validator_crash_between_writes_recovers_and_healthz_ho
             idempotency_key="clk-crash-1",
         )
         assert clk1.checkpoint_seq == "1"
+        assert ledger.wait_for_final_delivery(timeout=15.0)
 
         # Immediately after the interrupted write, validator-2 MUST report degraded health (never falsely ok).
         h2 = ledger.validator_clients["validator-2"].get_healthz()
@@ -1005,6 +1041,7 @@ def test_finding_16_17_22_validator_crash_between_writes_recovers_and_healthz_ho
             idempotency_key="clk-crash-2",
         )
         assert clk2.checkpoint_seq == "2"
+        assert ledger2.wait_for_final_delivery(timeout=15.0)
         h2_after = ledger2.validator_clients["validator-2"].get_healthz()
         assert h2_after.status == "ok"
         assert h2_after.head_sequence == "2"
@@ -1036,7 +1073,7 @@ def test_finding_18_await_finality_false_is_durable_immediately(
             mandate_digest=mandate_digest,
         )
         resp = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-f18", envelope=env, await_finality=False),
+            LedgerOpRequest(operation_id="op-f18", envelope=env, await_finality=False, wait_ms=0),
             idempotency_key="idem-f18",
         )
         assert resp.status == "FINAL"

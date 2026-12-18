@@ -15,7 +15,8 @@ from starlette.requests import Request
 from wwaaa_client.web.errors import ClientError
 
 # Resource ids the screens put into paths. Anything else is not sent to the node.
-ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+# Node operation ids are 128 hex characters. The charset stays the same.
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 # Coarse region text. PoC-invented charset; the protocol has no region field.
 # A colon is allowed so a node region such as ``metro:central`` can be submitted.
 # Angle brackets and slashes stay refused.

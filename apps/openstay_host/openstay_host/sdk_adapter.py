@@ -25,6 +25,7 @@ from wwaa_app_sdk import (
 )
 
 from .models import (
+    POSTING_FIELDS,
     ApprovalCard,
     AppTerms,
     Calendar,
@@ -41,6 +42,7 @@ from .models import (
     SealedDeliveryRequest,
     Terms,
     TermsDraft,
+    hold_role,
 )
 from .offer_terms import (
     DAMAGE_AMOUNT,
@@ -73,13 +75,21 @@ from .sdk_translation import (
 )
 
 _Result = TypeVar("_Result")
-_POSTING_LABELS = {
-    "payee_amount": "Stay settlement to Alex",
-    "demurrage": "Demurrage to commons",
-    "rebate": "Carry rebate",
-    "returned": "Refundable hold returned",
-    "payer_net_cost": "Payer net cost",
-}
+_READ_TIMEOUT = 5.0
+_WRITE_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+
+
+class _SharedTransport(httpx.BaseTransport):
+    """Forward calls and leave closing the real transport to its owner."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        return self._inner.handle_request(request)
+
+    def close(self) -> None:
+        return None
 
 
 class NodeAdapterError(Exception):
@@ -88,6 +98,13 @@ class NodeAdapterError(Exception):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         self.status_code = status_code
         super().__init__(message)
+
+
+class OutcomeUnknown(Exception):
+    """A write timed out. The node may still complete the operation."""
+
+    def __init__(self) -> None:
+        super().__init__("Outcome unknown: check the operation")
 
 
 def provider_mandate_epochs() -> str:
@@ -125,9 +142,17 @@ class SdkHostDataPort:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.node_url = node_url
-        self._client = AgentClient(node_url, app_token, timeout=5.0, transport=transport)
+        self._client = AgentClient(node_url, app_token, timeout=_READ_TIMEOUT, transport=transport)
+        writer_transport = _SharedTransport(transport) if transport is not None else None
+        self._writer = AgentClient(
+            node_url,
+            app_token,
+            timeout=_WRITE_TIMEOUT,
+            transport=writer_transport,
+        )
         self._poller: EventPoller = self._client.poller(wait_ms=1000)
         self._node_id: str | None = None
+        self._account_id: str | None = None
         self._schema_cid: str | None = None
         self._cursor: str | None = None
         self._events: dict[str, Event] = {}
@@ -156,6 +181,11 @@ class SdkHostDataPort:
         return self._last_contact_succeeded
 
     @property
+    def account_id(self) -> str | None:
+        """Return this node's account once health has been read."""
+        return self._account_id
+
+    @property
     def is_polling(self) -> bool:
         """Report whether the lifecycle-managed event worker is running."""
         return self._thread is not None and self._thread.is_alive()
@@ -177,6 +207,10 @@ class SdkHostDataPort:
             )
             self._record_error(message)
             raise NodeAdapterError(message, status_code=exc.status_code) from exc
+        except httpx.ReadTimeout as exc:
+            message = f"Node unreachable at {self.node_url}. Check the node connection, then retry."
+            self._record_error(message)
+            raise NodeAdapterError(message) from exc
         except httpx.HTTPError as exc:
             message = f"Node unreachable at {self.node_url}. Check the node connection, then retry."
             self._record_error(message)
@@ -185,6 +219,16 @@ class SdkHostDataPort:
             message = "Node returned data that does not match the frozen API contract. Retry after fixing the node."
             self._record_error(message)
             raise NodeAdapterError(message) from exc
+        self._record_error(None)
+        return result
+
+    def _write(self, call: Callable[[], _Result]) -> _Result:
+        """Run one ledger-bound call on the long-timeout client."""
+        try:
+            result = call()
+        except httpx.ReadTimeout as exc:
+            self._record_error(None)
+            raise OutcomeUnknown() from exc
         self._record_error(None)
         return result
 
@@ -212,6 +256,7 @@ class SdkHostDataPort:
         if self._node_id is None:
             health = self._call(self._client.get_health)
             self._node_id = health.node_id
+            self._account_id = health.account_id
         self._ensure_schema()
         self._poll_once()
 
@@ -242,9 +287,24 @@ class SdkHostDataPort:
                 self._events[event.event_id] = event_from_sdk(event, schema_cid)
             self._cursor = page.next_cursor
 
+    def _refresh_events(self) -> None:
+        """Pull events emitted by a write. A failed poll leaves the last good cursor."""
+        schema_cid = self._schema_cid
+        if schema_cid is None:
+            return
+        try:
+            page = self._poller.poll_once(cursor=self._cursor)
+        except (AgentApiError, ValidationError, httpx.HTTPError):
+            return
+        with self._lock:
+            for event in page.events:
+                self._events[event.event_id] = event_from_sdk(event, schema_cid)
+            self._cursor = page.next_cursor
+
     def close(self) -> None:
-        """Stop event ingestion and close the SDK transport at application shutdown."""
+        """Stop event ingestion and close the SDK transports at application shutdown."""
         self._stop.set()
+        self._writer.close()
         self._client.close()
         if self._thread is not None:
             self._thread.join()
@@ -329,7 +389,7 @@ class SdkHostDataPort:
                 fee_limits=[],
                 per_action_limits=[],
                 per_asset_limits=[AssetLimitView(asset_id=row.asset_id, max_amount=MANDATE_ASSET_CAP)],
-                purpose_rules=["app:draft"],
+                purpose_rules=["app:draft", "action:observe"],
                 recipient_rules=[peer.account_id for peer in peers.peers],
                 window_epochs=epochs,
             ),
@@ -456,8 +516,13 @@ class SdkHostDataPort:
             raise NodeAdapterError("Node returned no mandate validity for the unsigned draft")
         return principal.mandates[0].expires_at
 
+    def _draft_app_terms(self, draft: DraftIntent) -> object | None:
+        """OBSERVE and HOLD_RELEASE send null. Other drafts send the pinned terms verbatim."""
+        if draft.action_kind in {"OBSERVE", "HOLD_RELEASE"} or draft.app_terms is None:
+            return None
+        return self._client.get_terms(draft.term_cid).app_terms
+
     def _submit_draft(self, draft: DraftIntent, operation_key: str) -> Operation:
-        schema_cid = self._ensure_schema()
         action_kind = draft.action_kind
         recipient = draft.recipient_authority_id
         if recipient is None:
@@ -465,20 +530,25 @@ class SdkHostDataPort:
                 "The node event supplied no counterparty for this draft",
                 status_code=409,
             )
+        purpose = "action:observe" if action_kind == "OBSERVE" else "app:draft"
         request = DraftIntentRequest(
             action_kind=action_kind,
             proposal_id=operation_key,
-            purpose="app:draft",
+            purpose=purpose,
             data_scope=["app:opaque_terms"],
             recipient_authority_id=recipient,
             expires_at=draft.expires_at or self._default_expiry(),
             proposed_params=DraftProposedParams(
                 term_cid=draft.term_cid,
                 in_reply_to=draft.in_reply_to,
-                app_terms=app_terms_to_sdk(draft.app_terms, schema_cid),
+                app_terms=self._draft_app_terms(draft),
             ),
         )
-        return operation_from_draft(self._client.submit_draft(request, idempotency_key=operation_key))
+        operation = operation_from_draft(
+            self._write(lambda: self._writer.submit_draft(request, idempotency_key=operation_key))
+        )
+        self._refresh_events()
+        return operation
 
     def submit_draft(self, draft: DraftIntent, *, operation_key: str) -> Operation:
         """Submit an unsigned draft with generic metadata and an optional node reply reference."""
@@ -495,28 +565,51 @@ class SdkHostDataPort:
 
     def reconcile_operation(self, operation_id: str, *, operation_key: str) -> Operation:
         """Reconcile the original operation without another draft or reservation."""
-        return self._call(
-            lambda: operation_from_sdk(
-                self._client.reconcile_operation(operation_id, idempotency_key=operation_key)
+
+        def _reconcile() -> Operation:
+            operation = operation_from_sdk(
+                self._write(
+                    lambda: self._writer.reconcile_operation(operation_id, idempotency_key=operation_key)
+                )
             )
-        )
+            self._refresh_events()
+            return operation
+
+        return self._call(_reconcile)
+
+    def _seal_bounds(self, request: SealedDeliveryRequest, watermark: str) -> tuple[str, str]:
+        """Fill an omitted window from the mandate, otherwise repeat the watermark.
+
+        A fresh node has no mandate yet. The sealed call still has to be sent so a
+        lost response can be reported as an unknown outcome instead of a 503.
+        """
+        not_before = request.valid_not_before or watermark
+        if request.valid_expires_at:
+            return not_before, request.valid_expires_at
+        principal = self._client.get_principal()
+        if principal.mandates:
+            return not_before, principal.mandates[0].expires_at
+        return not_before, not_before
 
     def _seal_delivery(self, request: SealedDeliveryRequest, operation_key: str) -> Operation:
         health = self._client.get_health()
+        not_before, expires_at = self._seal_bounds(request, health.watermark)
         sdk_request = SealedCreateRequest(
             recipient_authority_id=request.recipient_authority_id,
             term_cid=request.term_cid,
             in_reply_to=request.in_reply_to,
-            valid_not_before=request.valid_not_before or health.watermark,
-            valid_expires_at=request.valid_expires_at or self._default_expiry(),
+            valid_not_before=not_before,
+            valid_expires_at=expires_at,
             plaintext={
                 "secret": request.plaintext,
                 "disclosure": "static_not_person_bound",
             },
         )
-        return operation_from_sealed(
-            self._client.create_sealed(sdk_request, idempotency_key=operation_key)
+        operation = operation_from_sealed(
+            self._write(lambda: self._writer.create_sealed(sdk_request, idempotency_key=operation_key))
         )
+        self._refresh_events()
+        return operation
 
     def seal_delivery(self, request: SealedDeliveryRequest, *, operation_key: str) -> Operation:
         """Pass opaque plaintext and node-valid intervals to the sealed-delivery endpoint."""
@@ -546,9 +639,74 @@ class SdkHostDataPort:
         """Project one calendar entry per node-confirmed original hold operation."""
         return self._call(self._get_calendar)
 
+    def _role_by_hold(self) -> dict[tuple[str, str], str]:
+        roles: dict[tuple[str, str], str] = {}
+        try:
+            listing = self._get_listing()
+        except NodeAdapterError:
+            return roles
+        if listing.term_cid is None or listing.terms_draft is None:
+            return roles
+        for line in listing.terms_draft.protocol_terms.holds:
+            roles[(listing.term_cid, line.hold_id)] = hold_role(line.default_action, line.settle_slot)
+        return roles
+
+    def _hold_views(self) -> tuple[HoldView, ...]:
+        holds = list(self._client.list_holds().holds)
+        roles = self._role_by_hold()
+        return tuple(
+            HoldView(
+                hold_id=hold.hold_id,
+                term_cid=hold.term_cid,
+                amount=display_amount(
+                    hold.locked_amount_display,
+                    "GET /agent/v1/holds",
+                    f"/holds/{index}/locked_amount_display",
+                ),
+                state=hold.state,
+                release_label=f"Maximum hold epochs: {hold.max_hold_epochs}",
+                role_label=roles.get((hold.term_cid, hold.hold_id), "Hold"),
+            )
+            for index, hold in enumerate(holds)
+        )
+
+    def _postings(self, events: tuple[Event, ...]) -> tuple[PostingView, ...]:
+        """One posting per hold and field. A receipt that repeats a field is skipped."""
+        ranked = sorted(events, key=lambda event: (event.kind != "hold.updated", event.seq))
+        seen_pairs: set[tuple[str, str]] = set()
+        postings: list[PostingView] = []
+        for event in ranked:
+            raw_hold = event.payload.get("hold_id")
+            hold_id = raw_hold if isinstance(raw_hold, str) else ""
+            for key, label, audience in POSTING_FIELDS:
+                display = event.payload.get(f"{key}_display")
+                if not isinstance(display, str):
+                    continue
+                if hold_id:
+                    token = (hold_id, key)
+                    if token in seen_pairs:
+                        continue
+                    seen_pairs.add(token)
+                elif any(seen_key == key for _seen_hold, seen_key in seen_pairs) or any(
+                    item.label == label for item in postings
+                ):
+                    continue
+                postings.append(
+                    PostingView(
+                        label=label,
+                        amount=display_amount(
+                            display,
+                            "GET /agent/v1/events",
+                            f"/events/{event.response_index}/payload/{key}_display",
+                        ),
+                        state=str(event.payload.get("state", event.kind)),
+                        audience=audience,
+                    )
+                )
+        return tuple(postings)
+
     def _get_earnings(self) -> Earnings:
         balances = self._client.get_balances().balances
-        holds = list(self._client.list_holds().holds)
         spendable = next(((index, row) for index, row in enumerate(balances) if row.kind == "spendable"), None)
         bond = next(
             ((index, row) for index, row in enumerate(balances) if row.kind in {"bond_free", "bond_frozen"}),
@@ -556,31 +714,11 @@ class SdkHostDataPort:
         )
         with self._lock:
             events = tuple(sorted(self._events.values(), key=lambda event: event.seq))
-        settled_total = None
-        postings: list[PostingView] = []
-        seen_labels: set[str] = set()
-        for event in sorted(events, key=lambda event: event.kind != "receipt.final"):
-            for key, label in _POSTING_LABELS.items():
-                if key in seen_labels:
-                    continue
-                display = event.payload.get(f"{key}_display")
-                if not isinstance(display, str):
-                    continue
-                seen_labels.add(key)
-                amount = display_amount(
-                    display,
-                    "GET /agent/v1/events",
-                    f"/events/{event.response_index}/payload/{key}_display",
-                )
-                postings.append(
-                    PostingView(
-                        label=label,
-                        amount=amount,
-                        state=str(event.payload.get("state", event.kind)),
-                    )
-                )
-                if key == "payee_amount":
-                    settled_total = amount
+        postings = self._postings(events)
+        settled_total = next(
+            (item.amount for item in postings if item.label == "Stay settlement to Alex"),
+            None,
+        )
         return Earnings(
             spendable=display_amount(
                 spendable[1].live_display,
@@ -597,20 +735,7 @@ class SdkHostDataPort:
             if bond
             else None,
             settled_total=settled_total,
-            holds=tuple(
-                HoldView(
-                    hold_id=hold.hold_id,
-                    term_cid=hold.term_cid,
-                    amount=display_amount(
-                        hold.locked_amount_display,
-                        "GET /agent/v1/holds",
-                        f"/holds/{index}/locked_amount_display",
-                    ),
-                    state=hold.state,
-                    release_label=f"Maximum hold epochs: {hold.max_hold_epochs}",
-                )
-                for index, hold in enumerate(holds)
-            ),
+            holds=self._hold_views(),
             liens=tuple(
                 LienView(
                     lien_id=row.account_ref,
@@ -631,3 +756,7 @@ class SdkHostDataPort:
     def get_earnings(self) -> Earnings:
         """Copy balances, holds, liens and event-posted amounts from the node."""
         return self._call(self._get_earnings)
+
+    def list_holds(self) -> tuple[HoldView, ...]:
+        """Read hold rows for the stay inbox, including which lines are still open."""
+        return self._call(self._hold_views)

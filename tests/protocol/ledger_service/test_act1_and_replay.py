@@ -85,7 +85,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             mandate_digest=mandate_digest,
         )
         open_resp = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-act1-pay", envelope=open_env),
+            LedgerOpRequest(operation_id="op-act1-pay", envelope=open_env, wait_ms=0),
             idempotency_key="idem-act1-pay",
         )
         assert open_resp.status == "FINAL"
@@ -154,7 +154,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
         )
         snap_before_nocosign = _snapshot_state(ledger, holds=("act1-primary", "act1-secondary"))
         bad_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-act1-settle-nocosign", envelope=bad_settle_env),
+            LedgerOpRequest(operation_id="op-act1-settle-nocosign", envelope=bad_settle_env, wait_ms=0),
             idempotency_key="idem-settle-nocosign",
         )
         assert bad_res.status == "REJECTED"
@@ -178,6 +178,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
                 operation_id="op-act1-cosign",
                 envelope=cosign_env,
                 await_finality=False,
+                wait_ms=0,
             ),
             idempotency_key="idem-act1-cosign",
         )
@@ -206,7 +207,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
         )
         snap_before_wrong_party = _snapshot_state(ledger, holds=("act1-primary", "act1-secondary"))
         wrong_party_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-act1-settle-wrongparty", envelope=sam_settle_env),
+            LedgerOpRequest(operation_id="op-act1-settle-wrongparty", envelope=sam_settle_env, wait_ms=0),
             idempotency_key="idem-settle-wrongparty",
         )
         assert wrong_party_res.status == "REJECTED"
@@ -223,7 +224,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             operation_id="op-act1-settle",
         )
         settle_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-act1-settle", envelope=alex_settle_env),
+            LedgerOpRequest(operation_id="op-act1-settle", envelope=alex_settle_env, wait_ms=0),
             idempotency_key="idem-act1-settle",
         )
         assert settle_res.status == "FINAL"
@@ -268,7 +269,7 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             operation_id="op-act1-release",
         )
         rel_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-act1-release", envelope=release_env),
+            LedgerOpRequest(operation_id="op-act1-release", envelope=release_env, wait_ms=0),
             idempotency_key="idem-act1-release",
         )
         assert rel_res.status == "FINAL"
@@ -357,7 +358,7 @@ def test_idempotency_replay_posts_nothing_and_conflict_is_409(
             operation_id="op-replay-1",
             mandate_digest=mandate_digest,
         )
-        req = LedgerOpRequest(operation_id="op-replay-1", envelope=env)
+        req = LedgerOpRequest(operation_id="op-replay-1", envelope=env, wait_ms=0)
         first = client.submit_ledger_op(req, idempotency_key="idem-replay-1")
         assert first.status == "FINAL"
         assert first.replayed is False
@@ -391,7 +392,7 @@ def test_idempotency_replay_posts_nothing_and_conflict_is_409(
         )
         with pytest.raises(LedgerClientError) as exc_info:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-replay-1", envelope=other_env),
+                LedgerOpRequest(operation_id="op-replay-1", envelope=other_env, wait_ms=0),
                 idempotency_key="idem-replay-1",
             )
         assert exc_info.value.status_code == 409
@@ -460,12 +461,12 @@ def test_configurable_linger_coalesces_concurrent_ops_into_one_block(
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             fa = pool.submit(
                 client.submit_ledger_op,
-                LedgerOpRequest(operation_id="op-linger-a", envelope=env_a),
+                LedgerOpRequest(operation_id="op-linger-a", envelope=env_a, wait_ms=0),
                 idempotency_key="idem-linger-a",
             )
             fb = pool.submit(
                 client.submit_ledger_op,
-                LedgerOpRequest(operation_id="op-linger-b", envelope=env_b),
+                LedgerOpRequest(operation_id="op-linger-b", envelope=env_b, wait_ms=0),
                 idempotency_key="idem-linger-b",
             )
             try:

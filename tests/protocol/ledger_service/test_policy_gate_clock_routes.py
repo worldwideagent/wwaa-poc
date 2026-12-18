@@ -145,6 +145,7 @@ def test_policy_update_cas_and_old_epoch_envelope_refused(
                 body=pol_body,
                 signature=cold_sig,
                 new_keyset=new_ks,
+                wait_ms=0,
             ),
             idempotency_key="idem-pol-maya-2",
         )
@@ -161,6 +162,7 @@ def test_policy_update_cas_and_old_epoch_envelope_refused(
                     body=pol_body,
                     signature=cold_sig,
                     new_keyset=new_ks,
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-pol-maya-stale",
             )
@@ -173,7 +175,7 @@ def test_policy_update_cas_and_old_epoch_envelope_refused(
 
         snap_before_old_epoch = _snapshot_state(ledger)
         rej = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-old-epoch", envelope=old_epoch_env),
+            LedgerOpRequest(operation_id="op-old-epoch", envelope=old_epoch_env, wait_ms=0),
             idempotency_key="idem-old-epoch",
         )
         assert rej.status == "REJECTED"
@@ -218,7 +220,7 @@ def test_policy_update_cas_and_old_epoch_envelope_refused(
             keyset_commitment=new_kset_commit,
         )
         ok = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-new-epoch", envelope=new_epoch_env),
+            LedgerOpRequest(operation_id="op-new-epoch", envelope=new_epoch_env, wait_ms=0),
             idempotency_key="idem-new-epoch",
         )
         assert ok.status in {"ACCEPTED", "FINAL"}

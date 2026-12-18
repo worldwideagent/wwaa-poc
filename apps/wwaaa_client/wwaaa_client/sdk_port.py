@@ -14,7 +14,6 @@ deadline is present.
 from __future__ import annotations
 
 import copy
-import json
 import re
 import secrets
 import threading
@@ -41,6 +40,7 @@ from wwaa_app_sdk.errors import (
     CapabilityMissingError,
     IdempotencyKeyReusedError,
     NotFoundError,
+    SchemaInvalidError,
     TokenInvalidError,
 )
 from wwaa_app_sdk.models import BomResponse, PinnedTermsResponse
@@ -77,6 +77,20 @@ _PROPOSAL = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
 _PATH_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
+def _aggregate_money(
+    asset_id: str,
+    exponent: int,
+    amount: object,
+    display: object,
+    route: str,
+    pointer: str,
+) -> Money | None:
+    """One node aggregate, or None when the node did not send a display string."""
+    if not isinstance(amount, str) or not isinstance(display, str) or display == "":
+        return None
+    return _copied(asset_id, exponent, amount, display, route, pointer)
+
+
 def _copied(asset_id: str, exponent: int, amount: str, display: str, route: str, pointer: str) -> Money:
     """Copy one integer and the display string the node wrote beside it."""
     return Money(
@@ -107,6 +121,58 @@ class NodeAccessError(Exception):
         self.status_code = status_code
         self.message = message
         super().__init__(message)
+
+
+class DraftStatusUnknown(Exception):
+    """A draft submit's read timed out. The node may still finish the block."""
+
+    message = "Status unknown: checking, not retrying"
+
+
+# Reads stay short. A draft, a reconcile, and a sealed open wait on a block.
+_READ_TIMEOUT = httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=5.0)
+_WRITE_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
+
+_NODE_REFUSED = "The node could not complete that request."
+
+_SPINE_WORDS = {
+    "EPISODES": "Episodes",
+    "STATE": "State",
+    "PROCEDURES": "Procedures",
+    "INVARIANTS": "Invariants",
+    "NOTES": "Notes",
+}
+
+_STORY_AMOUNT = {
+    "payee_amount": "counterparty proceeds",
+    "returned": "refundable hold returned",
+    "rebate": "carry rebate",
+    "demurrage": "demurrage to commons",
+}
+
+_BODY_LABELS = {
+    "region_coarse": "Area",
+    "access_code_kind": "Access code",
+}
+
+_DISCLOSURE_WORDS = {
+    "static_not_person_bound": "static, not person-bound",
+}
+
+
+class _LeaseTransport(httpx.BaseTransport):
+    """One injected transport, shared. ``close`` does not close it."""
+
+    def __init__(self, inner: httpx.BaseTransport, gate: threading.Lock) -> None:
+        self._inner = inner
+        self._gate = gate
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        with self._gate:
+            return self._inner.handle_request(request)
+
+    def close(self) -> None:
+        return None
 
 
 def _txt(value: object) -> str:
@@ -211,7 +277,7 @@ def _allocation_lines(client: AgentClient, operation_id: str | None) -> list[Lab
         allocation = client.get_allocation(allocation_digest)
     except NotFoundError:
         return []
-    route = "GET /agent/v1/allocations/" + allocation_digest
+    route = f"GET /agent/v1/allocations/{allocation_digest}"
     lines = [
         LabelledMoney(
             "gross_amount",
@@ -295,18 +361,52 @@ def _advert_term(event: AgentEvent) -> str | None:
 
 
 def _body_text(fields: dict[str, Any]) -> str:
-    """The node's own keys and values, title excluded. Nothing is added."""
+    """Host words as prose. Known keys get a plain label. Nothing is added."""
     lines: list[str] = []
+    description = fields.get("description")
+    if isinstance(description, str) and description:
+        lines.append(description)
     for key, value in fields.items():
-        if key == "title":
+        if key in {"title", "description"}:
             continue
+        label = _BODY_LABELS.get(key, key.replace("_", " "))
         if isinstance(value, str):
-            lines.append(f"{key}={value}")
+            lines.append(f"{label}: {value}")
         elif isinstance(value, bool):
-            lines.append(f"{key}={'true' if value else 'false'}")
-        elif isinstance(value, int):
-            lines.append(f"{key}={value}")
+            lines.append(f"{label}: {'true' if value else 'false'}")
+        elif isinstance(value, int) and not isinstance(value, bool):
+            lines.append(f"{label}: {value}")
     return "\n".join(lines)
+
+
+def _role_word(object_id: str, purpose: str, revision_id: str) -> str:
+    """A short role from the node's object id. The revision id is the fallback."""
+    text = " ".join((object_id, purpose, revision_id)).lower()
+    if "mandate" in text:
+        return "mandate"
+    if "quote" in text:
+        return "quote"
+    if "advert" in text or object_id.lower().startswith("offer"):
+        return "offer"
+    return revision_id
+
+
+def _plain_disclosure(raw: str) -> str:
+    """The disclosure word the node stored, or the known phrase for that token."""
+    return _DISCLOSURE_WORDS.get(raw, raw)
+
+
+def _plaintext_bits(plaintext: dict[str, Any]) -> tuple[str, str]:
+    """Secret and disclosure copied from the node's opened object."""
+    secret = plaintext.get("secret")
+    if not isinstance(secret, str) or secret == "":
+        access_code = plaintext.get("access_code")
+        secret = access_code if isinstance(access_code, str) else ""
+    raw = plaintext.get("disclosure")
+    if not isinstance(raw, str) or raw == "":
+        code_kind = plaintext.get("code_kind")
+        raw = code_kind if isinstance(code_kind, str) else ""
+    return secret, _plain_disclosure(raw)
 
 
 class NodeInbox:
@@ -343,30 +443,35 @@ class NodeInbox:
             thread.join(timeout=2.0)
 
     def close(self) -> None:
-        """Stop the loop, then close the client this port owns."""
+        """Stop the loop, then close the clients this port owns."""
         self.stop()
         self._port.close()
 
     def _loop(self) -> None:
-        client = self._port._client
+        client = self._port._inbox_client
         if client is None:
             return
         poller = client.poller(wait_ms=0, limit=50)
         while not self._stop.is_set():
             try:
-                with self._port._lock:
-                    if self._port._client is None:
-                        return
-                    page = poller.poll_once()
-                    self._port._node_contact_succeeded = True
+                if self._port._inbox_client is None:
+                    return
+                page = poller.poll_once()
             except (AgentApiError, httpx.HTTPError):
                 with self._port._lock:
                     self._port._node_contact_succeeded = False
                 if self._stop.wait(0.05):
                     return
                 continue
+            with self._port._lock:
+                self._port._node_contact_succeeded = True
             for event in page.events:
-                if not str(event.kind).startswith("request."):
+                kind = str(event.kind)
+                if not kind.startswith("request."):
+                    continue
+                # The Check out button is the guest's observation. Answering
+                # request.observation here would send a second OBSERVE.
+                if kind == "request.observation":
                     continue
                 try:
                     self._port.answer_request(event)
@@ -398,13 +503,32 @@ class SdkLocalAgentPort:
         self._schema_cid: str | None = None
         self._node_contact_succeeded = False
         self._drafts: dict[str, dict[str, Any]] = {}
-        self._opened: dict[str, str] = {}
-        self._client: AgentClient | None
+        self._opened: dict[str, dict[str, str]] = {}
+        self._read: AgentClient | None = None
+        self._write: AgentClient | None = None
+        self._inbox_client: AgentClient | None = None
+        self._client: AgentClient | None = None
+        self._owned_transport: httpx.BaseTransport | None = None
         if unconfigured:
-            self._client = None
             self.inbox: NodeInbox | None = None
             return
-        self._client = AgentClient(node_url, token, transport=transport, timeout=5.0)
+        if transport is None:
+            self._read = AgentClient(node_url, token, timeout=_READ_TIMEOUT)
+            self._write = AgentClient(node_url, token, timeout=_WRITE_TIMEOUT)
+            self._inbox_client = AgentClient(node_url, token, timeout=_READ_TIMEOUT)
+        else:
+            gate = threading.Lock()
+            self._owned_transport = transport
+            self._read = AgentClient(
+                node_url, token, transport=_LeaseTransport(transport, gate), timeout=_READ_TIMEOUT
+            )
+            self._write = AgentClient(
+                node_url, token, transport=_LeaseTransport(transport, gate), timeout=_WRITE_TIMEOUT
+            )
+            self._inbox_client = AgentClient(
+                node_url, token, transport=_LeaseTransport(transport, gate), timeout=_READ_TIMEOUT
+            )
+        self._client = self._read
         self.inbox = NodeInbox(self)
 
     @property
@@ -414,11 +538,19 @@ class SdkLocalAgentPort:
             return self._node_contact_succeeded
 
     def close(self) -> None:
-        """Close the owned client. Safe to call more than once."""
-        client = self._client
+        """Close the owned clients, then the injected transport once."""
+        clients = [self._read, self._write, self._inbox_client]
+        self._read = None
+        self._write = None
+        self._inbox_client = None
         self._client = None
-        if client is not None:
-            client.close()
+        for client in clients:
+            if client is not None:
+                client.close()
+        transport = self._owned_transport
+        self._owned_transport = None
+        if transport is not None:
+            transport.close()
 
     @contextmanager
     def _guard(self) -> Iterator[None]:
@@ -437,9 +569,17 @@ class SdkLocalAgentPort:
             except CapabilityMissingError as exc:
                 self._node_contact_succeeded = False
                 raise NodeAccessError(403, REFUSED_APP) from exc
+            except DraftStatusUnknown:
+                raise
+            except SchemaInvalidError:
+                # The strict parser's 400 is the result. It is not an outage.
+                raise
             except IdempotencyKeyReusedError as exc:
                 self._node_contact_succeeded = False
                 raise PortConflict(exc.detail) from exc
+            except AgentApiError as exc:
+                self._node_contact_succeeded = False
+                raise NodeAccessError(exc.status_code, _NODE_REFUSED) from exc
             except httpx.HTTPError as exc:
                 self._node_contact_succeeded = False
                 raise NodeAccessError(503, UNREACHABLE) from exc
@@ -447,9 +587,14 @@ class SdkLocalAgentPort:
                 self._node_contact_succeeded = True
 
     def _api(self) -> AgentClient:
-        if self._client is None:
+        if self._read is None:
             raise NodeAccessError(503, UNREACHABLE)
-        return self._client
+        return self._read
+
+    def _write_api(self) -> AgentClient:
+        if self._write is None:
+            raise NodeAccessError(503, UNREACHABLE)
+        return self._write
 
     def principal(self) -> PrincipalView:
         with self._guard():
@@ -477,12 +622,18 @@ class SdkLocalAgentPort:
 
     def submit_draft(self, draft: dict[str, Any], *, idempotency_key: str) -> OperationView:
         with self._guard():
-            return self._submit(draft, idempotency_key)
+            try:
+                return self._submit(draft, idempotency_key)
+            except httpx.ReadTimeout as exc:
+                raise DraftStatusUnknown() from exc
 
     def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
         """Pass raw draft bytes to the SDK when its pending raw-submission method exists."""
         with self._guard():
-            return self._submit_raw(raw, idempotency_key)
+            try:
+                return self._submit_raw(raw, idempotency_key)
+            except httpx.ReadTimeout as exc:
+                raise DraftStatusUnknown() from exc
 
     def operation(self, operation_id: str) -> OperationView | None:
         with self._guard():
@@ -613,9 +764,10 @@ class SdkLocalAgentPort:
     def _holds(self) -> tuple[HoldView, ...]:
         response = self._api().list_holds()
         route = "GET /agent/v1/holds"
+        labels = self._hold_labels({row.term_cid for row in response.holds})
         rows: list[HoldView] = []
         for index, row in enumerate(response.holds):
-            # The wallet shows live_amount_display. Principal and carry stay on the row.
+            # The wallet shows live_amount_display. Principal and locked stay on the row.
             rows.append(
                 HoldView(
                     hold_id=row.hold_id,
@@ -631,9 +783,41 @@ class SdkLocalAgentPort:
                     state=row.state,
                     window_label=row.max_hold_epochs,
                     note=row.hold_id,
+                    label=labels.get(row.hold_id, ""),
+                    principal=_copied(
+                        row.asset_id,
+                        row.exponent,
+                        row.principal_amount,
+                        row.principal_amount_display,
+                        route,
+                        f"/holds/{index}/principal_amount_display",
+                    ),
+                    locked=_copied(
+                        row.asset_id,
+                        row.exponent,
+                        row.locked_amount,
+                        row.locked_amount_display,
+                        route,
+                        f"/holds/{index}/locked_amount_display",
+                    ),
                 )
             )
         return tuple(rows)
+
+    def _hold_labels(self, term_cids: set[str]) -> dict[str, str]:
+        """Stay and refundable labels from each term's default_action."""
+        labels: dict[str, str] = {}
+        for term_cid in term_cids:
+            try:
+                pinned = self._api().get_terms(term_cid)
+            except NotFoundError:
+                continue
+            for line in pinned.protocol_terms.holds:
+                if line.default_action == "settle":
+                    labels[line.hold_id] = "Stay"
+                elif line.default_action == "release":
+                    labels[line.hold_id] = "Refundable damage hold"
+        return labels
 
     def _raw_events(self, cursor: str | None) -> tuple[AgentEvent, ...]:
         client = self._api()
@@ -668,6 +852,7 @@ class SdkLocalAgentPort:
             stage=stage_text,
             sealed_id=event.sealed_id,
             summary=summary,
+            term_cid=event.term_cid if isinstance(event.term_cid, str) else None,
         )
 
     def _offers(self) -> tuple[OfferView, ...]:
@@ -787,7 +972,29 @@ class SdkLocalAgentPort:
             pinned = self._api().get_terms(offer.term_cid)
         except NotFoundError:
             return None
-        return self._quote_view(offer, pinned, self._commerce_revision(offer))
+        revision = self._commerce_revision(offer)
+        if revision is None:
+            return self._waiting_quote(offer)
+        return self._quote_view(offer, pinned, revision)
+
+    def _waiting_quote(self, offer: OfferView) -> QuoteView:
+        """The advert arrived. The host has not issued a quote. No id is invented."""
+        empty = Money(asset_id="", exponent=0, amount="0", display="")
+        return QuoteView(
+            offer_id=offer.offer_id,
+            episode_id="",
+            term_cid="",
+            price=empty,
+            refundable_hold=None,
+            carry_buffer=None,
+            total_to_lock=empty,
+            lock_lines=(),
+            counterparty_fingerprint="",
+            expiry_label="",
+            recipient_authority_id=offer.counterparty_id,
+            accepted=False,
+            waiting=True,
+        )
 
     def _commerce_revision(self, offer: OfferView) -> Any:
         """The commerce.quote episode from this counterparty for this term."""
@@ -809,7 +1016,7 @@ class SdkLocalAgentPort:
             if found is not None:
                 return found
             return _EpisodeRef(event.episode_id, sender)
-        return _EpisodeRef("", offer.counterparty_id)
+        return None
 
     def _quote_view(self, offer: OfferView, pinned: PinnedTermsResponse, revision: Any) -> QuoteView:
         protocol = pinned.protocol_terms
@@ -818,11 +1025,19 @@ class SdkLocalAgentPort:
         asset = protocol.asset_id
         exponent = protocol.exponent
         route = f"GET /agent/v1/terms/{pinned.term_cid}"
+        actions = {line.hold_id: line.default_action for line in protocol.holds}
         lines: list[LabelledMoney] = []
         for index, preview in enumerate(pinned.hold_previews):
+            action = actions.get(preview.hold_id)
+            if action == "settle":
+                label = "Stay"
+            elif action == "release":
+                label = "Refundable damage hold"
+            else:
+                label = f"{preview.hold_id} principal"
             lines.append(
                 LabelledMoney(
-                    f"{preview.hold_id} principal",
+                    label,
                     _copied(
                         asset,
                         exponent,
@@ -833,40 +1048,30 @@ class SdkLocalAgentPort:
                     ),
                 )
             )
-            lines.append(
-                LabelledMoney(
-                    f"{preview.hold_id} carry",
-                    _copied(
-                        asset,
-                        exponent,
-                        preview.carry_amount,
-                        preview.carry_amount_display,
-                        route,
-                        f"/hold_previews/{index}/carry_amount_display",
-                    ),
-                )
-            )
-            lines.append(
-                LabelledMoney(
-                    f"{preview.hold_id} locked",
-                    _copied(
-                        asset,
-                        exponent,
-                        preview.locked_amount,
-                        preview.locked_amount_display,
-                        route,
-                        f"/hold_previews/{index}/locked_amount_display",
-                    ),
-                )
-            )
         author = _txt(getattr(revision, "author_principal", "")) or offer.counterparty_id
         if _RECIPIENT.fullmatch(author) is None:
             author = offer.counterparty_id
         valid_to = getattr(revision, "valid_to", None)
         expiry = valid_to if isinstance(valid_to, str) else ""
-        # The pinned-terms object has no fingerprint field. The quote episode
-        # digest is the node's own id for that episode.
-        fingerprint = _txt(getattr(revision, "revision_digest", "")) or pinned.term_cid
+        # The episode id is the node's revision digest. A missing quote does not
+        # borrow the term id.
+        fingerprint = _txt(getattr(revision, "revision_digest", ""))
+        refundable = _aggregate_money(
+            asset,
+            exponent,
+            getattr(pinned, "refundable_hold_principal", None),
+            getattr(pinned, "refundable_hold_principal_display", None),
+            route,
+            "/refundable_hold_principal_display",
+        )
+        carry = _aggregate_money(
+            asset,
+            exponent,
+            getattr(pinned, "carry_buffer_total", None),
+            getattr(pinned, "carry_buffer_total_display", None),
+            route,
+            "/carry_buffer_total_display",
+        )
         total = pinned.all_in_total
         return QuoteView(
             offer_id=offer.offer_id,
@@ -880,8 +1085,8 @@ class SdkLocalAgentPort:
                 route,
                 "/protocol_terms/price_display",
             ),
-            refundable_hold=None,
-            carry_buffer=None,
+            refundable_hold=refundable,
+            carry_buffer=carry,
             total_to_lock=_copied(
                 total.asset_id,
                 total.exponent,
@@ -958,14 +1163,19 @@ class SdkLocalAgentPort:
             data_scope=["action:unspecified"],
             recipient_authority_id=recipient,
             proposed_params=DraftProposedParams(
-                app_terms=AppTermsObject(app_schema_cid=cid, body=body),
+                # A term-bound draft sends no app_terms. The gate compares that
+                # object with the pinned terms and denies a mismatch. The
+                # proposer's words stay in the stored draft on this page.
+                app_terms=None if isinstance(term, str) and term != "" else AppTermsObject(
+                    app_schema_cid=cid, body=body
+                ),
                 in_reply_to=in_reply,
                 term_cid=term_cid,
             ),
             expires_at=expires,
             source_manifest_digest=None,
         )
-        decision = client.submit_draft(request, idempotency_key=idempotency_key)
+        decision = self._write_api().submit_draft(request, idempotency_key=idempotency_key)
         stored = copy.deepcopy(draft)
         self._drafts[decision.operation_id] = stored
         try:
@@ -975,7 +1185,7 @@ class SdkLocalAgentPort:
         return self._from_operation(operation, stored)
 
     def _submit_raw(self, raw: bytes, idempotency_key: str) -> OperationView:
-        client = self._api()
+        client = self._write_api()
         submit_raw = getattr(client, "submit_raw_draft", None)
         if not callable(submit_raw):
             raise NodeAccessError(
@@ -1028,7 +1238,7 @@ class SdkLocalAgentPort:
 
     def _reconcile(self, operation_id: str, idempotency_key: str) -> OperationView:
         # Reconcile names the same operation. It does not submit a draft.
-        operation = self._api().reconcile_operation(operation_id, idempotency_key=idempotency_key)
+        operation = self._write_api().reconcile_operation(operation_id, idempotency_key=idempotency_key)
         return self._from_operation(operation, self._drafts.get(operation_id))
 
     def _from_operation(self, operation: OperationResponse, draft: dict[str, Any] | None) -> OperationView:
@@ -1044,8 +1254,9 @@ class SdkLocalAgentPort:
                 "/exposure/0/amount_display",
             )
         approval = operation.approval.url if operation.approval is not None else None
-        # signer_invoked is a bool. The operation object has no call count.
-        invoked = "true" if operation.signer_invoked else "false"
+        # signer_invoked is a bool. One signature per operation: resume never
+        # re-signs (gate_runner.py:904-911) and reconcile makes none (1533).
+        invoked = "1" if operation.signer_invoked else "0"
         return OperationView(
             operation_id=operation.operation_id,
             decision=_txt(operation.decision),
@@ -1067,7 +1278,8 @@ class SdkLocalAgentPort:
 
     def _from_decision(self, decision: DraftDecisionResponse, draft: dict[str, Any]) -> OperationView:
         approval = decision.approval.url if decision.approval is not None else None
-        invoked = "true" if decision.signer_invoked else "false"
+        # Same one-signature invariant as _from_operation.
+        invoked = "1" if decision.signer_invoked else "0"
         return OperationView(
             operation_id=decision.operation_id,
             decision=_txt(decision.decision),
@@ -1090,21 +1302,66 @@ class SdkLocalAgentPort:
     def _sealed(self, sealed_id: str) -> SealedView | None:
         remembered = self._opened.get(sealed_id)
         if remembered is not None:
-            return SealedView(sealed_id=sealed_id, opened=True, plaintext=remembered)
+            return SealedView(
+                sealed_id=sealed_id,
+                opened=True,
+                plaintext=remembered.get("secret", ""),
+                sender=remembered.get("sender", ""),
+                title=remembered.get("title", ""),
+                disclosure=remembered.get("disclosure", ""),
+                secret=remembered.get("secret", ""),
+            )
         for event in self._raw_events(None):
             payload = event.payload if isinstance(event.payload, dict) else {}
             named = event.sealed_id or _payload_text(payload, "sealed_id")
-            if named == sealed_id:
-                return SealedView(sealed_id=sealed_id, opened=False, plaintext=None)
+            if named != sealed_id:
+                continue
+            sender = event.verification.sender_authority_id
+            term = event.term_cid if isinstance(event.term_cid, str) else ""
+            return SealedView(
+                sealed_id=sealed_id,
+                opened=False,
+                plaintext=None,
+                sender=sender if isinstance(sender, str) else "",
+                title=self._term_title(term),
+            )
         return None
+
+    def _term_title(self, term_cid: str) -> str:
+        """Listing title from pinned terms. Empty when the node has no such term."""
+        if term_cid == "":
+            return ""
+        try:
+            pinned = self._api().get_terms(term_cid)
+        except NotFoundError:
+            return ""
+        body = pinned.app_terms.body if isinstance(pinned.app_terms.body, dict) else {}
+        title = body.get("title")
+        return title if isinstance(title, str) else ""
 
     def _open_sealed(self, sealed_id: str, idempotency_key: str) -> SealedView:
         # ``action:sealed`` is a protocol purpose. The app's words are not in it.
-        opened = self._api().open_sealed(sealed_id, purpose="action:sealed", idempotency_key=idempotency_key)
-        # Display text of the node's object. Not a canonical form and not hashed.
-        text = json.dumps(opened.plaintext, ensure_ascii=True)
-        self._opened[opened.sealed_id] = text
-        return SealedView(sealed_id=opened.sealed_id, opened=True, plaintext=text)
+        opened = self._write_api().open_sealed(
+            sealed_id, purpose="action:sealed", idempotency_key=idempotency_key
+        )
+        secret, disclosure = _plaintext_bits(opened.plaintext)
+        sender = opened.sender_authority_id if isinstance(opened.sender_authority_id, str) else ""
+        title = self._term_title(opened.term_cid)
+        self._opened[opened.sealed_id] = {
+            "secret": secret,
+            "disclosure": disclosure,
+            "sender": sender,
+            "title": title,
+        }
+        return SealedView(
+            sealed_id=opened.sealed_id,
+            opened=True,
+            plaintext=secret,
+            sender=sender,
+            title=title,
+            disclosure=disclosure,
+            secret=secret,
+        )
 
     def _receipt(self, operation_id: str) -> ReceiptView | None:
         client = self._api()
@@ -1123,28 +1380,89 @@ class SdkLocalAgentPort:
                 or (operation.term_cid is not None and event.term_cid == operation.term_cid)
             )
         ]
-        # A bom digest on the booking, before receipt.final, is not the settlement.
-        if not finals:
-            return None
-        # The inbox answers request.observation with one OBSERVE, and checkout
-        # submits another. Each appends receipt.final for the same term. The
-        # page shows the latest final and the hold.updated rows of that operation.
-        named = [item for item in finals if item[1].operation_id == operation_id]
-        final_index, final = named[-1] if named else finals[-1]
-        source_id = final.operation_id or operation_id
-        payload = final.payload if isinstance(final.payload, dict) else {}
-        digest = _payload_text(payload, "bom_revision_digest") or operation.bom_revision_digest
-        if not digest:
-            return None
-        try:
-            bom = client.get_bom(digest)
-        except NotFoundError:
-            return None
+        # Checkout submits the guest's OBSERVE. The host's co-sign can append
+        # receipt.final for the same term. The page shows the latest final.
+        # Before that, the booking still has an interim receipt from the holds
+        # and the settled event.
+        final_index = None
+        final = None
+        if finals:
+            named = [item for item in finals if item[1].operation_id == operation_id]
+            final_index, final = named[-1] if named else finals[-1]
         listed = list(client.list_holds().holds)
+        settlement_id = final.operation_id if final is not None else None
+        amounts, net_cost = self._story_amounts(events, listed, operation, settlement_id, final_index)
+        detail = self._hold_detail(listed, operation)
+        still_held = self._still_held(listed, operation)
+        settled = self._term_settled(listed, operation)
+        held: list[LabelledMoney] = list(still_held)
+        if not settled:
+            held.extend(self._exposure_lines(operation))
+        payload = final.payload if final is not None and isinstance(final.payload, dict) else {}
+        digest = _payload_text(payload, "bom_revision_digest") or operation.bom_revision_digest or ""
+        fee_lines = _allocation_lines(client, settlement_id) if final is not None else []
+        booked, verified = self._ledger_blocks(operation, events, final)
+        return ReceiptView(
+            operation_id=operation.operation_id,
+            amounts=tuple(amounts),
+            fee_lines=tuple(fee_lines),
+            held=tuple(held),
+            net_cost=net_cost,
+            bom=self._load_bom(digest, operation),
+            booked_block=booked,
+            verified_block=verified,
+            interim=final is None,
+            detail_lines=tuple(detail),
+        )
+
+    def _story_amounts(
+        self,
+        events: list[Any],
+        listed: list[Any],
+        operation: OperationResponse,
+        settlement_id: str | None,
+        final_index: int | None,
+    ) -> tuple[list[LabelledMoney], Money | None]:
+        """Worded receipt lines. The payee figure is copied once."""
         amounts: list[LabelledMoney] = []
-        hold_route = "GET /agent/v1/holds"
+        net_cost: Money | None = None
+        saw_payee = False
+        for index, event in enumerate(events):
+            body = event.payload if isinstance(event.payload, dict) else {}
+            kind = str(event.kind)
+            if kind == "hold.updated" and self._on_settlement(event, operation, settlement_id):
+                for field in _HOLD_EVENT_FIELDS:
+                    if field == "payee_amount" and saw_payee:
+                        continue
+                    money = _event_money(body, field, index, listed, operation)
+                    if money is None:
+                        continue
+                    if field == "payee_amount":
+                        saw_payee = True
+                    amounts.append(LabelledMoney(_STORY_AMOUNT.get(field, field), money))
+            elif kind == "receipt.final" and final_index is not None and index == final_index:
+                if not saw_payee:
+                    payee = _event_money(body, "payee_amount", index, listed, operation)
+                    if payee is not None:
+                        saw_payee = True
+                        amounts.append(LabelledMoney("counterparty proceeds", payee))
+                net_cost = _event_money(body, "payer_net_cost", index, listed, operation)
+        return amounts, net_cost
+
+    def _on_settlement(self, event: AgentEvent, operation: OperationResponse, settlement_id: str | None) -> bool:
+        """True for the settlement operation, or for this booking before a final exists."""
+        if settlement_id is not None:
+            return event.operation_id == settlement_id
+        if event.operation_id == operation.operation_id:
+            return True
+        return operation.term_cid is not None and event.term_cid == operation.term_cid
+
+    def _hold_detail(self, listed: list[Any], operation: OperationResponse) -> list[LabelledMoney]:
+        """Protocol hold rows. The story lines above do not repeat them."""
+        route = "GET /agent/v1/holds"
+        lines: list[LabelledMoney] = []
         for index, row in enumerate(listed):
-            if operation.term_cid is None or row.term_cid != operation.term_cid:
+            if operation.term_cid is not None and row.term_cid != operation.term_cid:
                 continue
             for name, digits, shown in (
                 ("principal_amount", row.principal_amount, row.principal_amount_display),
@@ -1152,91 +1470,157 @@ class SdkLocalAgentPort:
                 ("locked_amount", row.locked_amount, row.locked_amount_display),
                 ("live_amount", row.live_amount, row.live_amount_display),
             ):
-                amounts.append(
+                lines.append(
                     LabelledMoney(
                         f"{name} {row.hold_id}",
-                        _copied(
-                            row.asset_id,
-                            row.exponent,
-                            digits,
-                            shown,
-                            hold_route,
-                            f"/holds/{index}/{name}_display",
-                        ),
+                        _copied(row.asset_id, row.exponent, digits, shown, route, f"/holds/{index}/{name}_display"),
                     )
                 )
-        net_cost: Money | None = None
-        settlement_id = final.operation_id
-        for index, event in enumerate(events):
-            body = event.payload if isinstance(event.payload, dict) else {}
-            kind = str(event.kind)
-            if kind == "hold.updated" and settlement_id is not None and event.operation_id == settlement_id:
-                for field in _HOLD_EVENT_FIELDS:
-                    money = _event_money(body, field, index, listed, operation)
-                    if money is None:
-                        continue
-                    hold_id = body.get("hold_id")
-                    label = f"{field} {hold_id}" if isinstance(hold_id, str) else field
-                    amounts.append(LabelledMoney(label, money))
-            elif kind == "receipt.final" and index == final_index:
-                payee = _event_money(body, "payee_amount", index, listed, operation)
-                if payee is not None:
-                    amounts.append(LabelledMoney("payee_amount", payee))
-                net_cost = _event_money(body, "payer_net_cost", index, listed, operation)
-            elif (
-                kind == "notice.acceptance"
-                and operation.term_cid is not None
-                and event.term_cid == operation.term_cid
-            ):
-                cap = _event_money(body, "max_total", index, listed, operation)
-                if cap is not None:
-                    amounts.append(LabelledMoney("max_total", cap))
-        fee_lines = _allocation_lines(client, settlement_id)
-        held: list[LabelledMoney] = []
-        if operation.exposure:
-            first = operation.exposure[0]
-            held.append(
+        return lines
+
+    def _still_held(self, listed: list[Any], operation: OperationResponse) -> list[LabelledMoney]:
+        """Open refundable line, using locked_amount_display."""
+        term = operation.term_cid
+        rows = [row for row in listed if term is None or row.term_cid == term]
+        release_ids = self._release_ids(term)
+        if release_ids:
+            chosen = [row for row in rows if row.hold_id in release_ids and row.state == "OPEN"]
+        elif any(row.state in {"SETTLED", "RELEASED"} for row in rows):
+            chosen = [row for row in rows if row.state == "OPEN"]
+        else:
+            chosen = []
+        route = "GET /agent/v1/holds"
+        lines: list[LabelledMoney] = []
+        for row in chosen:
+            index = listed.index(row)
+            lines.append(
                 LabelledMoney(
-                    "exposure",
+                    "refundable hold still held",
                     _copied(
-                        first.asset_id,
-                        first.exponent,
-                        first.amount,
-                        first.amount_display,
-                        f"GET /agent/v1/operations/{operation.operation_id}",
-                        "/exposure/0/amount_display",
+                        row.asset_id,
+                        row.exponent,
+                        row.locked_amount,
+                        row.locked_amount_display,
+                        route,
+                        f"/holds/{index}/locked_amount_display",
                     ),
                 )
             )
-        return ReceiptView(
-            operation_id=source_id,
-            amounts=tuple(amounts),
-            fee_lines=tuple(fee_lines),
-            held=tuple(held),
-            net_cost=net_cost,
-            bom=self._bom_view(bom, operation),
+        return lines
+
+    def _release_ids(self, term_cid: str | None) -> set[str]:
+        """Hold ids whose default action is release and which have no settle slot."""
+        if not term_cid:
+            return set()
+        try:
+            pinned = self._api().get_terms(term_cid)
+        except NotFoundError:
+            return set()
+        return {
+            line.hold_id
+            for line in pinned.protocol_terms.holds
+            if line.default_action == "release" and not line.settle_slot
+        }
+
+    def _term_settled(self, listed: list[Any], operation: OperationResponse) -> bool:
+        term = operation.term_cid
+        for row in listed:
+            if term is not None and row.term_cid != term:
+                continue
+            if row.state in {"SETTLED", "RELEASED"}:
+                return True
+        return False
+
+    def _exposure_lines(self, operation: OperationResponse) -> list[LabelledMoney]:
+        if not operation.exposure:
+            return []
+        first = operation.exposure[0]
+        return [
+            LabelledMoney(
+                "exposure",
+                _copied(
+                    first.asset_id,
+                    first.exponent,
+                    first.amount,
+                    first.amount_display,
+                    f"GET /agent/v1/operations/{operation.operation_id}",
+                    "/exposure/0/amount_display",
+                ),
+            )
+        ]
+
+    def _ledger_blocks(
+        self,
+        operation: OperationResponse,
+        events: list[Any],
+        final: AgentEvent | None,
+    ) -> tuple[str, str]:
+        """Checkpoint sequence numbers the node already stored. Nothing is invented."""
+        booked = ""
+        for item in operation.receipts:
+            if item.checkpoint_seq:
+                booked = item.checkpoint_seq
+                break
+        if booked == "":
+            for event in events:
+                if event.operation_id != operation.operation_id:
+                    continue
+                seq = event.verification.checkpoint_seq
+                if isinstance(seq, str) and seq:
+                    booked = seq
+                    break
+        verified = ""
+        if final is not None:
+            seq = final.verification.checkpoint_seq
+            if isinstance(seq, str) and seq:
+                verified = seq
+        return booked, verified
+
+    def _load_bom(self, digest: str, operation: OperationResponse) -> BillOfMaterials:
+        if digest == "":
+            return self._empty_bom("", operation)
+        try:
+            bom = self._api().get_bom(digest)
+        except NotFoundError:
+            return self._empty_bom(digest, operation)
+        return self._bom_view(bom, operation)
+
+    def _empty_bom(self, digest: str, operation: OperationResponse) -> BillOfMaterials:
+        return BillOfMaterials(
+            bom_revision_digest=digest,
+            completeness_label="",
+            memory_entries=(),
+            term_cid=operation.term_cid or "",
+            mandate_id=self._one_mandate_id(),
         )
 
-    def _bom_view(self, bom: BomResponse, operation: OperationResponse) -> BillOfMaterials:
-        entries = tuple(
-            MemoryEntry(
-                memory_class=dep.edge_type,
-                revision_id=dep.ref.revision_id,
-                role=dep.materiality,
-            )
-            for dep in bom.dependencies
-        )
-        mandate_id = ""
+    def _one_mandate_id(self) -> str:
         principal = self._api().get_principal()
         if len(principal.mandates) == 1:
-            mandate_id = principal.mandates[0].mandate_id
+            return principal.mandates[0].mandate_id
+        return ""
+
+    def _bom_view(self, bom: BomResponse, operation: OperationResponse) -> BillOfMaterials:
+        client = self._api()
+        entries: list[MemoryEntry] = []
+        for dep in bom.dependencies:
+            memory_class = ""
+            role = dep.ref.revision_id
+            try:
+                revision = client.get_spine_revision(dep.ref.digest)
+            except NotFoundError:
+                revision = None
+            if revision is not None:
+                memory_class = _SPINE_WORDS.get(str(revision.spine_class), "")
+                role = _role_word(revision.object_id, revision.purpose, dep.ref.revision_id)
+            entries.append(MemoryEntry(memory_class, dep.ref.revision_id, role))
         term = operation.term_cid or bom.artifact.digest
         return BillOfMaterials(
             bom_revision_digest=bom.bom_revision_digest,
             completeness_label=bom.completeness_label,
-            memory_entries=entries,
+            memory_entries=tuple(entries),
             term_cid=term,
-            mandate_id=mandate_id,
+            mandate_id=self._one_mandate_id(),
         )
 
     def _request_mandate(self, idempotency_key: str) -> MandateHandoff:

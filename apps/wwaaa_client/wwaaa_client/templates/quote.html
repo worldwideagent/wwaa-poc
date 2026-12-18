@@ -5,41 +5,52 @@
   <p class="from-host"><span class="mark" aria-hidden="true">“</span> from host, unverified</p>
   <h2 class="card-title"><bdi hx-disable>{{ title_text }}</bdi></h2>
 </article>
-<article class="card">
-  <h2>Pinned quote</h2>
-  <p class="meta">from the node</p>
-  <p>Terms id {{ quote.term_cid }}</p>
-  <p>counterparty fingerprint (from the node, not checked here) {{ quote.counterparty_fingerprint }}</p>
-  <p>Expiry {{ quote.expiry_label }}</p>
-</article>
-<article class="card">
-  <h2>Hold breakdown</h2>
-  <div class="figures">
-    <p>Price <span data-wwaa-amount="{{ quote.price.display }}" data-wwaa-node-route="{{ quote.price.route }}" data-wwaa-node-pointer="{{ quote.price.pointer }}">{{ quote.price.display }}</span></p>
-    {% if quote.refundable_hold and quote.refundable_hold.display %}
-      <p>Refundable hold <span data-wwaa-amount="{{ quote.refundable_hold.display }}" data-wwaa-node-route="{{ quote.refundable_hold.route }}" data-wwaa-node-pointer="{{ quote.refundable_hold.pointer }}">{{ quote.refundable_hold.display }}</span></p>
-    {% endif %}
-    {% if quote.carry_buffer and quote.carry_buffer.display %}
-      <p>Carry buffer <span data-wwaa-amount="{{ quote.carry_buffer.display }}" data-wwaa-node-route="{{ quote.carry_buffer.route }}" data-wwaa-node-pointer="{{ quote.carry_buffer.pointer }}">{{ quote.carry_buffer.display }}</span></p>
-    {% endif %}
-    {% for line in quote.lock_lines %}
-      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
-    {% endfor %}
-    <p class="total">Total to be locked <span data-wwaa-amount="{{ quote.total_to_lock.display }}" data-wwaa-node-route="{{ quote.total_to_lock.route }}" data-wwaa-node-pointer="{{ quote.total_to_lock.pointer }}">{{ quote.total_to_lock.display }}</span></p>
-  </div>
-</article>
-<p class="meta">Scripted proposer (simulates an injected model). Not an AI.</p>
-{% if quote.accepted %}
-<form method="post" action="/quotes/{{ quote.offer_id }}/book">
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-  <button class="btn primary" type="submit">Ask my agent to book</button>
-</form>
+{% if quote.waiting %}
+  <p>Waiting for the host's quote</p>
 {% else %}
-<form method="post" action="/quotes/{{ quote.offer_id }}/accept">
-  <input type="hidden" name="csrf" value="{{ csrf_token }}">
-  <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-  <button class="btn primary" type="submit">Accept quote</button>
-</form>
+  <article class="card">
+    <h2>Pinned quote</h2>
+    <p class="meta">from the node</p>
+    {% if quote.term_cid %}
+      <p>Terms id {{ short_id(quote.term_cid) }} <details><summary>Show full id</summary>{{ quote.term_cid }}</details></p>
+    {% endif %}
+    {% if quote.counterparty_fingerprint %}
+      <p>counterparty fingerprint (from the node, not checked here) {{ short_id(quote.counterparty_fingerprint) }} <details><summary>Show full id</summary>{{ quote.counterparty_fingerprint }}</details></p>
+    {% endif %}
+    <p>Expiry {{ quote.expiry_label }}</p>
+  </article>
+  <article class="card">
+    <h2>Hold breakdown</h2>
+    <div class="figures">
+      <p>Price <span data-wwaa-amount="{{ quote.price.display }}" data-wwaa-node-route="{{ quote.price.route }}" data-wwaa-node-pointer="{{ quote.price.pointer }}">{{ quote.price.display }}</span></p>
+      {% if quote.refundable_hold and quote.refundable_hold.display %}
+        <p data-wwaa-amount="{{ quote.refundable_hold.display }}" data-wwaa-node-route="{{ quote.refundable_hold.route }}" data-wwaa-node-pointer="{{ quote.refundable_hold.pointer }}">Refundable hold {{ quote.refundable_hold.display }}</p>
+      {% endif %}
+      {% if quote.carry_buffer and quote.carry_buffer.display %}
+        <p>Carry buffer <span data-wwaa-amount="{{ quote.carry_buffer.display }}" data-wwaa-node-route="{{ quote.carry_buffer.route }}" data-wwaa-node-pointer="{{ quote.carry_buffer.pointer }}">{{ quote.carry_buffer.display }}</span></p>
+      {% endif %}
+      {% for line in quote.lock_lines %}
+        <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
+      {% endfor %}
+      <p class="total">Total to be locked <span data-wwaa-amount="{{ quote.total_to_lock.display }}" data-wwaa-node-route="{{ quote.total_to_lock.route }}" data-wwaa-node-pointer="{{ quote.total_to_lock.pointer }}">{{ quote.total_to_lock.display }}</span></p>
+    </div>
+  </article>
+  <p class="meta">Scripted proposer (simulates an injected model). Not an AI.</p>
+  {% if operation %}
+    {% include "operation_panel.html" %}
+  {% endif %}
+  {% if quote.accepted %}
+  <form method="post" action="/quotes/{{ quote.offer_id }}/book">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <button class="btn primary" type="submit">Ask my agent to book</button>
+  </form>
+  {% else %}
+  <form method="post" action="/quotes/{{ quote.offer_id }}/accept">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+    <button class="btn primary" type="submit">Accept quote</button>
+  </form>
+  {% endif %}
 {% endif %}
 {% endblock %}
