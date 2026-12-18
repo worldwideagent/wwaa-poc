@@ -45,6 +45,7 @@ from wwaa_app_sdk.errors import (
 )
 from wwaa_app_sdk.models import BomResponse, PinnedTermsResponse
 
+from wwaaa_client.money import ASSET_ID
 from wwaaa_client.port import (
     BalanceView,
     BillOfMaterials,
@@ -268,6 +269,31 @@ def _offer_id(fields: dict[str, Any], object_id: str) -> str | None:
     return None
 
 
+class _EpisodeRef:
+    """Stand-in revision when the quote episode is not on the spine page."""
+
+    def __init__(self, revision_digest: str, author_principal: str) -> None:
+        self.revision_digest = revision_digest
+        self.author_principal = author_principal
+        self.valid_to = None
+
+
+def _advert_term(event: AgentEvent) -> str | None:
+    """Term id on a captured advert. Other envelopes are not offers."""
+    if str(event.kind) != "episode.captured":
+        return None
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    if payload.get("envelope_type") != "route.advert":
+        return None
+    cid = event.term_cid if isinstance(event.term_cid, str) else None
+    if cid is None:
+        nested = payload.get("term_cid")
+        cid = nested if isinstance(nested, str) else None
+    if isinstance(cid, str) and _DIGEST.fullmatch(cid):
+        return cid
+    return None
+
+
 def _body_text(fields: dict[str, Any]) -> str:
     """The node's own keys and values, title excluded. Nothing is added."""
     lines: list[str] = []
@@ -360,10 +386,14 @@ class SdkLocalAgentPort:
         *,
         transport: httpx.BaseTransport | None = None,
         unconfigured: str | None = None,
+        mandate_limit: str = "600000000",
+        mandate_duration_epochs: str = "168",
     ) -> None:
         self.node_url = node_url
         self._token = token
         self._unconfigured = unconfigured
+        self._mandate_limit = mandate_limit
+        self._mandate_duration_epochs = mandate_duration_epochs
         self._lock = threading.Lock()
         self._schema_cid: str | None = None
         self._node_contact_succeeded = False
@@ -485,6 +515,20 @@ class SdkLocalAgentPort:
 
     def _principal(self) -> PrincipalView:
         response = self._api().get_principal()
+        # An empty start is a state. A mandate with no budget is not.
+        if not response.mandates and not response.budgets:
+            return PrincipalView(
+                account_id=response.account_id,
+                policy_epoch=response.policy_epoch,
+                watermark=response.watermark,
+                mandate_id="",
+                limit=None,
+                remaining=None,
+                actions=(),
+                expiry_label="",
+                ai_training="",
+                recipients=(),
+            )
         if not response.budgets:
             raise NodeAccessError(503, "The node returned no budget.")
         # The page has one limit line. It is the first budget object, not a sum.
@@ -516,13 +560,16 @@ class SdkLocalAgentPort:
                 remaining=remaining,
                 actions=(),
                 expiry_label="",
-                ai_training="absent",
+                ai_training="",
+                recipients=(),
             )
         mandate = response.mandates[0]
         actions = tuple(_txt(action) for action in mandate.allowed_actions)
-        # The mandate view has no separate training field. Show the token when
-        # the node listed it, and the literal "absent" when it did not.
-        training = "AI_TRAINING" if "AI_TRAINING" in actions else "absent"
+        # The mandate builder leaves AI training out unless the owner added it.
+        training = "permitted" if "AI_TRAINING" in actions else "denied"
+        recipients = tuple(
+            rule for rule in mandate.recipient_rules if isinstance(rule, str) and _RECIPIENT.fullmatch(rule)
+        )
         return PrincipalView(
             account_id=response.account_id,
             policy_epoch=response.policy_epoch,
@@ -533,6 +580,7 @@ class SdkLocalAgentPort:
             actions=actions,
             expiry_label=mandate.expires_at,
             ai_training=training,
+            recipients=recipients,
         )
 
     def _balances(self) -> tuple[BalanceView, ...]:
@@ -623,14 +671,22 @@ class SdkLocalAgentPort:
         )
 
     def _offers(self) -> tuple[OfferView, ...]:
+        client = self._api()
         revisions = {
             row.revision_digest: row
-            for row in self._api().query_spine(spine_class="EPISODES", limit=50).revisions
+            for row in client.query_spine(spine_class="EPISODES", limit=50).revisions
         }
         found: list[OfferView] = []
         seen: set[str] = set()
         for event in self._raw_events(None):
             if str(event.kind) != "episode.captured" or not event.episode_id:
+                continue
+            cid = _advert_term(event)
+            if cid is not None:
+                offer = self._advert_offer(event, cid, revisions)
+                if offer is not None and offer.offer_id not in seen:
+                    seen.add(offer.offer_id)
+                    found.append(offer)
                 continue
             revision = revisions.get(event.episode_id)
             payload: dict[str, Any] = {}
@@ -665,11 +721,44 @@ class SdkLocalAgentPort:
             )
         return tuple(found)
 
+    def _advert_offer(
+        self,
+        event: AgentEvent,
+        term_cid: str,
+        revisions: dict[str, Any],
+    ) -> OfferView | None:
+        """Title and region come from the pinned terms. The id is the advert's object id."""
+        revision = revisions.get(event.episode_id or "")
+        if revision is None:
+            return None
+        object_id = revision.object_id
+        if not isinstance(object_id, str) or _PATH_ID.fullmatch(object_id) is None:
+            return None
+        try:
+            pinned = self._api().get_terms(term_cid)
+        except NotFoundError:
+            return None
+        body = pinned.app_terms.body if isinstance(pinned.app_terms.body, dict) else {}
+        title = body.get("title")
+        region = body.get("region_coarse")
+        sender = event.verification.sender_authority_id
+        return OfferView(
+            offer_id=object_id,
+            episode_id=event.episode_id or "",
+            region_label=region if isinstance(region, str) else "",
+            title=title if isinstance(title, str) else "",
+            body=_body_text(body),
+            counterparty_id=sender if isinstance(sender, str) else "",
+            term_cid=term_cid,
+        )
+
     def _quote(self, offer_id: str) -> QuoteView | None:
         offers = {row.offer_id: row for row in self._offers()}
         offer = offers.get(offer_id)
         if offer is None:
             return None
+        if offer.term_cid and _DIGEST.fullmatch(offer.term_cid):
+            return self._pinned_quote(offer)
         client = self._api()
         revisions = client.query_spine(spine_class="EPISODES", limit=50).revisions
         seen: list[str] = []
@@ -691,6 +780,36 @@ class SdkLocalAgentPort:
                 continue
             return self._quote_view(offer, pinned, carrier[cid])
         return None
+
+    def _pinned_quote(self, offer: OfferView) -> QuoteView | None:
+        """Fresh advert: the quote is GET /terms/{term_cid}, not a listing-id scan."""
+        try:
+            pinned = self._api().get_terms(offer.term_cid)
+        except NotFoundError:
+            return None
+        return self._quote_view(offer, pinned, self._commerce_revision(offer))
+
+    def _commerce_revision(self, offer: OfferView) -> Any:
+        """The commerce.quote episode from this counterparty for this term."""
+        revisions = {
+            row.revision_digest: row
+            for row in self._api().query_spine(spine_class="EPISODES", limit=50).revisions
+        }
+        for event in self._raw_events(None):
+            if str(event.kind) != "episode.captured" or not event.episode_id:
+                continue
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            if payload.get("envelope_type") != "commerce.quote":
+                continue
+            event_cid = event.term_cid if isinstance(event.term_cid, str) else ""
+            sender = event.verification.sender_authority_id or ""
+            if event_cid != offer.term_cid or sender != offer.counterparty_id:
+                continue
+            found = revisions.get(event.episode_id)
+            if found is not None:
+                return found
+            return _EpisodeRef(event.episode_id, sender)
+        return _EpisodeRef("", offer.counterparty_id)
 
     def _quote_view(self, offer: OfferView, pinned: PinnedTermsResponse, revision: Any) -> QuoteView:
         protocol = pinned.protocol_terms
@@ -775,6 +894,7 @@ class SdkLocalAgentPort:
             counterparty_fingerprint=fingerprint,
             expiry_label=expiry,
             recipient_authority_id=author,
+            accepted=bool(pinned.signed),
         )
 
     def _ensure_schema(self) -> str:
@@ -1122,12 +1242,12 @@ class SdkLocalAgentPort:
     def _request_mandate(self, idempotency_key: str) -> MandateHandoff:
         client = self._api()
         principal = client.get_principal()
-        if not principal.mandates or not principal.budgets:
-            raise NodeAccessError(503, "The node returned no mandate.")
-        mandate = principal.mandates[0]
-        budget = principal.budgets[0]
-        # This call has no app_terms object. Purpose rules are protocol tokens.
-        # Limits and the recipient are copied from the mandate the node already has.
+        # Peers are account ids. Each later booking gets its own budget, so this
+        # request names none. Expiry is the watermark plus the window, as text.
+        peers = client.list_peers()
+        recipients = [peer.account_id for peer in peers.peers if _RECIPIENT.fullmatch(peer.account_id)]
+        window = self._mandate_duration_epochs
+        expires_at = f"{int(principal.watermark) + int(window)}"
         response = client.request_mandate(
             MandateRequestInput(
                 allowed_actions=[
@@ -1137,17 +1257,17 @@ class SdkLocalAgentPort:
                     ActionKind.OBSERVE,
                 ],
                 data_scope=["action:unspecified"],
-                expires_at=mandate.expires_at,
-                per_asset_limits=[AssetLimitView(asset_id=budget.asset_id, max_amount=budget.limit_amount)],
+                expires_at=expires_at,
+                per_asset_limits=[AssetLimitView(asset_id=ASSET_ID, max_amount=self._mandate_limit)],
                 purpose_rules=[
                     "action:discover",
                     "action:quote_accept",
                     "action:pay_hold",
                     "action:observe",
                 ],
-                recipient_rules=list(mandate.recipient_rules),
-                window_epochs=mandate.expires_at,
-                budget_authority_id=mandate.budget_authority_id,
+                recipient_rules=recipients,
+                window_epochs=window,
+                budget_authority_id=None,
             ),
             idempotency_key=idempotency_key,
         )

@@ -79,6 +79,9 @@ def test_vendored_htmx_matches_the_third_party_file() -> None:
     assert "integrity=\"sha384-" + token + "\"" in html
     assert 'src="/static/vendor/htmx.min.js"' in html
     assert 'src="/static/htmx-config.js"' in html
+    assert (
+        '<meta name="htmx-config" content=\'{"allowEval":false,"includeIndicatorStyles":false}\'>' in html
+    )
 
 
 def test_static_files_have_no_external_url() -> None:
@@ -95,6 +98,7 @@ def test_static_files_have_no_external_url() -> None:
     assert "max-width: 430px" in css.text
     assert "font-size: 16px" in css.text
     assert "allowEval = false" in script.text
+    assert "htmx.config.includeIndicatorStyles = false" in script.text
     for response in (css, script, htmx):
         assert "http://" not in response.text
         assert "https://" not in response.text

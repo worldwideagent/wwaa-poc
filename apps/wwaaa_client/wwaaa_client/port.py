@@ -52,11 +52,12 @@ class PrincipalView:
     policy_epoch: str
     watermark: str
     mandate_id: str
-    limit: Money
-    remaining: Money
+    limit: Money | None
+    remaining: Money | None
     actions: tuple[str, ...]
     expiry_label: str
     ai_training: str
+    recipients: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,7 @@ class OfferView:
     title: str
     body: str
     counterparty_id: str
+    term_cid: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,7 @@ class QuoteView:
     counterparty_fingerprint: str
     expiry_label: str
     recipient_authority_id: str
+    accepted: bool = True
 
 
 @dataclass(frozen=True)

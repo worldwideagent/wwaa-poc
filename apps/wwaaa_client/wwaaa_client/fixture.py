@@ -29,7 +29,7 @@ Simplifications, on purpose:
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from wwaaa_client.context import booking_context, checkout_context
@@ -239,6 +239,19 @@ class FixturePort:
 
     def principal(self) -> PrincipalView:
         self._note("principal", {})
+        if not self.world.mandate_issued:
+            return PrincipalView(
+                account_id=ACCOUNT_ID,
+                policy_epoch="E",
+                watermark="fixture-watermark",
+                mandate_id="",
+                limit=None,
+                remaining=None,
+                actions=(),
+                expiry_label="",
+                ai_training="",
+                recipients=(),
+            )
         return PrincipalView(
             account_id=ACCOUNT_ID,
             policy_epoch="E",
@@ -349,6 +362,9 @@ class FixturePort:
                     idempotency_key,
                     fingerprint,
                 )
+            for offer_id, quote in list(self.world.quotes.items()):
+                if quote.term_cid == term:
+                    self.world.quotes[offer_id] = replace(quote, accepted=True)
             operation_id = "op-quote" if term == TERM_CID else "op-quote-deluxe"
             return self._allow_simple(stored, operation_id, idempotency_key, fingerprint, signer=True)
         return self._allow_simple(stored, "op-discover", idempotency_key, fingerprint, signer=False)
@@ -406,8 +422,9 @@ class FixturePort:
         return self.world.receipts.get(operation_id)
 
     def request_mandate(self, *, idempotency_key: str) -> MandateHandoff:
-        """The fixture already holds a mandate. The hand-off URL is the one it stored."""
+        """Record the request and issue the sample mandate. The hand-off URL is stored."""
         self._note("request_mandate", {"idempotency_key": idempotency_key})
+        self.world.mandate_issued = True
         return MandateHandoff(
             decision="INDETERMINATE",
             sub_state="NEEDS_APPROVAL",
@@ -416,7 +433,7 @@ class FixturePort:
         )
 
     def _pay_hold(self, draft: dict[str, Any], idempotency_key: str, fingerprint: str) -> OperationView:
-        if _term(draft) is None:
+        if _term(draft) is None or not _draft_quote_accepted(self.world, draft):
             op = self._make(draft, "op-terms", "DENY", None, ("TERMS_NOT_PINNED",), "DENIED", False)
             return self._finish_new(op, idempotency_key, fingerprint)
         if _term(draft) != TERM_CID:
@@ -841,6 +858,23 @@ def _term(draft: dict[str, Any]) -> str | None:
     if isinstance(term, str) and term:
         return term
     return None
+
+
+def _draft_quote_accepted(world: World, draft: dict[str, Any]) -> bool:
+    """True when the quote this draft names has a confirmed accept."""
+    params = draft.get("proposed_params")
+    offer_ref = None
+    if isinstance(params, dict):
+        app_terms = params.get("app_terms")
+        if isinstance(app_terms, dict) and isinstance(app_terms.get("offer_ref"), str):
+            offer_ref = app_terms["offer_ref"]
+    if isinstance(offer_ref, str):
+        quote = world.quotes.get(offer_ref)
+        return quote is not None and quote.accepted
+    term = _term(draft)
+    if term is None:
+        return False
+    return any(quote.term_cid == term and quote.accepted for quote in world.quotes.values())
 
 
 def _recipient(draft: dict[str, Any]) -> str | None:

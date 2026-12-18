@@ -3,6 +3,8 @@
 from typing import Protocol
 
 from .models import (
+    ApprovalCard,
+    AppTerms,
     Calendar,
     DraftIntent,
     Earnings,
@@ -40,6 +42,22 @@ class HostDataPort(Protocol):
 
     def create_terms_draft(self, draft: TermsDraft, *, operation_key: str) -> Terms:
         """Ask the node to bind typed terms and opaque application terms."""
+        ...
+
+    def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
+        """Ask the node for an owner-console hand-off. The app does not sign it."""
+        ...
+
+    def pending_approval(self) -> ApprovalCard | None:
+        """Return the latest mandate hand-off, if one is still waiting."""
+        ...
+
+    def author_offer(self, app_terms: AppTerms, *, operation_key: str) -> Terms:
+        """Author integer offer strings and let the node bind the bond and digests."""
+        ...
+
+    def publish_recipients(self) -> tuple[str, ...]:
+        """Return mandate counterparties other than this host's own account."""
         ...
 
     def submit_draft(self, draft: DraftIntent, *, operation_key: str) -> Operation:
