@@ -82,6 +82,9 @@ DEFAULT_EXECUTION_DOMAIN_DIGEST = "s512:" + ("00" * 64)
 # read timeout on every chunk, so a call still reading at the deadline is closed.
 DISCOVERY_SWEEP_DEADLINE_SECONDS = 3.0
 DISCOVERY_CALL_TIMEOUT_SECONDS = 2.0
+# One node's pending list is an untrusted hint. Taking every summary would
+# turn one inbox render into that many card fetches, here and on the nodes.
+MAX_DISCOVERY_SUMMARIES_PER_NODE = 32
 
 logger = logging.getLogger(__name__)
 
@@ -324,8 +327,15 @@ class OwnerConsoleService:
 
     def register_pending_digest(self, approval_request_digest: str, node_id: str) -> None:
         """Track a pending approval request digest for inbox display and routing."""
+        self._remember_digest(approval_request_digest, node_id)
+
+    def _remember_digest(self, approval_request_digest: str, node_id: str) -> None:
         with self._state_lock:
             self._known_digests[approval_request_digest] = node_id
+
+    def _forget_digest(self, approval_request_digest: str) -> None:
+        with self._state_lock:
+            self._known_digests.pop(approval_request_digest, None)
 
     def current_logical_epoch(self) -> int | None:
         """Read the current logical clock epoch (hours) from the ledger or provider."""
@@ -510,8 +520,13 @@ class OwnerConsoleService:
         approval_request_digest: str,
         *,
         expected_owner: str | None = None,
+        only_node: str | None = None,
     ) -> tuple[str, ApprovalRequestCardResponse, AccountStatusResponse | None]:
-        """Fetch an approval request only from an authorized owner node (Finding 5)."""
+        """Fetch an approval request only from an authorized owner node (Finding 5).
+
+        ``only_node`` asks that one configured node. Inbox discovery sets it so a
+        digest listed by one node is not fetched from every other node.
+        """
         if not self._owner_clients:
             raise ConsoleProblemError(
                 status=503,
@@ -546,14 +561,19 @@ class OwnerConsoleService:
                 expected_owner,
                 account_status=expected_status,
             )
-            ordered_nodes: list[str] = []
-            with self._state_lock:
-                hinted = self._known_digests.get(approval_request_digest)
-            if hinted and hinted in candidate_nodes:
-                ordered_nodes.append(hinted)
-            for nid in candidate_nodes:
-                if nid not in ordered_nodes:
-                    ordered_nodes.append(nid)
+            if only_node is not None:
+                ordered_nodes = [only_node] if only_node in candidate_nodes else []
+            else:
+                ordered_nodes = []
+                with self._state_lock:
+                    hinted = self._known_digests.get(approval_request_digest)
+                if hinted and hinted in candidate_nodes:
+                    ordered_nodes.append(hinted)
+                for nid in candidate_nodes:
+                    if nid not in ordered_nodes:
+                        ordered_nodes.append(nid)
+        elif only_node is not None:
+            ordered_nodes = [only_node] if only_node in self._owner_clients else []
         else:
             ordered_nodes = []
             with self._state_lock:
@@ -651,8 +671,7 @@ class OwnerConsoleService:
                 saw_unauthorized = True
                 continue
 
-            with self._state_lock:
-                self._known_digests[approval_request_digest] = node_id
+            self._remember_digest(approval_request_digest, node_id)
             return node_id, resp, status
 
         if saw_unauthorized:
@@ -696,6 +715,7 @@ class OwnerConsoleService:
         approval_request_digest: str,
         *,
         expected_owner: str | None = None,
+        only_node: str | None = None,
     ) -> VerifiedApprovalCard:
         """Fetch an approval request from its authorized owner node and verify all canonical bytes.
 
@@ -715,10 +735,14 @@ class OwnerConsoleService:
         3. Any unauthorized response is logged as ``REFUSED`` (``PRINCIPAL_MISMATCH``)
            and skipped rather than shadowing a later authorized node; if no
            authorized node answers, the request fails closed with HTTP 403.
+
+        ``only_node`` limits the fetch to that one node. Inbox discovery passes the
+        node that listed the digest. Deep links leave it unset and still search.
         """
         node_id, resp, status = self._fetch_from_nodes(
             approval_request_digest,
             expected_owner=expected_owner,
+            only_node=only_node,
         )
         current_epoch = self.current_logical_epoch()
         cold_kid = (
@@ -786,8 +810,10 @@ class OwnerConsoleService:
         through ``fetch_verified_card`` for authorization and canonical-bytes
         verification (Ruling 14). Nodes are polled together. A node that errors,
         or that is still reading when ``DISCOVERY_SWEEP_DEADLINE_SECONDS``
-        passes, is unreached and skipped so the inbox renders HTTP 200 with
-        the reachable nodes' items.
+        passes, is unreached and skipped. At most
+        ``MAX_DISCOVERY_SUMMARIES_PER_NODE`` summaries from one node are accepted.
+        Each digest is kept against one listing node: the node whose directory
+        account matches the summary, or else the first lister.
         """
         missing = [node_id for node_id in poll_nodes if self._owner_clients.get(node_id) is None]
         nodes = [node_id for node_id in poll_nodes if node_id not in missing]
@@ -813,7 +839,7 @@ class OwnerConsoleService:
             if remaining > 0:
                 thread.join(remaining)
 
-        digests: list[tuple[str, str]] = []
+        listed: list[tuple[str, str, str]] = []
         unreached: list[str] = list(missing)
         errors: list[BaseException] = []
         for poll in polls:
@@ -828,15 +854,43 @@ class OwnerConsoleService:
             if poll.unreached or poll.summaries is None:
                 unreached.append(poll.node_id)
                 continue
-            for summary in poll.summaries:
+            capped = poll.summaries[:MAX_DISCOVERY_SUMMARIES_PER_NODE]
+            for summary in capped:
                 if owner_filter is not None and summary.account_id != owner_filter:
                     continue
                 if summary.status != "PENDING":
                     continue
-                digests.append((summary.approval_request_digest, poll.node_id))
+                listed.append((summary.approval_request_digest, poll.node_id, summary.account_id))
         if errors:
             raise errors[0]
-        return _DiscoverySweep(digests=tuple(digests), unreached_nodes=tuple(unreached))
+        return _DiscoverySweep(
+            digests=tuple(self._prefer_bound_lister(listed)),
+            unreached_nodes=tuple(unreached),
+        )
+
+    def _prefer_bound_lister(
+        self,
+        listings: list[tuple[str, str, str]],
+    ) -> list[tuple[str, str]]:
+        """Keep one node per digest.
+
+        A node whose directory account matches the summary replaces an earlier
+        lister that is not bound to that account. The first bound node stays.
+        """
+        chosen: dict[str, str] = {}
+        bound: dict[str, bool] = {}
+        order: list[str] = []
+        for digest, node_id, account_id in listings:
+            entry = self.directory.node_for(node_id)
+            is_bound = entry is not None and entry.account_id == account_id
+            if digest not in chosen:
+                chosen[digest] = node_id
+                bound[digest] = is_bound
+                order.append(digest)
+            elif is_bound and not bound[digest]:
+                chosen[digest] = node_id
+                bound[digest] = True
+        return [(digest, chosen[digest]) for digest in order]
 
     def _poll_node_pending(self, poll: _InflightPoll) -> None:
         client = self._owner_clients.get(poll.node_id)
@@ -940,8 +994,6 @@ class OwnerConsoleService:
         for dig, nid in discovered:
             if dig not in seen:
                 seen.add(dig)
-                with self._state_lock:
-                    self._known_digests[dig] = nid
                 candidates.append((dig, nid))
         with self._state_lock:
             known_items = list(self._known_digests.items())
@@ -955,8 +1007,16 @@ class OwnerConsoleService:
             if allowed_nodes is not None and nid not in allowed_nodes:
                 continue
             try:
-                card = self.fetch_verified_card(dig, expected_owner=owner_filter)
-            except ConsoleProblemError:
+                card = self.fetch_verified_card(
+                    dig,
+                    expected_owner=owner_filter,
+                    only_node=nid,
+                )
+            except ConsoleProblemError as exc:
+                # A miss, a refusal, or a bad card is not fetched again. A node
+                # that could not be reached stays, so a later render can retry.
+                if exc.status != 503:
+                    self._forget_digest(dig)
                 continue
             except Exception as exc:
                 logger.warning(
@@ -965,23 +1025,28 @@ class OwnerConsoleService:
                     nid,
                     exc,
                 )
+                self._forget_digest(dig)
                 continue
             if owner_filter is not None and card.account_id != owner_filter:
+                self._forget_digest(dig)
                 continue
-            if card.status == "PENDING":
-                items.append(
-                    InboxItemView(
-                        approval_request_digest=card.approval_request_digest,
-                        kind=card.kind,
-                        kind_title=card.kind_title,
-                        account_id=card.account_id,
-                        node_id=card.node_id,
-                        status=card.status,
-                        expires_at_epoch=card.expires_at_epoch,
-                        remaining_hours=card.remaining_hours,
-                        is_expired=card.is_expired,
-                    )
+            if card.status != "PENDING":
+                self._forget_digest(dig)
+                continue
+            self._remember_digest(dig, card.node_id)
+            items.append(
+                InboxItemView(
+                    approval_request_digest=card.approval_request_digest,
+                    kind=card.kind,
+                    kind_title=card.kind_title,
+                    account_id=card.account_id,
+                    node_id=card.node_id,
+                    status=card.status,
+                    expires_at_epoch=card.expires_at_epoch,
+                    remaining_hours=card.remaining_hours,
+                    is_expired=card.is_expired,
                 )
+            )
         recent = self.audit_log.recent_entries(account_id=owner_filter, limit=20)
         return items, recent
 

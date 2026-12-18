@@ -45,6 +45,7 @@ from wwaa_services.owner_console import service as console_service
 from .conftest import (
     NODE_PRIMARY,
     NODE_SECONDARY,
+    NODE_STANDBY,
     OWNER_PRIMARY,
     OWNER_SECONDARY,
     PUBLIC_ORIGIN,
@@ -557,11 +558,10 @@ def test_round8_malformed_card_does_not_keep_failing_the_inbox(
     tmp_path: Path,
     console_harness: ConsoleHarness,
 ) -> None:
-    """A listed digest whose card body is not JSON must not 500 this render or the next.
+    """A listed digest whose card body is not JSON must not 500 the page or be remembered.
 
-    The list entry is remembered before the card is read. After the node stops
-    advertising it, the inbox still asks for that digest, and a bad card body
-    has to be dropped instead of failing the page.
+    A card that cannot be verified is not kept. After the node stops advertising
+    it, a later render stays HTTP 200 and does not keep asking for that digest.
     """
     poison = make_approval_request_digest("r8-poison-card")
     state = {"listing": True}
@@ -588,7 +588,7 @@ def test_round8_malformed_card_does_not_keep_failing_the_inbox(
             assert first.status_code == 200
             assert "Internal Console Error" not in first.text
             assert poison not in first.text
-            assert service._known_digests.get(poison) == NODE_PRIMARY
+            assert poison not in service._known_digests
             state["listing"] = False
             second = http.get("/")
         assert second.status_code == 200
@@ -641,6 +641,205 @@ def test_round8_unexpected_card_exception_is_logged_and_dropped(
         assert pending.approval_request_digest in page.text
         assert digest not in page.text
         assert any("schema drift on approval card" in record.getMessage() for record in caplog.records)
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+# One node listing tens of thousands of digests must not become that many fetches.
+_DISCOVERY_CAP = 32
+_FLOOD_LISTED = 40
+
+
+class _CountingBackend(FakeOwnerBackend):
+    """Owner backend that counts card fetches."""
+
+    def __init__(self, *, node_id: str, account_id: str | None) -> None:
+        super().__init__(node_id=node_id, account_id=account_id)
+        self.fetch_calls = 0
+
+    def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
+        self.fetch_calls += 1
+        return super().get_approval_request(approval_request_digest)
+
+
+class _SummaryListBackend(_CountingBackend):
+    """Lists caller-supplied summaries and 404s every card fetch."""
+
+    def __init__(
+        self,
+        *,
+        node_id: str,
+        account_id: str | None,
+        summaries: list[ApprovalRequestSummary],
+    ) -> None:
+        super().__init__(node_id=node_id, account_id=account_id)
+        self.summaries = summaries
+        self.list_enabled = True
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        if not self.list_enabled:
+            return ApprovalRequestsListResponse(requests=[])
+        requests = self.summaries
+        if status is not None:
+            requests = [item for item in requests if item.status == status]
+        return ApprovalRequestsListResponse(requests=requests)
+
+
+def _service_over_backends(
+    console_harness: ConsoleHarness,
+    tmp_path: Path,
+    backends: dict[str, FakeOwnerBackend],
+) -> tuple[OwnerConsoleService, dict[str, OwnerClient], list[OwnerClient]]:
+    clients: dict[str, OwnerClient] = {}
+    for node_id, backend in backends.items():
+        entry = console_harness.directory.nodes.get(node_id)
+        url = entry.mesh_url if entry is not None else "http://127.0.0.1:9"
+        clients[node_id] = OwnerClient(url, transport=SyncASGITransport(create_owner_app(backend)))
+    _app, service, owned = _build_service(console_harness, tmp_path, clients)
+    return service, clients, owned
+
+
+def test_round8_discovery_caps_a_node_list_and_forgets_missing_digests(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A node that lists far more digests than it can serve must not fan out forever.
+
+    The console accepts a small number of summaries from each node, asks only
+    the node that listed them, and drops a digest that comes back 404. After
+    the node stops listing those digests, later renders do not ask again.
+    """
+    assert set(console_harness.directory.nodes) == {NODE_PRIMARY, NODE_SECONDARY, NODE_STANDBY}
+    summaries = [
+        ApprovalRequestSummary(
+            approval_request_digest=make_approval_request_digest(f"r8-flood-{index}"),
+            kind="MANDATE_ISSUE",
+            account_id=OWNER_PRIMARY,
+            status="PENDING",
+        )
+        for index in range(_FLOOD_LISTED)
+    ]
+    primary = _SummaryListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY, summaries=summaries)
+    secondary = _CountingBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    standby = _CountingBackend(node_id=NODE_STANDBY, account_id=None)
+    service, clients, owned = _service_over_backends(
+        console_harness,
+        tmp_path,
+        {NODE_PRIMARY: primary, NODE_SECONDARY: secondary, NODE_STANDBY: standby},
+    )
+    try:
+        items, _recent = service.list_inbox(owner_filter=None)
+        assert items == []
+        assert primary.fetch_calls <= _DISCOVERY_CAP
+        assert primary.fetch_calls == _DISCOVERY_CAP
+        assert secondary.fetch_calls == 0
+        assert standby.fetch_calls == 0
+        assert service._known_digests == {}
+        seen = primary.fetch_calls
+        primary.list_enabled = False
+        service.list_inbox(owner_filter=None)
+        assert primary.fetch_calls == seen
+        assert secondary.fetch_calls == 0
+        assert standby.fetch_calls == 0
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_resolved_digest_is_dropped_and_not_refetched(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A digest that was pending and then resolved is fetched once more, then forgotten."""
+    pending, _mandate = make_mandate_card_response(
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r8-then-approved",
+        status="PENDING",
+    )
+    primary = _CountingBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    primary.add_card(pending)
+    secondary = _CountingBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    standby = _CountingBackend(node_id=NODE_STANDBY, account_id=None)
+    service, clients, owned = _service_over_backends(
+        console_harness,
+        tmp_path,
+        {NODE_PRIMARY: primary, NODE_SECONDARY: secondary, NODE_STANDBY: standby},
+    )
+    digest = pending.approval_request_digest
+    try:
+        items, _recent = service.list_inbox(owner_filter=None)
+        assert [item.approval_request_digest for item in items] == [digest]
+        assert service._known_digests[digest] == NODE_PRIMARY
+        assert primary.fetch_calls == 1
+
+        primary.cards[digest] = pending.model_copy(update={"status": "APPROVED"})
+        again, _recent = service.list_inbox(owner_filter=None)
+        assert again == []
+        assert digest not in service._known_digests
+        assert primary.fetch_calls == 2
+        assert secondary.fetch_calls == 0
+
+        service.list_inbox(owner_filter=None)
+        assert primary.fetch_calls == 2
+        assert secondary.fetch_calls == 0
+        assert standby.fetch_calls == 0
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_listed_digest_is_fetched_from_the_bound_node_only(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A node that sorts first cannot hide the card by listing the same digest.
+
+    The digest is fetched from the listing node whose directory account matches
+    the summary. The other nodes, including the first lister, are not asked.
+    """
+    card, _mandate = make_mandate_card_response(
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r8-bound-lister",
+    )
+    summary = ApprovalRequestSummary(
+        approval_request_digest=card.approval_request_digest,
+        kind="MANDATE_ISSUE",
+        account_id=OWNER_PRIMARY,
+        status="PENDING",
+    )
+    hostile = _SummaryListBackend(node_id="aaa-hostile", account_id=None, summaries=[summary])
+    primary = _CountingBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    primary.add_card(card)
+    secondary = _CountingBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    standby = _CountingBackend(node_id=NODE_STANDBY, account_id=None)
+    service, clients, owned = _service_over_backends(
+        console_harness,
+        tmp_path,
+        {
+            "aaa-hostile": hostile,
+            NODE_PRIMARY: primary,
+            NODE_SECONDARY: secondary,
+            NODE_STANDBY: standby,
+        },
+    )
+    try:
+        items, _recent = service.list_inbox(owner_filter=None)
+        assert [item.approval_request_digest for item in items] == [card.approval_request_digest]
+        assert hostile.fetch_calls == 0
+        assert primary.fetch_calls == 1
+        assert secondary.fetch_calls == 0
+        assert standby.fetch_calls == 0
     finally:
         for client in (*clients.values(), *owned):
             client.close()
