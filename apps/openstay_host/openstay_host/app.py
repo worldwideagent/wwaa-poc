@@ -13,7 +13,7 @@ from jinja2 import Environment, FileSystemLoader
 from starlette.responses import Response
 
 from .fixture import InMemoryHostDataPort
-from .formatting import format_money, operation_key
+from .ids import operation_key
 from .models import AppTerms, DraftIntent, Operation, SealedDeliveryRequest, TermsDraft
 from .ports import HostDataPort
 from .sdk_adapter import NodeAdapterError, SdkHostDataPort
@@ -41,7 +41,6 @@ def _templates() -> Jinja2Templates:
         autoescape=True,
         auto_reload=False,
     )
-    environment.globals["money"] = format_money
     environment.globals["new_operation_key"] = operation_key
     return Jinja2Templates(env=environment)
 
@@ -184,6 +183,8 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         form = await request.form()
         key = _form_text(form, "operation_key", maximum=128)
         listing = port.get_listing()
+        if listing.terms_draft is None:
+            raise HTTPException(status_code=409, detail="Node has not supplied terms for a new offer")
         app_terms = AppTerms(
             app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,
             body={
@@ -242,7 +243,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         await require_csrf(request)
         form = await request.form()
         listing = port.get_listing()
-        if listing.term_cid is None:
+        if listing.term_cid is None or listing.terms_draft is None:
             raise HTTPException(status_code=409, detail="Publish the offer before issuing a quote")
         operation = port.submit_draft(
             DraftIntent(
@@ -279,7 +280,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         await require_csrf(request)
         form = await request.form()
         listing = port.get_listing()
-        if listing.term_cid is None:
+        if listing.term_cid is None or listing.terms_draft is None:
             raise HTTPException(status_code=409, detail="The offer has no terms reference")
         app_terms = AppTerms(
             app_schema_cid=_form_text(form, "app_schema_cid", maximum=300),
@@ -308,7 +309,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         await require_csrf(request)
         form = await request.form()
         listing = port.get_listing()
-        if listing.term_cid is None:
+        if listing.term_cid is None or listing.terms_draft is None:
             raise HTTPException(status_code=409, detail="The offer has no terms reference")
         app_terms = AppTerms(
             app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,

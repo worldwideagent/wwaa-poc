@@ -5,28 +5,28 @@ stages (public specification pp. 367, 369 and 431). The listing and calendar rea
 models are PoC application projections; the public protocol does not define them.
 """
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-_INTEGER_STRING = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
+
+@dataclass(frozen=True, slots=True)
+class DisplayAmount:
+    """A node-written display string and its exact response provenance."""
+
+    display: str
+    route: str
+    pointer: str
 
 
 @dataclass(frozen=True, slots=True)
-class Amount:
-    """A node-issued integer amount; this application never does arithmetic on it."""
+class TermsValue:
+    """Pass-through integer terms input; the app never formats or computes it."""
 
     asset_id: str
     exponent: int
     amount: str
-
-    def __post_init__(self) -> None:
-        if self.exponent != 6:
-            raise ValueError("this PoC displays only six-decimal fixture amounts")
-        if not _INTEGER_STRING.fullmatch(self.amount):
-            raise ValueError("amount must be a base-10 integer string in micro-units")
 
 
 class OperationStage(StrEnum):
@@ -56,7 +56,8 @@ class HoldTerms:
     """Provider terms for one generic hold line."""
 
     hold_id: str
-    amount: Amount
+    amount: TermsValue
+    amount_display: DisplayAmount
     release_rule_digest: str
     max_hold_epochs: str
 
@@ -65,7 +66,8 @@ class HoldTerms:
 class OfferTerms:
     """Typed economic fields sent to the node for terms construction."""
 
-    price: Amount
+    price: TermsValue
+    price_display: DisplayAmount
     holds: tuple[HoldTerms, ...]
     observation_slots: tuple[str, ...]
     completion_predicate_digest: str
@@ -94,21 +96,21 @@ class Terms:
     """Node-issued terms reference and all-in preview."""
 
     term_cid: str
-    all_in_total: Amount
+    all_in_total: DisplayAmount
 
 
 @dataclass(frozen=True, slots=True)
 class Listing:
-    """The host application's current offer projection."""
+    """The host application's current offer projection, or an empty fresh-node state."""
 
     title: str
     description: str
     coarse_region: str
-    terms_draft: TermsDraft
+    terms_draft: TermsDraft | None
     revision: str
     memory_status: str | None
     term_cid: str | None
-    all_in_total: Amount
+    all_in_total: DisplayAmount | None
     published: bool
 
 
@@ -148,7 +150,7 @@ class Operation:
     original_operation_id: str
     action_intent_digest: str | None
     term_cid: str | None
-    exposure: Amount | None
+    exposure: DisplayAmount | None
     receipts: tuple[str, ...]
     next_poll_ms: int | None
 
@@ -205,7 +207,7 @@ class HoldView:
 
     hold_id: str
     term_cid: str
-    amount: Amount
+    amount: DisplayAmount
     state: str
     release_label: str
 
@@ -216,16 +218,16 @@ class LienView:
 
     lien_id: str
     hold_id: str
-    amount: Amount
+    amount: DisplayAmount
     state: str
 
 
 @dataclass(frozen=True, slots=True)
 class PostingView:
-    """A labelled settled amount supplied by the node."""
+    """A labelled amount, or a visible gap where the node supplies no display string."""
 
     label: str
-    amount: Amount
+    amount: DisplayAmount | None
     state: str
 
 
@@ -233,9 +235,9 @@ class PostingView:
 class Earnings:
     """Node-reported balances, holds, liens and settled amounts."""
 
-    spendable: Amount | None
-    bond: Amount | None
-    settled_total: Amount | None
+    spendable: DisplayAmount | None
+    bond: DisplayAmount | None
+    settled_total: DisplayAmount | None
     holds: tuple[HoldView, ...]
     liens: tuple[LienView, ...]
     postings: tuple[PostingView, ...]

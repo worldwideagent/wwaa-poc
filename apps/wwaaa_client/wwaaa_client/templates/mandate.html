@@ -3,8 +3,8 @@
 <h1>Mandate</h1>
 <article class="card">
   <div class="figures">
-    <p>Limit {{ show_money(principal.limit) }}</p>
-    <p>Remaining budget {{ show_money(principal.remaining) }}</p>
+    <p>Limit <span data-wwaa-amount="{{ principal.limit.display }}" data-wwaa-node-route="{{ principal.limit.route }}" data-wwaa-node-pointer="{{ principal.limit.pointer }}">{{ principal.limit.display }}</span></p>
+    <p>Remaining budget <span data-wwaa-amount="{{ principal.remaining.display }}" data-wwaa-node-route="{{ principal.remaining.route }}" data-wwaa-node-pointer="{{ principal.remaining.pointer }}">{{ principal.remaining.display }}</span></p>
   </div>
   <p>Expiry {{ principal.expiry_label }}</p>
   <p>AI training {{ principal.ai_training }}</p>

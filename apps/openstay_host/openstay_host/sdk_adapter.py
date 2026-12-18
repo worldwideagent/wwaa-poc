@@ -15,7 +15,6 @@ from wwaa_app_sdk import (
     DraftIntentRequest,
     DraftProposedParams,
     EventPoller,
-    HoldEntry,
     ProtocolTermsInput,
     SealedCreateRequest,
     TermsDraftRequest,
@@ -23,7 +22,6 @@ from wwaa_app_sdk import (
 )
 
 from .models import (
-    Amount,
     Calendar,
     CalendarEntry,
     DraftIntent,
@@ -40,8 +38,8 @@ from .models import (
     TermsDraft,
 )
 from .sdk_translation import (
-    amount_from_parts,
     app_terms_to_sdk,
+    display_amount,
     event_from_sdk,
     hold_line_to_sdk,
     listing_from_sdk,
@@ -53,8 +51,8 @@ from .sdk_translation import (
 
 _Result = TypeVar("_Result")
 _POSTING_LABELS = {
-    "payee_amount": "Settlement payee amount",
-    "demurrage": "Demurrage",
+    "payee_amount": "Stay settlement to Alex",
+    "demurrage": "Demurrage to commons",
     "rebate": "Carry rebate",
     "returned": "Refundable hold returned",
     "payer_net_cost": "Payer net cost",
@@ -232,7 +230,17 @@ class SdkHostDataPort:
             operation = next((item for item in reversed(operations) if item.term_cid), None)
             term_cid = operation.term_cid if operation else None
         if not isinstance(term_cid, str):
-            raise NodeAdapterError("Node returned no offer terms. Publish or restore an offer, then retry.")
+            return Listing(
+                title="",
+                description="",
+                coarse_region="",
+                terms_draft=None,
+                revision="No offer returned by node",
+                memory_status=None,
+                term_cid=None,
+                all_in_total=None,
+                published=False,
+            )
         pinned = self._client.get_terms(term_cid)
         published = any(
             item.spine_class == "STATE" and item.status == "PROMOTED" and "title" in item.payload
@@ -360,52 +368,53 @@ class SdkHostDataPort:
         """Project one calendar entry per node-confirmed original hold operation."""
         return self._call(self._get_calendar)
 
-    def _event_asset(self, hold_id: object, holds: list[HoldEntry]) -> tuple[str, int] | None:
-        matching = next((hold for hold in holds if hold.hold_id == hold_id), None)
-        selected = matching or (holds[0] if holds else None)
-        if selected is not None:
-            return selected.asset_id, selected.exponent
-        principal = self._client.get_principal()
-        if principal.budgets:
-            return principal.budgets[0].asset_id, principal.budgets[0].exponent
-        return None
-
     def _get_earnings(self) -> Earnings:
         balances = self._client.get_balances().balances
         holds = list(self._client.list_holds().holds)
-        spendable = next((row for row in balances if row.kind == "spendable"), None)
-        bond = next((row for row in balances if row.kind in {"bond_free", "bond_frozen"}), None)
+        spendable = next(((index, row) for index, row in enumerate(balances) if row.kind == "spendable"), None)
+        bond = next(
+            ((index, row) for index, row in enumerate(balances) if row.kind in {"bond_free", "bond_frozen"}),
+            None,
+        )
         with self._lock:
             events = tuple(sorted(self._events.values(), key=lambda event: event.seq))
+        settled = next(((index, hold) for index, hold in enumerate(holds) if hold.state == "SETTLED"), None)
+        settled_total = (
+            display_amount(
+                settled[1].principal_amount_display,
+                "GET /agent/v1/holds",
+                f"/holds/{settled[0]}/principal_amount_display",
+            )
+            if settled
+            else None
+        )
         postings: list[PostingView] = []
-        settled_total: Amount | None = None
+        seen_labels: set[str] = set()
         for event in events:
             for key, label in _POSTING_LABELS.items():
-                value = event.payload.get(key)
-                if not isinstance(value, str):
+                if key in seen_labels or not isinstance(event.payload.get(key), str):
                     continue
-                asset = self._event_asset(event.payload.get("hold_id"), holds)
-                if asset is None:
-                    continue
-                amount = amount_from_parts(asset_id=asset[0], exponent=asset[1], amount=value)
+                seen_labels.add(key)
                 postings.append(
                     PostingView(
                         label=label,
-                        amount=amount,
+                        amount=settled_total if key == "payee_amount" else None,
                         state=str(event.payload.get("state", event.kind)),
                     )
                 )
-                if key == "payee_amount":
-                    settled_total = amount
         return Earnings(
-            spendable=amount_from_parts(
-                asset_id=spendable.asset_id,
-                exponent=spendable.exponent,
-                amount=spendable.live,
+            spendable=display_amount(
+                spendable[1].live_display,
+                "GET /agent/v1/balances",
+                f"/balances/{spendable[0]}/live_display",
             )
             if spendable
             else None,
-            bond=amount_from_parts(asset_id=bond.asset_id, exponent=bond.exponent, amount=bond.live)
+            bond=display_amount(
+                bond[1].live_display,
+                "GET /agent/v1/balances",
+                f"/balances/{bond[0]}/live_display",
+            )
             if bond
             else None,
             settled_total=settled_total,
@@ -413,28 +422,28 @@ class SdkHostDataPort:
                 HoldView(
                     hold_id=hold.hold_id,
                     term_cid=hold.term_cid,
-                    amount=amount_from_parts(
-                        asset_id=hold.asset_id,
-                        exponent=hold.exponent,
-                        amount=hold.locked_amount,
+                    amount=display_amount(
+                        hold.locked_amount_display,
+                        "GET /agent/v1/holds",
+                        f"/holds/{index}/locked_amount_display",
                     ),
                     state=hold.state,
                     release_label=f"Maximum hold epochs: {hold.max_hold_epochs}",
                 )
-                for hold in holds
+                for index, hold in enumerate(holds)
             ),
             liens=tuple(
                 LienView(
                     lien_id=row.account_ref,
                     hold_id=row.account_ref,
-                    amount=amount_from_parts(
-                        asset_id=row.asset_id,
-                        exponent=row.exponent,
-                        amount=row.live,
+                    amount=display_amount(
+                        row.live_display,
+                        "GET /agent/v1/balances",
+                        f"/balances/{index}/live_display",
                     ),
                     state=row.kind,
                 )
-                for row in balances
+                for index, row in enumerate(balances)
                 if row.kind == "lien"
             ),
             postings=tuple(postings),

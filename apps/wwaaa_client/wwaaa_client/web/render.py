@@ -1,8 +1,8 @@
 """Jinja environment for the guest screens.
 
 Autoescape is on for every template, not only for files selected by
-extension. Amounts reach a template through ``show_money``, which inserts a
-decimal point into the integer string the node sent.
+extension. A template prints a node's display string itself. This module
+does not format amounts.
 """
 
 from __future__ import annotations
@@ -13,9 +13,6 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
-
-from wwaaa_client.money import asset_label, format_amount
-from wwaaa_client.port import Money
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_DIR = PACKAGE_ROOT / "templates"
@@ -29,21 +26,6 @@ ENV = Environment(
     loader=FileSystemLoader(TEMPLATE_DIR),
     autoescape=True,
 )
-
-
-def show_money(value: object) -> str:
-    """Format one node amount for display, then its asset label.
-
-    The two pieces are strings. This does not add amounts together.
-    """
-    if not isinstance(value, Money):
-        return ""
-    formatted = format_amount(value.amount, value.exponent)
-    label = asset_label(value.asset_id)
-    return f"{formatted} {label}"
-
-
-ENV.globals["show_money"] = show_money
 
 # Text marks so a decision or stage is not communicated by colour alone.
 # The template still prints the node's word next to the mark.

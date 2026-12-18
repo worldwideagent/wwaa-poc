@@ -6,8 +6,8 @@
   {% for row in balances %}
     <h2>{{ row.kind }}</h2>
     <div class="figures">
-      <p>Booked {{ show_money(row.booked) }}</p>
-      <p>Live {{ show_money(row.live) }}</p>
+      <p>Booked <span data-wwaa-amount="{{ row.booked.display }}" data-wwaa-node-route="{{ row.booked.route }}" data-wwaa-node-pointer="{{ row.booked.pointer }}">{{ row.booked.display }}</span></p>
+      <p>Live <span data-wwaa-amount="{{ row.live.display }}" data-wwaa-node-route="{{ row.live.route }}" data-wwaa-node-pointer="{{ row.live.pointer }}">{{ row.live.display }}</span></p>
     </div>
     <p class="meta">Reference epoch {{ row.ref_epoch }}</p>
   {% endfor %}
@@ -16,7 +16,7 @@
   <h2>Hold breakdown</h2>
   {% for hold in holds %}
     <div class="hold-line">
-      <p>{{ hold.note }} {{ show_money(hold.amount) }}</p>
+      <p>{{ hold.note }} <span data-wwaa-amount="{{ hold.amount.display }}" data-wwaa-node-route="{{ hold.amount.route }}" data-wwaa-node-pointer="{{ hold.amount.pointer }}">{{ hold.amount.display }}</span></p>
       <p class="state-chip" data-state="{{ hold.state }}"><span class="mark" aria-hidden="true">{{ state_mark(hold.state) }}</span> {{ hold.state }}</p>
     </div>
   {% else %}

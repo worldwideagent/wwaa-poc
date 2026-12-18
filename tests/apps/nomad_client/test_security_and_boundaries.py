@@ -9,11 +9,7 @@ from pathlib import Path
 
 import pytest
 from jinja2 import Environment, nodes
-from nomad_client import (
-    HOSTILE_INJECTION_SENTENCE,
-    HTMX_SRI_HASH,
-    format_micro_knc,
-)
+from nomad_client import HOSTILE_INJECTION_SENTENCE, HTMX_SRI_HASH
 from nomad_client.__main__ import parse_bind
 
 from tests.apps.nomad_client.conftest import (
@@ -211,24 +207,6 @@ def test_python_imports_and_ast_boundary_rules() -> None:
                 assert node.id not in FORBIDDEN_NAMES, f"Forbidden identifier {node.id} in {py_file.name}"
             elif isinstance(node, ast.Attribute):
                 assert node.attr not in FORBIDDEN_NAMES, f"Forbidden attribute {node.attr} in {py_file.name}"
-
-
-def test_format_micro_knc_pure_string_formatting() -> None:
-    """Micro-unit formatter handles arbitrary-length integer strings without numeric math."""
-    assert format_micro_knc("400000000") == "400.000000 KNC (test credit)"
-    assert format_micro_knc("50177115", short_unit=True) == "50.177115 KNC"
-    assert format_micro_knc("134292", short_unit=True) == "0.134292 KNC"
-    assert format_micro_knc("1871", short_unit=True) == "0.001871 KNC"
-    assert format_micro_knc("0", short_unit=True) == "0.000000 KNC"
-    assert format_micro_knc("-50000000", short_unit=True) == "-50.000000 KNC"
-    assert (
-        format_micro_knc("999999999999999999999999999999999123456", include_unit=False)
-        == "999999999999999999999999999999999.123456"
-    )
-    with pytest.raises(ValueError):
-        format_micro_knc("12.34")
-    with pytest.raises(ValueError):
-        format_micro_knc("")
 
 
 def test_parse_bind_env_helper() -> None:

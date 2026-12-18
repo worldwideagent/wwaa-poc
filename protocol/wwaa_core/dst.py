@@ -176,6 +176,7 @@ RECORD_TYPES: tuple[str, ...] = (
 # Tags that are not JSON records. Callers hash a raw preimage with digest().
 DOMAIN_TYPES: tuple[str, ...] = (
     "app_schema",
+    "cold.approval_binding",
     "cold.approval_code",
     "execution_domain",
     "genesis",
