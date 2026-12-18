@@ -317,7 +317,14 @@ class StatusTracker:
                 updated["state"] = new_state
                 if new_state == "SETTLED" and updated.get("settled_at_epoch") is None:
                     updated["settled_at_epoch"] = parse_index(ledger_hold.ref_epoch)
-                if new_state in {"SETTLED", "RELEASED"} and hold.get("last_event_state") != new_state:
+                if (
+                    new_state == "OPEN"
+                    and hold.get("payee_account_id") == self._engine.account_id
+                    and hold.get("last_event_state") is None
+                ):
+                    self._emit_hold_open_event(updated)
+                    updated["last_event_state"] = "OPEN"
+                elif new_state in {"SETTLED", "RELEASED"} and hold.get("last_event_state") != new_state:
                     self._emit_hold_terminal_event(updated, ledger_hold, ledger_epoch)
                     updated["last_event_state"] = new_state
                 self._engine.store.upsert_known_hold(updated)
@@ -356,6 +363,36 @@ class StatusTracker:
             "demurrage": str(hold_decay),
             "returned": str(live_at_term),
         }
+
+    def _emit_hold_open_event(self, hold: dict[str, Any]) -> None:
+        asset_id = str(hold["asset_id"])
+        payload: dict[str, Any] = {
+            "hold_id": hold["hold_id"],
+            "state": "OPEN",
+            "term_cid": hold["term_cid"],
+            "principal_amount": hold["principal_amount"],
+            "principal_amount_display": display_amount(hold["principal_amount"], asset_id),
+            "locked_amount": hold["locked_amount"],
+            "locked_amount_display": display_amount(hold["locked_amount"], asset_id),
+        }
+        status = self._cached_status.get(self._engine.account_id)
+        policy_epoch = (
+            str(status.policy_state["policy_epoch"])
+            if status is not None
+            else self._engine.store.get_meta("policy_epoch", "1")
+        )
+        self._engine.emit_event(
+            kind="hold.updated",
+            operation_id=hold.get("operation_id"),
+            term_cid=hold["term_cid"],
+            verification={
+                "verified": True,
+                "sender_authority_id": self._engine.genesis.ledger_issuer(),
+                "policy_epoch": policy_epoch,
+                "checkpoint_seq": str(self._cached_checkpoint_seq),
+            },
+            payload=payload,
+        )
 
     def _emit_hold_terminal_event(
         self,

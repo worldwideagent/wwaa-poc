@@ -6,6 +6,8 @@ import copy
 from typing import Any
 
 from wwaa_core.actions import ActionKind
+from wwaa_core.canonical import format_display, parse_amount
+from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision, ReasonCode, Stage
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
@@ -239,3 +241,108 @@ def test_r12_reconcile_peer_confirm_emits_one_operation_updated_event_zero_signe
         "decision": Decision.ALLOW.value,
         "reconciled": True,
     }
+
+
+def test_r12_booking_paid_signal_and_list_holds_omits_unpaid_provider_holds(
+    cluster: NodeTestCluster,
+) -> None:
+    """Ledger: FakeLedgerSequencer. ACCESS-6: alex lists no holds after QUOTE_ACCEPT alone; after PAY_HOLD is FINAL, alex gets exactly one hold.updated OPEN per hold line and sam gets none."""
+    pinned = _setup_accepted_terms(cluster, suffix="access6")
+
+    # After QUOTE_ACCEPT alone (before PAY_HOLD): Alex must list ZERO holds and have ZERO hold.updated events.
+    assert cluster.alex.app_client.list_holds().holds == []
+    alex_hold_evs_before_pay = [
+        ev for ev in cluster.alex.app_client.get_events(limit=200).events if ev.kind == "hold.updated"
+    ]
+    assert alex_hold_evs_before_pay == []
+
+    # Now Sam submits PAY_HOLD and it reaches FINAL/CONFIRMED on the ledger.
+    pay = cluster.sam.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r12-a6-pay",
+            action_kind=ActionKind.PAY_HOLD,
+            recipient_authority_id="alex",
+            purpose="openstay:book",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r12-a6-pay",
+    )
+    assert pay.decision is Decision.ALLOW
+    assert pay.stage is Stage.CONFIRMED
+
+    # Alex now sees both OPEN holds in list_holds() and receives exactly one hold.updated OPEN per hold line.
+    alex_holds = {h.hold_id: h for h in cluster.alex.app_client.list_holds().holds}
+    assert set(alex_holds.keys()) == {"hold-act1-primary", "hold-act1-secondary"}
+    assert all(h.state == "OPEN" for h in alex_holds.values())
+
+    alex_open_evs = [
+        ev
+        for ev in cluster.alex.app_client.get_events(limit=200).events
+        if ev.kind == "hold.updated" and ev.payload.get("state") == "OPEN"
+    ]
+    assert len(alex_open_evs) == 2
+    by_hold_id = {ev.payload["hold_id"]: ev for ev in alex_open_evs}
+    assert set(by_hold_id.keys()) == {"hold-act1-primary", "hold-act1-secondary"}
+    for hid, ev in by_hold_id.items():
+        assert ev.term_cid == pinned.term_cid
+        assert ev.verification.verified is True
+        assert ev.verification.sender_authority_id == cluster.genesis.ledger_issuer()
+        assert ev.payload["term_cid"] == pinned.term_cid
+        assert ev.payload["state"] == "OPEN"
+        assert ev.payload["principal_amount"] == alex_holds[hid].principal_amount
+        assert ev.payload["principal_amount_display"] == format_display(
+            parse_amount(alex_holds[hid].principal_amount), FIXTURE_ASSET_ID
+        )
+        assert ev.payload["locked_amount"] == alex_holds[hid].locked_amount
+        assert ev.payload["locked_amount_display"] == format_display(
+            parse_amount(alex_holds[hid].locked_amount), FIXTURE_ASSET_ID
+        )
+
+    # Repeated polling / list_holds does NOT duplicate hold.updated OPEN events.
+    cluster.alex.app_client.list_holds()
+    alex_open_evs_again = [
+        ev
+        for ev in cluster.alex.app_client.get_events(limit=200).events
+        if ev.kind == "hold.updated" and ev.payload.get("state") == "OPEN"
+    ]
+    assert len(alex_open_evs_again) == 2
+
+    # Payer side (Sam) is unchanged: Sam gets ZERO hold.updated OPEN events.
+    cluster.sam.app_client.list_holds()
+    sam_open_evs = [
+        ev
+        for ev in cluster.sam.app_client.get_events(limit=200).events
+        if ev.kind == "hold.updated" and ev.payload.get("state") == "OPEN"
+    ]
+    assert sam_open_evs == []
+
+    # Terminal transitions still fire on Alex after OPEN was emitted.
+    cluster.advance_clock(72)
+    for node, pid, recip in (
+        (cluster.sam, "r12-a6-obs-sam", "alex"),
+        (cluster.alex, "r12-a6-obs-alex", "sam"),
+    ):
+        r = node.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id=pid,
+                action_kind=ActionKind.OBSERVE,
+                recipient_authority_id=recip,
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key=pid,
+        )
+        assert r.decision is Decision.ALLOW
+
+    alex_settled_evs = [
+        ev
+        for ev in cluster.alex.app_client.get_events(limit=200).events
+        if ev.kind == "hold.updated"
+        and ev.payload.get("hold_id") == "hold-act1-primary"
+        and ev.payload.get("state") == "SETTLED"
+    ]
+    assert len(alex_settled_evs) == 1
