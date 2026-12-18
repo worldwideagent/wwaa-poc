@@ -181,6 +181,16 @@ dd { margin: 0; text-align: right; font-weight: 650; }
 .status-line { color: var(--brand-dark); font-weight: 700; }
 .notice { border-left: 5px solid var(--brand); }
 .notice span { display: block; }
+.notice.notice-idle {
+  /* The slot stays in the page for a later result. Empty, it was a rounded bar under the intro. */
+  display: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  background: transparent;
+}
 .metric-grid { display: grid; gap: 0.75rem; margin-bottom: 1rem; }
 .metric { margin: 0; }
 .metric span, .metric strong { display: block; }

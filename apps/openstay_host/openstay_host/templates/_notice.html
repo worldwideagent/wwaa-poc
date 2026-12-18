@@ -1,4 +1,4 @@
-<section id="operation-notice" class="notice" aria-label="Operation result"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+<section id="operation-notice" class="notice{% if not notice %} notice-idle{% endif %}"{% if not notice %} hidden{% endif %} aria-label="Operation result"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {% if notice %}
     {% if notice.heading %}<h2>{{ notice.heading }}</h2>{% endif %}
     <p><strong>{{ notice.stage }}</strong> · {{ notice.decision }}</p>
