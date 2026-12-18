@@ -42,10 +42,16 @@ def test_mesh_container_can_connect_to_api_fails():
 
 def test_unexpected_dns_answer_fails():
     stack = clean_stack()
-    stack.dns_cells.add(("wwaaa-client-app", "alex-node", 7100))
+    stack.dns_cells.add(("wwaaa-client-app", "alex-node"))
     result = run_probe(stack, "reachability.matrix")
     assert result.status == "FAIL"
     assert "alex-node" in result.detail and "dns=True" in result.detail
+
+
+def test_shared_network_name_without_listener_is_clean():
+    stack = clean_stack()
+    result = run_probe(stack, "reachability.matrix")
+    assert "alex-node -> inspector" not in result.detail
 
 
 @pytest.mark.parametrize("service", ["sam-node", "alex-node"])

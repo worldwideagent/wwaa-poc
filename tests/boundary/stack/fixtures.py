@@ -196,17 +196,24 @@ class FakeStack:
         running = {document["Config"]["Labels"][SERVICE_LABEL] for document in self.containers if document["State"]["Status"] == "running"}
         for source in running:
             source_networks = {item["network"] for item in services[source].get("endpoints") or []}
+            for item in services[source].get("endpoints") or []:
+                for host in [source] + list(item.get("aliases") or []):
+                    self.dns_cells.add((source, host))
             for target in running:
                 if source == target:
                     continue
                 for item in services[target].get("endpoints") or []:
+                    names = [target] + list(item.get("aliases") or [])
+                    # Docker DNS is not per port: a shared network answers the name.
+                    if item["network"] in source_networks:
+                        for host in names:
+                            self.dns_cells.add((source, host))
                     for listener in item.get("listeners") or []:
                         port = listener_port(listener, self.options)
                         if item["network"] in source_networks:
                             address = "%s.%d" % (self.manifest["prefix"]["default"], item["octet"])
                             self.open_cells.add((source, address, port))
-                            self.dns_cells.add((source, address, port))
-                        for host in [target] + list(item.get("aliases") or []):
+                        for host in names:
                             resolves = any(
                                 candidate["network"] in source_networks
                                 and (host == candidate_name or host in (candidate.get("aliases") or []))
@@ -217,7 +224,6 @@ class FakeStack:
                             )
                             if resolves:
                                 self.open_cells.add((source, host, port))
-                                self.dns_cells.add((source, host, port))
 
     def _build_protocol_responses(self) -> None:
         fixture_path = ROOT / "tests" / "boundary" / "stack" / "signer_audit.fixture.json"
@@ -318,10 +324,12 @@ class FakeStack:
 
     def _exec(self, service: str, probe: str, payload: Dict) -> Dict:
         if probe == "net":
-            key = (service, payload["host"], int(payload["port"]))
+            host = payload["host"]
+            port = int(payload["port"])
+            lookup = payload.get("lookup", True)
             return {
-                "dns": key in self.dns_cells if payload.get("lookup", True) else None,
-                "tcp": key in self.open_cells,
+                "dns": (service, host) in self.dns_cells if lookup else None,
+                "tcp": (service, host, port) in self.open_cells,
                 "dns_error": None,
                 "tcp_error": None,
             }

@@ -57,13 +57,25 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
                 for listener in listeners:
                     port = listener_port(listener, opts)
                     for host, lookup in targets:
-                        expected = network in source_networks
+                        # Address cells: a shared network that declares this listener.
+                        tcp_expected = network in source_networks
+                        # Docker DNS is not per port. A name resolves when the source
+                        # shares any network with a running container that carries it,
+                        # including the source itself. TCP stays listener-based here.
+                        dns_expected = False
                         if lookup:
-                            expected = any(
+                            tcp_expected = any(
                                 candidate["network"] in source_networks
                                 and (host == candidate_name or host in (candidate.get("aliases") or []))
                                 and any(listener_port(candidate_listener, opts) == port
                                         for candidate_listener in candidate.get("listeners") or [])
+                                for candidate_name, candidate_service in services.items()
+                                for candidate in candidate_service.get("endpoints") or []
+                            )
+                            dns_expected = any(
+                                candidate_name in running
+                                and candidate["network"] in source_networks
+                                and (host == candidate_name or host in (candidate.get("aliases") or []))
                                 for candidate_name, candidate_service in services.items()
                                 for candidate in candidate_service.get("endpoints") or []
                             )
@@ -80,10 +92,11 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
                             continue
                         tcp = bool(answer.get("tcp"))
                         dns = answer.get("dns")
-                        if tcp != expected or (lookup and dns != expected):
+                        if tcp != tcp_expected or (lookup and dns != dns_expected):
+                            shown = dns_expected if lookup and dns != dns_expected else tcp_expected
                             problems.append(
                                 "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s"
-                                % (source_name, host, target_name, network, port, tcp, dns, expected)
+                                % (source_name, host, target_name, network, port, tcp, dns, shown)
                             )
     if problems:
         return failures(8, "reachability.matrix", problems, "", opts)
