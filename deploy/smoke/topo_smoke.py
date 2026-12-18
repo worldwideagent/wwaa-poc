@@ -1539,11 +1539,11 @@ def main() -> int:
             expect_line(report, root, probe_src, "inspector", ["tcp", ip(mesh_octet), "7000"], "mesh-reaches-border-" + rt, "tcp-ok")
             expect_line(report, root, probe_src, "inspector", ["tcp", ip(mesh_octet), "7900"], "mesh-refuses-hooks-" + rt, "tcp-fail 111")
             # Demo hooks are OFF: hooks port on hooks network must answer 404 or refuse connection.
-            hcode, hout = probe(root, probe_src, "scenario-runner", "http-status", "http://%s:7900/hooks/v1/log" % ip(hooks_octet))
+            hcode, hout = probe(root, probe_src, "scenario-runner", "http-status", "http://%s:7900/demo/v1/log" % ip(hooks_octet))
             hinfo = json.loads(hout) if hcode == 0 and hout.startswith("{") else {}
             hooks_off_ok = hcode == 0 and (hinfo.get("status") == 404 or hinfo.get("error") is not None)
             note(report, "hooks-off-" + rt, hooks_off_ok, repr(hinfo))
-        shcode, shout = probe(root, probe_src, "scenario-runner", "http-status", "http://%s:7900/hooks/v1/log" % ip(19))
+        shcode, shout = probe(root, probe_src, "scenario-runner", "http-status", "http://%s:7900/demo/v1/log" % ip(19))
         shinfo = json.loads(shout) if shcode == 0 and shout.startswith("{") else {}
         note(
             report,
