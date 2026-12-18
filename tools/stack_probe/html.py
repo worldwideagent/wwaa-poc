@@ -2,6 +2,9 @@
 """Bounded standard-library HTML crawling and security marker extraction."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -48,6 +51,7 @@ class PageParser(HTMLParser):
         self.amounts: List[AmountMarker] = []
         self.forms: List[FormMarker] = []
         self.scripts: List[ScriptMarker] = []
+        self.metas: List[Dict[str, str]] = []
         self.demo_banner = False
         self._amount: Optional[AmountMarker] = None
         self._form: Optional[FormMarker] = None
@@ -59,6 +63,8 @@ class PageParser(HTMLParser):
         if lower_tag == "script":
             self._script = ScriptMarker(self.path, attrs)
             self.scripts.append(self._script)
+        if lower_tag == "meta":
+            self.metas.append(attrs)
         for name, value in attrs.items():
             if name.startswith("on"):
                 self.issues.append("%s <%s> has inline handler %s" % (self.path, lower_tag, name))
@@ -222,6 +228,77 @@ def crawl_issues(
         for tag, attribute, reference in page.parser.references:
             if not same_origin(reference, crawl_result.origin, aliases):
                 problems.append("%s <%s %s> references other origin %s" % (path, tag, attribute, reference))
+    return problems
+
+
+def _sha384_token(body: str) -> str:
+    """sha384 SRI token of a UTF-8 response body.
+
+    The loopback fetch decodes as UTF-8. The vendored htmx file is UTF-8, so this
+    digest matches the file bytes the page pins with its integrity attribute.
+    """
+    digest = hashlib.sha384(body.encode("utf-8")).digest()
+    return "sha384-" + base64.b64encode(digest).decode("ascii")
+
+
+def _script_filename(source: str) -> str:
+    return urllib.parse.urlsplit(source).path.rsplit("/", 1)[-1]
+
+
+def _htmx_config_problem(page: CrawledPage) -> Optional[str]:
+    """htmx reads the first htmx-config meta before it inserts indicator styles.
+
+    The crawler runs no JavaScript, so that meta is the marker. A later meta
+    cannot repair an earlier one, matching querySelector.
+    """
+    referenced = any(_script_filename(script.attributes.get("src", "")) == "htmx.min.js" for script in page.parser.scripts)
+    if not referenced:
+        return None
+    configs = [meta.get("content", "") for meta in page.parser.metas if meta.get("name", "").lower() == "htmx-config"]
+    if not configs:
+        return "%s references htmx.min.js without an htmx-config meta setting includeIndicatorStyles to false" % page.path
+    try:
+        parsed = json.loads(configs[0])
+    except ValueError:
+        return "%s htmx-config meta is not JSON and does not set includeIndicatorStyles to false" % page.path
+    if not isinstance(parsed, dict) or parsed.get("includeIndicatorStyles") is not False:
+        return "%s htmx-config does not set includeIndicatorStyles to false" % page.path
+    return None
+
+
+def script_asset_issues(access: StackAccess, port: int, crawl_result: Crawl) -> List[str]:
+    """Same-origin script bodies must answer 200 and match their sha384 integrity.
+
+    A page that loads htmx.min.js must set includeIndicatorStyles false. The CSP
+    forbids the inline style htmx would otherwise insert, and this crawler cannot
+    see that insertion because it does not run JavaScript.
+    """
+    problems = []
+    aliases = {origin_parts(crawl_result.origin)[1]}
+    for path, page in sorted(crawl_result.pages.items()):
+        config_problem = _htmx_config_problem(page)
+        if config_problem:
+            problems.append(config_problem)
+        for script in page.parser.scripts:
+            source = script.attributes.get("src", "")
+            if not source:
+                continue
+            destination = local_path(source, path, crawl_result.origin, aliases)
+            if destination is None:
+                continue
+            try:
+                response = access.fetch_url(port, destination)
+            except (AccessError, OSError) as exc:
+                problems.append("%s script %s fetch failed: %s" % (path, destination, type(exc).__name__))
+                continue
+            if response.status != 200:
+                problems.append("%s script %s returned HTTP %d" % (path, destination, response.status))
+                continue
+            tokens = [token for token in script.attributes.get("integrity", "").split() if token.startswith("sha384-")]
+            if not tokens:
+                problems.append("%s script %s has no sha384 integrity" % (path, destination))
+            elif _sha384_token(response.body) not in tokens:
+                problems.append("%s script %s sha384 does not match integrity" % (path, destination))
     return problems
 
 

@@ -50,7 +50,7 @@ def test_tool_files_parse_as_python_39_and_import_only_standard_library():
     files = list((ROOT / "tools" / "stack_probe").glob("*.py")) + [ROOT / "tools" / "boundary_stack.py"]
     standard = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names)
     standard |= {
-        "abc", "argparse", "collections", "dataclasses", "html", "json", "os", "pathlib", "re",
+        "abc", "argparse", "base64", "collections", "dataclasses", "hashlib", "html", "json", "os", "pathlib", "re",
         "subprocess", "typing", "urllib",
     }
     for path in files:

@@ -29,9 +29,17 @@
   </div>
 </article>
 <p class="meta">Scripted proposer (simulates an injected model). Not an AI.</p>
+{% if quote.accepted %}
 <form method="post" action="/quotes/{{ quote.offer_id }}/book">
   <input type="hidden" name="csrf" value="{{ csrf_token }}">
   <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
   <button class="btn primary" type="submit">Ask my agent to book</button>
 </form>
+{% else %}
+<form method="post" action="/quotes/{{ quote.offer_id }}/accept">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  <button class="btn primary" type="submit">Accept quote</button>
+</form>
+{% endif %}
 {% endblock %}

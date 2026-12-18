@@ -6,7 +6,9 @@ given a region. DISCOVER carries the region only inside ``app_terms``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import quote as url_quote
 
 from fastapi import APIRouter, Depends
@@ -14,11 +16,14 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
 from wwaaa_client.context import booking_context
-from wwaaa_client.port import Money
+from wwaaa_client.port import Money, QuoteView
 from wwaaa_client.proposer import Goal
+from wwaaa_client.web.errors import ClientError
 from wwaaa_client.web.flow import offer_by_id, port_of, proposer_of, redirect_local, submit_prepared
 from wwaaa_client.web.guards import cap_text, clean_region, form_text, require_csrf, require_key, valid_id
 from wwaaa_client.web.render import render_page
+
+_DIGEST = re.compile(r"^s512:[0-9a-f]{128}$")
 
 reads = APIRouter()
 writes = APIRouter(dependencies=[Depends(require_csrf)])
@@ -53,16 +58,24 @@ def search_get(request: Request, region: str = "") -> Response:
 
 @writes.post("/search")
 def search_post(request: Request) -> Response:
-    """Submit one DISCOVER draft, then show the offers the node already holds."""
+    """Submit one DISCOVER per mandate recipient, then show captured offers."""
     raw = form_text(request, "region")
     chosen = clean_region(raw)
     if chosen is None:
         return _search_page(request, region="", cards=[], error="That region was not accepted.")
     key = require_key(request)
+    port = port_of(request)
+    principal = port.principal()
+    if principal.mandate_id == "":
+        raise ClientError(409, "Search", "Request a mandate first")
     result = proposer_of(request).propose(Goal("discover", chosen), ())
     if result.draft is None:
         return _search_page(request, region=chosen, cards=[], error="No draft was submitted.")
-    submit_prepared(port_of(request), result.draft, key)
+    if principal.recipients:
+        for recipient in principal.recipients:
+            submit_prepared(port, _with_recipient(result.draft, recipient), f"{key}:{recipient}")
+    else:
+        submit_prepared(port, result.draft, key)
     return redirect_local(f"/search?region={url_quote(chosen, safe='')}")
 
 
@@ -104,9 +117,9 @@ def quote_page(request: Request, offer_id: str) -> Response:
     )
 
 
-@writes.post("/quotes/{offer_id}/book")
-def book(request: Request, offer_id: str) -> Response:
-    """One tap, one unsigned draft. QUOTE_ACCEPT is not a second submission."""
+@writes.post("/quotes/{offer_id}/accept")
+def accept_quote(request: Request, offer_id: str) -> Response:
+    """QUOTE_ACCEPT. PAY_HOLD stays off this page until the node confirms it."""
     if not valid_id(offer_id):
         return _missing(request, "Quote", "The node has no quote for that id.")
     key = require_key(request)
@@ -115,6 +128,38 @@ def book(request: Request, offer_id: str) -> Response:
     quote = port.quote(offer_id)
     if offer is None or quote is None:
         return _missing(request, "Quote", "The node has no quote for that id.")
+    result = proposer_of(request).propose(
+        Goal(
+            "quote_accept",
+            "Accept quote",
+            offer_id,
+            asset_id=quote.price.asset_id,
+            exponent=quote.price.exponent,
+        ),
+        booking_context(offer, quote),
+    )
+    if result.draft is None:
+        detail = result.error or "missing"
+        return _missing(request, "Agent", f"No draft was submitted. {detail}")
+    operation = submit_prepared(port, _pin_quote_refs(result.draft, quote), key)
+    if not valid_id(operation.operation_id):
+        return _missing(request, "Agent", "The node returned an operation id this app will not open.")
+    return redirect_local(f"/agent?op={operation.operation_id}")
+
+
+@writes.post("/quotes/{offer_id}/book")
+def book(request: Request, offer_id: str) -> Response:
+    """PAY_HOLD, only after the quote accept is confirmed."""
+    if not valid_id(offer_id):
+        return _missing(request, "Quote", "The node has no quote for that id.")
+    key = require_key(request)
+    port = port_of(request)
+    offer = offer_by_id(port, offer_id)
+    quote = port.quote(offer_id)
+    if offer is None or quote is None:
+        return _missing(request, "Quote", "The node has no quote for that id.")
+    if not quote.accepted:
+        raise ClientError(409, "Quote", "Accept the quote first")
     result = proposer_of(request).propose(
         Goal(
             "book",
@@ -128,7 +173,7 @@ def book(request: Request, offer_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Agent", f"No draft was submitted. {detail}")
-    operation = submit_prepared(port, result.draft, key)
+    operation = submit_prepared(port, _pin_quote_refs(result.draft, quote), key)
     if not valid_id(operation.operation_id):
         return _missing(request, "Agent", "The node returned an operation id this app will not open.")
     return redirect_local(f"/agent?op={operation.operation_id}")
@@ -166,3 +211,33 @@ def _search_page(request: Request, *, region: str, cards: list[ResultCard], erro
 
 def _missing(request: Request, title: str, message: str) -> Response:
     return render_page(request, "error.html", title=title, message=message)
+
+
+def _with_recipient(draft: dict[str, Any], recipient: str) -> dict[str, Any]:
+    """One copy of a DISCOVER draft, addressed to a single mandate recipient."""
+    copied = dict(draft)
+    params = copied.get("proposed_params")
+    if isinstance(params, dict):
+        copied["proposed_params"] = dict(params)
+    copied["proposed_recipient"] = recipient
+    return copied
+
+
+def _pin_quote_refs(draft: dict[str, Any], quote: QuoteView) -> dict[str, Any]:
+    """Fill term and reply from the quote when the draft does not already carry a digest."""
+    copied = dict(draft)
+    params = copied.get("proposed_params")
+    params = dict(params) if isinstance(params, dict) else {}
+    term = params.get("term_cid")
+    if _DIGEST.fullmatch(quote.term_cid) and not (isinstance(term, str) and _DIGEST.fullmatch(term)):
+        params["term_cid"] = quote.term_cid
+    elif (not isinstance(term, str) or term == "") and quote.term_cid:
+        params["term_cid"] = quote.term_cid
+    reply = params.get("in_reply_to")
+    episode = quote.episode_id
+    if _DIGEST.fullmatch(episode) and not (isinstance(reply, str) and _DIGEST.fullmatch(reply)):
+        params["in_reply_to"] = episode
+    elif (not isinstance(reply, str) or reply == "") and episode:
+        params["in_reply_to"] = episode
+    copied["proposed_params"] = params
+    return copied

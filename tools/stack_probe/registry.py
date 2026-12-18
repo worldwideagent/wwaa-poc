@@ -36,8 +36,16 @@ PROBES = (
     Probe(9, "listeners.capabilities", "API snapshot exposes only read, draft, ingest and sealed.open", listeners.capabilities),
     Probe(10, "signer.allow-join", "Envelope audits and ALLOW decisions join one-to-one by intent digest", signer.allow_join),
     Probe(10, "signer.socket-operations", "Audit operations stay within each signer socket allow-list", signer.socket_operations),
-    Probe(11, "pages.trusted-content", "Trusted crawl has no scripts, handlers or javascript URLs", pages.trusted_content),
-    Probe(11, "pages.same-origin", "All seven pages reference only their own origin", pages.same_origin),
+    Probe(
+        11, "pages.trusted-content",
+        "Trusted pages: no foreign script; same-origin sha384 matches; htmx indicator styles off",
+        pages.trusted_content,
+    ),
+    Probe(
+        11, "pages.same-origin",
+        "Own origin only; same-origin scripts match sha384; htmx pages disable indicator styles",
+        pages.same_origin,
+    ),
     Probe(11, "pages.security-headers", "Trusted responses forbid script and framing", pages.security_headers),
     Probe(11, "pages.inspector-get-only", "Every non-GET method on inspector snapshot routes returns 405", pages.inspector_methods),
     Probe(11, "pages.inspector-read-only", "Inspector GET crawl leaves the latest checkpoint identical", pages.inspector_read_only),
