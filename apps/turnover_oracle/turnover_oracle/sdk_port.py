@@ -1,11 +1,14 @@
 """Real Local Agent API v1 adapter over `wwaa_app_sdk.AgentClient` and `EventPoller`.
 
-Boundary guarantees enforced here:
+Boundary guarantees enforced here (Rules 4 & 15, Ruling 17):
 - Domain vocabulary (module title, address, acoustic/HVAC readings, stay refs)
   crosses to the node ONLY inside `app_terms.body` (and Episode payloads whose
   `app_schema_cid` was registered through `POST /agent/v1/app-schemas`).
 - Zero JSON floats are ever sent to the node at any depth.
-- Never computes, rounds, sums, or reformats any money amount.
+- Every monetary value shown by the app is a verbatim `<field>_display` string
+  returned by the node, paired with the exact Local Agent API route and RFC 6901
+  JSON pointer it came from. Never formats, parses, rounds, sums, compares, or
+  computes any amount.
 - Never hashes, signs, or derives any digest or identifier; every digest,
   decision, sub-state, stage, reason code, balance, royalty policy weight,
   allocation leg, and memory status displayed by the app comes directly from
@@ -91,7 +94,7 @@ _T = TypeVar("_T")
 
 _S512_RE = re.compile(r"^s512:[0-9a-f]{128}$")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
-_INT_STR_RE = re.compile(r"^(0|[1-9][0-9]{0,19})$")
+_EPOCH_STR_RE = re.compile(r"^(0|[1-9][0-9]{0,19})$")
 
 # Generic JSON Schema registered with POST /agent/v1/app-schemas (no domain words, no external URLs).
 APP_TERMS_SCHEMA_DOCUMENT: dict[str, Any] = {
@@ -146,22 +149,9 @@ def _valid_id(value: str | None) -> str | None:
     return None
 
 
-def _valid_int_str(value: str | None) -> str | None:
-    if isinstance(value, str) and _INT_STR_RE.match(value):
+def _valid_epoch_str(value: str | None) -> str | None:
+    if isinstance(value, str) and _EPOCH_STR_RE.match(value):
         return value
-    return None
-
-
-def _money_from_dict(raw: Any) -> MoneyAmount | None:
-    if isinstance(raw, str) and _INT_STR_RE.match(raw):
-        return MoneyAmount(asset_id=ASSET_ID, exponent=ASSET_EXPONENT, amount=raw)
-    if isinstance(raw, dict):
-        raw_units = raw.get("amount")
-        if isinstance(raw_units, str) and _INT_STR_RE.match(raw_units):
-            asset_id = str(raw.get("asset_id") or ASSET_ID)
-            exp_raw = raw.get("exponent", ASSET_EXPONENT)
-            exponent = exp_raw if isinstance(exp_raw, int) and not isinstance(exp_raw, bool) else ASSET_EXPONENT
-            return MoneyAmount(asset_id=asset_id, exponent=exponent, amount=raw_units)
     return None
 
 
@@ -226,11 +216,15 @@ def _map_bom(
 
     leg_by_payee: dict[str, MoneyAmount] = {}
     if allocation is not None:
-        for leg in allocation.legs:
+        alloc_route = f"GET /agent/v1/allocations/{allocation.allocation_digest}"
+        for leg_idx, leg in enumerate(allocation.legs):
             leg_by_payee[leg.payee_account_id] = MoneyAmount(
                 asset_id=allocation.asset_id,
                 exponent=allocation.exponent,
                 amount=leg.amount,
+                display=leg.amount_display,
+                node_route=alloc_route,
+                node_pointer=f"/legs/{leg_idx}/amount_display",
             )
 
     contributors: list[BomContributor] = []
@@ -434,15 +428,30 @@ class SdkPublisherDataPort:
 
     def get_balances(self) -> list[BalanceEntry]:
         resp = self._call(self._client.get_balances)
+        route = "GET /agent/v1/balances"
         return [
             BalanceEntry(
                 account_ref=b.account_ref,
                 kind=b.kind,
-                booked=MoneyAmount(asset_id=b.asset_id, exponent=b.exponent, amount=b.booked),
+                booked=MoneyAmount(
+                    asset_id=b.asset_id,
+                    exponent=b.exponent,
+                    amount=b.booked,
+                    display=b.booked_display,
+                    node_route=route,
+                    node_pointer=f"/balances/{idx}/booked_display",
+                ),
                 ref_epoch=b.ref_epoch,
-                live=MoneyAmount(asset_id=b.asset_id, exponent=b.exponent, amount=b.live),
+                live=MoneyAmount(
+                    asset_id=b.asset_id,
+                    exponent=b.exponent,
+                    amount=b.live,
+                    display=b.live_display,
+                    node_route=route,
+                    node_pointer=f"/balances/{idx}/live_display",
+                ),
             )
-            for b in resp.balances
+            for idx, b in enumerate(resp.balances)
         ]
 
     def get_bom(self, bom_revision_digest: str) -> BomView | None:
@@ -595,13 +604,14 @@ class SdkPublisherDataPort:
             or self._last_artifact_digest
             or policy_digest
         )
-        fee_amount = _valid_int_str(str(draft.protocol_terms.get("fee_amount", "10000000"))) or "10000000"
+        raw_fee = draft.protocol_terms.get("fee_amount")
+        fee_units = raw_fee if isinstance(raw_fee, str) and raw_fee else "10000000"
 
         req = TermsDraftRequest(
             protocol_terms=ProtocolTermsInput(
                 asset_id=ASSET_ID,
                 exponent=ASSET_EXPONENT,
-                price=fee_amount,
+                price=fee_units,
                 fees=[],
                 holds=[],
                 completion_predicate_digest=predicate_digest,
@@ -623,6 +633,9 @@ class SdkPublisherDataPort:
                 asset_id=pinned.all_in_total.asset_id,
                 exponent=pinned.all_in_total.exponent,
                 amount=pinned.all_in_total.amount,
+                display=pinned.all_in_total.amount_display,
+                node_route=f"GET /agent/v1/terms/{pinned.term_cid}",
+                node_pointer="/all_in_total/amount_display",
             ),
         )
 
@@ -645,7 +658,7 @@ class SdkPublisherDataPort:
             data_scope = ["rights:result"]
 
         recipient = _valid_id(draft.recipient_authority_id) or principal.account_id
-        expires_at = _valid_int_str(draft.expires_at) or self._node_default_expiry()
+        expires_at = _valid_epoch_str(draft.expires_at) or self._node_default_expiry()
         term_cid = _valid_digest(draft.term_cid)
         in_reply_to = _valid_digest(draft.in_reply_to)
         app_terms = (
@@ -784,24 +797,31 @@ class SdkPublisherDataPort:
                 if first_receipt and first_receipt.checkpoint_seq is not None
                 else None
             )
-            fee_amt = _money_from_dict(receipt_evt.get("fee_charged"))
-            payout_amt = _money_from_dict(receipt_evt.get("publisher_payout"))
+            fee_amt: MoneyAmount | None = None
+            payout_amt: MoneyAmount | None = None
             payout_legs: tuple[PayoutLeg, ...] = ()
             royalty_digest: str | None = None
 
             if alloc is not None:
+                alloc_route = f"GET /agent/v1/allocations/{alloc.allocation_digest}"
                 fee_amt = MoneyAmount(
                     asset_id=alloc.asset_id,
                     exponent=alloc.exponent,
                     amount=alloc.gross_amount,
+                    display=alloc.gross_amount_display,
+                    node_route=alloc_route,
+                    node_pointer="/gross_amount_display",
                 )
                 royalty_digest = alloc.royalty_policy_digest
                 legs_list: list[PayoutLeg] = []
-                for leg in alloc.legs:
+                for leg_idx, leg in enumerate(alloc.legs):
                     leg_money = MoneyAmount(
                         asset_id=alloc.asset_id,
                         exponent=alloc.exponent,
                         amount=leg.amount,
+                        display=leg.amount_display,
+                        node_route=alloc_route,
+                        node_pointer=f"/legs/{leg_idx}/amount_display",
                     )
                     if leg.role_label == "poc:publisher" or leg.payee_account_id == publisher_account_id:
                         payout_amt = leg_money
@@ -862,10 +882,11 @@ class SdkPublisherDataPort:
                 )
             )
 
-        # 2. Surface any SPINE revisions recording consultation uses/receipts returned by the node.
+        # 2. Surface non-monetary metadata from SPINE consultation revisions (amounts come only from
+        # typed Local Agent API routes carrying node-formatted `_display` strings).
         for rev in revisions:
             payload = rev.payload if isinstance(rev.payload, dict) else {}
-            if not any(k in payload for k in ("utilization_event_id", "use_id", "verdict", "payout_legs")):
+            if not any(k in payload for k in ("utilization_event_id", "use_id", "verdict")):
                 continue
             op_id = str(payload.get("operation_id") or rev.object_id)
             if op_id in seen_op_ids:
@@ -890,21 +911,6 @@ class SdkPublisherDataPort:
                 }
                 else "CONFIRMED"
             )
-            raw_legs = payload.get("payout_legs")
-            legs: list[PayoutLeg] = []
-            if isinstance(raw_legs, list):
-                for leg in raw_legs:
-                    if isinstance(leg, dict):
-                        amt = _money_from_dict(leg.get("amount"))
-                        if amt is not None:
-                            legs.append(
-                                PayoutLeg(
-                                    account_id=str(leg.get("account_id") or ""),
-                                    display_name=str(leg.get("display_name") or leg.get("account_id") or ""),
-                                    role=str(leg.get("role") or "payee"),
-                                    amount=amt,
-                                )
-                            )
             uses.append(
                 ConsultationUse(
                     use_id=str(payload.get("use_id") or rev.object_id),
@@ -941,9 +947,9 @@ class SdkPublisherDataPort:
                         if payload.get("royalty_policy_digest")
                         else None
                     ),
-                    fee_charged=_money_from_dict(payload.get("fee_charged")),
-                    publisher_payout=_money_from_dict(payload.get("publisher_payout")),
-                    payout_legs=tuple(legs),
+                    fee_charged=None,
+                    publisher_payout=None,
+                    payout_legs=(),
                     note_from_counterparty=str(payload.get("note_from_counterparty") or ""),
                 )
             )
@@ -1043,6 +1049,9 @@ class SdkPublisherDataPort:
                 asset_id=pinned_terms.protocol_terms.asset_id,
                 exponent=pinned_terms.protocol_terms.exponent,
                 amount=pinned_terms.protocol_terms.price,
+                display=pinned_terms.protocol_terms.price_display,
+                node_route=f"GET /agent/v1/terms/{pinned_terms.term_cid}",
+                node_pointer="/protocol_terms/price_display",
             )
 
         publication_status: Literal["UNPUBLISHED", "DRAFT", "PENDING", "PUBLISHED", "DENIED", "UNKNOWN"]
@@ -1074,11 +1083,15 @@ class SdkPublisherDataPort:
         commons_collector: MoneyAmount | None = None
 
         if single_allocation is not None:
-            for leg in single_allocation.legs:
+            alloc_route = f"GET /agent/v1/allocations/{single_allocation.allocation_digest}"
+            for leg_idx, leg in enumerate(single_allocation.legs):
                 leg_money = MoneyAmount(
                     asset_id=single_allocation.asset_id,
                     exponent=single_allocation.exponent,
                     amount=leg.amount,
+                    display=leg.amount_display,
+                    node_route=alloc_route,
+                    node_pointer=f"/legs/{leg_idx}/amount_display",
                 )
                 if leg.role_label == "poc:publisher" or leg.payee_account_id == principal.account_id:
                     pub_earned = leg_money
@@ -1090,20 +1103,6 @@ class SdkPublisherDataPort:
                     commons_reserve = leg_money
                 elif leg.payee_account_id == "commons:collector":
                     commons_collector = leg_money
-
-        for rev in spine.revisions:
-            if not isinstance(rev.payload, dict):
-                continue
-            if pub_earned is None:
-                pub_earned = _money_from_dict(rev.payload.get("publisher_total_earned"))
-            if acoustic_paid is None:
-                acoustic_paid = _money_from_dict(rev.payload.get("upstream_acoustic_paid"))
-            if hvac_paid is None:
-                hvac_paid = _money_from_dict(rev.payload.get("upstream_hvac_paid"))
-            if commons_reserve is None:
-                commons_reserve = _money_from_dict(rev.payload.get("commons_reserve_paid"))
-            if commons_collector is None:
-                commons_collector = _money_from_dict(rev.payload.get("commons_collector_demurrage"))
 
         earnings = EarningsSummary(
             spendable_live=spendable.live if spendable else None,
