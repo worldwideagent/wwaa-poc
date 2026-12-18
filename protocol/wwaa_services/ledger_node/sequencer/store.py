@@ -23,13 +23,20 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 );
 
 CREATE TABLE IF NOT EXISTS operations (
-    operation_id TEXT PRIMARY KEY,
+    store_key TEXT PRIMARY KEY,
+    account_scope TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
+    idem_store_key TEXT NOT NULL,
+    record_digest_key TEXT,
     body_digest TEXT NOT NULL,
+    envelope_digest TEXT NOT NULL,
     status TEXT NOT NULL,
     response_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_operations_idem ON operations(idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_operations_op_id ON operations(operation_id);
+CREATE INDEX IF NOT EXISTS idx_operations_idem ON operations(idem_store_key);
+CREATE INDEX IF NOT EXISTS idx_operations_rec_dig ON operations(record_digest_key);
 
 CREATE TABLE IF NOT EXISTS policy_updates (
     idempotency_key TEXT PRIMARY KEY,
@@ -103,9 +110,12 @@ CREATE TABLE IF NOT EXISTS halted_state (
 class StoredOpRecord:
     """Persisted operation response for idempotent replay and status queries."""
 
+    store_key: str
+    account_scope: str
     operation_id: str
     idempotency_key: str
     body_digest: str
+    envelope_digest: str
     status: str
     response: dict[str, Any]
 
@@ -299,7 +309,7 @@ class SequencerStore:
         proposal_dict: dict[str, Any],
         meta_dict: dict[str, Any],
         journal_rows: list[dict[str, Any]],
-        op_records: list[tuple[str, str, str, str, dict[str, Any]]],
+        op_records: list[dict[str, Any]],
         policy_records: list[tuple[str, str, dict[str, Any]]],
         clock_records: list[tuple[str, str, dict[str, Any]]],
         hook_entries: list[dict[str, Any]],
@@ -339,14 +349,27 @@ class SequencerStore:
                         json.dumps(row["tx"], sort_keys=True),
                     ),
                 )
-            for op_id, idem_key, req_digest, status, resp_dict in op_records:
+            for op_rec in op_records:
                 self._conn.execute(
                     """
                     INSERT OR REPLACE INTO operations (
-                        operation_id, idempotency_key, body_digest, status, response_json
-                    ) VALUES (?, ?, ?, ?, ?)
+                        store_key, account_scope, operation_id, idempotency_key,
+                        idem_store_key, record_digest_key, body_digest, envelope_digest,
+                        status, response_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (op_id, idem_key, req_digest, status, json.dumps(resp_dict, sort_keys=True)),
+                    (
+                        op_rec["store_key"],
+                        op_rec["account_scope"],
+                        op_rec["operation_id"],
+                        op_rec["idempotency_key"],
+                        op_rec["idem_store_key"],
+                        op_rec.get("record_digest_key"),
+                        op_rec["body_digest"],
+                        op_rec["envelope_digest"],
+                        op_rec["status"],
+                        json.dumps(op_rec["response"], sort_keys=True),
+                    ),
                 )
             for idem_key, req_digest, resp_dict in policy_records:
                 self._conn.execute(
@@ -441,9 +464,14 @@ class SequencerStore:
     def record_operation(
         self,
         *,
+        store_key: str,
+        account_scope: str,
         operation_id: str,
         idempotency_key: str,
+        idem_store_key: str,
+        record_digest_key: str | None,
         body_digest: str,
+        envelope_digest: str,
         status: str,
         response: dict[str, Any],
     ) -> None:
@@ -452,47 +480,77 @@ class SequencerStore:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO operations (
-                    operation_id, idempotency_key, body_digest, status, response_json
-                ) VALUES (?, ?, ?, ?, ?)
+                    store_key, account_scope, operation_id, idempotency_key,
+                    idem_store_key, record_digest_key, body_digest, envelope_digest,
+                    status, response_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (operation_id, idempotency_key, body_digest, status, json.dumps(response, sort_keys=True)),
+                (
+                    store_key,
+                    account_scope,
+                    operation_id,
+                    idempotency_key,
+                    idem_store_key,
+                    record_digest_key,
+                    body_digest,
+                    envelope_digest,
+                    status,
+                    json.dumps(response, sort_keys=True),
+                ),
             )
             self._conn.execute("COMMIT")
         except Exception:
             self._conn.execute("ROLLBACK")
             raise
 
-    def get_operation(self, operation_id: str) -> StoredOpRecord | None:
-        row = self._conn.execute(
-            "SELECT operation_id, idempotency_key, body_digest, status, response_json "
-            "FROM operations WHERE operation_id = ?",
-            (operation_id,),
-        ).fetchone()
-        if row is None:
-            return None
+    @staticmethod
+    def _row_to_op(row: sqlite3.Row) -> StoredOpRecord:
         return StoredOpRecord(
+            store_key=str(row["store_key"]),
+            account_scope=str(row["account_scope"]),
             operation_id=str(row["operation_id"]),
             idempotency_key=str(row["idempotency_key"]),
             body_digest=str(row["body_digest"]),
+            envelope_digest=str(row["envelope_digest"]),
             status=str(row["status"]),
             response=json.loads(row["response_json"]),
         )
 
-    def get_operation_by_idem(self, idempotency_key: str) -> StoredOpRecord | None:
+    def get_operation_by_store_key(self, store_key: str) -> StoredOpRecord | None:
         row = self._conn.execute(
-            "SELECT operation_id, idempotency_key, body_digest, status, response_json "
-            "FROM operations WHERE idempotency_key = ? LIMIT 1",
-            (idempotency_key,),
+            "SELECT store_key, account_scope, operation_id, idempotency_key, "
+            "body_digest, envelope_digest, status, response_json "
+            "FROM operations WHERE store_key = ?",
+            (store_key,),
         ).fetchone()
-        if row is None:
-            return None
-        return StoredOpRecord(
-            operation_id=str(row["operation_id"]),
-            idempotency_key=str(row["idempotency_key"]),
-            body_digest=str(row["body_digest"]),
-            status=str(row["status"]),
-            response=json.loads(row["response_json"]),
-        )
+        return None if row is None else self._row_to_op(row)
+
+    def get_operation_by_idem_key(self, idem_store_key: str) -> StoredOpRecord | None:
+        row = self._conn.execute(
+            "SELECT store_key, account_scope, operation_id, idempotency_key, "
+            "body_digest, envelope_digest, status, response_json "
+            "FROM operations WHERE idem_store_key = ? LIMIT 1",
+            (idem_store_key,),
+        ).fetchone()
+        return None if row is None else self._row_to_op(row)
+
+    def get_operation_by_record_digest_key(self, record_digest_key: str) -> StoredOpRecord | None:
+        row = self._conn.execute(
+            "SELECT store_key, account_scope, operation_id, idempotency_key, "
+            "body_digest, envelope_digest, status, response_json "
+            "FROM operations WHERE record_digest_key = ? LIMIT 1",
+            (record_digest_key,),
+        ).fetchone()
+        return None if row is None else self._row_to_op(row)
+
+    def get_operation(self, operation_id: str) -> StoredOpRecord | None:
+        row = self._conn.execute(
+            "SELECT store_key, account_scope, operation_id, idempotency_key, "
+            "body_digest, envelope_digest, status, response_json "
+            "FROM operations WHERE operation_id = ? ORDER BY rowid DESC LIMIT 1",
+            (operation_id,),
+        ).fetchone()
+        return None if row is None else self._row_to_op(row)
 
     def get_policy_update(self, idempotency_key: str) -> tuple[str, dict[str, Any]] | None:
         row = self._conn.execute(

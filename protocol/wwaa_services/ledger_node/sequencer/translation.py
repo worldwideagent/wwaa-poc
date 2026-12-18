@@ -74,6 +74,7 @@ from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.contract import ValidatorProposalRequest
 
 LEDGER_DERIVED_ID_PREFIX = "sys:"
+CALLER_DERIVED_ID_PREFIX = "op:"
 
 
 class TranslationRejected(Exception):
@@ -119,6 +120,117 @@ def derive_system_tx_id(kind: str, *parts: str) -> str:
     ).hex()
     clean_kind = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in kind.lower())
     return f"{LEDGER_DERIVED_ID_PREFIX}{clean_kind}:{raw[:32]}"
+
+
+def derive_caller_tx_id(
+    account_scope: str,
+    kind: str,
+    caller_op_id: str,
+    *parts: str,
+) -> str:
+    """Derive a collision-free ledger-owned tx id / idem key in the ``op:`` namespace (Ruling 20).
+
+    Scoped to ``account_scope`` and derived strictly from signed envelope fields
+    so callers can never collide with ``sys:`` ledger-derived ids and validators
+    independently re-derive every identifier without copying from the proposal.
+    """
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps(
+            {
+                "ns": "caller",
+                "account_scope": account_scope,
+                "kind": kind,
+                "caller_op_id": caller_op_id,
+                "parts": list(parts),
+            }
+        ),
+    ).hex()
+    clean_kind = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in kind.lower())
+    return f"{CALLER_DERIVED_ID_PREFIX}{clean_kind}:{raw[:32]}"
+
+
+def derive_op_store_key(account_scope: str, operation_id: str) -> str:
+    """Derive an account-scoped storage key for ``SequencerStore.operations`` (Ruling 20 S14)."""
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps({"ns": "op_store", "account_scope": account_scope, "operation_id": operation_id}),
+    ).hex()
+    return f"opk:{raw[:48]}"
+
+
+def derive_idem_store_key(account_scope: str, idempotency_key: str) -> str:
+    """Derive an account-scoped storage key for HTTP ``Idempotency-Key`` (Ruling 20 S14)."""
+    raw = digest(
+        tag_for("ledger.transaction"),
+        dumps(
+            {
+                "ns": "idem_store",
+                "account_scope": account_scope,
+                "idempotency_key": idempotency_key,
+            }
+        ),
+    ).hex()
+    return f"idk:{raw[:48]}"
+
+
+def extract_envelope_scope(envelope: Mapping[str, Any]) -> tuple[str, str | None]:
+    """Return ``(account_scope, record_digest_key_seed)`` for an inbound envelope (Ruling 20 S7/S14).
+
+    - Single-signer envelopes scope to ``acct:<account_id>``.
+    - Cold-root-signed ``auth.mandate`` scopes to ``acct:<principal_id>`` with
+      record-digest seed ``mandate:<principal_id>:<mandate_digest>`` so
+      re-registration is idempotent by record digest scoped to that account.
+    - Multi-signature ``obs.statement`` (2 signatures) scopes to
+      ``multi:obs.statement`` with record-digest seed ``obs.statement:<stmt_digest>``.
+    - Bilateral ``dispute.disposition`` (2 signatures) scopes to the sorted signer pair.
+    - Malformed / unsigned envelopes return ``("unauthenticated", None)``.
+    """
+    if not isinstance(envelope, Mapping):
+        return "unauthenticated", None
+    raw_type = envelope.get("type")
+    raw_payload = envelope.get("payload")
+    raw_att = envelope.get("att")
+    if not isinstance(raw_type, str) or not isinstance(raw_att, list) or not raw_att:
+        return "unauthenticated", None
+
+    if raw_type == "auth.mandate" and isinstance(raw_payload, Mapping):
+        principal = raw_payload.get("principal_id")
+        if isinstance(principal, str) and principal:
+            try:
+                validated = validate("auth.mandate", dict(raw_payload))
+                m_dig = digest_text(record_digest("auth.mandate", validated))
+                return f"acct:{principal}", f"mandate:{principal}:{m_dig}"
+            except (SchemaError, CanonicalError, ValueError):
+                return f"acct:{principal}", None
+        return "unauthenticated", None
+
+    if raw_type == "obs.statement" and len(raw_att) == 2 and isinstance(raw_payload, Mapping):
+        try:
+            validated = validate("obs.statement", dict(raw_payload))
+            s_dig = digest_text(record_digest("obs.statement", validated))
+            return "multi:obs.statement", f"obs.statement:{s_dig}"
+        except (SchemaError, CanonicalError, ValueError):
+            return "multi:obs.statement", None
+
+    if raw_type == "dispute.disposition" and len(raw_att) == 2:
+        accts: list[str] = []
+        for blk in raw_att:
+            if isinstance(blk, Mapping) and isinstance(blk.get("ctx"), Mapping):
+                acct = blk["ctx"].get("account_id")
+                if isinstance(acct, str) and acct:
+                    accts.append(acct)
+        if len(accts) == 2:
+            return f"bilateral:{','.join(sorted(accts))}", None
+        return "unauthenticated", None
+
+    if len(raw_att) == 1:
+        blk = raw_att[0]
+        if isinstance(blk, Mapping) and isinstance(blk.get("ctx"), Mapping):
+            acct = blk["ctx"].get("account_id")
+            if isinstance(acct, str) and acct:
+                return f"acct:{acct}", None
+    return "unauthenticated", None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1110,7 +1222,7 @@ def plan_and_apply_clock_advance(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE], clk_payload))
-        tx_id = derive_system_tx_id("clock", str(src), str(dst), idempotency_key)
+        tx_id = derive_system_tx_id("clock", str(src), str(dst))
         _run_one(
             PlannedTx(
                 tx_header={
@@ -1321,6 +1433,7 @@ def _verify_cosigned_observation(
 
     for block in blocks:
         ctx = block["ctx"]
+        validate_caller_operation_id(str(ctx["operation_id"]))
         acct_id = str(ctx["account_id"])
         kid = str(block["key_id"])
         if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
@@ -1427,12 +1540,6 @@ def _verify_mandate_registration(
     ctx = sig_block["ctx"]
     signed_op_id = str(ctx["operation_id"])
     validate_caller_operation_id(signed_op_id)
-    if operation_id is not None and signed_op_id != operation_id:
-        raise TranslationRejected(
-            ReasonCode.OPERATION_ID_MISMATCH,
-            f"wrapper operation_id {operation_id!r} does not match mandate signed context operation_id {signed_op_id!r}",
-            authenticated=False,
-        )
     mandate = validate("auth.mandate", dict(env["payload"]))
     account_id = str(mandate["principal_id"])
 
@@ -1479,10 +1586,13 @@ def _verify_mandate_registration(
             "mandate execution_domain_digest mismatch",
             authenticated=False,
         )
-    if ctx["audience"] != genesis.ledger.issuer:
+    # Ruling 20 (S7 / CR-LEDGER-01): cold-root-signed auth.mandate carries its delegate
+    # as audience (mandate["audience"]); also accept genesis.ledger.issuer for legacy callers.
+    mandate_audience = str(mandate["audience"])
+    if ctx["audience"] not in (mandate_audience, genesis.ledger.issuer):
         raise TranslationRejected(
             ReasonCode.RECIPIENT_NOT_ALLOWED,
-            "mandate registration audience mismatch",
+            "mandate registration audience must match mandate.audience or ledger issuer",
             authenticated=False,
         )
     ctx_epoch = parse_index(ctx["policy_epoch"])
@@ -1574,6 +1684,9 @@ def _verify_mandate_registration(
             "auth.mandate must name an enrolled delegate_key_id for its principal",
             authenticated=True,
         )
+    # Ruling 20 (S7): mandate registration is idempotent by record digest scoped to principal_id.
+    if _mandate_storage_key(account_id, body_digest) in meta.registered_mandates:
+        return mandate, body_digest
     if not meta.nonce_store().remember(cold_kid, str(ctx["nonce"])):
         raise TranslationRejected(
             ReasonCode.NONCE_REPLAY,
@@ -1586,14 +1699,16 @@ def _verify_mandate_registration(
 def _plan_dispute_disposition(
     env: Mapping[str, Any],
     *,
-    operation_id: str,
+    operation_id: str | None,
     idempotency_key: str,
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
 ) -> EnvelopePlan:
-    """Verify a bilateral two-signature ``dispute.disposition`` and plan ``HOLD_DISPOSE`` (R8/TP8)."""
-    validate_caller_operation_id(operation_id)
+    """Verify a bilateral two-signature ``dispute.disposition`` and plan ``HOLD_DISPOSE`` (R8/TP8/S6/S15)."""
+    del idempotency_key
+    if operation_id is not None:
+        validate_caller_operation_id(operation_id)
     blocks = env["att"]
     if len(blocks) != 2:
         raise TranslationRejected(
@@ -1604,7 +1719,7 @@ def _plan_dispute_disposition(
     for block in blocks:
         blk_op_id = str(block["ctx"]["operation_id"])
         validate_caller_operation_id(blk_op_id)
-        if blk_op_id != operation_id:
+        if operation_id is not None and blk_op_id != operation_id:
             raise TranslationRejected(
                 ReasonCode.OPERATION_ID_MISMATCH,
                 f"disposition signature operation_id {blk_op_id!r} does not match wrapper {operation_id!r}",
@@ -1643,6 +1758,7 @@ def _plan_dispute_disposition(
 
     for block in blocks:
         ctx = block["ctx"]
+        validate_caller_operation_id(str(ctx["operation_id"]))
         acct_id = str(ctx["account_id"])
         kid = str(block["key_id"])
         if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
@@ -1754,7 +1870,9 @@ def _plan_dispute_disposition(
         supp_raw["payee_account"] = f"spendable:{pinned.payee_id}"
     supp = validate("ledger.supplement.hold_dispose", supp_raw)
     p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE], disp_payload))
-    tx_id = derive_line_id(operation_id, hold_id)
+    # Ruling 20 (S6/S15): derive bilateral disposition tx_id and idem_key strictly in op:
+    # namespace from signed record digest + hold_id (never from HTTP Idempotency-Key).
+    tx_id = derive_caller_tx_id("bilateral", "hold_dispose", disp_digest, hold_id)
     return EnvelopePlan(
         transactions=(
             PlannedTx(
@@ -1762,7 +1880,7 @@ def _plan_dispute_disposition(
                     "schema": "wwaa-poc/ledger.transaction/1",
                     "tx_id": tx_id,
                     "op": LedgerOp.HOLD_DISPOSE.value,
-                    "idem_key": derive_line_id(idempotency_key, hold_id),
+                    "idem_key": tx_id,
                     "principal_id": LEDGER_PRINCIPAL,
                     "payload_digest": p_digest,
                     "reversal_of": None,
@@ -1972,8 +2090,8 @@ class EnvelopePlan:
 def verify_and_plan_envelope(
     envelope: Mapping[str, Any],
     *,
-    operation_id: str,
-    idempotency_key: str,
+    operation_id: str | None = None,
+    idempotency_key: str = "",
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
@@ -1984,7 +2102,8 @@ def verify_and_plan_envelope(
     success; callers must run this on a cloned ``ReplicaMetadata`` until a
     block reaches quorum finality.
     """
-    validate_caller_operation_id(operation_id)
+    if operation_id is not None:
+        validate_caller_operation_id(operation_id)
     try:
         pre_env = validate("wwap.envelope", dict(envelope))
     except (SchemaError, CanonicalError, ValueError) as exc:
@@ -2049,6 +2168,7 @@ def verify_and_plan_envelope(
         journal=journal,
         meta=meta,
     )
+    signed_op_id = str(ctx["operation_id"])
     signing_key_id = str(validated_env["att"][0]["key_id"])
     env_type = str(validated_env["type"])
     payload = validated_env["payload"]
@@ -2061,7 +2181,7 @@ def verify_and_plan_envelope(
             ctx=ctx,
             signer_id=signer_id,
             signing_key_id=signing_key_id,
-            operation_id=operation_id,
+            operation_id=signed_op_id,
             idempotency_key=idempotency_key,
             genesis=genesis,
             journal=journal,
@@ -2176,15 +2296,14 @@ def _dispatch_authenticated_envelope(
                     "budget_authority_id": mandate_digest,
                 },
             )
-            tx_id = derive_line_id(operation_id, hid)
-            line_idem = derive_line_id(idempotency_key, hid)
+            tx_id = derive_caller_tx_id(signer_id, "hold_open", operation_id, hid)
             planned.append(
                 PlannedTx(
                     tx_header={
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_OPEN.value,
-                        "idem_key": line_idem,
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -2311,7 +2430,7 @@ def _dispatch_authenticated_envelope(
                 "cannot release bond cover while an open hold names it",
             )
         p_digest = digest_text(record_digest(env_type, payload))
-        tx_id = derive_line_id(operation_id, LedgerOp.BOND_RELEASE.value.lower())
+        tx_id = derive_caller_tx_id(signer_id, "bond_release", operation_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -2319,7 +2438,7 @@ def _dispatch_authenticated_envelope(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.BOND_RELEASE.value,
-                        "idem_key": derive_line_id(idempotency_key, LedgerOp.BOND_RELEASE.value.lower()),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -2345,7 +2464,7 @@ def _dispatch_authenticated_envelope(
                 "demurrage sweep collector must be commons:collector",
             )
         p_digest = digest_text(record_digest(env_type, payload))
-        tx_id = derive_line_id(operation_id, LedgerOp.DEMURRAGE_SWEEP.value.lower())
+        tx_id = derive_caller_tx_id(signer_id, "demurrage_sweep", operation_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -2353,7 +2472,7 @@ def _dispatch_authenticated_envelope(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.DEMURRAGE_SWEEP.value,
-                        "idem_key": derive_line_id(idempotency_key, LedgerOp.DEMURRAGE_SWEEP.value.lower()),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -2512,7 +2631,7 @@ def _plan_hold_instruction(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
-        tx_id = derive_line_id(operation_id, hold_id)
+        tx_id = derive_caller_tx_id(signer_id, "hold_settle", operation_id, hold_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -2520,7 +2639,7 @@ def _plan_hold_instruction(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_SETTLE.value,
-                        "idem_key": derive_line_id(idempotency_key, hold_id),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -2594,7 +2713,7 @@ def _plan_hold_instruction(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_RELEASE], rel_payload))
-        tx_id = derive_line_id(operation_id, hold_id)
+        tx_id = derive_caller_tx_id(signer_id, "hold_release", operation_id, hold_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -2602,7 +2721,7 @@ def _plan_hold_instruction(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_RELEASE.value,
-                        "idem_key": derive_line_id(idempotency_key, hold_id),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -2652,7 +2771,7 @@ def _plan_hold_instruction(
             },
         )
         p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_REFUND_BREACH], ref_payload))
-        tx_id = derive_line_id(operation_id, hold_id)
+        tx_id = derive_caller_tx_id(signer_id, "hold_refund_breach", operation_id, hold_id)
         return EnvelopePlan(
             transactions=(
                 PlannedTx(
@@ -2660,7 +2779,7 @@ def _plan_hold_instruction(
                         "schema": "wwaa-poc/ledger.transaction/1",
                         "tx_id": tx_id,
                         "op": LedgerOp.HOLD_REFUND_BREACH.value,
-                        "idem_key": derive_line_id(idempotency_key, hold_id),
+                        "idem_key": tx_id,
                         "principal_id": signer_id,
                         "payload_digest": p_digest,
                         "reversal_of": None,
@@ -2725,7 +2844,7 @@ def _plan_dispute_freeze(
         },
     )
     p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_FREEZE_SLICE], freeze_payload))
-    tx_id = derive_line_id(operation_id, slice_id)
+    tx_id = derive_caller_tx_id(signer_id, "hold_freeze_slice", operation_id, slice_id)
     return EnvelopePlan(
         transactions=(
             PlannedTx(
@@ -2733,7 +2852,7 @@ def _plan_dispute_freeze(
                     "schema": "wwaa-poc/ledger.transaction/1",
                     "tx_id": tx_id,
                     "op": LedgerOp.HOLD_FREEZE_SLICE.value,
-                    "idem_key": derive_line_id(idempotency_key, slice_id),
+                    "idem_key": tx_id,
                     "principal_id": signer_id,
                     "payload_digest": p_digest,
                     "reversal_of": None,
@@ -2859,8 +2978,8 @@ def _plan_equivocation_evidence(
     frz_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.BOND_FREEZE], freeze_payload))
 
     ledger_id = LEDGER_PRINCIPAL
-    dec_tx_id = derive_system_tx_id("decision", operation_id, ev_digest)
-    frz_tx_id = derive_system_tx_id("bond-freeze", operation_id, ev_digest)
+    dec_tx_id = derive_system_tx_id("decision", ev_digest)
+    frz_tx_id = derive_system_tx_id("bond-freeze", ev_digest)
     return EnvelopePlan(
         transactions=(
             PlannedTx(
@@ -3189,7 +3308,9 @@ def verify_and_plan_policy_update(
         },
     )
     tx_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.POLICY_UPDATE], tx_payload))
-    tx_id = derive_line_id("policy", f"{account_id}-{new_epoch}-{idempotency_key}")
+    sig_op_id = str(ctx["operation_id"])
+    validate_caller_operation_id(sig_op_id)
+    tx_id = derive_caller_tx_id(account_id, "policy_update", sig_op_id, str(new_epoch), body_digest)
 
     new_ps = validate(
         "account.policy_state",
@@ -3231,7 +3352,7 @@ def verify_and_plan_policy_update(
                 "schema": "wwaa-poc/ledger.transaction/1",
                 "tx_id": tx_id,
                 "op": LedgerOp.POLICY_UPDATE.value,
-                "idem_key": derive_line_id("policy", idempotency_key),
+                "idem_key": tx_id,
                 "principal_id": account_id,
                 "payload_digest": tx_p_digest,
                 "reversal_of": None,
@@ -3268,38 +3389,23 @@ def apply_policy_plan_metadata(
     meta.last_external_update[plan.account_id] = plan.external_update_digest
 
 
-def reexecute_proposal_transactions(
+def execute_verified_envelopes(
     *,
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
-    proposal: ValidatorProposalRequest,
+    envelopes: Sequence[Mapping[str, Any]],
+    proposed_txs: Sequence[Mapping[str, Any]],
     checkpoint_anchor: str,
 ) -> list[dict[str, Any]]:
-    """Deterministically re-verify envelopes and re-execute a proposal on ``journal`` and ``meta``.
+    """Deterministically re-verify envelopes and re-execute transactions without copying ids.
 
-    Used by every validator to independently reproduce every transaction and
-    registration and verify that ``proposal.transactions`` and all sub-state
-    digests match byte for byte.
-
-    Enforces Rulings 12 and 18:
-    - ``proposal.envelopes`` is ONE arrival-ordered list (R9): signed caller
-      envelopes, auxiliary ``key``/``keyset`` + policy carrier envelopes, and
-      unsigned ``ledger.payload.clock_advance`` markers execute in exact list
-      order so registrations co-batched with clock advances are unambiguous.
-    - Auxiliary unsigned ``key``/``keyset`` envelopes bind strictly to the
-      immediately following policy carrier envelope (finding 15).
-    - Ledger-principal time-limit defaults, slice-limit defaults, and elapsed
-      bond slashes are independently derived via ``_step_due_at_current_epoch``
-      in canonical order (R1, R2, R3, R9, R10).
+    Shared by BOTH every validator (via ``reexecute_proposal_transactions``) and
+    the sequencer's pre-batch check (Ruling 20: no caller input may halt the
+    sequencer; validators independently re-derive every ``tx_id`` and
+    ``idem_key`` and refuse any proposal whose identifiers differ).
     """
-    seq = parse_index(proposal.body["sequence"])
-    if seq == 0:
-        planned = genesis_operations(genesis, meta)
-        return _apply_and_verify_txs(journal, meta, planned, proposal.transactions)
-
-    validated_envs = [validate("wwap.envelope", dict(raw_env)) for raw_env in proposal.envelopes]
-    proposed_txs = proposal.transactions
+    validated_envs = [validate("wwap.envelope", dict(raw_env)) for raw_env in envelopes]
     tx_cursor = 0
     applied_wire: list[dict[str, Any]] = []
     pending_aux_keys: dict[str, dict[str, Any]] = {}
@@ -3314,11 +3420,6 @@ def reexecute_proposal_transactions(
                 f"proposal missing ledger-derived transaction {ptx.tx_header['tx_id']!r}",
             )
         prop = proposed_txs[tx_cursor]
-        if prop["tx_id"] != ptx.tx_header["tx_id"]:
-            raise TranslationRejected(
-                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                f"derived tx_id mismatch: expected {ptx.tx_header['tx_id']!r}, got {prop['tx_id']!r}",
-            )
         applied_wire.extend(_apply_and_verify_txs(journal, meta, [ptx], [prop]))
         tx_cursor += 1
 
@@ -3367,22 +3468,14 @@ def reexecute_proposal_transactions(
                 signature=env["att"][0],
                 new_keyset=target_ks,
                 new_keys=scoped_keys,
-                idempotency_key=ptx["idem_key"],
+                idempotency_key="",
                 genesis=genesis,
                 journal=journal,
                 meta=meta,
                 checkpoint_anchor=checkpoint_anchor,
             )
-            aligned = PlannedTx(
-                tx_header={
-                    **plan.tx.tx_header,
-                    "tx_id": ptx["tx_id"],
-                    "idem_key": ptx["idem_key"],
-                },
-                payload=plan.tx.payload,
-                supplement=plan.tx.supplement,
-            )
-            applied_wire.extend(_apply_and_verify_txs(journal, meta, [aligned], [ptx]))
+            # Ruling 20 (S15): NEVER copy tx_id/idem_key from proposal; compare re-derived plan.tx directly.
+            applied_wire.extend(_apply_and_verify_txs(journal, meta, [plan.tx], [ptx]))
             apply_policy_plan_metadata(meta, plan)
             tx_cursor += 1
             continue
@@ -3414,11 +3507,6 @@ def reexecute_proposal_transactions(
                     ReasonCode.PRINCIPAL_MISMATCH,
                     "CLOCK_ADVANCE must carry the ledger principal",
                 )
-            if not str(ptx["tx_id"]).startswith(f"{LEDGER_DERIVED_ID_PREFIX}clock:"):
-                raise TranslationRejected(
-                    ReasonCode.GRANT_RESTRICTED,
-                    "CLOCK_ADVANCE tx_id must be in the reserved ledger-derived namespace",
-                )
             cur_epoch = journal.clock()
             expected_payload = validate(
                 PAYLOAD_TYPE[LedgerOp.CLOCK_ADVANCE],
@@ -3439,16 +3527,18 @@ def reexecute_proposal_transactions(
                     ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                     "CLOCK_ADVANCE payload digest does not match next logical epoch",
                 )
+            # Ruling 20 (S15): re-derive clock tx_id & idem_key from (cur_epoch, cur_epoch+1); never copy.
+            expected_clk_id = derive_system_tx_id("clock", str(cur_epoch), str(cur_epoch + 1))
             planned_clk = PlannedTx(
                 tx_header={
                     "schema": "wwaa-poc/ledger.transaction/1",
-                    "tx_id": ptx["tx_id"],
+                    "tx_id": expected_clk_id,
                     "op": LedgerOp.CLOCK_ADVANCE.value,
-                    "idem_key": ptx["idem_key"],
+                    "idem_key": expected_clk_id,
                     "principal_id": ledger_id,
                     "payload_digest": p_digest,
-                    "reversal_of": ptx["reversal_of"],
-                    "decision_ref": ptx["decision_ref"],
+                    "reversal_of": None,
+                    "decision_ref": None,
                     "postings": [],
                 },
                 payload=expected_payload,
@@ -3467,16 +3557,12 @@ def reexecute_proposal_transactions(
                 ReasonCode.EVIDENCE_SIGNATURE_INVALID,
                 f"unsigned envelope of type {etype!r} is not permitted in block proposal",
             )
-        env_op_id = str(env["att"][0]["ctx"]["operation_id"])
-        idem_seed = (
-            str(proposed_txs[tx_cursor]["idem_key"])
-            if tx_cursor < len(proposed_txs)
-            else env_op_id
-        )
+        # Ruling 20 (S1/S15): verify strictly from signed envelope contents (no wrapper op_id,
+        # no proposal-copied tx_id or idem_key).
         env_plan = verify_and_plan_envelope(
             env,
-            operation_id=env_op_id,
-            idempotency_key=idem_seed,
+            operation_id=None,
+            idempotency_key="",
             genesis=genesis,
             journal=journal,
             meta=meta,
@@ -3490,20 +3576,9 @@ def reexecute_proposal_transactions(
                 ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 "proposal transaction count does not match envelope expansion",
             )
-        aligned_list: list[PlannedTx] = []
-        for planned_item, prop_item in zip(env_plan.transactions, slice_proposed, strict=True):
-            aligned_list.append(
-                PlannedTx(
-                    tx_header={
-                        **planned_item.tx_header,
-                        "tx_id": prop_item["tx_id"],
-                        "idem_key": prop_item["idem_key"],
-                    },
-                    payload=planned_item.payload,
-                    supplement=planned_item.supplement,
-                )
-            )
-        applied_wire.extend(_apply_and_verify_txs(journal, meta, aligned_list, slice_proposed))
+        applied_wire.extend(
+            _apply_and_verify_txs(journal, meta, env_plan.transactions, slice_proposed)
+        )
         tx_cursor += n_tx
 
     if pending_aux_keys or pending_aux_keysets:
@@ -3520,6 +3595,34 @@ def reexecute_proposal_transactions(
     return applied_wire
 
 
+def reexecute_proposal_transactions(
+    *,
+    genesis: Genesis,
+    journal: Journal,
+    meta: ReplicaMetadata,
+    proposal: ValidatorProposalRequest,
+    checkpoint_anchor: str,
+) -> list[dict[str, Any]]:
+    """Deterministically re-verify envelopes and re-execute a proposal on ``journal`` and ``meta``.
+
+    Used by every validator to independently reproduce every transaction and
+    registration and verify that ``proposal.transactions`` and all sub-state
+    digests match byte for byte.
+    """
+    seq = parse_index(proposal.body["sequence"])
+    if seq == 0:
+        planned = genesis_operations(genesis, meta)
+        return _apply_and_verify_txs(journal, meta, planned, proposal.transactions)
+    return execute_verified_envelopes(
+        genesis=genesis,
+        journal=journal,
+        meta=meta,
+        envelopes=proposal.envelopes,
+        proposed_txs=proposal.transactions,
+        checkpoint_anchor=checkpoint_anchor,
+    )
+
+
 def _apply_and_verify_txs(
     journal: Journal,
     meta: ReplicaMetadata,
@@ -3533,6 +3636,16 @@ def _apply_and_verify_txs(
         )
     out: list[dict[str, Any]] = []
     for item, prop in zip(planned, proposed, strict=True):
+        if item.tx_header["tx_id"] != prop["tx_id"]:
+            raise TranslationRejected(
+                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                f"tx_id mismatch: expected {item.tx_header['tx_id']!r}, got {prop['tx_id']!r}",
+            )
+        if item.tx_header["idem_key"] != prop["idem_key"]:
+            raise TranslationRejected(
+                ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                f"idem_key mismatch: expected {item.tx_header['idem_key']!r}, got {prop['idem_key']!r}",
+            )
         if item.tx_header["op"] != prop["op"]:
             raise TranslationRejected(
                 ReasonCode.PAYLOAD_DIGEST_MISMATCH,
@@ -3576,6 +3689,7 @@ def parse_digest_strict(value: str) -> str:
 
 
 __all__ = [
+    "CALLER_DERIVED_ID_PREFIX",
     "LEDGER_DERIVED_ID_PREFIX",
     "EnvelopePlan",
     "PinnedTermsRecord",
@@ -3588,8 +3702,13 @@ __all__ = [
     "apply_policy_plan_metadata",
     "build_wire_tx",
     "clone_journal_in_memory",
+    "derive_caller_tx_id",
+    "derive_idem_store_key",
     "derive_line_id",
+    "derive_op_store_key",
     "derive_system_tx_id",
+    "execute_verified_envelopes",
+    "extract_envelope_scope",
     "genesis_operations",
     "open_threadsafe_journal",
     "plan_and_apply_clock_advance",

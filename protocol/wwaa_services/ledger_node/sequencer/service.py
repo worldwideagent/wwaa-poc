@@ -99,6 +99,10 @@ from wwaa_services.ledger_node.sequencer.translation import (
     apply_policy_plan_metadata,
     build_wire_tx,
     clone_journal_in_memory,
+    derive_idem_store_key,
+    derive_op_store_key,
+    execute_verified_envelopes,
+    extract_envelope_scope,
     genesis_operations,
     open_threadsafe_journal,
     plan_and_apply_clock_advance,
@@ -144,6 +148,11 @@ class _BatchTicket:
     body_digest: str
     payload: Any
     wait_ms: int
+    account_scope: str = ""
+    store_key: str = ""
+    idem_store_key: str = ""
+    record_digest_key: str | None = None
+    envelope_digest: str = ""
     done: threading.Event = field(default_factory=threading.Event)
     result: Any = None
     error: Exception | None = None
@@ -279,7 +288,11 @@ class SequencerService:
             )
             return outcome.finalized
 
-        staged_journal = clone_journal_in_memory(self._journal)
+        try:
+            staged_journal = clone_journal_in_memory(self._journal)
+        except (sqlite3.Error, OSError) as exc:
+            self._storage_error = f"sequencer genesis journal clone failed: {exc}"
+            return None
         staged_meta = self._meta.clone()
         try:
             planned = genesis_operations(self.genesis, staged_meta)
@@ -678,22 +691,16 @@ class SequencerService:
             finally:
                 commit_journal.close()
 
-        # R14: patch checkpoint_digest ONLY for accounts whose POLICY_UPDATE ran in this block
-        # (matching validators identically).
-        updated_policy_accounts = {
-            str(tx["principal_id"])
-            for tx in proposal_req.transactions
-            if tx["op"] == LedgerOp.POLICY_UPDATE.value
-        }
-        for acct_id in updated_policy_accounts:
-            if acct_id in new_meta.account_policy_states:
-                new_meta.account_policy_states[acct_id]["checkpoint_digest"] = finalized.body_digest
+        # Ruling 20 (S2): every account's checkpoint anchor moves with every final block,
+        # identically on sequencer and validators; any POLICY_UPDATE in this block applies on top.
+        for acct_id in sorted(new_meta.account_policy_states):
+            new_meta.account_policy_states[acct_id]["checkpoint_digest"] = finalized.body_digest
 
         all_leaves = new_meta.history_leaves()
         seq_str = format_index(pending.sequence)
 
         # Build finalised responses (with inclusion proofs and receipts!) for every op in the block.
-        op_records: list[tuple[str, str, str, str, dict[str, Any]]] = []
+        op_records: list[dict[str, Any]] = []
         for item in bundle.get("op_items", []):
             leaf_idx = int(item["primary_leaf_index"])
             proof = inclusion_proof(all_leaves, leaf_idx)
@@ -721,13 +728,18 @@ class SequencerService:
                 replayed=False,
             )
             op_records.append(
-                (
-                    item["operation_id"],
-                    item["idempotency_key"],
-                    item["body_digest"],
-                    "FINAL",
-                    resp.model_dump(mode="json"),
-                )
+                {
+                    "store_key": item["store_key"],
+                    "account_scope": item["account_scope"],
+                    "operation_id": item["operation_id"],
+                    "idempotency_key": item["idempotency_key"],
+                    "idem_store_key": item["idem_store_key"],
+                    "record_digest_key": item.get("record_digest_key"),
+                    "body_digest": item["body_digest"],
+                    "envelope_digest": item["envelope_digest"],
+                    "status": "FINAL",
+                    "response": resp.model_dump(mode="json"),
+                }
             )
 
         for item in bundle.get("reg_items", []):
@@ -740,13 +752,18 @@ class SequencerService:
                 replayed=False,
             )
             op_records.append(
-                (
-                    item["operation_id"],
-                    item["idempotency_key"],
-                    item["body_digest"],
-                    "ACCEPTED",
-                    reg_resp.model_dump(mode="json"),
-                )
+                {
+                    "store_key": item["store_key"],
+                    "account_scope": item["account_scope"],
+                    "operation_id": item["operation_id"],
+                    "idempotency_key": item["idempotency_key"],
+                    "idem_store_key": item["idem_store_key"],
+                    "record_digest_key": item.get("record_digest_key"),
+                    "body_digest": item["body_digest"],
+                    "envelope_digest": item["envelope_digest"],
+                    "status": "ACCEPTED",
+                    "response": reg_resp.model_dump(mode="json"),
+                }
             )
 
         policy_records: list[tuple[str, str, dict[str, Any]]] = []
@@ -767,7 +784,7 @@ class SequencerService:
             )
             policy_records.append(
                 (
-                    item["idempotency_key"],
+                    item["idem_store_key"],
                     item["body_digest"],
                     pol_resp.model_dump(mode="json"),
                 )
@@ -1011,7 +1028,48 @@ class SequencerService:
 
             prev_seq, prev_digest, _ = latest
             next_seq = prev_seq + 1
-            staged_journal = clone_journal_in_memory(self._journal)
+
+            def _fail_storage_batch(
+                exc: Exception,
+                extra_dups: list[tuple[_BatchTicket, _BatchTicket]],
+            ) -> None:
+                self._storage_error = f"sequencer replica storage/clone error: {exc}"
+                err_msg = self._storage_error
+                for ticket in remaining_tickets:
+                    if ticket.done.is_set():
+                        continue
+                    if ticket.kind == "clock":
+                        ticket.error = ServiceProblemError(
+                            code="VERIFICATION_UNAVAILABLE",
+                            status=503,
+                            title="Storage Unavailable",
+                            detail=err_msg,
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            retryable=True,
+                        )
+                    else:
+                        op_id = ticket.payload.operation_id if ticket.kind == "op" else None
+                        ticket.error = LedgerProblemError(
+                            code="INDETERMINATE",
+                            status=503,
+                            title="Indeterminate",
+                            detail=err_msg,
+                            reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                            operation_id=op_id,
+                            retryable=True,
+                        )
+                    ticket.done.set()
+                for dup_t, primary_t in extra_dups:
+                    if not dup_t.done.is_set():
+                        dup_t.error = primary_t.error
+                        dup_t.result = primary_t.result
+                        dup_t.done.set()
+
+            try:
+                staged_journal = clone_journal_in_memory(self._journal)
+            except (sqlite3.Error, OSError) as exc:
+                _fail_storage_batch(exc, [])
+                return
             staged_meta = self._meta.clone()
             prior_leaves = staged_meta.history_leaves()
 
@@ -1025,50 +1083,88 @@ class SequencerService:
             block_clock_items: list[dict[str, Any]] = []
             block_hook_entries: list[dict[str, Any]] = []
             block_tickets: list[_BatchTicket] = []
-            # Within-batch deduplication (Ruling 12, finding 6): an operation_id or
-            # idempotency_key appears at most once in a block; identical co-batched
-            # duplicates resolve from the primary ticket with replayed=True.
-            staged_ops_by_id: dict[str, tuple[str, _BatchTicket]] = {}
+            # Within-batch deduplication scoped by account (Ruling 12 finding 6 / Ruling 20 S14):
+            # an (account_scope, operation_id) or (account_scope, idempotency_key) appears at most
+            # once in a block; identical co-batched duplicates resolve from the primary ticket.
+            staged_ops_by_store: dict[str, tuple[str, _BatchTicket]] = {}
             staged_ops_by_idem: dict[str, tuple[str, str, _BatchTicket]] = {}
+            staged_ops_by_rec: dict[str, tuple[str, _BatchTicket]] = {}
             staged_policy_by_idem: dict[str, tuple[str, _BatchTicket]] = {}
             staged_clock_by_idem: dict[str, tuple[str, _BatchTicket]] = {}
             cobatched_duplicates: list[tuple[_BatchTicket, _BatchTicket]] = []
+
+            def _validator_precheck(
+                cand_envelopes: list[dict[str, Any]],
+                cand_wire: list[dict[str, Any]],
+                expected_substates: dict[str, str],
+            ) -> None:
+                """Run the validators' own verification function before admitting to a block (Ruling 20 S1)."""
+                val_j = clone_journal_in_memory(staged_journal)
+                val_m = staged_meta.clone()
+                try:
+                    execute_verified_envelopes(
+                        genesis=self.genesis,
+                        journal=val_j,
+                        meta=val_m,
+                        envelopes=cand_envelopes,
+                        proposed_txs=cand_wire,
+                        checkpoint_anchor=prev_digest,
+                    )
+                    val_j.verify_conservation()
+                    if replica_substates(val_j, val_m) != expected_substates:
+                        raise TranslationRejected(
+                            ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                            "validator pre-check substates diverged from staged execution",
+                            authenticated=False,
+                        )
+                finally:
+                    val_j.close()
 
             try:
                 for t in remaining_tickets:
                     if t.kind == "op":
                         req: LedgerOpRequest = t.payload
-                        prev_op = staged_ops_by_id.get(req.operation_id)
-                        if prev_op is not None:
-                            if prev_op[0] != t.body_digest:
-                                t.error = LedgerProblemError(
-                                    code="IDEMPOTENCY_KEY_REUSED",
-                                    status=409,
-                                    title="Idempotency Conflict",
-                                    detail=f"operation_id {req.operation_id!r} reused with a different body",
-                                    operation_id=req.operation_id,
-                                )
-                                t.done.set()
-                            else:
-                                cobatched_duplicates.append((t, prev_op[1]))
-                            continue
-                        prev_idem = staged_ops_by_idem.get(t.idempotency_key)
-                        if prev_idem is not None:
-                            if prev_idem[0] != req.operation_id or prev_idem[1] != t.body_digest:
-                                t.error = LedgerProblemError(
-                                    code="IDEMPOTENCY_KEY_REUSED",
-                                    status=409,
-                                    title="Idempotency Conflict",
-                                    detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
-                                    operation_id=req.operation_id,
-                                )
-                                t.done.set()
-                            else:
-                                cobatched_duplicates.append((t, prev_idem[2]))
-                            continue
+                        if t.account_scope != "unauthenticated":
+                            prev_op = staged_ops_by_store.get(t.store_key)
+                            if prev_op is not None:
+                                if prev_op[0] != t.body_digest:
+                                    t.error = LedgerProblemError(
+                                        code="IDEMPOTENCY_KEY_REUSED",
+                                        status=409,
+                                        title="Idempotency Conflict",
+                                        detail=f"operation_id {req.operation_id!r} reused with a different body",
+                                        operation_id=req.operation_id,
+                                    )
+                                    t.done.set()
+                                else:
+                                    cobatched_duplicates.append((t, prev_op[1]))
+                                continue
+                            prev_idem = staged_ops_by_idem.get(t.idem_store_key)
+                            if prev_idem is not None:
+                                if prev_idem[0] != req.operation_id or prev_idem[1] != t.body_digest:
+                                    t.error = LedgerProblemError(
+                                        code="IDEMPOTENCY_KEY_REUSED",
+                                        status=409,
+                                        title="Idempotency Conflict",
+                                        detail=f"Idempotency-Key {t.idempotency_key!r} reused with a different body",
+                                        operation_id=req.operation_id,
+                                    )
+                                    t.done.set()
+                                else:
+                                    cobatched_duplicates.append((t, prev_idem[2]))
+                                continue
+                            if t.record_digest_key is not None:
+                                prev_rec = staged_ops_by_rec.get(t.record_digest_key)
+                                if prev_rec is not None and prev_rec[0] == t.envelope_digest:
+                                    cobatched_duplicates.append((t, prev_rec[1]))
+                                    continue
 
                         # Execute atomically per operation (all hold lines or none).
-                        snap_j = clone_journal_in_memory(staged_journal)
+                        try:
+                            snap_j = clone_journal_in_memory(staged_journal)
+                        except (sqlite3.Error, OSError) as exc:
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         snap_m = staged_meta.clone()
                         try:
                             plan = verify_and_plan_envelope(
@@ -1081,21 +1177,33 @@ class SequencerService:
                             )
                             if not plan.transactions:
                                 # Registration event (obs, royalty_policy, use_receipt, mandate):
-                                # travels inside this block so every validator applies it and
-                                # binds it into the registry compartment digest (Ruling 12, findings 7/12/14).
+                                # verify through validators' own function before admitting (Ruling 20 S1).
+                                cand_envs = [copy.deepcopy(req.envelope)]
+                                _validator_precheck(
+                                    cand_envs,
+                                    [],
+                                    replica_substates(snap_j, snap_m),
+                                )
                                 staged_journal.close()
                                 staged_journal = snap_j
                                 staged_meta = snap_m
-                                block_envelopes.append(copy.deepcopy(req.envelope))
+                                block_envelopes.extend(cand_envs)
                                 block_reg_items.append(
                                     {
+                                        "store_key": t.store_key,
+                                        "account_scope": t.account_scope,
                                         "operation_id": req.operation_id,
                                         "idempotency_key": t.idempotency_key,
+                                        "idem_store_key": t.idem_store_key,
+                                        "record_digest_key": t.record_digest_key,
                                         "body_digest": t.body_digest,
+                                        "envelope_digest": t.envelope_digest,
                                     }
                                 )
-                                staged_ops_by_id[req.operation_id] = (t.body_digest, t)
-                                staged_ops_by_idem[t.idempotency_key] = (req.operation_id, t.body_digest, t)
+                                staged_ops_by_store[t.store_key] = (t.body_digest, t)
+                                staged_ops_by_idem[t.idem_store_key] = (req.operation_id, t.body_digest, t)
+                                if t.record_digest_key is not None:
+                                    staged_ops_by_rec[t.record_digest_key] = (t.envelope_digest, t)
                                 block_tickets.append(t)
                                 continue
 
@@ -1125,6 +1233,16 @@ class SequencerService:
                                     }
                                 )
                             snap_j.verify_conservation()
+                            cand_envs = [*plan.extra_envelopes, copy.deepcopy(req.envelope)]
+                            _validator_precheck(
+                                cand_envs,
+                                op_wire,
+                                replica_substates(snap_j, snap_m),
+                            )
+                        except (sqlite3.Error, OSError) as exc:
+                            snap_j.close()
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         except TranslationIndeterminate as exc:
                             snap_j.close()
                             # Part A.5: INDETERMINATE is never persisted as a final rejection.
@@ -1148,12 +1266,17 @@ class SequencerService:
                                 replayed=False,
                             )
                             # Trust-path finding 8: never persist a refusal for an unauthenticated request.
-                            if exc.authenticated:
+                            if exc.authenticated and t.account_scope != "unauthenticated":
                                 try:
                                     self._store.record_operation(
+                                        store_key=t.store_key,
+                                        account_scope=t.account_scope,
                                         operation_id=req.operation_id,
                                         idempotency_key=t.idempotency_key,
+                                        idem_store_key=t.idem_store_key,
+                                        record_digest_key=None,
                                         body_digest=t.body_digest,
+                                        envelope_digest=t.envelope_digest,
                                         status="REJECTED",
                                         response=rej.model_dump(mode="json"),
                                     )
@@ -1186,27 +1309,33 @@ class SequencerService:
                                 reason_codes=[reason],
                                 replayed=False,
                             )
-                            try:
-                                self._store.record_operation(
-                                    operation_id=req.operation_id,
-                                    idempotency_key=t.idempotency_key,
-                                    body_digest=t.body_digest,
-                                    status="REJECTED",
-                                    response=rej.model_dump(mode="json"),
-                                )
-                            except (sqlite3.Error, OSError) as store_exc:
-                                self._storage_error = f"sequencer store write failed: {store_exc}"
-                                t.error = LedgerProblemError(
-                                    code="INDETERMINATE",
-                                    status=503,
-                                    title="Indeterminate",
-                                    detail=self._storage_error,
-                                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
-                                    operation_id=req.operation_id,
-                                    retryable=True,
-                                )
-                                t.done.set()
-                                continue
+                            if t.account_scope != "unauthenticated":
+                                try:
+                                    self._store.record_operation(
+                                        store_key=t.store_key,
+                                        account_scope=t.account_scope,
+                                        operation_id=req.operation_id,
+                                        idempotency_key=t.idempotency_key,
+                                        idem_store_key=t.idem_store_key,
+                                        record_digest_key=None,
+                                        body_digest=t.body_digest,
+                                        envelope_digest=t.envelope_digest,
+                                        status="REJECTED",
+                                        response=rej.model_dump(mode="json"),
+                                    )
+                                except (sqlite3.Error, OSError) as store_exc:
+                                    self._storage_error = f"sequencer store write failed: {store_exc}"
+                                    t.error = LedgerProblemError(
+                                        code="INDETERMINATE",
+                                        status=503,
+                                        title="Indeterminate",
+                                        detail=self._storage_error,
+                                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                                        operation_id=req.operation_id,
+                                        retryable=True,
+                                    )
+                                    t.done.set()
+                                    continue
                             t.result = rej
                             t.done.set()
                             continue
@@ -1228,21 +1357,28 @@ class SequencerService:
                         )
                         block_op_items.append(
                             {
+                                "store_key": t.store_key,
+                                "account_scope": t.account_scope,
                                 "operation_id": req.operation_id,
                                 "idempotency_key": t.idempotency_key,
+                                "idem_store_key": t.idem_store_key,
+                                "record_digest_key": t.record_digest_key,
                                 "body_digest": t.body_digest,
+                                "envelope_digest": t.envelope_digest,
                                 "primary_tx_id": op_wire[0]["tx_id"],
                                 "primary_tx_digest": op_jrows[0]["tx_digest"],
                                 "primary_leaf_index": op_jrows[0]["leaf_index"],
                                 "contract_digest": contract_digest,
                             }
                         )
-                        staged_ops_by_id[req.operation_id] = (t.body_digest, t)
-                        staged_ops_by_idem[t.idempotency_key] = (req.operation_id, t.body_digest, t)
+                        staged_ops_by_store[t.store_key] = (t.body_digest, t)
+                        staged_ops_by_idem[t.idem_store_key] = (req.operation_id, t.body_digest, t)
+                        if t.record_digest_key is not None:
+                            staged_ops_by_rec[t.record_digest_key] = (t.envelope_digest, t)
                         block_tickets.append(t)
 
                     elif t.kind == "policy":
-                        prev_pol = staged_policy_by_idem.get(t.idempotency_key)
+                        prev_pol = staged_policy_by_idem.get(t.idem_store_key)
                         if prev_pol is not None:
                             if prev_pol[0] != t.body_digest:
                                 t.error = LedgerProblemError(
@@ -1256,7 +1392,11 @@ class SequencerService:
                                 cobatched_duplicates.append((t, prev_pol[1]))
                             continue
                         pol_req: PolicyUpdateRequest = t.payload
-                        snap_j = clone_journal_in_memory(staged_journal)
+                        try:
+                            snap_j = clone_journal_in_memory(staged_journal)
+                        except (sqlite3.Error, OSError) as exc:
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         snap_m = staged_meta.clone()
                         try:
                             pol_plan: PolicyUpdatePlan = verify_and_plan_policy_update(
@@ -1286,6 +1426,15 @@ class SequencerService:
                             apply_policy_plan_metadata(snap_m, pol_plan)
                             tx_dig = digest_text(record_digest("ledger.transaction", wire))
                             l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
+                            _validator_precheck(
+                                list(pol_plan.wrapped_envelopes),
+                                [wire],
+                                replica_substates(snap_j, snap_m),
+                            )
+                        except (sqlite3.Error, OSError) as exc:
+                            snap_j.close()
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         except TranslationRejected as exc:
                             snap_j.close()
                             t.error = LedgerProblemError.from_reason(exc.reason, exc.detail)
@@ -1335,11 +1484,12 @@ class SequencerService:
                             {
                                 "account_id": pol_plan.account_id,
                                 "idempotency_key": t.idempotency_key,
+                                "idem_store_key": t.idem_store_key,
                                 "body_digest": t.body_digest,
                                 "unresolved_effects_digest": unresolved,
                             }
                         )
-                        staged_policy_by_idem[t.idempotency_key] = (t.body_digest, t)
+                        staged_policy_by_idem[t.idem_store_key] = (t.body_digest, t)
                         block_tickets.append(t)
 
                     elif t.kind == "clock":
@@ -1357,7 +1507,11 @@ class SequencerService:
                                 cobatched_duplicates.append((t, prev_clk[1]))
                             continue
                         clk_req: ClockAdvanceRequest = t.payload
-                        snap_j = clone_journal_in_memory(staged_journal)
+                        try:
+                            snap_j = clone_journal_in_memory(staged_journal)
+                        except (sqlite3.Error, OSError) as exc:
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         snap_m = staged_meta.clone()
                         prev_epoch = snap_j.clock()
                         try:
@@ -1371,6 +1525,10 @@ class SequencerService:
                                 )
                             )
                             new_epoch = snap_j.clock()
+                        except (sqlite3.Error, OSError) as exc:
+                            snap_j.close()
+                            _fail_storage_batch(exc, cobatched_duplicates)
+                            return
                         except (ClockRejected, JournalError, TranslationRejected) as exc:
                             snap_j.close()
                             t.error = ServiceProblemError(
@@ -1556,11 +1714,11 @@ class SequencerService:
             # Block is final! Deliver responses to every waiting caller.
             for t in block_tickets:
                 if t.kind == "op":
-                    stored = self._store.get_operation(t.payload.operation_id)
+                    stored = self._store.get_operation_by_store_key(t.store_key)
                     assert stored is not None
                     t.result = LedgerOpResponse.model_validate(stored.response)
                 elif t.kind == "policy":
-                    stored_p = self._store.get_policy_update(t.idempotency_key)
+                    stored_p = self._store.get_policy_update(t.idem_store_key)
                     assert stored_p is not None
                     t.result = PolicyUpdateResponse.model_validate(stored_p[1])
                 elif t.kind == "clock":
@@ -1571,7 +1729,9 @@ class SequencerService:
 
             for dup, primary in cobatched_duplicates:
                 if dup.kind == "op" and isinstance(primary.result, LedgerOpResponse):
-                    dup.result = primary.result.model_copy(update={"replayed": True})
+                    dup.result = primary.result.model_copy(
+                        update={"operation_id": dup.payload.operation_id, "replayed": True}
+                    )
                 else:
                     dup.result = primary.result
                 dup.error = primary.error
@@ -1579,8 +1739,10 @@ class SequencerService:
 
     def _try_resolve_idempotent_locked(self, t: _BatchTicket) -> bool:
         if t.kind == "op":
+            if t.account_scope == "unauthenticated":
+                return False
             req: LedgerOpRequest = t.payload
-            stored = self._store.get_operation(req.operation_id)
+            stored = self._store.get_operation_by_store_key(t.store_key)
             if stored is not None:
                 if stored.body_digest != t.body_digest:
                     t.error = LedgerProblemError(
@@ -1595,7 +1757,7 @@ class SequencerService:
                     t.result = resp.model_copy(update={"replayed": True})
                 t.done.set()
                 return True
-            by_idem = self._store.get_operation_by_idem(t.idempotency_key)
+            by_idem = self._store.get_operation_by_idem_key(t.idem_store_key)
             if by_idem is not None:
                 if by_idem.body_digest != t.body_digest or by_idem.operation_id != req.operation_id:
                     t.error = LedgerProblemError(
@@ -1610,10 +1772,19 @@ class SequencerService:
                     t.result = resp.model_copy(update={"replayed": True})
                 t.done.set()
                 return True
+            if t.record_digest_key is not None:
+                by_rec = self._store.get_operation_by_record_digest_key(t.record_digest_key)
+                if by_rec is not None and by_rec.envelope_digest == t.envelope_digest:
+                    resp = LedgerOpResponse.model_validate(by_rec.response)
+                    t.result = resp.model_copy(
+                        update={"operation_id": req.operation_id, "replayed": True}
+                    )
+                    t.done.set()
+                    return True
             return False
 
         if t.kind == "policy":
-            stored_p = self._store.get_policy_update(t.idempotency_key)
+            stored_p = self._store.get_policy_update(t.idem_store_key)
             if stored_p is not None:
                 if stored_p[0] != t.body_digest:
                     t.error = LedgerProblemError(
@@ -1654,7 +1825,8 @@ class SequencerService:
         *,
         idempotency_key: str,
     ) -> LedgerOpResponse:
-        # R2: refuse caller operation_ids inside the reserved ledger-derived namespace.
+        # R2 / Ruling 20 (second line of defense): refuse caller operation_ids inside reserved sys: prefix,
+        # both on the wrapper AND inside every signature block's signed context (S1).
         try:
             validate_caller_operation_id(body.operation_id)
         except TranslationRejected as exc:
@@ -1665,12 +1837,27 @@ class SequencerService:
                 replayed=False,
             )
 
-        # Trust-path finding 8: verify wrapper operation_id matches signed context BEFORE
-        # touching the operation store so a mismatched request can never poison or collide.
         raw_att = body.envelope.get("att") if isinstance(body.envelope, Mapping) else None
         raw_type = body.envelope.get("type") if isinstance(body.envelope, Mapping) else None
         if isinstance(raw_att, list) and raw_att:
-            if len(raw_att) == 1 or raw_type == "dispute.disposition":
+            for sig_blk in raw_att:
+                if isinstance(sig_blk, Mapping):
+                    blk_ctx = sig_blk.get("ctx")
+                    if isinstance(blk_ctx, Mapping) and "operation_id" in blk_ctx:
+                        try:
+                            validate_caller_operation_id(str(blk_ctx["operation_id"]))
+                        except TranslationRejected as exc:
+                            return LedgerOpResponse(
+                                operation_id=body.operation_id,
+                                status="REJECTED",
+                                reason_codes=[exc.reason],
+                                replayed=False,
+                            )
+            # Trust-path finding 8: verify wrapper operation_id matches signed context BEFORE
+            # touching the operation store so a mismatched request can never poison or collide.
+            # Ruling 20 (S7): cold-root-signed auth.mandate is submitted by the owner's node
+            # under its own registration op id and keyed by record digest, so it is exempt.
+            if (len(raw_att) == 1 and raw_type != "auth.mandate") or raw_type == "dispute.disposition":
                 for sig_blk in raw_att:
                     if isinstance(sig_blk, Mapping):
                         blk_ctx = sig_blk.get("ctx")
@@ -1683,45 +1870,58 @@ class SequencerService:
                                     replayed=False,
                                 )
 
+        account_scope, rec_seed = extract_envelope_scope(body.envelope)
+        store_key = derive_op_store_key(account_scope, body.operation_id)
+        idem_store_key = derive_idem_store_key(account_scope, idempotency_key)
+        rec_key = derive_op_store_key(account_scope, rec_seed) if rec_seed is not None else None
+        env_digest = _req_digest("wwap.envelope", body.envelope)
         req_dig = _req_digest(
             "wwap.envelope",
             {"operation_id": body.operation_id, "envelope": body.envelope},
         )
-        # Fast-path idempotency check before batching (replays post nothing!).
+        # Fast-path account-scoped idempotency check before batching (replays post nothing! S14/S7).
         with self._cut_lock:
-            existing = self._store.get_operation(body.operation_id)
-            if existing is not None:
-                if existing.body_digest != req_dig:
-                    raise LedgerProblemError(
-                        code="IDEMPOTENCY_KEY_REUSED",
-                        status=409,
-                        title="Idempotency Conflict",
-                        detail=f"operation_id {body.operation_id!r} reused with a different body",
-                        operation_id=body.operation_id,
-                    )
-                resp = LedgerOpResponse.model_validate(existing.response)
-                return resp.model_copy(update={"replayed": True})
-            by_idem = self._store.get_operation_by_idem(idempotency_key)
-            if by_idem is not None:
-                if by_idem.body_digest != req_dig or by_idem.operation_id != body.operation_id:
-                    raise LedgerProblemError(
-                        code="IDEMPOTENCY_KEY_REUSED",
-                        status=409,
-                        title="Idempotency Conflict",
-                        detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
-                        operation_id=body.operation_id,
-                    )
-                resp = LedgerOpResponse.model_validate(by_idem.response)
-                return resp.model_copy(update={"replayed": True})
+            if account_scope != "unauthenticated":
+                existing = self._store.get_operation_by_store_key(store_key)
+                if existing is not None:
+                    if existing.body_digest != req_dig:
+                        raise LedgerProblemError(
+                            code="IDEMPOTENCY_KEY_REUSED",
+                            status=409,
+                            title="Idempotency Conflict",
+                            detail=f"operation_id {body.operation_id!r} reused with a different body",
+                            operation_id=body.operation_id,
+                        )
+                    resp = LedgerOpResponse.model_validate(existing.response)
+                    return resp.model_copy(update={"replayed": True})
+                by_idem = self._store.get_operation_by_idem_key(idem_store_key)
+                if by_idem is not None:
+                    if by_idem.body_digest != req_dig or by_idem.operation_id != body.operation_id:
+                        raise LedgerProblemError(
+                            code="IDEMPOTENCY_KEY_REUSED",
+                            status=409,
+                            title="Idempotency Conflict",
+                            detail=f"Idempotency-Key {idempotency_key!r} reused with a different body",
+                            operation_id=body.operation_id,
+                        )
+                    resp = LedgerOpResponse.model_validate(by_idem.response)
+                    return resp.model_copy(update={"replayed": True})
+                if rec_key is not None:
+                    by_rec = self._store.get_operation_by_record_digest_key(rec_key)
+                    if by_rec is not None and by_rec.envelope_digest == env_digest:
+                        resp = LedgerOpResponse.model_validate(by_rec.response)
+                        return resp.model_copy(
+                            update={"operation_id": body.operation_id, "replayed": True}
+                        )
 
             # Check if this operation is already inside a frozen pending proposal.
             pending = self._store.get_pending_proposal()
-            if pending is not None:
+            if pending is not None and account_scope != "unauthenticated":
                 pending_items = list(pending.bundle.get("op_items", [])) + list(
                     pending.bundle.get("reg_items", [])
                 )
                 for pitem in pending_items:
-                    if pitem["operation_id"] == body.operation_id:
+                    if pitem.get("store_key") == store_key:
                         if pitem["body_digest"] != req_dig:
                             raise LedgerProblemError(
                                 code="IDEMPOTENCY_KEY_REUSED",
@@ -1753,7 +1953,7 @@ class SequencerService:
                                 operation_id=body.operation_id,
                                 retryable=True,
                             )
-                        now_stored = self._store.get_operation(body.operation_id)
+                        now_stored = self._store.get_operation_by_store_key(store_key)
                         assert now_stored is not None
                         return LedgerOpResponse.model_validate(now_stored.response)
 
@@ -1770,6 +1970,11 @@ class SequencerService:
             body_digest=req_dig,
             payload=body,
             wait_ms=effective_wait,
+            account_scope=account_scope,
+            store_key=store_key,
+            idem_store_key=idem_store_key,
+            record_digest_key=rec_key,
+            envelope_digest=env_digest,
         )
         return self._enqueue_and_wait(ticket)
 
@@ -1779,6 +1984,9 @@ class SequencerService:
         *,
         idempotency_key: str,
     ) -> PolicyUpdateResponse:
+        raw_acct = body.body.get("account_id", "") if isinstance(body.body, Mapping) else ""
+        account_scope = f"acct:{raw_acct}"
+        idem_store_key = derive_idem_store_key(account_scope, idempotency_key)
         req_dig = _req_digest(
             "auth.policy_update",
             {
@@ -1789,7 +1997,7 @@ class SequencerService:
             },
         )
         with self._cut_lock:
-            existing = self._store.get_policy_update(idempotency_key)
+            existing = self._store.get_policy_update(idem_store_key)
             if existing is not None:
                 if existing[0] != req_dig:
                     raise LedgerProblemError(
@@ -1811,6 +2019,8 @@ class SequencerService:
             body_digest=req_dig,
             payload=body,
             wait_ms=effective_wait,
+            account_scope=account_scope,
+            idem_store_key=idem_store_key,
         )
         return self._enqueue_and_wait(ticket)
 
@@ -1871,17 +2081,37 @@ class SequencerService:
 
     def get_healthz(self) -> SequencerHealthResponse:
         with self._cut_lock:
-            latest = self._store.latest_checkpoint()
-            pending = self._store.get_pending_proposal()
-            halted = self._store.get_halted_state()
-            epoch = self._journal.clock()
+            read_failed = False
+            latest: tuple[int, str, dict[str, Any]] | None = None
+            pending: StoredPendingProposal | None = None
+            halted: dict[str, Any] | None = None
+            epoch = 0
+            try:
+                latest = self._store.latest_checkpoint()
+                pending = self._store.get_pending_proposal()
+                halted = self._store.get_halted_state()
+                epoch = self._journal.clock()
+            except (sqlite3.Error, OSError):
+                # Ruling 20 (S10): failed read degrades ONLY this health answer, never latches.
+                read_failed = True
             healthy = (
-                latest is not None
+                not read_failed
+                and latest is not None
                 and pending is None
                 and halted is None
                 and self._storage_error is None
             )
             status = "ok" if healthy else "degraded"
+            extra_fields: dict[str, Any] = {}
+            if halted is not None:
+                if "halted_sequence" in SequencerHealthResponse.model_fields:
+                    extra_fields["halted_sequence"] = format_index(int(halted["sequence"]))
+                if "halted_body_digest" in SequencerHealthResponse.model_fields:
+                    extra_fields["halted_body_digest"] = str(halted["body_digest"])
+                if "halted_reason_codes" in SequencerHealthResponse.model_fields:
+                    extra_fields["halted_reason_codes"] = [
+                        ReasonCode(c) for c in halted["reason_codes"]
+                    ]
             return SequencerHealthResponse(
                 status=status,
                 issuer=self.genesis.ledger.issuer,
@@ -1890,6 +2120,7 @@ class SequencerService:
                 latest_checkpoint_digest=None if latest is None else latest[1],
                 validator_set_digest=self.genesis.validators.validator_set_digest,
                 threshold=self.genesis.validators.threshold,
+                **extra_fields,
             )
 
     def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:

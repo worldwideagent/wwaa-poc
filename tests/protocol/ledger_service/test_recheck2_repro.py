@@ -165,10 +165,12 @@ def _sign_bilateral_disposition(
             "asset_id": FIXTURE_ASSET_ID,
             "exponent": FIXTURE_ASSET_EXPONENT,
             "held_amount": str(held_amount),
+            "claimant_authority_id": "alex",
+            "respondent_authority_id": "sam",
             "awards": awards,
             "release_amount": str(release_amount),
             "case_cost": "0",
-            "decision_basis_digest": digest_text(digest("wwaa-poc/v1/dispute.disposition", case_id.encode())),
+            "basis_digest": digest_text(digest("wwaa-poc/v1/dispute.disposition", case_id.encode())),
         },
     )
     att: list[dict[str, Any]] = []
@@ -216,7 +218,6 @@ def _sign_bilateral_disposition(
     )
 
 
-@pytest.mark.xfail(strict=True, reason="S1: two-sig obs.statement with sys: ctx.operation_id halts sequencer")
 def test_s1_two_sig_observation_with_sys_prefix_ctx_id_refused_without_halt(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -254,7 +255,6 @@ def test_s1_two_sig_observation_with_sys_prefix_ctx_id_refused_without_halt(
         assert clk.new_epoch == "1"
 
 
-@pytest.mark.xfail(strict=True, reason="S2: non-policy blocks leave account policy_state.checkpoint_digest stale")
 def test_s2_account_status_checkpoint_anchor_moves_after_non_policy_block_and_gate_allows(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
@@ -401,7 +401,6 @@ def test_s2_account_status_checkpoint_anchor_moves_after_non_policy_block_and_ga
             assert vsvc._meta.state_digest() == seq_reg, f"{vid} registry diverged after non-policy block"  # noqa: SLF001
 
 
-@pytest.mark.xfail(strict=True, reason="S5: operation_id='sys' + hold_id suffix collides with sys: derived tx_id and stops clock")
 def test_s5_operation_id_sys_plus_hold_id_cannot_collide_with_derived_tx_id_or_stop_clock(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -488,7 +487,6 @@ def test_s5_operation_id_sys_plus_hold_id_cannot_collide_with_derived_tx_id_or_s
         assert client.get_ledger_hold("hold-s5-victim").state == "RELEASED"
 
 
-@pytest.mark.xfail(strict=True, reason="S6: caller Idempotency-Key can collide with slice-limit idem_key and stop clock")
 def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -551,10 +549,15 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
                     "term_cid": cid_v,
                     "hold_id": hid,
                     "claimant_authority_id": "alex",
+                    "respondent_authority_id": "sam",
+                    "alleged_rule": "poc:rule",
                     "asset_id": FIXTURE_ASSET_ID,
                     "exponent": FIXTURE_ASSET_EXPONENT,
                     "held_amount": "10000000",
-                    "reason": "s6 freeze",
+                    "evidence_digest": digest_text(
+                        digest("wwaa-poc/v1/dispute.case_intent", cid.encode("ascii"))
+                    ),
+                    "opened_at": "0",
                 },
             )
             assert (
@@ -636,7 +639,6 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
         assert client.get_ledger_hold("hold-s6-victim").state == "RELEASED"
 
 
-@pytest.mark.xfail(strict=True, reason="S7: owner-node-shaped auth.mandate with delegate audience is refused and replay hits NONCE_REPLAY")
 def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -787,7 +789,6 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
         assert obs_res.status in ("ACCEPTED", "FINAL")
 
 
-@pytest.mark.xfail(strict=True, reason="S9: sqlite3.Error in late _bind_genesis_locked raises HTTP 500 and leaves health ok")
 def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
     crypto_rig: SessionCryptoRig,
     tmp_path: Path,
@@ -836,7 +837,6 @@ def test_s9_late_genesis_bind_storage_error_returns_503_and_degraded_health(
         svc.close()
 
 
-@pytest.mark.xfail(strict=True, reason="S10: transient read error in get_healthz latches _storage_error and blocks future votes")
 def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -895,7 +895,6 @@ def test_s10_transient_healthz_read_error_does_not_latch_or_block_votes(
             ledger._sequencer._store.latest_checkpoint = orig_latest  # type: ignore[method-assign]  # noqa: SLF001
 
 
-@pytest.mark.xfail(strict=True, reason="S11: sqlite3.Error during clone_journal_in_memory raises HTTP 500 on validator and sequencer")
 def test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unavailable_and_degraded(
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
@@ -1002,7 +1001,6 @@ def test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unav
             assert ledger.client.get_healthz().status == "degraded"
 
 
-@pytest.mark.xfail(strict=True, reason="S14: operation_id and Idempotency-Key are global instead of account-scoped")
 def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_by_digest(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -1119,7 +1117,6 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
         assert _snapshot_state(ledger) == snap_obs
 
 
-@pytest.mark.xfail(strict=True, reason="S15: validator copies caller tx_id and idem_key from proposal instead of re-deriving")
 def test_s15_validator_refuses_proposal_with_altered_caller_tx_id_or_idem_key(
     crypto_rig: SessionCryptoRig,
 ) -> None:

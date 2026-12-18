@@ -143,7 +143,7 @@ def _assert_replicas_and_conservation(ledger: Any) -> None:
             for posting in tx["postings"]:
                 amt = parse_amount(posting["amount"])
                 asset = str(posting["asset_id"])
-                totals[asset] += amt if posting["side"] == "CREDIT" else -amt
+                totals[asset] += amt if posting["direction"] == "CREDIT" else -amt
             for asset, net in totals.items():
                 assert net == 0, f"block {h} tx {tx['tx_id']} unbalanced for {asset}: {net}"
 
@@ -239,10 +239,6 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
     return mandate_env, digest_text(record_digest("auth.mandate", mandate_body))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ruling 20 differential property test: exposes S1/S5/S6/S14/S15 defects before Round 4 fixes",
-)
 @settings(
     max_examples=_configured_examples(),
     deadline=None,
@@ -380,18 +376,25 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 if open_candidates:
                     target_h = open_candidates[0]
                     amt = target_h["principal"] if full_slice else target_h["principal"] // 2
+                    cid_lbl = f"case-p-{step_idx}-{secrets.token_hex(2)}"
+                    cur_ep_frz = parse_index(client.get_healthz().current_epoch)
                     frz = validate(
                         "dispute.case_intent",
                         {
                             "schema": "wwaa-poc/dispute.case_intent/1",
-                            "case_id": f"case-p-{step_idx}-{secrets.token_hex(2)}",
+                            "case_id": cid_lbl,
                             "term_cid": target_h["term_cid"],
                             "hold_id": target_h["hold_id"],
                             "claimant_authority_id": "alex",
+                            "respondent_authority_id": "sam",
+                            "alleged_rule": "poc:rule",
                             "asset_id": FIXTURE_ASSET_ID,
                             "exponent": FIXTURE_ASSET_EXPONENT,
                             "held_amount": str(amt),
-                            "reason": "prop freeze",
+                            "evidence_digest": digest_text(
+                                digest("wwaa-poc/v1/dispute.case_intent", cid_lbl.encode("ascii"))
+                            ),
+                            "opened_at": str(cur_ep_frz),
                         },
                     )
                     snap_before = _snapshot_state(ledger, holds=all_hids)

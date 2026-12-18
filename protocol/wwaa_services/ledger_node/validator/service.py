@@ -41,7 +41,6 @@ from wwaa_ledger.checkpoint import build_checkpoint, verify_checkpoint
 from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.state import substate_digests
-from wwaa_ledger.txtypes import LedgerOp
 
 from wwaa_services.bootstrap.genesis import Genesis, GenesisError
 from wwaa_services.bootstrap.genesis import load as load_genesis
@@ -189,6 +188,11 @@ class ValidatorService:
             if raise_on_error:
                 raise
             return
+        except (sqlite3.Error, OSError) as exc:
+            self._storage_error = f"validator identity bind storage error: {exc}"
+            if raise_on_error:
+                raise RuntimeError(self._storage_error) from exc
+            return
 
         # Ensure journal enforces Amendment 4 LEDGER_PRINCIPAL.
         self._journal._ledger_principal = LEDGER_PRINCIPAL  # noqa: SLF001
@@ -217,10 +221,18 @@ class ValidatorService:
         try:
             pending = self._vote_store.get_pending_final()
         except (sqlite3.Error, OSError) as exc:
-            self._storage_error = f"failed to read pending final: {exc}"
+            msg = f"failed to read pending final: {exc}"
             if raise_on_corruption:
-                raise RuntimeError(self._storage_error) from exc
-            return
+                raise RuntimeError(msg) from exc
+            # Ruling 20 (S10): transient read error fails this request without latching _storage_error.
+            raise LedgerProblemError(
+                code="VERIFICATION_UNAVAILABLE",
+                status=503,
+                title="Replica Read Unavailable",
+                detail=msg,
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                retryable=True,
+            ) from exc
         if pending is None:
             return
         actual_j = substate_digests(self._journal)
@@ -304,12 +316,12 @@ class ValidatorService:
                 retryable=False,
             ) from exc
         self._bind_genesis_locked(loaded, raise_on_error=False)
-        if self._replica_error is not None or self._meta is None:
+        if self._replica_error is not None or self._storage_error is not None or self._meta is None:
             raise LedgerProblemError(
                 code="VERIFICATION_UNAVAILABLE",
                 status=503,
                 title="Validator Identity or Replica Error",
-                detail=self._replica_error or "validator not initialized",
+                detail=self._storage_error or self._replica_error or "validator not initialized",
                 reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                 retryable=False,
             )
@@ -325,13 +337,15 @@ class ValidatorService:
 
     def get_healthz(self) -> ValidatorHealthResponse:
         with self._lock:
+            read_failed = False
             try:
                 head = self._vote_store.head()
                 head_seq = "0" if head is None else format_index(head.sequence)
                 head_digest = None if head is None else head.body_digest
                 pending_exists = self._vote_store.get_pending_final() is not None
-            except (sqlite3.Error, OSError) as exc:
-                self._storage_error = f"validator health read failed: {exc}"
+            except (sqlite3.Error, OSError):
+                # Ruling 20 (S10): a failed read in get_healthz degrades ONLY this answer, never latches.
+                read_failed = True
                 head_seq = "0"
                 head_digest = None
                 pending_exists = True
@@ -342,7 +356,8 @@ class ValidatorService:
             status = (
                 "degraded"
                 if (
-                    self._replica_error is not None
+                    read_failed
+                    or self._replica_error is not None
                     or self._storage_error is not None
                     or pending_exists
                     or key_mismatch
@@ -464,7 +479,13 @@ class ValidatorService:
                 )
 
             # 4. Re-execute every transaction on an isolated staged replica copy.
-            staged_journal = clone_journal_in_memory(self._journal)
+            try:
+                staged_journal = clone_journal_in_memory(self._journal)
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"validator replica clone failed: {exc}"
+                return self._reject_proposal(
+                    body, ReasonCode.VERIFICATION_UNAVAILABLE, self._storage_error
+                )
             staged_meta = meta.clone()
             keep_staged = False
             prior_leaves = staged_meta.history_leaves()
@@ -494,6 +515,12 @@ class ValidatorService:
                     log_namespace=genesis.ledger.log_namespace,
                     branch_id=genesis.ledger.branch_id,
                     genesis_sequence=0,
+                )
+            except (sqlite3.Error, OSError) as exc:
+                staged_journal.close()
+                self._storage_error = f"validator replica execution storage error: {exc}"
+                return self._reject_proposal(
+                    body, ReasonCode.VERIFICATION_UNAVAILABLE, self._storage_error
                 )
             except TranslationRejected as exc:
                 staged_journal.close()
@@ -722,7 +749,18 @@ class ValidatorService:
                 precomputed_substates: dict[str, str] | None = cached[5]
             else:
                 self._clear_staged_cache_locked()
-                staged_journal = clone_journal_in_memory(self._journal)
+                try:
+                    staged_journal = clone_journal_in_memory(self._journal)
+                except (sqlite3.Error, OSError) as exc:
+                    self._storage_error = f"validator final replica clone failed at {seq}: {exc}"
+                    return ValidatorFinalResponse(
+                        validator_id=self.validator_id,
+                        sequence=format_index(seq),
+                        body_digest=finalized.body_digest,
+                        applied=False,
+                        head_sequence=cur_head_seq_str,
+                        reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    )
                 staged_meta = meta.clone()
                 precomputed_substates = None
             try:
@@ -751,18 +789,12 @@ class ValidatorService:
                         head_sequence=cur_head_seq_str,
                         reason_codes=[ReasonCode.PAYLOAD_DIGEST_MISMATCH],
                     )
-                # R14: patch checkpoint_digest ONLY for accounts whose POLICY_UPDATE ran in this block
-                # (identical to sequencer/service.py).
-                updated_policy_accounts = {
-                    str(tx["principal_id"])
-                    for tx in proposal.transactions
-                    if tx["op"] == LedgerOp.POLICY_UPDATE.value
-                }
-                for acct_id in updated_policy_accounts:
-                    if acct_id in staged_meta.account_policy_states:
-                        staged_meta.account_policy_states[acct_id]["checkpoint_digest"] = (
-                            finalized.body_digest
-                        )
+                # Ruling 20 (S2): every account's checkpoint anchor moves with every final block,
+                # identically on sequencer and validators; any POLICY_UPDATE in this block applies on top.
+                for acct_id in sorted(staged_meta.account_policy_states):
+                    staged_meta.account_policy_states[acct_id]["checkpoint_digest"] = (
+                        finalized.body_digest
+                    )
                 finalized_dict = finalized.to_dict()
                 meta_dict = staged_meta.to_dict()
                 issued_at_int = parse_index(finalized.body["issued_at"])
