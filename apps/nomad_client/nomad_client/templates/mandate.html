@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/amount.html" import show as amount %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Mandate &amp; Budget</h1>
@@ -20,32 +21,34 @@
       <dt>Policy epoch</dt>
       <dd class="nm-mono">E={{ principal.policy_epoch }}</dd>
     </div>
+    {% if principal.budget %}
     <div class="nm-kv-row">
       <dt>Budget cap</dt>
-      <dd class="nm-amount">{{ principal.budget.cap_micro | knc }}</dd>
+      <dd>{{ amount(principal.budget.cap_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
       <dt>Settled</dt>
-      <dd class="nm-amount">{{ principal.budget.settled_micro | knc_short }}</dd>
+      <dd>{{ amount(principal.budget.settled_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
       <dt>Active holds</dt>
-      <dd class="nm-amount">{{ principal.budget.active_holds_micro | knc_short }}</dd>
+      <dd>{{ amount(principal.budget.active_holds_micro) }}</dd>
     </div>
     {% if principal.budget.carry_buffers_micro is not none %}
     <div class="nm-kv-row">
       <dt>Carry buffers</dt>
-      <dd class="nm-amount">{{ principal.budget.carry_buffers_micro | knc_short }}</dd>
+      <dd>{{ amount(principal.budget.carry_buffers_micro) }}</dd>
     </div>
     {% endif %}
     <div class="nm-kv-row">
       <dt>Unknown reserved</dt>
-      <dd class="nm-amount">{{ principal.budget.unknown_reserved_micro | knc_short }}</dd>
+      <dd>{{ amount(principal.budget.unknown_reserved_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
       <dt>Remaining budget</dt>
-      <dd class="nm-amount">{{ principal.budget.remaining_micro | knc_short }}</dd>
+      <dd>{{ amount(principal.budget.remaining_micro) }}</dd>
     </div>
+    {% endif %}
   </dl>
 </section>
 
@@ -57,14 +60,16 @@
     <span class="nm-badge">Epoch E={{ m.policy_epoch }}</span>
   </div>
   <dl class="nm-kv">
+    {% if m.max_budget_micro %}
     <div class="nm-kv-row">
       <dt>Cap</dt>
-      <dd class="nm-amount">{{ m.max_budget_micro | knc_short }}</dd>
+      <dd>{{ amount(m.max_budget_micro) }}</dd>
     </div>
+    {% endif %}
     {% if m.max_dispute_slice_micro %}
     <div class="nm-kv-row">
       <dt>Max dispute slice</dt>
-      <dd class="nm-amount">{{ m.max_dispute_slice_micro | knc_short }}</dd>
+      <dd>{{ amount(m.max_dispute_slice_micro) }}</dd>
     </div>
     {% endif %}
     <div class="nm-kv-row">

@@ -54,6 +54,17 @@ class NodeMeta(BaseModel):
     capabilities: list[str]
 
 
+class AmountView(BaseModel):
+    """One node-written display amount with its API response provenance."""
+
+    model_config = ConfigDict(frozen=True)
+
+    amount: str
+    display: str
+    node_route: str
+    node_pointer: str
+
+
 class BudgetBreakdown(BaseModel):
     """Node-computed mandate budget breakdown; every figure is a micro-unit string."""
 
@@ -61,13 +72,13 @@ class BudgetBreakdown(BaseModel):
 
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    cap_micro: str
-    settled_micro: str
-    active_holds_micro: str
-    carry_buffers_micro: str | None
-    fees_micro: str | None
-    unknown_reserved_micro: str
-    remaining_micro: str
+    cap_micro: AmountView
+    settled_micro: AmountView
+    active_holds_micro: AmountView
+    carry_buffers_micro: AmountView | None
+    fees_micro: AmountView | None
+    unknown_reserved_micro: AmountView
+    remaining_micro: AmountView
 
 
 class MandateView(BaseModel):
@@ -82,8 +93,8 @@ class MandateView(BaseModel):
     denied_actions: list[str]
     allowed_purposes: list[str]
     allowed_data_scopes: list[str]
-    max_budget_micro: str
-    max_dispute_slice_micro: str | None = None
+    max_budget_micro: AmountView | None
+    max_dispute_slice_micro: AmountView | None = None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     expires_at: str
@@ -105,7 +116,7 @@ class PrincipalState(BaseModel):
     previous_client_fenced: bool | None
     previous_delegate_key_id: str | None = None
     mandates: list[MandateView]
-    budget: BudgetBreakdown
+    budget: BudgetBreakdown | None
     node_id: str | None = None
 
 
@@ -117,9 +128,9 @@ class BalanceView(BaseModel):
     kind: str
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    booked_micro: str
+    booked_micro: AmountView
     ref_epoch: int
-    live_micro: str
+    live_micro: AmountView
 
 
 class HoldView(BaseModel):
@@ -132,13 +143,13 @@ class HoldView(BaseModel):
     counterparty_id: str | None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    principal_micro: str
-    carry_buffer_micro: str
-    total_locked_micro: str
-    live_value_micro: str
-    undisputed_micro: str | None
-    frozen_slice_micro: str | None
-    lien_micro: str | None
+    principal_micro: AmountView
+    carry_buffer_micro: AmountView
+    total_locked_micro: AmountView
+    live_value_micro: AmountView
+    undisputed_micro: AmountView | None
+    frozen_slice_micro: AmountView | None
+    lien_micro: AmountView | None
     state: str
     max_hold_epochs: int
     dispute_id: str | None = None
@@ -198,7 +209,7 @@ class OperationView(BaseModel):
     reason_codes: list[str] = Field(default_factory=list)
     term_cid: str | None = None
     action_intent_digest: str | None
-    exposure_micro: str | None = None
+    exposure_micro: AmountView | None = None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     receipt_digests: list[str] = Field(default_factory=list)
@@ -269,7 +280,7 @@ class LiabilityView(BaseModel):
     label: str
     kind: str
     reference_id: str
-    amount_micro: str | None = None
+    amount_micro: AmountView | None = None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
     status: str
@@ -372,7 +383,7 @@ class ReceiptLineItem(BaseModel):
 
     label: str
     party: str
-    amount_micro: str
+    amount_micro: AmountView
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
 
@@ -390,11 +401,11 @@ class ReceiptView(BaseModel):
     status_label: str
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    total_locked_micro: str
-    payout_to_host_micro: str | None
-    refund_to_guest_micro: str | None
-    demurrage_to_commons_micro: str | None
-    net_guest_cost_micro: str
+    total_locked_micro: AmountView
+    payout_to_host_micro: AmountView | None
+    refund_to_guest_micro: AmountView | None
+    demurrage_to_commons_micro: AmountView | None
+    net_guest_cost_micro: AmountView
     line_items: list[ReceiptLineItem]
     bom: SpineBomView
 
@@ -421,13 +432,13 @@ class StayView(BaseModel):
     dispute_open: bool
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    principal_micro: str
-    carry_buffer_micro: str | None
-    total_locked_micro: str
-    undisputed_micro: str | None
-    frozen_slice_micro: str | None
-    remaining_hold_after_checkout_micro: str | None = None
-    checkout_demurrage_micro: str | None = None
+    principal_micro: AmountView
+    carry_buffer_micro: AmountView | None
+    total_locked_micro: AmountView
+    undisputed_micro: AmountView | None
+    frozen_slice_micro: AmountView | None
+    remaining_hold_after_checkout_micro: AmountView | None = None
+    checkout_demurrage_micro: AmountView | None = None
     checkout_block_seq: int | None = None
     sealed_id: str | None = None
     receipt_id: str | None = None
@@ -439,25 +450,35 @@ class DisputeView(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     dispute_id: str
-    stay_id: str
+    stay_id: str | None
     hold_id: str
     term_cid: str
     reason: str
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    total_hold_micro: str
-    undisputed_micro: str
-    frozen_slice_micro: str
+    total_hold_micro: AmountView | None
+    undisputed_micro: AmountView | None
+    frozen_slice_micro: AmountView
     pinned_rule_summary: str
-    pinned_min_refund_micro: str
-    pinned_max_refund_micro: str
-    proposed_refund_principal_micro: str
-    proposed_refund_live_micro: str
-    proposed_host_award_micro: str
-    proposed_demurrage_micro: str
-    within_pinned_limits: bool
+    pinned_min_refund_micro: AmountView | None
+    pinned_max_refund_micro: AmountView | None
+    proposed_refund_principal_micro: AmountView | None
+    proposed_refund_live_micro: AmountView | None
+    proposed_host_award_micro: AmountView | None
+    proposed_demurrage_micro: AmountView | None
+    within_pinned_limits: bool | None
     counterparty_statement_untrusted: str
-    status: Literal["OPEN", "PROPOSED", "ACCEPTED_DRAFT_SUBMITTED", "RESOLVED"]
+    status: Literal[
+        "OPEN",
+        "PROPOSED",
+        "ACCEPTED_DRAFT_SUBMITTED",
+        "RESOLVED",
+        "PROVISIONAL_HOLD",
+        "REVIEW_READY",
+        "DECIDED",
+        "DISPOSED",
+        "CLOSED",
+    ]
     resolved_block_seq: int | None = None
     last_draft: DraftOutcome | None = None
 
@@ -479,11 +500,11 @@ class OfferView(BaseModel):
     nights_label: str | None
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
-    stay_price_micro: str
-    damage_hold_micro: str | None
-    carry_buffer_micro: str | None
-    all_in_total_micro: str
-    lien_micro: str | None
+    stay_price_micro: AmountView
+    damage_hold_micro: AmountView | None
+    carry_buffer_micro: AmountView | None
+    all_in_total_micro: AmountView
+    lien_micro: AmountView | None
     release_rule_summary: str | None
     expires_at: str
 
@@ -530,7 +551,7 @@ class TermsDraftResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     term_cid: str
-    all_in_total_micro: str
+    all_in_total_micro: AmountView
     asset_id: str = "knc:fixture:wwaa-poc"
     exponent: int = 6
 

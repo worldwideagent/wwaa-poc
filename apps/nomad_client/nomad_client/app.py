@@ -19,11 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from nomad_client.fixture_port import InMemoryNomadPort
-from nomad_client.formatting import (
-    cap_untrusted_text,
-    format_micro_knc,
-    shorten_digest,
-)
+from nomad_client.formatting import cap_untrusted_text, shorten_digest
 from nomad_client.port import (
     DraftIntentInput,
     DraftOutcome,
@@ -65,8 +61,6 @@ def _build_jinja_env() -> Environment:
         trim_blocks=True,
         lstrip_blocks=True,
     )
-    env.filters["knc"] = format_micro_knc
-    env.filters["knc_short"] = lambda val: format_micro_knc(val, short_unit=True)
     env.filters["short_digest"] = shorten_digest
     env.filters["untrusted_cap"] = cap_untrusted_text
     env.globals["htmx_sri"] = HTMX_SRI_HASH
@@ -519,7 +513,9 @@ def create_app(
                 "reason": dispute.reason if dispute else "heating",
                 "disposition_action": "ACCEPT_PROPOSED_DISPOSITION",
                 "proposed_refund_principal_micro": (
-                    dispute.proposed_refund_principal_micro if dispute else ""
+                    dispute.proposed_refund_principal_micro.amount
+                    if dispute and dispute.proposed_refund_principal_micro
+                    else ""
                 ),
             },
         )

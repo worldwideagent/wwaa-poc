@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/amount.html" import show as amount %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Checkout — Undisputed Part</h1>
@@ -21,30 +22,30 @@
       </div>
       <div class="nm-kv-row">
         <dt>Total locked</dt>
-        <dd class="nm-amount">{{ stay.total_locked_micro | knc }}</dd>
+        <dd>{{ amount(stay.total_locked_micro) }}</dd>
       </div>
       {% if stay.undisputed_micro is not none %}
       <div class="nm-kv-row">
         <dt>Undisputed part (payable at checkout)</dt>
-        <dd class="nm-amount">{{ stay.undisputed_micro | knc_short }}</dd>
+        <dd>{{ amount(stay.undisputed_micro) }}</dd>
       </div>
       {% endif %}
       {% if stay.frozen_slice_micro is not none %}
       <div class="nm-kv-row">
         <dt>Frozen dispute slice (remains frozen)</dt>
-        <dd class="nm-amount">{{ stay.frozen_slice_micro | knc_short }}</dd>
+        <dd>{{ amount(stay.frozen_slice_micro) }}</dd>
       </div>
       {% endif %}
       {% if stay.remaining_hold_after_checkout_micro %}
       <div class="nm-kv-row">
         <dt>Hold retained after checkout</dt>
-        <dd class="nm-amount">{{ stay.remaining_hold_after_checkout_micro | knc_short }}</dd>
+        <dd>{{ amount(stay.remaining_hold_after_checkout_micro) }}</dd>
       </div>
       {% endif %}
       {% if stay.checkout_demurrage_micro %}
       <div class="nm-kv-row">
         <dt>Demurrage swept to commons</dt>
-        <dd class="nm-amount">{{ stay.checkout_demurrage_micro | knc_short }}</dd>
+        <dd>{{ amount(stay.checkout_demurrage_micro) }}</dd>
       </div>
       {% endif %}
     </dl>

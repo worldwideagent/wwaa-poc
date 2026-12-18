@@ -23,6 +23,9 @@
   {% else %}
     <p class="nm-alert">Attached to node {{ principal.node_id if principal and principal.node_id else attached_node }}</p>
   {% endif %}
+  {% if principal and principal.budget is none %}
+    <p class="nm-alert">No mandate or budget reported by the node</p>
+  {% endif %}
 
   <main class="nm-main" role="main">
     {% block content %}{% endblock %}
