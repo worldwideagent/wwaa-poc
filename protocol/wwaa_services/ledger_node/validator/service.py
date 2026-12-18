@@ -727,7 +727,7 @@ class ValidatorService:
                         vote=prior_record.vote,
                     )
 
-                # 7. Sign with real SLH-DSA key OUTSIDE _state_lock so /healthz stays responsive (TMO-07).
+                # 7. Sign with real SLH-DSA key OUTSIDE _state_lock so /healthz remains responsive (TMO-07).
                 sign_key_record = self.keystore.key_record
                 sign_fn = self.keystore.sign_fn
                 exec_domain = genesis.ledger.execution_domain_digest
