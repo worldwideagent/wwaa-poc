@@ -76,8 +76,8 @@ from wwaa_services.owner_console.security import ConsoleProblemError
 
 DEFAULT_EXECUTION_DOMAIN_DIGEST = "s512:" + ("00" * 64)
 
-# Inbox discovery budget. Listing pending approvals is a read, not a ledger
-# finality wait. One node that accepts and then stalls, or that trickles a
+# Inbox discovery budget. Fetching the pending-approval list is a read, not a
+# ledger finality wait. One node that accepts and then stalls, or that trickles a
 # body slower than ``http_timeout``, must not hold the sweep: httpx resets its
 # read timeout on every chunk, so a call still reading at the deadline is closed.
 DISCOVERY_SWEEP_DEADLINE_SECONDS = 3.0
@@ -867,8 +867,8 @@ class OwnerConsoleService:
         or that is still reading when ``DISCOVERY_SWEEP_DEADLINE_SECONDS``
         passes, is unreached and skipped. At most
         ``MAX_DISCOVERY_SUMMARIES_PER_NODE`` summaries from one node are accepted.
-        Each digest is kept against one listing node: the node whose directory
-        account matches the summary, or else the first lister.
+        Each digest is kept against one node that returned it: the node whose
+        directory account matches the summary, or else the first such node.
         """
         missing = [node_id for node_id in poll_nodes if self._owner_clients.get(node_id) is None]
         nodes = [node_id for node_id in poll_nodes if node_id not in missing]
@@ -925,17 +925,17 @@ class OwnerConsoleService:
 
     def _prefer_bound_lister(
         self,
-        listings: list[tuple[str, str, str]],
+        found: list[tuple[str, str, str]],
     ) -> list[tuple[str, str]]:
         """Keep one node per digest.
 
         A node whose directory account matches the summary replaces an earlier
-        lister that is not bound to that account. The first bound node stays.
+        node that is not bound to that account. The first bound node is kept.
         """
         chosen: dict[str, str] = {}
         bound: dict[str, bool] = {}
         order: list[str] = []
-        for digest, node_id, account_id in listings:
+        for digest, node_id, account_id in found:
             entry = self.directory.node_for(node_id)
             is_bound = entry is not None and entry.account_id == account_id
             if digest not in chosen:
@@ -975,7 +975,7 @@ class OwnerConsoleService:
         Discovery uses its own. A real mesh socket gets a dedicated client so
         the sweep can close it when the deadline passes; a trickle keeps each
         read inside the socket timeout and would otherwise never return.
-        Injected transports (in-process tests) stay on the caller's client.
+        Injected transports (in-process tests) remain on the caller's client.
         """
         if poll.abandoned.is_set():
             raise httpx.TimeoutException("discovery sweep deadline passed")
@@ -1110,7 +1110,7 @@ class OwnerConsoleService:
                 )
             except ConsoleProblemError as exc:
                 # A miss, a refusal, or a bad card is not fetched again. A node
-                # that could not be reached stays, so a later render can retry.
+                # that could not be reached is kept, so a later render can retry.
                 if exc.status == 503:
                     card_unavailable.add(nid)
                 else:
