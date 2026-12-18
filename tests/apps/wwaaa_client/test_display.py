@@ -155,12 +155,8 @@ def _fetch(stub: object, method: str, path: str) -> dict[str, object]:
 
 
 def _marker_text_matches(text: str, display: str) -> bool:
-    """The marked text is the display, or a label immediately followed by it."""
-    if text == display:
-        return True
-    if display != "" and text.endswith(display):
-        return _AMOUNT_TEXT.findall(text[: -len(display)]) == []
-    return False
+    """Visible marker text equals the node display string (ruling 17)."""
+    return text.strip() == display
 
 
 def _check_page(html: str, stub: object, snapshot: dict[str, object]) -> int:
