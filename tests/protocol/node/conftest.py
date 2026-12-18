@@ -1070,6 +1070,36 @@ class NodeTestCluster:
             with_sequencer=True,
         )
 
+    def _finalize_t1_accepted_registration(self, node: NodeHandle, mandate_digest: str) -> None:
+        """Fixture-only bridge for Ledger finding T1 (LEDGER-RECHECK-3.md) & Ruling 21.
+
+        InProcessLedger currently answers an ``auth.mandate`` registration committed in
+        a finalized block with ``status="ACCEPTED"`` instead of ``"FINAL"`` (finding T1;
+        Ruling 21 requires ``FINAL`` and ledger round 5 is fixing it). The node runtime
+        itself must keep requiring ``FINAL``, so this fixture marks the local mandate row
+        registered ONLY AFTER the ledger actually accepted the registration (never
+        skipping the ledger and never overriding ``REJECTED`` or ``UNKNOWN``).
+        """
+        rows = [
+            m
+            for m in node.engine.store.list_mandates(active_only=True)
+            if m["mandate_digest"] == mandate_digest
+        ]
+        assert rows, f"mandate {mandate_digest} missing from {node.account_id} store"
+        row = rows[-1]
+        if row["ledger_registered"]:
+            return
+        assert row["ledger_registration_status"] == "ACCEPTED", (
+            f"real ledger did not accept auth.mandate registration for {node.account_id}: "
+            f"status={row['ledger_registration_status']!r}, "
+            f"reasons={row.get('ledger_registration_reasons')!r}"
+        )
+        node.engine.store.update_mandate_registration(
+            mandate_digest=mandate_digest,
+            ledger_registered=True,
+            ledger_registration_status="ACCEPTED",
+        )
+
     def ensure_alex_provider_mandate(self) -> None:
         """Provision Alex's provider mandate (signed once per session on real cold device)."""
         cache_attr = "cached_alex_inproc_mandate" if self.use_real_ledger else "cached_alex_mandate"
@@ -1077,19 +1107,26 @@ class NodeTestCluster:
         if cached is not None:
             m_body, m_sig = cached
             m_digest = digest_text(record_digest("auth.mandate", m_body))
+            epoch = int(self.ledger_client.get_healthz().current_epoch)
+            if self.use_real_ledger:
+                # Register the cached cold-root-signed mandate with THIS test's ledger via ApprovalManager.
+                self.alex.engine.approvals._apply_verified_mandate(
+                    dict(m_body), dict(m_sig), m_digest, epoch
+                )
+                self._finalize_t1_accepted_registration(self.alex, m_digest)
+                return
             self.alex.engine.store.save_mandate(
                 mandate_digest=m_digest,
                 mandate_id=m_body["mandate_id"],
                 parent_digest=m_body["attenuation"]["parent_mandate_digest"],
                 body=m_body,
                 signature=m_sig,
-                epoch=int(self.ledger_client.get_healthz().current_epoch),
+                epoch=epoch,
                 active=True,
                 ledger_registered=True,
                 ledger_registration_status="FINAL",
             )
-            if not self.use_real_ledger:
-                self.ledger_backend.registered_mandates[m_digest] = dict(m_body)
+            self.ledger_backend.registered_mandates[m_digest] = dict(m_body)
             return
 
         req = self.alex.app_client.request_mandate(
@@ -1126,14 +1163,8 @@ class NodeTestCluster:
         self.approve_via_owner_console(self.alex, req.approval.approval_request_digest)
         saved = self.alex.engine.store.list_mandates(active_only=True)
         assert saved
-        if self.use_real_ledger and not saved[-1]["ledger_registered"]:
-            # Test-only shim for CR-LEDGER-01 so InProcessLedger durability/quorum tests
-            # can exercise PAY_HOLD until ledger sequencer accepts auth.mandate registration.
-            self.alex.engine.store.update_mandate_registration(
-                mandate_digest=saved[-1]["mandate_digest"],
-                ledger_registered=True,
-                ledger_registration_status="TEST_BYPASS_CR_LEDGER_01",
-            )
+        if self.use_real_ledger:
+            self._finalize_t1_accepted_registration(self.alex, saved[-1]["mandate_digest"])
         setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
 
     def ensure_sam_buyer_mandate(self) -> str:
@@ -1144,6 +1175,13 @@ class NodeTestCluster:
             m_body, m_sig = cached
             m_digest = digest_text(record_digest("auth.mandate", m_body))
             epoch = int(self.ledger_client.get_healthz().current_epoch)
+            if self.use_real_ledger:
+                # Register the cached cold-root-signed mandate with THIS test's ledger via ApprovalManager.
+                self.sam.engine.approvals._apply_verified_mandate(
+                    dict(m_body), dict(m_sig), m_digest, epoch
+                )
+                self._finalize_t1_accepted_registration(self.sam, m_digest)
+                return str(m_body["mandate_id"])
             self.sam.engine.store.save_mandate(
                 mandate_digest=m_digest,
                 mandate_id=m_body["mandate_id"],
@@ -1155,8 +1193,7 @@ class NodeTestCluster:
                 ledger_registered=True,
                 ledger_registration_status="FINAL",
             )
-            if not self.use_real_ledger:
-                self.ledger_backend.registered_mandates[m_digest] = dict(m_body)
+            self.ledger_backend.registered_mandates[m_digest] = dict(m_body)
             rev = self.sam.engine.memory.spine.capture(
                 m_body["mandate_id"],
                 {
@@ -1202,14 +1239,8 @@ class NodeTestCluster:
         self.approve_via_owner_console(self.sam, req.approval.approval_request_digest)
         saved = self.sam.engine.store.list_mandates(active_only=True)
         assert saved
-        if self.use_real_ledger and not saved[-1]["ledger_registered"]:
-            # Test-only shim for CR-LEDGER-01 so InProcessLedger durability/quorum tests
-            # can exercise PAY_HOLD until ledger sequencer accepts auth.mandate registration.
-            self.sam.engine.store.update_mandate_registration(
-                mandate_digest=saved[-1]["mandate_digest"],
-                ledger_registered=True,
-                ledger_registration_status="TEST_BYPASS_CR_LEDGER_01",
-            )
+        if self.use_real_ledger:
+            self._finalize_t1_accepted_registration(self.sam, saved[-1]["mandate_digest"])
         setattr(self.crypto, cache_attr, (saved[-1]["body"], saved[-1]["signature"]))
         return str(saved[-1]["body"]["mandate_id"])
 
