@@ -18,6 +18,7 @@ from .models import (
     Decision,
     DisplayAmount,
     Event,
+    EventFigure,
     HoldTerms,
     Listing,
     OfferTerms,
@@ -39,6 +40,12 @@ _EVENT_LABELS = {
     "sealed.received": "Sealed delivery received",
 }
 _TERMS_ROUTE = "GET /agent/v1/terms"
+_EVENTS_ROUTE = "GET /agent/v1/events"
+_EVENT_DISPLAY_LABELS = {
+    "principal_amount_display": "Hold principal",
+    "locked_amount_display": "Locked total",
+    "max_total_display": "Accepted maximum total",
+}
 
 
 def display_amount(display: str, route: str, pointer: str) -> DisplayAmount:
@@ -203,8 +210,22 @@ def event_from_sdk(event: AgentEvent, app_schema_cid: str) -> Event:
         or body.get("title")
         or _EVENT_LABELS.get(event.kind, "Node event")
     )
+    sequence = int(event.seq)
+    response_index = sequence - 1
+    figures = tuple(
+        EventFigure(
+            label=label,
+            amount=display_amount(
+                payload[key],
+                _EVENTS_ROUTE,
+                f"/events/{response_index}/payload/{key}",
+            ),
+        )
+        for key, label in _EVENT_DISPLAY_LABELS.items()
+        if isinstance(payload.get(key), str)
+    )
     return Event(
-        seq=int(event.seq),
+        seq=sequence,
         event_id=event.event_id,
         kind=event.kind,
         operation_id=event.operation_id,
@@ -217,6 +238,8 @@ def event_from_sdk(event: AgentEvent, app_schema_cid: str) -> Event:
         term_cid=event.term_cid,
         sealed_id=event.sealed_id,
         payload=payload,
+        response_index=response_index,
+        display_amounts=figures,
     )
 
 

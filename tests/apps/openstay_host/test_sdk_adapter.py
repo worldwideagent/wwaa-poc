@@ -245,8 +245,8 @@ def test_sealed_delivery_and_observation_settlement_through_pages(client_factory
     assert earnings.status_code == 200
     assert "400.000000 KNC" in earnings.text
     assert "Demurrage to commons" in earnings.text
-    assert "Display string not supplied by node" in earnings.text
-    assert "0.134292 KNC" not in earnings.text
+    assert "0.134292 KNC" in earnings.text
+    assert "Display string not supplied by node" not in earnings.text
     assert "Node: sam-node" in earnings.text
     with AgentClient("http://sam-node:7100", rig.stub.token, transport=rig.stub.transport()) as node:
         balances = node.get_balances().balances

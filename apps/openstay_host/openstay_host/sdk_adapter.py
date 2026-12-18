@@ -378,30 +378,31 @@ class SdkHostDataPort:
         )
         with self._lock:
             events = tuple(sorted(self._events.values(), key=lambda event: event.seq))
-        settled = next(((index, hold) for index, hold in enumerate(holds) if hold.state == "SETTLED"), None)
-        settled_total = (
-            display_amount(
-                settled[1].principal_amount_display,
-                "GET /agent/v1/holds",
-                f"/holds/{settled[0]}/principal_amount_display",
-            )
-            if settled
-            else None
-        )
+        settled_total = None
         postings: list[PostingView] = []
         seen_labels: set[str] = set()
-        for event in events:
+        for event in sorted(events, key=lambda event: event.kind != "receipt.final"):
             for key, label in _POSTING_LABELS.items():
-                if key in seen_labels or not isinstance(event.payload.get(key), str):
+                if key in seen_labels:
+                    continue
+                display = event.payload.get(f"{key}_display")
+                if not isinstance(display, str):
                     continue
                 seen_labels.add(key)
+                amount = display_amount(
+                    display,
+                    "GET /agent/v1/events",
+                    f"/events/{event.response_index}/payload/{key}_display",
+                )
                 postings.append(
                     PostingView(
                         label=label,
-                        amount=settled_total if key == "payee_amount" else None,
+                        amount=amount,
                         state=str(event.payload.get("state", event.kind)),
                     )
                 )
+                if key == "payee_amount":
+                    settled_total = amount
         return Earnings(
             spendable=display_amount(
                 spendable[1].live_display,

@@ -40,7 +40,11 @@ CREATE TABLE IF NOT EXISTS mandates (
     body_jcs BLOB NOT NULL,
     signature_jcs BLOB NOT NULL,
     active INTEGER NOT NULL,
-    recorded_epoch INTEGER NOT NULL
+    recorded_epoch INTEGER NOT NULL,
+    ledger_registered INTEGER NOT NULL DEFAULT 0,
+    ledger_registration_status TEXT NOT NULL DEFAULT 'UNREGISTERED',
+    ledger_registration_op_id TEXT,
+    ledger_registration_reasons_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS approvals (
@@ -231,6 +235,7 @@ CREATE TABLE IF NOT EXISTS budget_spent (
     asset_id TEXT NOT NULL,
     spent_amount TEXT NOT NULL,
     confirmed_ids_json TEXT NOT NULL,
+    confirmed_term_cids_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (budget_authority_id, asset_id)
 );
 
@@ -241,6 +246,7 @@ CREATE TABLE IF NOT EXISTS budget_reservations (
     operation_id TEXT NOT NULL,
     amount TEXT NOT NULL,
     fee_amount TEXT NOT NULL,
+    term_cid TEXT,
     active INTEGER NOT NULL
 );
 
