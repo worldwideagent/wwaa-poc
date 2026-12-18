@@ -64,7 +64,6 @@ from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, PAYLOAD_TYPE, LedgerOp, account
 with contextlib.redirect_stdout(sys.stderr):
     from wwaa_core.crypto_pq.public import verify as pq_verify  # noqa: E402
     from wwaa_core.mandates.models import AccountStateSnapshot  # noqa: E402
-    from wwaa_core.spine._pending_contract import PAYLOAD_TAG as SPINE_PAYLOAD_TAG  # noqa: E402
     from wwaa_core.wwap import AccountSnapshot  # noqa: E402
     from wwaa_ledger.quorum import (  # noqa: E402
         QuorumError,
@@ -94,12 +93,13 @@ from wwaa_services.bootstrap.seed import (
     validate_seed,
 )
 
-# Frozen domain tags registered in wwaa_core.dst (Amendment 2).
+# Frozen domain tags registered in wwaa_core.dst (Amendments 2 & 10).
 GENESIS_DIGEST_TAG: str = tag_for("genesis")
 GENESIS_EXECUTION_DOMAIN_TAG: str = tag_for("execution_domain")
 GENESIS_POLICY_ROOT_TAG: str = tag_for("genesis.policy_root")
 GENESIS_CHECKPOINT_ANCHOR_TAG: str = tag_for("genesis.checkpoint_anchor")
 GENESIS_ACCEPTANCE_TAG: str = tag_for("genesis.acceptance")
+SPINE_PAYLOAD_TAG: str = tag_for("spine.payload")
 _APP_SCHEMA_TAG: str = tag_for("app_schema")
 
 _ID_RE = re.compile(ID_PATTERN)
