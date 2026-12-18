@@ -70,6 +70,22 @@ HTMX_INTEGRITY = "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GB
 # notice query cannot be echoed into the page.
 _EPOCH_QUERY_RE = re.compile(r"^(?:0|[1-9][0-9]{0,19})$")
 
+
+def _submitted_basis_epoch(raw: str | None, live: int) -> int:
+    """Epoch the clicked button was rendered against, or the live epoch if absent.
+
+    A blank field is the same as a missing one (callers that predate the
+    field). Anything else that is not a canonical index is refused.
+    """
+    if raw is None:
+        return live
+    text = raw.strip()
+    if not text:
+        return live
+    if _EPOCH_QUERY_RE.fullmatch(text) is None:
+        raise ValueError("basis epoch is not an index string")
+    return int(text)
+
 _STATIC_NOTICES: dict[str, tuple[str, str]] = {
     "clock_advanced": ("ok", "Demo clock advanced forward and recorded in the journal."),
     "fault_armed": (
@@ -319,16 +335,29 @@ def create_app(
     def advance_clock(
         request: Request,
         step: ClockStepKey = Form(...),
+        basis_epoch: str | None = Form(default=None),
         csrf_field: str | None = Form(default=None, alias=CSRF_FIELD_NAME),
     ) -> Response:
-        """Advance the demo ledger clock strictly forward by one of the fixed presets."""
+        """Advance the demo ledger clock strictly forward by one of the fixed presets.
+
+        ``basis_epoch`` is the epoch the button was rendered against. The hook
+        key is derived from that epoch and the step, so a retry of the same
+        button is a replay even after the log has moved on.
+        """
         csrf_token = _require_post_guards(request, csrf_field)
         snapshot = resolved_port.get_snapshot()
         if not snapshot.controls_enabled:
             raise HTTPException(status_code=404, detail="Demo controls are OFF")
         try:
-            hours, reason = compute_clock_delta(step, snapshot.clock)
-            result = resolved_port.advance_clock(hours, reason=reason)
+            basis = _submitted_basis_epoch(basis_epoch, snapshot.clock.epoch)
+            basis_clock = snapshot.clock.model_copy(update={"epoch": basis})
+            hours, reason = compute_clock_delta(step, basis_clock)
+            result = resolved_port.advance_clock(
+                hours,
+                reason=reason,
+                step=step,
+                basis_epoch=basis,
+            )
         except ControlDisabledError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
