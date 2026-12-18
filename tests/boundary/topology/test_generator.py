@@ -83,7 +83,11 @@ def test_real_signers_and_cold_device_follow_ruling_10_healthchecks():
         assert "WWAA_READY_FILE" in svc["environment"]
         assert "WWAA_AUDIT_LOG" in svc["environment"]
         assert "WWAA_ALLOWED_UIDS" in svc["environment"]
-        assert "WWAA_ACCOUNT_ID" in svc["environment"]
+        assert svc["environment"]["WWAA_GENESIS_PATH"] == "/etc/wwaa/genesis/genesis.json"
+        if name == "nomad-signer":
+            assert "WWAA_ACCOUNT_ID" not in svc["environment"]
+        else:
+            assert "WWAA_ACCOUNT_ID" in svc["environment"]
         hc = " ".join(svc["healthcheck"]["test"])
         assert "WWAA_READY_FILE" in hc
         assert "S_ISSOCK" in hc
@@ -94,11 +98,13 @@ def test_real_signers_and_cold_device_follow_ruling_10_healthchecks():
     assert cold["image"] == "wwaa-poc/signer:local"
     assert cold["command"] == ["python", "-m", "wwaa_services.cold_device"]
     assert "WWAA_READY_FILE" in cold["environment"]
+    assert cold["environment"]["WWAA_SEED_FILE"] == "/etc/wwaa/seed/seed.v1.json"
     cold_hc = " ".join(cold["healthcheck"]["test"])
     assert "WWAA_READY_FILE" in cold_hc
     assert "S_ISSOCK" in cold_hc
     assert "Client" not in cold_hc
     assert ".connect(" not in cold_hc
+    assert "WWAA_ALLOW_UNSIGNED_ACCEPTANCES" not in protocol["bootstrap"]["environment"]
 
 
 def test_real_bootstrap_ledger_console_and_inspector_rendered_from_manifest():

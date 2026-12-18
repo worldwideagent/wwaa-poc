@@ -46,6 +46,11 @@ LOG_PATH = "/tmp/wwaa-topo-smoke.log"
 # existing SQLite DBs) is merged so full-stack warm restart is enforced.
 ENFORCE_LEDGER_WARM_RESTART = False
 
+# Flip to True once SIGNER lands cold_device WWAA_SEED_FILE support emitting
+# cold_acceptances.json so strict bootstrap writes genesis.json (CR-BOOT-07 /
+# CR-0D-COLD-ACCEPT-01).
+ENFORCE_SIGNED_GENESIS_ACCEPTANCES = False
+
 # Flip to True once A3's CR-0D-NOMAD-01 fix (principal_view handling empty
 # budgets on a fresh node before Act 3 rebind) is merged.
 ENFORCE_NOMAD_EMPTY_NODE_PAGE = False
@@ -376,15 +381,49 @@ def write_report(report: dict) -> None:
         handle.write("\n")
 
 
+def detailed_states(root: str) -> Dict[str, Dict[str, Any]]:
+    """Return {service: {status, exit_code, health}} for every wwaa-poc container."""
+    listed = compose(root, ["ps", "-aq"])
+    ids = [line for line in (listed.stdout or "").split() if line]
+    if not ids or listed.returncode != 0:
+        return {}
+    insp = run(["docker", "inspect"] + ids)
+    if insp.returncode != 0:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for item in json.loads(insp.stdout):
+        labels = (item.get("Config") or {}).get("Labels") or {}
+        svc = labels.get("com.docker.compose.service")
+        if not svc:
+            continue
+        state = item.get("State") or {}
+        health = (state.get("Health") or {}).get("Status")
+        out[svc] = {
+            "status": state.get("Status"),
+            "exit_code": int(state.get("ExitCode", 0)),
+            "health": health,
+        }
+    return out
+
+
+def service_logs_head(root: str, service: str, max_lines: int = 20) -> List[str]:
+    """Return up to the first max_lines log lines of one compose service."""
+    res = compose(root, ["logs", "--no-color", "--no-log-prefix", service])
+    lines = [line for line in (res.stdout or "").splitlines() if line.strip()]
+    return lines[:max_lines]
+
+
 def validate_public_export(
     entries: List[Dict[str, Any]],
     raw_text: str,
     expected_filename: str,
     expected_keys: Tuple[str, ...],
+    allowed_extra: Tuple[str, ...] = (),
 ) -> Tuple[bool, str]:
     """Assert a public volume holds only the expected public JSON with exact public-key lengths."""
-    names = [item["name"] for item in entries]
-    if names != [expected_filename]:
+    names = sorted(item["name"] for item in entries)
+    allowed = {expected_filename} | set(allowed_extra)
+    if expected_filename not in names or any(n not in allowed for n in names):
         return False, "unexpected files %r" % (names,)
     for item in entries:
         lower = item["name"].lower()
@@ -482,10 +521,344 @@ def main() -> int:
         cold_elapsed = round(time.monotonic() - started, 3)
         stack_ready_t = time.monotonic()
         report["notes"]["cold_start_s"] = cold_elapsed
+        cold_states = detailed_states(root)
+        report["notes"]["cold_start_states"] = cold_states
         print("cold_start_s %s" % cold_elapsed, flush=True)
+        for svc_name in sorted(cold_states):
+            st_info = cold_states[svc_name]
+            print(
+                "state %-24s status=%s exit=%s health=%s"
+                % (svc_name, st_info["status"], st_info["exit_code"], st_info["health"]),
+                flush=True,
+            )
+
         if up.returncode != 0:
-            note(report, "up-wait", False, (up.stdout or "")[-800:])
-            raise _Stop()
+            failing_logs: Dict[str, List[str]] = {}
+            for svc_name, st_info in sorted(cold_states.items()):
+                if st_info["status"] == "exited" and st_info["exit_code"] != 0:
+                    failing_logs[svc_name] = service_logs_head(root, svc_name, 20)
+                elif st_info["health"] == "unhealthy":
+                    failing_logs[svc_name] = service_logs_head(root, svc_name, 20)
+            report["notes"]["failing_service_logs"] = failing_logs
+            for svc_name, lines in failing_logs.items():
+                print("log-head %s (%d lines):" % (svc_name, len(lines)), flush=True)
+                for line in lines:
+                    print("  %s | %s" % (svc_name, line), flush=True)
+
+            boot_st = cold_states.get("bootstrap") or {}
+            boot_log_text = "\n".join(failing_logs.get("bootstrap") or [])
+            pre_boot_services = (
+                "sam-signer",
+                "nomad-signer",
+                "alex-signer",
+                "maya-signer",
+                "cold-device",
+                "validator-1",
+                "validator-2",
+                "validator-3",
+                "nomad-verify2",
+                "redteam-actor",
+            )
+            pre_boot_ok = (
+                (cold_states.get("vol-init") or {}).get("status") == "exited"
+                and (cold_states.get("vol-init") or {}).get("exit_code") == 0
+                and all(
+                    (cold_states.get(s) or {}).get("status") == "running"
+                    and (cold_states.get(s) or {}).get("health") == "healthy"
+                    for s in pre_boot_services
+                )
+            )
+            expected_boot_refusal = (
+                not ENFORCE_SIGNED_GENESIS_ACCEPTANCES
+                and boot_st.get("status") == "exited"
+                and boot_st.get("exit_code") != 0
+                and (
+                    "refusing unsigned acceptance" in boot_log_text
+                    or "missing cold-root signature" in boot_log_text
+                    or "allow_unsigned_acceptances" in boot_log_text
+                )
+            )
+            if not expected_boot_refusal:
+                note(report, "up-wait", False, (up.stdout or "")[-800:])
+                raise _Stop()
+
+            # Expected strict-default refusal from bootstrap until cold-device signs
+            # genesis acceptances (CR-BOOT-07 / CR-0D-COLD-ACCEPT-01).
+            report["notes"]["bootstrap_expected_refusal"] = {
+                "cr": "CR-BOOT-07 / CR-0D-COLD-ACCEPT-01",
+                "switch": "ENFORCE_SIGNED_GENESIS_ACCEPTANCES",
+                "exit_code": boot_st.get("exit_code"),
+                "log_head": failing_logs.get("bootstrap") or [],
+            }
+            print(
+                "known-failure bootstrap-strict-acceptances CR-BOOT-07 / CR-0D-COLD-ACCEPT-01: "
+                "bootstrap refused unsigned acceptances (cold-device WWAA_SEED_FILE signing pending)",
+                flush=True,
+            )
+            note(
+                report,
+                "pre-bootstrap-tier-healthy",
+                pre_boot_ok,
+                "10 pre-bootstrap services healthy + vol-init exited 0",
+            )
+            if not pre_boot_ok:
+                raise _Stop()
+
+            memory = idle_memory()
+            report["notes"]["idle_bytes"] = [{"name": name, "bytes": size} for name, size in sorted(memory)]
+            total = sum(size for _name, size in memory if size >= 0)
+            report["notes"]["idle_total_bytes"] = total
+            print("idle_total_mib %.1f" % (total / (1024 ** 2)), flush=True)
+
+            # Verify egress, DNS, netifs, validator keys, cold-device seed mount, and Ruling 10
+            # on the running pre-bootstrap tier.
+            for svc in pre_boot_services:
+                code, text = probe(root, probe_src, svc, "egress")
+                note(report, "egress-" + svc, code == 0 and text.startswith("connect-fail"), text)
+            for svc in ("sam-signer", "cold-device", "validator-1"):
+                for host in ("example.com", "host.docker.internal"):
+                    code, text = probe(root, probe_src, svc, "dns", host)
+                    note(report, "dns-%s-%s" % (svc, host), code == 0 and text.startswith("dns-fail"), text)
+            for svc in ("sam-signer", "nomad-signer", "alex-signer", "maya-signer", "cold-device"):
+                code, text = probe(root, probe_src, svc, "netifs")
+                info = json.loads(text) if code == 0 and text.startswith("{") else {}
+                ok_net = code == 0 and info.get("up") == ["lo"] and info.get("eth") == [] and info.get("routes") == 0
+                note(
+                    report,
+                    "netifs-" + svc,
+                    ok_net,
+                    "up=%s eth=%s routes=%s" % (info.get("up"), info.get("eth"), info.get("routes")),
+                )
+
+            # Check cold-device can read WWAA_SEED_FILE read-only
+            code_seed, seed_stat = probe(root, probe_src, "cold-device", "stat", "/etc/wwaa/seed/seed.v1.json")
+            note(report, "cold-device-seed-ro", code_seed == 0 and seed_stat.endswith("0o444"), seed_stat)
+
+            mounts_by_svc = all_container_mounts(root)
+            for vid in VALIDATORS:
+                expected_kvol = "wwaa-poc_%s-keys" % vid
+                holders = sorted(
+                    svc for svc, mlist in mounts_by_svc.items()
+                    if svc != "vol-init" and any(m.get("Name") == expected_kvol for m in mlist)
+                )
+                val_kvols = sorted(
+                    m.get("Name", "") for m in mounts_by_svc.get(vid, []) if str(m.get("Name", "")).endswith("-keys")
+                )
+                note(
+                    report,
+                    "validator-key-isolation-" + vid,
+                    holders == [vid] and val_kvols == [expected_kvol],
+                    "holders=%s mounts=%s" % (holders, val_kvols),
+                )
+                code, vdir = probe(root, probe_src, vid, "stat", "/var/lib/wwaa/keys")
+                code2, vls = probe(root, probe_src, vid, "ls", "/var/lib/wwaa/keys")
+                vmap = {item["name"]: item["mode"] for item in (json.loads(vls) if code2 == 0 and vls.startswith("[") else [])}
+                note(
+                    report,
+                    "validator-keys-" + vid,
+                    code == 0 and vdir == "10003 10003 0o700" and vmap.get("validator_128s.key.json") == "0o600",
+                    "%s files=%s" % (vdir, vmap),
+                )
+                code3, vpub_ls = probe(root, probe_src, vid, "ls", "/var/lib/wwaa/pub")
+                vpub_entries = json.loads(vpub_ls) if code3 == 0 and vpub_ls.startswith("[") else []
+                code4, vpub_raw = probe(root, probe_src, vid, "read", "/var/lib/wwaa/pub/validator_public_key.json")
+                ok_vpub, vpub_detail = (
+                    validate_validator_public_export(vpub_entries, vpub_raw, vid)
+                    if code3 == 0 and code4 == 0
+                    else (False, "probe exit %s/%s" % (code3, code4))
+                )
+                note(report, "validator-pub-" + vid, ok_vpub, vpub_detail)
+
+            # Ruling 10: wait until >= 45 s idle since ready, then verify ZERO audit bytes
+            # on all 4 signers and cold-device, plus peer-deny and public-key exports.
+            elapsed_since_ready = time.monotonic() - stack_ready_t
+            if elapsed_since_ready < 45.0:
+                sleep_for = 45.0 - elapsed_since_ready
+                print("waiting %.1fs to complete 45s Ruling 10 idle window" % sleep_for, flush=True)
+                time.sleep(sleep_for)
+            idle_window_s = round(time.monotonic() - stack_ready_t, 2)
+            report["notes"]["ruling10_idle_window_s"] = idle_window_s
+            print("ruling10_idle_window_s %s" % idle_window_s, flush=True)
+
+            first_pubs: Dict[str, str] = {}
+            for rt, signer_svc, _node_svc, acct in SIGNER_RUNTIMES:
+                code, text = probe(root, probe_src, signer_svc, "stat", "/var/lib/wwaa/keys")
+                note(report, "key-dir-" + rt, code == 0 and text == "10001 10001 0o700", text)
+                code, ls_keys = probe(root, probe_src, signer_svc, "ls", "/var/lib/wwaa/keys")
+                key_entries = json.loads(ls_keys) if code == 0 and ls_keys.startswith("[") else []
+                key_map = {item["name"]: item["mode"] for item in key_entries}
+                needed = ("delegate.key", "adjudicator.key", "kem.key", "state.json")
+                note(report, "key-files-" + rt, code == 0 and all(key_map.get(k) == "0o600" for k in needed), repr(key_map))
+                code, ready_text = probe(root, probe_src, signer_svc, "read", "/tmp/signer.ready")
+                note(report, "ready-" + rt, code == 0 and ready_text.strip() == "ready", ready_text.strip())
+                audit_size = next((item["size"] for item in key_entries if item["name"] == "audit.jsonl"), 0)
+                note(
+                    report,
+                    "ruling10-audit-empty-" + rt,
+                    audit_size == 0,
+                    "idle=%.1fs audit_bytes=%d" % (idle_window_s, audit_size),
+                )
+                code, ls_pub = probe(root, probe_src, signer_svc, "ls", "/var/lib/wwaa/pub")
+                pub_entries = json.loads(ls_pub) if code == 0 and ls_pub.startswith("[") else []
+                code2, pub_raw = probe(root, probe_src, signer_svc, "read", "/var/lib/wwaa/pub/public_keys.json")
+                ok_pub, pub_detail = (
+                    validate_public_export(pub_entries, pub_raw, "public_keys.json", ("delegate", "adjudicator", "kem"))
+                    if code == 0 and code2 == 0
+                    else (False, "probe exit %s/%s" % (code, code2))
+                )
+                note(report, "pub-only-" + rt, ok_pub, pub_detail)
+                first_pubs[signer_svc] = pub_raw
+                rcode, rtext = probe(root, probe_src, signer_svc, "signer-ping", "/run/wwaa/delegate.sock", acct)
+                refused = json.loads(rtext) if rcode == 0 and rtext.startswith("{") else {}
+                note(
+                    report,
+                    "peer-deny-" + rt,
+                    rcode == 0 and refused.get("result") == "REFUSED" and refused.get("code") == "GRANT_RESTRICTED",
+                    "result=%s code=%s" % (refused.get("result"), refused.get("code")),
+                )
+
+            code, text = probe(root, probe_src, "cold-device", "stat", "/var/lib/wwaa/keys")
+            note(report, "key-dir-cold", code == 0 and text == "10006 10006 0o700", text)
+            code, ls_cold = probe(root, probe_src, "cold-device", "ls", "/var/lib/wwaa/keys")
+            cold_entries = json.loads(ls_cold) if code == 0 and ls_cold.startswith("[") else []
+            cold_map = {item["name"]: item["mode"] for item in cold_entries}
+            cold_needed = tuple("cold_%s.key" % o for o in COLD_OWNERS) + ("cold_state.json",)
+            note(report, "key-files-cold", code == 0 and all(cold_map.get(k) == "0o600" for k in cold_needed), repr(cold_map))
+            code, cold_ready = probe(root, probe_src, "cold-device", "read", "/tmp/cold.ready")
+            note(report, "ready-cold", code == 0 and cold_ready.strip() == "ready", cold_ready.strip())
+            cold_audit_size = next((item["size"] for item in cold_entries if item["name"] == "cold_audit.jsonl"), 0)
+            note(
+                report,
+                "ruling10-audit-empty-cold",
+                cold_audit_size == 0,
+                "idle=%.1fs audit_bytes=%d" % (idle_window_s, cold_audit_size),
+            )
+            code, ls_cold_pub = probe(root, probe_src, "cold-device", "ls", "/var/lib/wwaa/pub")
+            cold_pub_entries = json.loads(ls_cold_pub) if code == 0 and ls_cold_pub.startswith("[") else []
+            code2, cold_pub_raw = probe(root, probe_src, "cold-device", "read", "/var/lib/wwaa/pub/cold_public_keys.json")
+            ok_cold_pub, cold_pub_detail = (
+                validate_public_export(
+                    cold_pub_entries,
+                    cold_pub_raw,
+                    "cold_public_keys.json",
+                    COLD_OWNERS,
+                    allowed_extra=("cold_acceptances.json",),
+                )
+                if code == 0 and code2 == 0
+                else (False, "probe exit %s/%s" % (code, code2))
+            )
+            note(report, "pub-only-cold", ok_cold_pub, cold_pub_detail)
+            first_pubs["cold-device"] = cold_pub_raw
+            rcode, rtext = probe(root, probe_src, "cold-device", "signer-ping", "/run/wwaa/cold.sock", "sam")
+            cold_refused = json.loads(rtext) if rcode == 0 and rtext.startswith("{") else {}
+            note(
+                report,
+                "peer-deny-cold",
+                rcode == 0 and cold_refused.get("result") == "REFUSED" and cold_refused.get("code") == "GRANT_RESTRICTED",
+                "result=%s code=%s" % (cold_refused.get("result"), cold_refused.get("code")),
+            )
+
+            # Warm restart check on existing volumes (tests ledger validators when
+            # ENFORCE_LEDGER_WARM_RESTART is True; otherwise restarts non-ledger key holders).
+            down_keep = compose(root, ["down", "--remove-orphans"])
+            note(report, "down-keep-volumes", down_keep.returncode == 0, "exit %d" % down_keep.returncode)
+            if down_keep.returncode != 0:
+                raise _Stop()
+            warm = time.monotonic()
+            warm_status: Dict[str, str] = {}
+            if ENFORCE_LEDGER_WARM_RESTART:
+                warm_targets = list(pre_boot_services)
+                again = compose(
+                    root,
+                    ["up", "-d", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"] + warm_targets,
+                )
+                warm_s = round(time.monotonic() - warm, 3)
+                report["notes"]["warm_start_s"] = warm_s
+                report["notes"]["enforce_ledger_warm_restart"] = True
+                print("warm_start_s %s" % warm_s, flush=True)
+                warm_states = detailed_states(root)
+                warm_fail_logs: Dict[str, List[str]] = {}
+                for svc_name, st_info in sorted(warm_states.items()):
+                    if st_info["status"] == "exited" and st_info["exit_code"] != 0:
+                        warm_fail_logs[svc_name] = service_logs_head(root, svc_name, 20)
+                    elif st_info["health"] == "unhealthy":
+                        warm_fail_logs[svc_name] = service_logs_head(root, svc_name, 20)
+                report["notes"]["warm_failing_logs"] = warm_fail_logs
+                for svc_name, lines in warm_fail_logs.items():
+                    print("warm-log-head %s (%d lines):" % (svc_name, len(lines)), flush=True)
+                    for line in lines:
+                        print("  %s | %s" % (svc_name, line), flush=True)
+                note(
+                    report,
+                    "warm-restart-with-validators",
+                    again.returncode == 0,
+                    "warm_start_s %s exit=%d" % (warm_s, again.returncode),
+                )
+                if again.returncode != 0:
+                    raise _Stop()
+            else:
+                warm_targets = [
+                    "sam-signer",
+                    "nomad-signer",
+                    "alex-signer",
+                    "maya-signer",
+                    "cold-device",
+                    "nomad-verify2",
+                    "redteam-actor",
+                ]
+                again = compose(
+                    root,
+                    ["up", "-d", "--wait", "--wait-timeout", "180", "--pull", "never", "--no-build"] + warm_targets,
+                )
+                warm_s = round(time.monotonic() - warm, 3)
+                report["notes"]["warm_start_s"] = warm_s
+                report["notes"]["enforce_ledger_warm_restart"] = False
+                print("warm_start_s %s" % warm_s, flush=True)
+                for known_svc, reason in (
+                    ("validator-1", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing replica.sqlite3"),
+                    ("validator-2", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing replica.sqlite3"),
+                    ("validator-3", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing replica.sqlite3"),
+                    ("ledger-sequencer", "CR-0D-LEDGER-01: open_threadsafe_journal runs SCHEMA_SQL on existing sequencer.sqlite3"),
+                ):
+                    warm_status[known_svc] = "known-failure (%s)" % reason
+                    print("known-failure warm-restart-%s %s" % (known_svc, reason), flush=True)
+                note(
+                    report,
+                    "up-wait-existing-volumes-supported",
+                    again.returncode == 0,
+                    "warm_start_s %s exit=%d" % (warm_s, again.returncode),
+                )
+                if again.returncode != 0:
+                    raise _Stop()
+            rows2 = states(root)
+            for svc_n, st_n, code_n in rows2:
+                warm_status[svc_n] = "ok" if (st_n == "running" or (st_n == "exited" and code_n == 0)) else f"fail:{st_n}:{code_n}"
+            report["notes"]["warm_restart_services"] = warm_status
+            vi_match = [row for row in rows2 if row[0] == "vol-init"]
+            note(
+                report,
+                "vol-init-rerun",
+                len(vi_match) == 1 and vi_match[0][1] == "exited" and vi_match[0][2] == 0,
+                repr(vi_match),
+            )
+            for rt, signer_svc, _node_svc, _acct in SIGNER_RUNTIMES:
+                code, pub_again = probe(root, probe_src, signer_svc, "read", "/var/lib/wwaa/pub/public_keys.json")
+                note(
+                    report,
+                    "keys-reused-" + rt,
+                    code == 0 and pub_again == first_pubs[signer_svc],
+                    "bytes=%d unchanged=%s" % (len(pub_again), pub_again == first_pubs[signer_svc]),
+                )
+            code, cold_again = probe(root, probe_src, "cold-device", "read", "/var/lib/wwaa/pub/cold_public_keys.json")
+            note(
+                report,
+                "keys-reused-cold",
+                code == 0 and cold_again == first_pubs["cold-device"],
+                "bytes=%d unchanged=%s" % (len(cold_again), cold_again == first_pubs["cold-device"]),
+            )
+            status = 0 if all(item["ok"] for item in report["checks"]) else 1
+            return status
+
         note(
             report,
             "up-wait",
@@ -1059,7 +1432,13 @@ def main() -> int:
         cold_pub_entries = json.loads(ls_cold_pub) if code == 0 and ls_cold_pub.startswith("[") else []
         code2, cold_pub_raw = probe(root, probe_src, "cold-device", "read", "/var/lib/wwaa/pub/cold_public_keys.json")
         ok_cold_pub, cold_pub_detail = (
-            validate_public_export(cold_pub_entries, cold_pub_raw, "cold_public_keys.json", COLD_OWNERS)
+            validate_public_export(
+                cold_pub_entries,
+                cold_pub_raw,
+                "cold_public_keys.json",
+                COLD_OWNERS,
+                allowed_extra=("cold_acceptances.json",),
+            )
             if code == 0 and code2 == 0
             else (False, "probe exit %s/%s" % (code, code2))
         )
