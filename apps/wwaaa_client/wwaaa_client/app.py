@@ -23,7 +23,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.staticfiles import StaticFiles
 
 from wwaaa_client.fixture import FixturePort
-from wwaaa_client.port import LocalAgentPort, PortConflict
+from wwaaa_client.port import LocalAgentPort, PortConflict, RawDraftRejected
 from wwaaa_client.proposer import ScriptedProposer
 from wwaaa_client.sdk_port import MISSING_CONFIG, NodeAccessError, SdkLocalAgentPort
 from wwaaa_client.settings import Settings
@@ -142,6 +142,16 @@ def _install_handlers(app: FastAPI) -> None:
             title="Node",
             message=exc.message,
             retry_path=retry,
+        )
+
+    @app.exception_handler(RawDraftRejected)
+    async def raw_draft_rejected(request: Request, exc: RawDraftRejected) -> HTMLResponse:
+        return render_page(
+            request,
+            "error.html",
+            status_code=exc.status_code,
+            title="Malformed draft",
+            message=f"{exc.code}: {exc.reason_code}. The gate was not reached and no operation was created.",
         )
 
     @app.exception_handler(PortConflict)
