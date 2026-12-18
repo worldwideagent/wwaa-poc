@@ -92,22 +92,20 @@ def _budget_open(journal: Journal, asset_id: str, supplement: Mapping[str, Any],
     if "budget_authority_id" not in supplement:
         return None
     authority = str(supplement["budget_authority_id"])
-    cap = int(supplement["budget_cap"])
     existing = journal.budget(authority)
     if existing is None:
-        draft = BudgetDraft(authority, asset_id, cap, principal, carry, 0, 0)
-    else:
-        if existing.cap != cap or existing.asset_id != asset_id:
-            raise JournalError("budget cap does not match the stored authority")
-        draft = BudgetDraft(
-            authority,
-            existing.asset_id,
-            existing.cap,
-            existing.held + principal,
-            existing.carry + carry,
-            existing.settled,
-            existing.fees,
-        )
+        raise JournalError("budget authority is not registered", reason=ReasonCode.ACTION_NOT_IN_MANDATE)
+    if existing.asset_id != asset_id:
+        raise JournalError("budget asset does not match the stored authority")
+    draft = BudgetDraft(
+        authority,
+        existing.asset_id,
+        existing.cap,
+        existing.held + principal,
+        existing.carry + carry,
+        existing.settled,
+        existing.fees,
+    )
     return _check_cap(draft)
 
 

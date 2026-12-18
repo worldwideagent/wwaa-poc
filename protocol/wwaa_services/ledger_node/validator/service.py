@@ -35,6 +35,7 @@ from fastapi import FastAPI
 from wwaa_core.canonical import dumps, format_index, parse_index
 from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode
+from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_ledger.checkpoint import build_checkpoint, verify_checkpoint
 from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, create_validator_vote
@@ -105,7 +106,10 @@ class ValidatorService:
             genesis_path=config.genesis_path,
         )
         self._vote_store = ValidatorVoteStore(config.data_dir / "validator_votes.sqlite3")
-        self._journal = open_threadsafe_journal(config.data_dir / "replica.sqlite3")
+        self._journal = open_threadsafe_journal(
+            config.data_dir / "replica.sqlite3",
+            ledger_principal=LEDGER_PRINCIPAL,
+        )
         self._genesis: Genesis | None = None
         self._meta: ReplicaMetadata | None = None
         self._replica_error: str | None = None

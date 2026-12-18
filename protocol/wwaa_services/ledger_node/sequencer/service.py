@@ -29,12 +29,13 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
-from wwaa_core.canonical import dumps, format_amount, format_index, parse_index
+from wwaa_core.canonical import dumps, format_amount, format_index, parse_amount, parse_index
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode, Stage
 from wwaa_core.merkle import hash_leaf, inclusion_proof
 from wwaa_core.types import record_digest, validate
+from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_ledger.checkpoint import (
     CheckpointError,
     FinalizedCheckpoint,
@@ -161,7 +162,7 @@ class SequencerService:
         self._store = SequencerStore(config.data_dir / "sequencer_meta.sqlite3")
         self._journal = open_threadsafe_journal(
             config.data_dir / "sequencer.sqlite3",
-            ledger_principal=self.genesis.ledger.issuer,
+            ledger_principal=LEDGER_PRINCIPAL,
         )
 
         saved_meta = self._store.load_metadata()
@@ -603,10 +604,25 @@ class SequencerService:
         # Deliver finalised checkpoint to all reachable validators.
         self._deliver_final_to_all(finalized, proposal_req, pending.sequence)
 
+        # Update metadata policy checkpoint digest anchor to this finalised block digest.
+        new_meta = ReplicaMetadata.from_dict(bundle["meta"])
+
         # Commit to sequencer's durable finalised journal atomically ONLY AFTER quorum finality.
         if bundle["planned_txs"]:
             commit_journal = clone_journal_in_memory(self._journal)
             try:
+                for m_rec in new_meta.registered_mandates.values():
+                    b_auth = m_rec.get("budget_authority_id")
+                    if b_auth:
+                        b_digest = digest_text(
+                            digest(tag_for("ledger.apply-body"), str(b_auth).encode("utf-8"))
+                        )
+                        for lim in m_rec.get("per_asset_limits", []):
+                            commit_journal.register_budget(
+                                b_digest,
+                                str(lim["asset_id"]),
+                                parse_amount(lim["max_amount"]),
+                            )
                 for raw_tx in bundle["planned_txs"]:
                     commit_journal.apply(
                         raw_tx["tx_header"],
@@ -618,8 +634,6 @@ class SequencerService:
             finally:
                 commit_journal.close()
 
-        # Update metadata policy checkpoint digest anchor to this finalised block digest.
-        new_meta = ReplicaMetadata.from_dict(bundle["meta"])
         prev_anchor = (
             self.genesis.ledger.genesis_checkpoint_digest
             if finalized.body["previous_checkpoint_digest"] is None

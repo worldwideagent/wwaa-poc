@@ -391,6 +391,20 @@ class Journal:
         row = self._conn.execute("SELECT * FROM budgets WHERE authority_id = ?", (authority_id,)).fetchone()
         return None if row is None else _budget_draft(row)
 
+    def register_budget(self, authority_id: str, asset_id: str, cap: int) -> BudgetDraft:
+        """Seed or verify a budget authority row before holds bind to it (Amendment 4)."""
+        if type(cap) is not int or cap < 0:
+            raise JournalError("budget cap must be a non-negative integer")
+        existing = self.budget(authority_id)
+        if existing is not None:
+            if existing.cap != cap or existing.asset_id != asset_id:
+                raise JournalError("budget cap does not match the stored authority")
+            return existing
+        draft = BudgetDraft(authority_id, asset_id, cap, 0, 0, 0, 0)
+        with self._write():
+            self._upsert_budget(draft)
+        return draft
+
     def budgets(self) -> tuple[BudgetDraft, ...]:
         """Every budget authority, ordered by id."""
         rows = self._conn.execute("SELECT * FROM budgets ORDER BY authority_id").fetchall()

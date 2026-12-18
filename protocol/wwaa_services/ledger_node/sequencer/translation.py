@@ -47,11 +47,18 @@ from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import digest, digest_text, parse_digest_text, tag_for
 from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.types import SchemaError, record_digest, validate
+from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.vouch.bond import BondTerms, scheduled_loss
 from wwaa_core.vouch.holds import Hold, refund_on_breach
 from wwaa_core.vouch.holds import release as vouch_release
-from wwaa_core.wwap import AccountSnapshot, NonceStore, verify_cosigned, verify_envelope
+from wwaa_core.wwap import (
+    AccountSnapshot,
+    MemoryNonceStore,
+    NonceStore,
+    verify_cosigned,
+    verify_envelope,
+)
 from wwaa_ledger.apply import ApplyResult
 from wwaa_ledger.checkpoint import canonical_leaf_bytes
 from wwaa_ledger.evidence import verify_equivocation_evidence
@@ -577,7 +584,7 @@ def _plan_due_hold_default(
             ReasonCode.TERMS_NOT_PINNED,
             f"pinned terms missing for due hold {hold_row.hold_id!r}",
         )
-    ledger_id = genesis.ledger.issuer
+    ledger_id = LEDGER_PRINCIPAL
     derived_id = derive_line_id(f"time-limit-{epoch}", hold_row.hold_id)
     final_tx_id = tx_id or derived_id
     final_idem = idem_key or derived_id
@@ -722,7 +729,7 @@ def _plan_due_bond_slash(
             "tx_id": tx_id or derived_id,
             "op": LedgerOp.BOND_SLASH.value,
             "idem_key": idem_key or derived_id,
-            "principal_id": genesis.ledger.issuer,
+            "principal_id": LEDGER_PRINCIPAL,
             "payload_digest": p_digest,
             "reversal_of": None,
             "decision_ref": bond_row.freeze_decision,
@@ -817,7 +824,7 @@ def plan_and_apply_clock_advance(
                     "tx_id": tx_id,
                     "op": LedgerOp.CLOCK_ADVANCE.value,
                     "idem_key": tx_id,
-                    "principal_id": genesis.ledger.issuer,
+                    "principal_id": LEDGER_PRINCIPAL,
                     "payload_digest": p_digest,
                     "reversal_of": None,
                     "decision_ref": None,
@@ -1035,26 +1042,24 @@ def _verify_cosigned_observation(
             "co-signers must be two distinct accounts",
         )
 
-    # Call wwaa_core.wwap.verify_cosigned; while WWAP adopts amendment 1
-    # (observation_slot vs kind), pass kind_slot when they differ, and still
-    # enforce obs_slot against pinned terms' observation_slots.
+    # Call wwaa_core.wwap.verify_cosigned with the updated WWAP signature.
+    effective_verifier = check_audience if check_audience is not None else genesis.ledger.issuer
+    effective_epoch = ledger_epoch if ledger_epoch is not None else 0
+    nstore: NonceStore = meta.nonce_store() if check_nonces else MemoryNonceStore()
     report = verify_cosigned(
         cosigned,
-        slot=kind_slot,
+        slot=obs_slot,
         expected_key_ids=(signer_keys[0], signer_keys[1]),
         keys=attested_keys,
+        ledger_epoch=effective_epoch,
+        verifier_id=effective_verifier,
+        nonce_store=nstore,
     )
     if not report.ok:
         raise TranslationRejected(
             _reason_from_border(report.reason_code),
             f"co-signed observation verification failed: {report.reason_code}",
         )
-
-    if check_nonces:
-        nstore = meta.nonce_store()
-        for block in blocks:
-            if not nstore.remember(str(block["key_id"]), str(block["ctx"]["nonce"])):
-                raise TranslationRejected(ReasonCode.NONCE_REPLAY, "co-signature nonce replayed")
 
     cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned))
     statement_digest = digest_text(record_digest("obs.statement", statement))
@@ -1319,7 +1324,7 @@ def _plan_dispute_disposition(
                     "tx_id": tx_id,
                     "op": LedgerOp.HOLD_DISPOSE.value,
                     "idem_key": derive_line_id(idempotency_key, hold_id),
-                    "principal_id": genesis.ledger.issuer,
+                    "principal_id": LEDGER_PRINCIPAL,
                     "payload_digest": p_digest,
                     "reversal_of": None,
                     "decision_ref": None,
@@ -1519,8 +1524,11 @@ def verify_and_plan_envelope(
                 "default_action": default_action,
             }
             if budget_auth_id is not None and budget_cap is not None:
-                supp_raw["budget_authority_id"] = budget_auth_id
-                supp_raw["budget_cap"] = budget_cap
+                budget_digest = digest_text(
+                    digest(tag_for("ledger.apply-body"), budget_auth_id.encode("utf-8"))
+                )
+                journal.register_budget(budget_digest, str(payload["asset_id"]), parse_amount(budget_cap))
+                supp_raw["budget_authority_id"] = budget_digest
             hold_supp = validate("ledger.supplement.hold_open", supp_raw)
             tx_id = derive_line_id(operation_id, hid)
             line_idem = derive_line_id(idempotency_key, hid)
@@ -2224,7 +2232,7 @@ def _plan_equivocation_evidence(
     )
     frz_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.BOND_FREEZE], freeze_payload))
 
-    ledger_id = genesis.ledger.issuer
+    ledger_id = LEDGER_PRINCIPAL
     return EnvelopePlan(
         transactions=(
             PlannedTx(
@@ -2668,7 +2676,7 @@ def reexecute_proposal_transactions(
     applied_wire: list[dict[str, Any]] = []
     pending_aux_keys: dict[str, dict[str, Any]] = {}
     pending_aux_keysets: dict[str, dict[str, Any]] = {}
-    ledger_id = genesis.ledger.issuer
+    ledger_id = LEDGER_PRINCIPAL
 
     while tx_cursor < len(proposed_txs):
         ptx = proposed_txs[tx_cursor]

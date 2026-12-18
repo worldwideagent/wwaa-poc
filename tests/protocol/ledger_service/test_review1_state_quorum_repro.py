@@ -813,21 +813,15 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                 payload=disp_body,
                 purpose=SignPurpose.WWAP_ENVELOPE.value,
             )
-            sres = crypto_rig.signer_for(party).sign_wwap_envelope(
-                account_id=party,
-                m=mat.canonical_bytes,
-                payload_type="dispute.disposition",
-                payload=disp_body,
-            )
-            assert sres.ok and sres.signature is not None and sres.key_id is not None
+            key_id, signature = crypto_rig.sign_delegate_bytes(party, mat.canonical_bytes)
             sig_blocks.append(
                 validate(
                     "signature.block",
                     {
                         "schema": "wwaa-poc/signature.block/1",
                         "alg": SUITE_SLH_DSA_128F,
-                        "key_id": sres.key_id,
-                        "sig": format_hex(sres.signature),
+                        "key_id": key_id,
+                        "sig": format_hex(signature),
                         "ctx": mat.context,
                     },
                 )

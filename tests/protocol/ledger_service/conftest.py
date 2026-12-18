@@ -21,8 +21,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from wwaa_core.canonical import format_hex, format_index
-from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
+from wwaa_core.canonical import dumps, format_hex, format_index
+from wwaa_core.crypto_pq import (
+    SUITE_FRODOKEM_640_SHAKE,
+    SUITE_SLH_DSA_128F,
+    SUITE_SLH_DSA_128S,
+)
+from wwaa_core.crypto_pq.secret import (
+    generate_kem_keypair,
+    generate_sig_keypair,
+)
+from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
@@ -92,11 +101,38 @@ def _stop_proc(proc: subprocess.Popen[bytes]) -> None:
 @dataclass
 class SignerHandle:
     holder_id: str
-    proc: subprocess.Popen[bytes]
+    proc: subprocess.Popen[bytes] | None
     keys_dir: Path
-    socket_dir: Path
+    socket_dir: Path | None
     pub_dir: Path
-    client: IsolatedSignerClient
+    client: IsolatedSignerClient | None
+    delegate_key_id: str
+    delegate_secret_key: bytes
+    delegate_suite_id: str = SUITE_SLH_DSA_128F
+
+
+def _generate_inprocess_signer_keys(holder_id: str, pub_dir: Path) -> tuple[str, bytes]:
+    """Generate real SLH-DSA-128f + FrodoKEM-640 keys in-process and write bootstrap ``public_keys.json``."""
+    del_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
+    adj_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
+    kem_kp = generate_kem_keypair(SUITE_FRODOKEM_640_SHAKE)
+
+    def _entry(suite_id: str, pk: bytes) -> dict[str, Any]:
+        key_rec = validate(
+            "key",
+            {"schema": "wwaa-poc/key/1", "suite_id": suite_id, "public_key": format_hex(pk)},
+        )
+        return {"key_id": digest_text(record_digest("key", key_rec)), "key": key_rec}
+
+    del_entry = _entry(SUITE_SLH_DSA_128F, del_kp.public_key)
+    pub_doc = {
+        "delegate": del_entry,
+        "adjudicator": _entry(SUITE_SLH_DSA_128F, adj_kp.public_key),
+        "kem": _entry(SUITE_FRODOKEM_640_SHAKE, kem_kp.public_key),
+    }
+    pub_dir.mkdir(parents=True, exist_ok=True)
+    (pub_dir / "public_keys.json").write_bytes(dumps(pub_doc))
+    return str(del_entry["key_id"]), del_kp.secret_key
 
 
 @dataclass
@@ -123,7 +159,18 @@ class SessionCryptoRig:
     genesis_128s: Genesis
 
     def signer_for(self, runtime_id: str) -> IsolatedSignerClient:
-        return self.signers[f"{runtime_id}-signer"].client
+        client = self.signers[f"{runtime_id}-signer"].client
+        assert client is not None, f"{runtime_id}-signer is in-process; use sign_delegate_bytes"
+        return client
+
+    def sign_delegate_bytes(self, runtime_id: str, message: bytes) -> tuple[str, bytes]:
+        """Sign ``message`` with the runtime's real SLH-DSA-128f delegate secret key."""
+        handle = self.signers[f"{runtime_id}-signer"]
+        sig = pq_sign(handle.delegate_suite_id, handle.delegate_secret_key, message)
+        return handle.delegate_key_id, sig
+
+    def delegate_key_id(self, runtime_id: str) -> str:
+        return self.signers[f"{runtime_id}-signer"].delegate_key_id
 
     def new_ledger(
         self,
@@ -249,46 +296,75 @@ def crypto_rig(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SessionCryp
             single_path.write_text(json.dumps(rec), encoding="utf-8")
             cold_key_files[owner_id] = single_path
 
+        genesis_file_128f = base / "genesis" / "genesis_128f.json"
+        genesis_file_128f.parent.mkdir(parents=True, exist_ok=True)
+
+        # Spawn one real isolated_signer subprocess (maya-signer) with --genesis-path for
+        # signer-path tests (apply_policy_update), and generate real SLH-DSA/FrodoKEM keys
+        # in-process for the remaining runtimes (Part A item 1 / Ruling 14).
         for holder_id in SIGNER_NAMES:
             keys_dir = base / "keys" / holder_id
-            sock_dir = base / "socks" / holder_id
             pub_dir = base / "pub" / holder_id
-            ready_file = base / "ready" / f"{holder_id}.ready"
             keys_dir.mkdir(parents=True, exist_ok=True)
-            sock_dir.mkdir(parents=True, exist_ok=True)
             pub_dir.mkdir(parents=True, exist_ok=True)
-            owner_prefix = holder_id.removesuffix("-signer")
-            cmd = [
-                sys.executable,
-                "-m",
-                "wwaa_services.isolated_signer",
-                "--socket-dir",
-                str(sock_dir),
-                "--keys-dir",
-                str(keys_dir),
-                "--pub-dir",
-                str(pub_dir),
-                "--allowed-uids",
-                uid_str,
-                "--ready-file",
-                str(ready_file),
-            ]
-            if owner_prefix in cold_key_files:
-                cmd.extend(["--cold-root-key-file", str(cold_key_files[owner_prefix])])
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-            procs.append(proc)
-            ready_pairs.append((ready_file, proc))
-            signers[holder_id] = SignerHandle(
-                holder_id=holder_id,
-                proc=proc,
-                keys_dir=keys_dir,
-                socket_dir=sock_dir,
-                pub_dir=pub_dir,
-                client=IsolatedSignerClient(sock_dir),
-            )
+            if holder_id == "maya-signer":
+                sock_dir = base / "socks" / holder_id
+                ready_file = base / "ready" / f"{holder_id}.ready"
+                sock_dir.mkdir(parents=True, exist_ok=True)
+                owner_prefix = holder_id.removesuffix("-signer")
+                cmd = [
+                    sys.executable,
+                    "-m",
+                    "wwaa_services.isolated_signer",
+                    "--socket-dir",
+                    str(sock_dir),
+                    "--keys-dir",
+                    str(keys_dir),
+                    "--pub-dir",
+                    str(pub_dir),
+                    "--allowed-uids",
+                    uid_str,
+                    "--ready-file",
+                    str(ready_file),
+                    "--genesis-path",
+                    str(genesis_file_128f),
+                ]
+                if owner_prefix in cold_key_files:
+                    cmd.extend(["--cold-root-key-file", str(cold_key_files[owner_prefix])])
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                procs.append(proc)
+                ready_pairs.append((ready_file, proc))
+                signers[holder_id] = SignerHandle(
+                    holder_id=holder_id,
+                    proc=proc,
+                    keys_dir=keys_dir,
+                    socket_dir=sock_dir,
+                    pub_dir=pub_dir,
+                    client=IsolatedSignerClient(sock_dir),
+                    delegate_key_id="",
+                    delegate_secret_key=b"",
+                )
+            else:
+                del_kid, del_sk = _generate_inprocess_signer_keys(holder_id, pub_dir)
+                signers[holder_id] = SignerHandle(
+                    holder_id=holder_id,
+                    proc=None,
+                    keys_dir=keys_dir,
+                    socket_dir=None,
+                    pub_dir=pub_dir,
+                    client=None,
+                    delegate_key_id=del_kid,
+                    delegate_secret_key=del_sk,
+                )
 
         for ready_file, proc in ready_pairs:
             _wait_for_ready(ready_file, proc)
+
+        # Load maya-signer's real SLH-DSA delegate keypair for in-process envelope tests.
+        maya_handle = signers["maya-signer"]
+        maya_key_doc = json.loads((maya_handle.keys_dir / "delegate.key").read_text(encoding="utf-8"))
+        maya_handle.delegate_key_id = str(maya_key_doc["key_id"])
+        maya_handle.delegate_secret_key = bytes.fromhex(maya_key_doc["secret_key"])
 
         seed = load_seed(SEED_PATH)
         peers = load_peers(PEERS_PATH)
@@ -307,6 +383,7 @@ def crypto_rig(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SessionCryp
             demo_hooks=True,
             signing_profile=SigningProfile.TEST_128F,
         )
+        genesis_file_128f.write_bytes(genesis_128f.canonical_bytes)
 
         bundle_128s = read_public_directories(
             common_pubs + list(val_pubs_128s.values()),
@@ -353,8 +430,9 @@ def sign_wwap_envelope(
     expires_at: int = 10_000,
     writer_fence: str | None = None,
     audience: str | None = None,
+    mandate_digest: str | None = None,
 ) -> dict[str, Any]:
-    """Build and sign a real ``wwap.envelope`` via the owner's isolated signer daemon."""
+    """Build and sign a real ``wwap.envelope`` using the runtime's real SLH-DSA delegate key."""
     rt = runtime_id or account_id
     acct = genesis.account(account_id)
     kset_commit = keyset_commitment or acct.keyset_commitment
@@ -377,14 +455,14 @@ def sign_wwap_envelope(
         writer_fence=writer_fence,
         purpose=SignPurpose.WWAP_ENVELOPE.value,
     )
-    res = rig.signer_for(rt).sign_wwap_envelope(
-        account_id=account_id,
-        m=mat.canonical_bytes,
-        payload_type=payload_type,
-        payload=env["payload"],
-    )
-    assert res.ok and res.signature is not None and res.key_id is not None, f"signer refused: {res}"
-    return attach_signature(env, mat, key_id=res.key_id, signature=res.signature)
+    if mandate_digest is not None:
+        ctx_with_mandate = validate("signed.context", {**mat.context, "mandate_digest": mandate_digest})
+        raw = dumps(ctx_with_mandate)
+        from wwaa_core.wwap import SigningMaterial
+
+        mat = SigningMaterial(context=ctx_with_mandate, canonical_bytes=raw)
+    key_id, signature = rig.sign_delegate_bytes(rt, mat.canonical_bytes)
+    return attach_signature(env, mat, key_id=key_id, signature=signature)
 
 
 def build_cosigned_observation_envelope(
@@ -435,21 +513,15 @@ def build_cosigned_observation_envelope(
             payload=statement,
             purpose=SignPurpose.WWAP_ENVELOPE.value,
         )
-        res = rig.signer_for(party).sign_wwap_envelope(
-            account_id=party,
-            m=mat.canonical_bytes,
-            payload_type="obs.statement",
-            payload=statement,
-        )
-        assert res.ok and res.signature is not None and res.key_id is not None
+        key_id, signature = rig.sign_delegate_bytes(party, mat.canonical_bytes)
         sig_blocks.append(
             validate(
                 "signature.block",
                 {
                     "schema": "wwaa-poc/signature.block/1",
                     "alg": SUITE_SLH_DSA_128F,
-                    "key_id": res.key_id,
-                    "sig": format_hex(res.signature),
+                    "key_id": key_id,
+                    "sig": format_hex(signature),
                     "ctx": mat.context,
                 },
             )

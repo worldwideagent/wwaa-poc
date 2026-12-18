@@ -88,28 +88,22 @@ def _sign_obs_statement(
         payload=stmt,
         purpose=SignPurpose.WWAP_ENVELOPE.value,
     )
-    res = rig.signer_for(account_id).sign_wwap_envelope(
-        account_id=account_id,
-        m=mat.canonical_bytes,
-        payload_type="obs.statement",
-        payload=stmt,
-    )
-    assert res.ok and res.signature is not None and res.key_id is not None
+    key_id, signature = rig.sign_delegate_bytes(account_id, mat.canonical_bytes)
     sig_block = validate(
         "signature.block",
         {
             "schema": "wwaa-poc/signature.block/1",
             "alg": SUITE_SLH_DSA_128F,
-            "key_id": res.key_id,
-            "sig": format_hex(res.signature),
+            "key_id": key_id,
+            "sig": format_hex(signature),
             "ctx": mat.context,
         },
     )
     env = attach_signature(
         unsigned_envelope("obs.statement", stmt),
         mat,
-        key_id=res.key_id,
-        signature=res.signature,
+        key_id=key_id,
+        signature=signature,
     )
     return stmt, sig_block, env
 

@@ -81,7 +81,6 @@ def _project_hold_open(validated: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "budget_authority_id" in validated:
         out["budget_authority_id"] = validated["budget_authority_id"]
-        out["budget_cap"] = parse_amount(validated["budget_cap"])
     return out
 
 
@@ -105,11 +104,16 @@ def _project_hold_dispose(validated: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _project_policy(validated: Mapping[str, Any]) -> dict[str, Any]:
-    update = validated["policy_update"]
-    return {
-        "checkpoint_digest": validated["checkpoint_digest"],
-        "policy_update": {key: update[key] for key in sorted(update)},
-    }
+    out: dict[str, Any] = {"checkpoint_digest": validated["checkpoint_digest"]}
+    if "policy_update" in validated:
+        update = validated["policy_update"]
+        out["policy_update"] = {key: update[key] for key in sorted(update)}
+    elif "client_rebind" in validated:
+        rebind = validated["client_rebind"]
+        out["client_rebind"] = {key: rebind[key] for key in sorted(rebind)}
+    if "unresolved_effects_digest" in validated:
+        out["unresolved_effects_digest"] = validated["unresolved_effects_digest"]
+    return out
 
 
 def _project_bond_post(validated: Mapping[str, Any]) -> dict[str, Any]:
