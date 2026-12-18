@@ -412,3 +412,36 @@ def test_readme_requires_stack_targets_and_rejects_stale_standalone_claims(docum
         encoding="utf-8",
     )
     assert docs_check.check_repository(document_repo).ok
+
+
+def test_architecture_rejects_stale_missing_service_claims(document_repo: Path) -> None:
+    (document_repo / "protocol/wwaa_services/agent_node/runtime").mkdir(parents=True)
+    (document_repo / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").write_text("", encoding="utf-8")
+    (document_repo / "protocol/wwaa_services/owner_console").mkdir(parents=True)
+    (document_repo / "deploy").mkdir(parents=True)
+    (document_repo / "deploy/compose.protocol.yml").write_text("{}", encoding="utf-8")
+    (document_repo / "sdk/wwaa_app_sdk").mkdir(parents=True)
+
+    arch = document_repo / "ARCHITECTURE.md"
+    arch.write_text(
+        "# Architecture\n\n"
+        "Services have not yet run together as a stack.\n"
+        "There is no gate, node API, signer daemon, or owner console on this branch.\n"
+        "None of these service containers is defined on this branch.\n"
+        "`sdk/wwaa_app_sdk` (planned) and `cold-device` container (planned).\n",
+        encoding="utf-8",
+    )
+
+    bad_report = docs_check.check_repository(document_repo)
+    assert not bad_report.ok
+    assert any("no gate, node api, signer daemon" in error for error in bad_report.errors)
+    assert any("none of these service containers" in error for error in bad_report.errors)
+    assert any("`cold-device` container (planned)" in error for error in bad_report.errors)
+
+    arch.write_text(
+        "# Architecture\n\n"
+        "The compose services, deterministic gate, signer daemon, owner console, `cold-device` container, "
+        "and `sdk/wwaa_app_sdk` exist and run; Act 1 acceptance is still pending.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok

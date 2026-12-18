@@ -481,6 +481,27 @@ def _check_stack_consistency(
             if phrase in readme:
                 errors.append("README.md: stale claim contradicted by the compose stack: %s" % phrase)
 
+    architecture = " ".join(documents.get("ARCHITECTURE.md", "").split()).lower()
+    has_arch_services = (
+        (root / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").is_file()
+        and (root / "protocol/wwaa_services/owner_console").is_dir()
+        and (root / "deploy/compose.protocol.yml").is_file()
+        and (root / "sdk/wwaa_app_sdk").is_dir()
+    )
+    if has_arch_services:
+        stale_arch = (
+            "have not yet run together as a stack",
+            "there is no gate, node api, signer daemon, or owner console on this branch",
+            "none of these service containers is defined on this branch",
+            "`sdk/wwaa_app_sdk` (planned)",
+            "`cold-device` container (planned)",
+        )
+        for phrase in stale_arch:
+            if phrase in architecture:
+                errors.append(
+                    "ARCHITECTURE.md: stale claim contradicted by defined stack services: %s" % phrase
+                )
+
 
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""
