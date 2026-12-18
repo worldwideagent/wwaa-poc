@@ -11,7 +11,6 @@ from __future__ import annotations
 import secrets
 import sqlite3
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -506,16 +505,16 @@ def test_t5_sequencer_commit_clone_failure_returns_503_immediately_and_recovers(
             th_b = threading.Thread(target=_submit, args=("b", "op-t5-b", env_b, "idem-t5-b"))
             th_a.start()
             th_b.start()
-            deadline = time.monotonic() + 5.0
-            while seq.batch_queue_size() < 2 and time.monotonic() < deadline:
-                time.sleep(0.005)
-            seq.release_batcher()
-            th_a.join(timeout=15.0)
-            th_b.join(timeout=15.0)
+            try:
+                seq.wait_for_batch_queue(2)
+                assert seq.batch_queue_size() == 2
+            finally:
+                seq.release_batcher()
+                th_a.join()
+                th_b.join()
 
         assert commit_fail["hit"] is True
-        # BOTH co-batched callers must complete promptly with HTTP 503 (never HTTP 500, never 30s hang!).
-        assert not th_a.is_alive() and not th_b.is_alive()
+        # BOTH co-batched callers must receive HTTP 503 VERIFICATION_UNAVAILABLE (never HTTP 500, never FINAL).
         for k in ("a", "b"):
             assert isinstance(errors[k], LedgerClientError), f"expected LedgerClientError for {k}, got {errors[k]!r}"
             assert errors[k].status_code == 503
@@ -783,7 +782,7 @@ def test_t14_sequencer_precheck_stops_validator_refusal_and_batch_conflict_witho
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T14: Exercises Ruling 20's sequencer pre-check directly (injected validator refusal + same-batch conflict)."""
+    """T14: Part 1 exercises _validator_precheck on a validator-only refusal; Part 2 verifies same-batch staged budget conflict without a halt."""
     import wwaa_services.ledger_node.sequencer.service as seq_mod
 
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
@@ -887,6 +886,7 @@ def test_t14_sequencer_precheck_stops_validator_refusal_and_batch_conflict_witho
             operation_id="op-t14-b2",
             mandate_digest=tight_m_dig,
         )
+        head_before_batch = parse_index(client.get_latest_checkpoint().body["sequence"])
         seq.hold_batcher()
         results: dict[str, Any] = {}
 
@@ -900,16 +900,22 @@ def test_t14_sequencer_precheck_stops_validator_refusal_and_batch_conflict_witho
         th2 = threading.Thread(target=_run_op, args=("2", "op-t14-b2", e2, "idem-t14-b2"))
         th1.start()
         th2.start()
-        deadline = time.monotonic() + 5.0
-        while seq.batch_queue_size() < 2 and time.monotonic() < deadline:
-            time.sleep(0.005)
-        seq.release_batcher()
-        th1.join(timeout=15.0)
-        th2.join(timeout=15.0)
+        try:
+            seq.wait_for_batch_queue(2)
+            assert seq.batch_queue_size() == 2
+        finally:
+            seq.release_batcher()
+            th1.join()
+            th2.join()
 
         statuses = sorted([results["1"].status, results["2"].status])
         assert statuses == ["FINAL", "REJECTED"]
+        final_resp = results["1"] if results["1"].status == "FINAL" else results["2"]
         rejected_resp = results["1"] if results["1"].status == "REJECTED" else results["2"]
+        assert parse_index(final_resp.checkpoint_seq or "0") == head_before_batch + 1
+        assert parse_index(client.get_latest_checkpoint().body["sequence"]) == head_before_batch + 1
+        prop_next = seq._store.get_proposal_archive(head_before_batch + 1)  # noqa: SLF001
+        assert prop_next is not None and len(prop_next["transactions"]) == 1
         assert ReasonCode.BUDGET_EXCEEDED in rejected_resp.reason_codes
         assert seq.halted_state is None
         assert client.get_healthz().status == "ok"

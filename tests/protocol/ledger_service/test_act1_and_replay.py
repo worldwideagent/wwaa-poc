@@ -8,7 +8,6 @@ isolated signer daemons.
 from __future__ import annotations
 
 import concurrent.futures
-import time
 from typing import Any
 
 import pytest
@@ -470,10 +469,7 @@ def test_configurable_linger_coalesces_concurrent_ops_into_one_block(
                 idempotency_key="idem-linger-b",
             )
             try:
-                for _ in range(400):
-                    if ledger.batch_queue_size() >= 2:
-                        break
-                    time.sleep(0.005)
+                ledger.wait_for_batch_queue(2)
                 assert ledger.batch_queue_size() == 2
             finally:
                 ledger.release_batcher()

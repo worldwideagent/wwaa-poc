@@ -1453,7 +1453,14 @@ def test_batcher_hooks_not_reachable_from_routes_or_cli(
     crypto_rig: SessionCryptoRig,
 ) -> None:
     """Test-only batcher hooks (hold_batcher, release_batcher, batch_queue_size) are unreachable from routes or CLI."""
-    forbidden = ("hold_batcher", "release_batcher", "batch_queue_size", "batch_gate", "batcher")
+    forbidden = (
+        "hold_batcher",
+        "release_batcher",
+        "batch_queue_size",
+        "wait_for_batch_queue",
+        "batch_gate",
+        "batcher",
+    )
 
     # 1. CLI parser options for both sequencer and validator must not expose any batcher hook.
     parser = _build_parser()

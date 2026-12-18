@@ -61,7 +61,6 @@ def _sample_royalty(tag: bytes) -> dict[str, Any]:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="U2: pending-window replay of two-sig obs under new wrapper returns 409")
 def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -166,7 +165,6 @@ def test_u2_pending_window_replay_two_sig_obs_new_wrapper_never_409(
         assert _snapshot_state(ledger, holds=("hold-u2-1",)) == snap_final
 
 
-@pytest.mark.xfail(strict=True, reason="U3: read error during submit_validator_final latches _final_storage_error")
 def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -295,7 +293,6 @@ def test_u3_validator_final_read_error_does_not_latch_out_of_later_votes(
         assert v2_client.get_healthz().head_sequence == "6"
 
 
-@pytest.mark.xfail(strict=True, reason="U5: late-genesis stat() OSError escapes as HTTP 500 with health ok")
 def test_u5_late_genesis_stat_error_returns_503_and_degraded_health_and_recovers(
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
@@ -354,7 +351,6 @@ def test_u5_late_genesis_stat_error_returns_503_and_degraded_health_and_recovers
         svc.close()
 
 
-@pytest.mark.xfail(strict=True, reason="U6: sequencer read routes and write fast paths return HTTP 500 on storage errors")
 def test_u6_sequencer_read_routes_and_write_fast_paths_storage_error_503_and_degraded(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -478,10 +474,11 @@ def test_u6_sequencer_read_routes_and_write_fast_paths_storage_error_503_and_deg
                     call_fn()
                 assert err.value.status_code == 503  # type: ignore[attr-defined]
                 assert ReasonCode.VERIFICATION_UNAVAILABLE in err.value.reason_codes  # type: ignore[attr-defined]
-                # Health MUST report degraded while the read error has not yet recovered.
-                assert client.get_healthz().status == "degraded"
             finally:
                 setattr(target_obj, attr, orig)
+
+            # Health MUST report degraded right after the transient fault until a read succeeds.
+            assert client.get_healthz().status == "degraded"
 
             # Next successful read of the same kind recovers health to ok (no latch!).
             recover_fn()
@@ -578,7 +575,6 @@ def test_u6_sequencer_read_routes_and_write_fast_paths_storage_error_503_and_deg
         )
 
 
-@pytest.mark.xfail(strict=True, reason="U7/U8/U9: SequencerService lacks condition-based wait_for_batch_queue helper")
 def test_u9_same_batch_validator_precheck_refuses_second_op_without_halt(
     crypto_rig: SessionCryptoRig,
     monkeypatch: pytest.MonkeyPatch,
