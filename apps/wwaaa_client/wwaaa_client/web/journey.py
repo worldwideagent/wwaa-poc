@@ -215,7 +215,7 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         title_text=cap_text(title),
         host_id=host,
         holds=holds,
-        rows=[_timeline_row(event, operation.stage) for event in page.events if event.operation_id == operation_id],
+        rows=_story_rows(page.events, operation, host),
         has_receipt=port.receipt(operation_id) is not None,
         ready=booking_ready(operation),
         **context,
@@ -581,15 +581,86 @@ def _kind_word(kind: str) -> str:
     return _KIND_WORDS.get(kind, kind.replace(".", " ").replace("_", " "))
 
 
-def _timeline_row(event: EventView, stage: str) -> dict[str, str]:
-    """Timeline stage is the operation's stage, not the dispatch-time event."""
+def _plain_row(lead: str, stage: str) -> dict[str, str]:
     return {
-        "kind": _kind_word(event.kind),
+        "lead": lead,
         "stage": stage,
-        "summary": cap_text(event.summary),
-        "operation_id": event.operation_id or "",
-        "sealed_id": event.sealed_id or "",
+        "amount_display": "",
+        "amount_route": "",
+        "amount_pointer": "",
+        "tail": "",
     }
+
+
+def _money_row(label: str, stage: str, display: str, pointer: str, tail: str) -> dict[str, str]:
+    """One hold line. The figure is the event's display twin, or it is left off."""
+    shown, found = _shown_amount(display, pointer)
+    if not shown:
+        return _plain_row(label, stage)
+    return {
+        "lead": label + ": ",
+        "stage": stage,
+        "amount_display": shown,
+        "amount_route": _EVENT_ROUTE,
+        "amount_pointer": found,
+        "tail": tail,
+    }
+
+
+def _story_row(
+    event: EventView,
+    operation: OperationView,
+    counterparty: str,
+) -> dict[str, str] | None:
+    """One stay beat, in the event's own stage. Other feed rows are not this story."""
+    if not _same_stay(event, operation):
+        return None
+    stage = event.stage or ""
+    if event.kind == "operation.updated" and event.action == "OBSERVE":
+        if stage == "CONFIRMED" or event.summary == "CONFIRMED":
+            return _plain_row("Checked out", stage or "CONFIRMED")
+        return None
+    if event.kind == "operation.updated" and event.operation_id == operation.operation_id:
+        if stage == "UNKNOWN" or event.summary == "UNKNOWN":
+            return _plain_row(
+                "Booking sent; acknowledgement lost (status unknown, not retried)",
+                stage or "UNKNOWN",
+            )
+        if stage == "CONFIRMED" or event.summary == "CONFIRMED":
+            if event.action not in {None, "", "PAY_HOLD"}:
+                return None
+            return _plain_row("Booking confirmed once after checking again", stage or "CONFIRMED")
+        return None
+    if event.kind == "sealed.received":
+        return _plain_row("Door code received", stage)
+    if event.kind == "hold.updated" and event.hold_state == "SETTLED":
+        tail = " to " + counterparty if counterparty else ""
+        return _money_row("Stay hold settled", "SETTLED", event.payee_display, event.payee_pointer, tail)
+    if event.kind == "hold.updated" and event.hold_state == "RELEASED":
+        return _money_row(
+            "Refundable hold returned",
+            "RELEASED",
+            event.returned_display,
+            event.returned_pointer,
+            "",
+        )
+    if event.kind == "receipt.final":
+        return _plain_row("Receipt ready", stage)
+    return None
+
+
+def _story_rows(
+    events: tuple[EventView, ...],
+    operation: OperationView,
+    host: str,
+) -> list[dict[str, str]]:
+    """Stay beats in feed order. Each row keeps the event's stage, not the trip's."""
+    named = host.strip()
+    return [
+        row
+        for event in events
+        if (row := _story_row(event, operation, named)) is not None
+    ]
 
 
 def _booking_names(port: LocalAgentPort, operation: OperationView) -> tuple[str, str]:

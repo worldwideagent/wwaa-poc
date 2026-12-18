@@ -39,11 +39,16 @@
 <ol class="timeline">
   {% for row in rows %}
     <li>
-      <span class="kind">{{ row.kind }}</span>
       {% if row.stage %}
         <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
       {% endif %}
-      <span>{{ row.summary }}</span>
+      <span class="kind">{{ row.lead }}</span>
+      {%- if row.amount_display -%}
+      <span data-wwaa-amount="{{ row.amount_display }}" data-wwaa-node-route="{{ row.amount_route }}" data-wwaa-node-pointer="{{ row.amount_pointer }}">{{ row.amount_display }}</span>
+      {%- endif -%}
+      {%- if row.tail -%}
+      <span>{{ row.tail }}</span>
+      {%- endif -%}
     </li>
   {% endfor %}
 </ol>
