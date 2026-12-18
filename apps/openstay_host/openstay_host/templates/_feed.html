@@ -61,23 +61,15 @@
       {% endif %}
       {% if stay.hold_rows %}
         <div class="ledger-scroll">
-          <table class="ledger-table">
+          <table class="ledger-table ledger-stack">
             <caption>Holds</caption>
-            <thead>
-              <tr>
-                <th scope="col">Hold</th>
-                <th scope="col">Principal</th>
-                <th scope="col">Locked total</th>
-                <th scope="col">State</th>
-              </tr>
-            </thead>
             <tbody>
               {% for hold in stay.hold_rows %}
-                <tr>
-                  <th scope="row">{{ hold.name }}</th>
-                  <td>{% if hold.principal %}{{ amount(hold.principal) }}{% endif %}</td>
-                  <td>{% if hold.locked %}{{ amount(hold.locked) }}{% endif %}</td>
-                  <td>{{ hold.state }}</td>
+                <tr class="ledger-block">
+                  <th scope="row"><span class="cell-label">Hold</span>{{ hold.name }}</th>
+                  <td><span class="cell-label">Principal</span>{% if hold.principal %}{{ amount(hold.principal) }}{% endif %}</td>
+                  <td><span class="cell-label">Locked total</span>{% if hold.locked %}{{ amount(hold.locked) }}{% endif %}</td>
+                  <td><span class="cell-label">State</span>{{ hold.state }}</td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -86,12 +78,12 @@
       {% endif %}
       {% if stay.settled_rows %}
         <div class="ledger-scroll">
-          <table class="ledger-table">
+          <table class="ledger-table ledger-stack">
             <caption>Settled amounts</caption>
             <tbody>
               {% for row in stay.settled_rows %}
-                <tr>
-                  <th scope="row">{{ row.label }}</th>
+                <tr class="ledger-block">
+                  <th scope="row"><span class="cell-label">{{ row.label }}</span></th>
                   <td>{{ amount(row.amount) }}</td>
                 </tr>
               {% endfor %}

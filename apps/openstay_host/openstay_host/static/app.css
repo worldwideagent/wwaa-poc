@@ -34,19 +34,54 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
 .stay-event { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
 .door-sent { font-weight: 650; overflow-wrap: anywhere; }
 .secondary-action { margin-top: 0.75rem; }
-.story { list-style: decimal; margin: 0.75rem 0 0; padding-left: 1.25rem; display: grid; gap: 0.55rem; }
-.story li { overflow-wrap: anywhere; }
-.ledger-scroll { overflow-x: auto; margin-top: 0.75rem; }
-.ledger-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; line-height: 1.3; }
-.ledger-table caption { caption-side: top; text-align: left; font-weight: 700; font-size: 0.95rem; padding: 0 0 0.35rem; }
-.ledger-table th, .ledger-table td {
-  padding: 0.28rem 0.25rem;
-  border-bottom: 1px solid var(--line);
-  vertical-align: top;
-  text-align: left;
+.story {
+  list-style: decimal;
+  margin: 0.75rem 0 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: 0.55rem;
+  min-width: 0;
+  max-width: 100%;
 }
-.ledger-table thead th { color: var(--muted); font-weight: 650; }
-.ledger-table td { font-weight: 650; white-space: nowrap; }
+.story li {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* The column is at most 430px. A four-column table measured 433px and dragged
+   the whole stay card past a 375px viewport, so each row is a labelled block. */
+.ledger-scroll { margin-top: 0.75rem; max-width: 100%; min-width: 0; }
+.ledger-table { width: 100%; max-width: 100%; border-collapse: collapse; font-size: 0.92rem; line-height: 1.35; }
+.ledger-table caption { caption-side: top; text-align: left; font-weight: 700; font-size: 0.95rem; padding: 0 0 0.35rem; }
+.ledger-stack,
+.ledger-stack tbody,
+.ledger-stack tr,
+.ledger-stack th,
+.ledger-stack td {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ledger-stack caption { display: block; }
+.ledger-stack .ledger-block {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-top: 0.55rem;
+  padding: 0.35rem 0.65rem 0.15rem;
+}
+.ledger-stack th,
+.ledger-stack td {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-weight: 650;
+}
+.ledger-stack .ledger-block > :last-child { border-bottom: 0; }
+.cell-label { display: block; color: var(--muted); font-size: 0.78rem; font-weight: 650; }
 .node-activity { margin-top: 1rem; }
 .activity-item { padding: 0.65rem 0; border-top: 1px solid var(--line); }
 
@@ -87,7 +122,13 @@ main { padding: 1rem 1rem 2rem; }
   padding: 1rem;
   margin: 0 0 1rem;
 }
+.stay-card {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .card-list, .feed { display: grid; gap: 1rem; }
+.feed > * { min-width: 0; max-width: 100%; }
 .feed .card, .card-list .card { margin: 0; }
 .form-stack, .action-panel { display: grid; gap: 0.65rem; }
 .action-panel { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
