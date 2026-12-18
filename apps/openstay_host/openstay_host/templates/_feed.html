@@ -32,6 +32,13 @@
       {% else %}
         <p class="field-help">The node supplied no operation status for this event.</p>
       {% endif %}
+      {% if event.display_amounts %}
+        <dl class="amount-list event-amounts">
+          {% for figure in event.display_amounts %}
+            <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
+          {% endfor %}
+        </dl>
+      {% endif %}
       {% if event.kind == "request.quote" %}
         {% if listing.term_cid %}
           <form class="inline-action" method="post" action="/stays/{{ event.operation_id or event.event_id }}/quote" hx-post="/stays/{{ event.operation_id or event.event_id }}/quote" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>

@@ -5,6 +5,7 @@ IDs or signatures. State transitions exercise the UI only: no cryptography,
 ledger, network protocol or amount arithmetic is simulated or claimed.
 """
 
+from dataclasses import replace
 from enum import StrEnum
 
 from .models import (
@@ -17,6 +18,7 @@ from .models import (
     Earnings,
     Event,
     EventFeed,
+    EventFigure,
     HoldTerms,
     HoldView,
     LienView,
@@ -75,6 +77,32 @@ def _terms_value(amount: str) -> TermsValue:
 
 def _display(display: str, route: str, pointer: str) -> DisplayAmount:
     return DisplayAmount(display=display, route=route, pointer=pointer)
+
+
+_EVENT_DISPLAY_LABELS = {
+    "principal_amount_display": "Hold principal",
+    "locked_amount_display": "Locked total",
+    "max_total_display": "Accepted maximum total",
+}
+
+
+def _with_event_displays(events: list[Event]) -> tuple[Event, ...]:
+    displayed = []
+    for index, event in enumerate(events):
+        figures = tuple(
+            EventFigure(
+                label=label,
+                amount=_display(
+                    event.payload[key],
+                    "GET /agent/v1/events",
+                    f"/events/{index}/payload/{key}",
+                ),
+            )
+            for key, label in _EVENT_DISPLAY_LABELS.items()
+            if key in event.payload
+        )
+        displayed.append(replace(event, response_index=index, display_amounts=figures))
+    return tuple(displayed)
 
 
 def _operation(
@@ -249,6 +277,7 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Accepted quote · waiting for final hold confirmation",
+                    payload={"max_total_display": "500.391598 KNC"},
                 )
             )
         if self._at_least(FixtureState.HOLD_UNKNOWN):
@@ -264,6 +293,10 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Hold update for the accepted quote",
+                    payload={
+                        "principal_amount_display": "400.000000 KNC",
+                        "locked_amount_display": "400.313278 KNC",
+                    },
                 )
             )
         if self._reconciled:
@@ -316,7 +349,7 @@ class InMemoryHostDataPort:
                 Event(
                     seq=9,
                     event_id="event-settled-1",
-                    kind="operation.updated",
+                    kind="receipt.final",
                     operation_id="op-hold-settle-1",
                     episode_id="episode-settled-1",
                     verification="FIXTURE_ONLY",
@@ -324,6 +357,11 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Stay amount settled · refundable hold remains until its release rule",
+                    payload={
+                        "payee_amount_display": "400.000000 KNC",
+                        "demurrage_display": "0.134292 KNC",
+                        "rebate_display": "0.178986 KNC",
+                    },
                 )
             )
         if self._at_least(FixtureState.RELEASED):
@@ -339,9 +377,13 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Refundable hold released",
+                    payload={
+                        "returned_display": "100.033558 KNC",
+                        "payer_net_cost_display": "400.179054 KNC",
+                    },
                 )
             )
-        return tuple(events)
+        return _with_event_displays(events)
 
     def get_events(self, cursor: str | None = None) -> EventFeed:
         """Return events after a fixture cursor, preserving durable order."""
@@ -484,18 +526,48 @@ class InMemoryHostDataPort:
                     state="RELEASED" if self._at_least(FixtureState.RELEASED) else "ACTIVE",
                 ),
             )
-        settled = _display("400.000000 KNC", _HOLDS_ROUTE, "/holds/0/principal_amount_display")
+        events = {event.event_id: event for event in self._events()}
+
+        def figure(event_id: str, key: str) -> DisplayAmount:
+            event = events[event_id]
+            return _display(
+                str(event.payload[key]),
+                "GET /agent/v1/events",
+                f"/events/{event.response_index}/payload/{key}",
+            )
+
         if self._at_least(FixtureState.SETTLED):
+            settled = figure("event-settled-1", "payee_amount_display")
             postings = (
                 PostingView(label="Stay settlement to Alex", amount=settled, state="SETTLED"),
-                PostingView(label="Demurrage to commons", amount=None, state="SETTLED"),
+                PostingView(
+                    label="Demurrage to commons",
+                    amount=figure("event-settled-1", "demurrage_display"),
+                    state="SETTLED",
+                ),
+                PostingView(
+                    label="Carry rebate",
+                    amount=figure("event-settled-1", "rebate_display"),
+                    state="SETTLED",
+                ),
             )
         if self._at_least(FixtureState.RELEASED):
-            postings += (
-                PostingView(label="Refundable hold returned to Sam", amount=None, state="SETTLED"),
-                PostingView(label="Refundable-hold demurrage to commons", amount=None, state="SETTLED"),
+            postings = (
+                *postings,
+                PostingView(
+                    label="Refundable hold returned to Sam",
+                    amount=figure("event-released-1", "returned_display"),
+                    state="SETTLED",
+                ),
+                PostingView(
+                    label="Payer net cost",
+                    amount=figure("event-released-1", "payer_net_cost_display"),
+                    state="SETTLED",
+                ),
             )
         zero = _display("0.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display")
+        if not self._at_least(FixtureState.SETTLED):
+            settled = zero
         return Earnings(
             spendable=_display("400.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display")
             if self._at_least(FixtureState.SETTLED)
