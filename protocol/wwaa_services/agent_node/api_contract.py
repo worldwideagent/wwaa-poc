@@ -22,16 +22,17 @@ Design lineage (for honesty and auditability):
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from inspect import isawaitable
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, get_args
 
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute, APIRouter
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from wwaa_core.actions import LABEL_PATTERN, ActionKind
 from wwaa_core.canonical import CanonicalError, loads_strict
@@ -653,6 +654,147 @@ class DisputeNoticeProjection(_StrictModel):
     disposition_digest: DigestStr | None = None
 
 
+def _require_display_twins(data: Any, pairs: dict[str, list[str]]) -> Any:
+    """Reject an amount that arrived without the display string the node must write."""
+    if not isinstance(data, dict):
+        return data
+    missing = [
+        deps[0]
+        for amount, deps in pairs.items()
+        if data.get(amount) is not None and data.get(deps[0]) is None
+    ]
+    if missing:
+        raise ValueError("missing display twin: " + ", ".join(missing))
+    return data
+
+
+_HOLD_UPDATED_DISPLAY_TWINS: dict[str, list[str]] = {
+    "principal_amount": ["principal_amount_display"],
+    "locked_amount": ["locked_amount_display"],
+    "payee_amount": ["payee_amount_display"],
+    "demurrage": ["demurrage_display"],
+    "rebate": ["rebate_display"],
+    "returned": ["returned_display"],
+}
+_RECEIPT_FINAL_DISPLAY_TWINS: dict[str, list[str]] = {
+    "payer_net_cost": ["payer_net_cost_display"],
+    "payee_amount": ["payee_amount_display"],
+}
+_NOTICE_ACCEPTANCE_DISPLAY_TWINS: dict[str, list[str]] = {
+    "max_total": ["max_total_display"],
+}
+
+
+class HoldUpdatedPayload(_StrictModel):
+    """Payload of hold.updated. Each present amount requires its display twin."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _HOLD_UPDATED_DISPLAY_TWINS},
+    )
+
+    hold_id: IdentStr | None = None
+    hold_ids: list[IdentStr] | None = None
+    state: HoldStateName
+    term_cid: DigestStr | None = None
+    principal_amount: AmountStr | None = None
+    principal_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    locked_amount: AmountStr | None = None
+    locked_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    payee_amount: AmountStr | None = None
+    payee_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    demurrage: AmountStr | None = None
+    demurrage_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    rebate: AmountStr | None = None
+    rebate_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    returned: AmountStr | None = None
+    returned_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _HOLD_UPDATED_DISPLAY_TWINS)
+
+
+class ReceiptFinalPayload(_StrictModel):
+    """Payload of receipt.final. Each present amount requires its display twin."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _RECEIPT_FINAL_DISPLAY_TWINS},
+    )
+
+    receipt_digest: DigestStr | None = None
+    bom_revision_digest: DigestStr | None = None
+    payer_net_cost: AmountStr | None = None
+    payer_net_cost_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    payee_amount: AmountStr | None = None
+    payee_amount_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    operation_id: IdentStr | None = None
+    term_cid: DigestStr | None = None
+    checkpoint_seq: IndexStr | None = None
+    finality_basis: DigestStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _RECEIPT_FINAL_DISPLAY_TWINS)
+
+
+class NoticeAcceptancePayload(_StrictModel):
+    """Payload of notice.acceptance. max_total requires max_total_display."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"dependentRequired": _NOTICE_ACCEPTANCE_DISPLAY_TWINS},
+    )
+
+    quote_digest: DigestStr | None = None
+    max_total: AmountStr | None = None
+    max_total_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    term_cid: DigestStr | None = None
+    stage: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _twins(cls, data: Any) -> Any:
+        return _require_display_twins(data, _NOTICE_ACCEPTANCE_DISPLAY_TWINS)
+
+
+_AMOUNT_EVENT_PAYLOADS: dict[str, type[BaseModel]] = {
+    "hold.updated": HoldUpdatedPayload,
+    "receipt.final": ReceiptFinalPayload,
+    "notice.acceptance": NoticeAcceptancePayload,
+}
+
+
 class AgentEvent(_StrictModel):
     """One durable-cursor event delivered by long-polling GET /agent/v1/events."""
 
@@ -667,6 +809,30 @@ class AgentEvent(_StrictModel):
     deadline: IndexStr | None = None
     dispute: DisputeNoticeProjection | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _type_amount_payload(cls, data: Any) -> Any:
+        """Keep ``payload`` a dict, and type it when the kind carries amounts.
+
+        Apps read ``payload`` with ``dict.get``. The OpenAPI snapshot, written
+        by ``_install_typed_event_union``, is the kind-discriminated union.
+        """
+        if not isinstance(data, dict):
+            return data
+        kind = data.get("kind")
+        if hasattr(kind, "value"):
+            kind = kind.value
+        payload_model = _AMOUNT_EVENT_PAYLOADS.get(kind)
+        if payload_model is None:
+            return data
+        payload = data.get("payload") or {}
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+        checked = payload_model.model_validate(payload)
+        rewritten = dict(data)
+        rewritten["payload"] = checked.model_dump(mode="json", exclude_unset=True)
+        return rewritten
 
 
 class EventFeedResponse(_StrictModel):
@@ -2003,6 +2169,91 @@ def live_route_table(app: FastAPI) -> dict[tuple[str, str], str]:
     return table
 
 
+def _schema_component(model: type[BaseModel]) -> dict[str, Any]:
+    """JSON Schema for one payload model, without a local ``$defs`` block."""
+    raw = model.model_json_schema(ref_template="#/components/schemas/{model}")
+    raw.pop("$defs", None)
+    raw.pop("$schema", None)
+    return raw
+
+
+def _install_typed_event_union(schema: dict[str, Any]) -> None:
+    """Replace ``AgentEvent`` with a kind-discriminated union.
+
+    The Python class remains one constructable model whose ``payload`` is a dict.
+    Amount-bearing kinds (``hold.updated``, ``receipt.final``, ``notice.acceptance``)
+    get closed payload schemas. Every other kind keeps a free object payload, which
+    is what the stub and the node already send for those kinds.
+    """
+    components = schema.setdefault("components", {}).setdefault("schemas", {})
+    base = components["AgentEvent"]
+    payload_models: dict[str, type[BaseModel]] = {
+        "HoldUpdatedPayload": HoldUpdatedPayload,
+        "ReceiptFinalPayload": ReceiptFinalPayload,
+        "NoticeAcceptancePayload": NoticeAcceptancePayload,
+    }
+    for name, model in payload_models.items():
+        components[name] = _schema_component(model)
+
+    def branch(
+        title: str,
+        description: str,
+        kind_schema: dict[str, Any],
+        payload_schema: dict[str, Any],
+    ) -> dict[str, Any]:
+        properties = copy.deepcopy(base["properties"])
+        properties["kind"] = kind_schema
+        properties["payload"] = payload_schema
+        return {
+            "additionalProperties": False,
+            "description": description,
+            "properties": properties,
+            "required": list(base["required"]),
+            "title": title,
+            "type": "object",
+        }
+
+    typed = (
+        ("hold.updated", "HoldUpdatedEvent", "HoldUpdatedPayload"),
+        ("receipt.final", "ReceiptFinalEvent", "ReceiptFinalPayload"),
+        ("notice.acceptance", "NoticeAcceptanceEvent", "NoticeAcceptancePayload"),
+    )
+    mapping: dict[str, str] = {}
+    one_of: list[dict[str, str]] = []
+    for kind, event_name, payload_name in typed:
+        components[event_name] = branch(
+            event_name,
+            f"Agent event whose kind is {kind}.",
+            {"const": kind, "title": "Kind", "type": "string"},
+            {"$ref": f"#/components/schemas/{payload_name}"},
+        )
+        ref = f"#/components/schemas/{event_name}"
+        mapping[kind] = ref
+        one_of.append({"$ref": ref})
+
+    other_kinds = [kind for kind in get_args(EventKindName) if kind not in mapping]
+    untyped_name = "UntypedAgentEvent"
+    components[untyped_name] = branch(
+        untyped_name,
+        "Agent event whose payload carries no protocol amount.",
+        {"enum": list(other_kinds), "title": "Kind", "type": "string"},
+        {"additionalProperties": True, "title": "Payload", "type": "object"},
+    )
+    untyped_ref = f"#/components/schemas/{untyped_name}"
+    for kind in other_kinds:
+        mapping[kind] = untyped_ref
+    one_of.append({"$ref": untyped_ref})
+    components["AgentEvent"] = {
+        "description": base.get(
+            "description",
+            "One durable-cursor event delivered by long-polling GET /agent/v1/events.",
+        ),
+        "discriminator": {"mapping": mapping, "propertyName": "kind"},
+        "oneOf": one_of,
+        "title": "AgentEvent",
+    }
+
+
 def export_openapi_schema() -> dict[str, Any]:
     """Export the deterministic OpenAPI schema dict for Local Agent API v1.
 
@@ -2062,6 +2313,7 @@ def export_openapi_schema() -> dict[str, Any]:
                     operation["parameters"] = filtered
                 else:
                     operation.pop("parameters", None)
+    _install_typed_event_union(schema)
     return schema
 
 

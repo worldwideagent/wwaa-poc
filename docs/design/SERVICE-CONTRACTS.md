@@ -218,3 +218,26 @@ All round 5 contract updates are strictly **additive** (no existing route, reque
 ### 10e. Stub Node Display Twins (`tests/stubnode/`)
 
 - Every recorded response in `tests/stubnode/act1.py` and `tests/stubnode/server.py` (payer and provider personas, budgets, balances, holds, pinned terms, exposures, allocations, and dispute projections) now serves exact `<f>_display` values verified by an exhaustive recursive SDK test.
+
+---
+
+## 11. Additions in round 6
+
+All round 6 contract updates are strictly **additive**. No response field was removed or renamed, and no existing type was narrowed. `AgentEvent` in Python stays one constructable model with `payload: dict[str, Any]` so apps can keep using `payload.get`. The OpenAPI snapshot now expresses that same object as a kind-discriminated `oneOf`.
+
+### 11a. Typed amount-bearing event payloads (Ruling 17)
+
+Before this round, `AgentEvent.payload` was an untyped object. The snapshot now discriminates on `kind`:
+
+- `hold.updated` → `HoldUpdatedPayload`. Admits the fields the stub and the node already send (`hold_id`, `hold_ids`, `state`, `term_cid`, `principal_amount`, `locked_amount`, `payee_amount`, `demurrage`, `rebate`, `returned`). Each amount is optional. `dependentRequired` requires `<f>_display` when `<f>` is present.
+- `receipt.final` → `ReceiptFinalPayload`. Admits `receipt_digest`, `bom_revision_digest` (nullable), `payer_net_cost`, `payee_amount`, `operation_id`, `term_cid`, `checkpoint_seq`, `finality_basis`, with the same conditional display twins.
+- `notice.acceptance` → `NoticeAcceptancePayload`. Admits `quote_digest`, `max_total`, `term_cid` (nullable), and `stage` (the stub sends `QUOTE_ACCEPTED`). `max_total` requires `max_total_display`.
+- Every other kind, including `request.quote`, `request.sealed_delivery`, `request.observation`, and `request.evaluation`, stays `UntypedAgentEvent` with a free object payload. Those payloads carry no protocol amount, and the stub's request bodies are not the same shape as the node's.
+
+Display strings are `DisplayAmountStr`, produced by `wwaa_core.canonical.format_display` (Amendment 8). The app-test image has no `wwaa_core`, so the stub keeps `format_stub_display` and a protocol-test checks it against `format_display` for every fixture amount the stub serves.
+
+### 11b. Stub Act 1 allocation, observation request, and raw draft bytes
+
+- `GET /agent/v1/allocations/{ACT1_ALLOCATION_DIGEST}` now returns the allocation named by the Act 1 receipt. Its legs are the existing Act 1 integers and sum to `ACT1_TOTAL_LOCKED`.
+- After hold confirmation the payer stub emits `request.observation` (`term_cid`, `slot=openstay:checkout_v1`). The provider stub already emits `request.quote` and `request.sealed_delivery` at the host's quote and sealed-door steps. Act 1 does not emit `request.evaluation`.
+- `AgentClient.submit_raw_draft(body, *, content_type="application/json", idempotency_key=None)` posts the bytes unparsed. `submit_draft_raw` is unchanged.

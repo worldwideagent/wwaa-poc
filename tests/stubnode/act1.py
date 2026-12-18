@@ -113,6 +113,10 @@ ACT1_ALLOCATION_DIGEST = fixture_digest(0x61)
 ACT1_FINALITY_BASIS = fixture_digest(0x62)
 ACT1_OBSERVER_POLICY_DIGEST = fixture_digest(0x63)
 ACT1_EVIDENCE_GRAPH_ROOT = fixture_digest(0x64)
+ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST = fixture_digest(0x34)
+# AllocationResponse requires a royalty_policy_digest. Act 1's BOM records none,
+# so the receipt's allocation names this fixture digest and does not register a policy.
+ACT1_ROYALTY_POLICY_DIGEST = fixture_digest(0x65)
 
 ACT1_SEALED_ID = "sealed-act1-door"
 ACT1_HOLD_PRIMARY_ID = "hold-act1-primary"
@@ -369,6 +373,64 @@ def act2_royalty_policy() -> dict[str, Any]:
     }
 
 
+def act1_allocation() -> dict[str, Any]:
+    """Return the allocation named by the Act 1 receipt.
+
+    Legs use only the existing Act 1 integers and sum to ``ACT1_TOTAL_LOCKED``.
+    """
+    legs = [
+        {
+            "payee_account_id": ACT1_ALEX_ACCOUNT,
+            "amount": ACT1_PRIMARY_PRINCIPAL,
+            "amount_display": format_stub_display(ACT1_PRIMARY_PRINCIPAL),
+            "role_label": "poc:payee",
+        },
+        {
+            "payee_account_id": "commons:reserve",
+            "amount": ACT1_PRIMARY_DEMURRAGE,
+            "amount_display": format_stub_display(ACT1_PRIMARY_DEMURRAGE),
+            "role_label": "poc:commons",
+        },
+        {
+            "payee_account_id": "commons:reserve",
+            "amount": ACT1_SECONDARY_DEMURRAGE,
+            "amount_display": format_stub_display(ACT1_SECONDARY_DEMURRAGE),
+            "role_label": "poc:commons_secondary",
+        },
+        {
+            "payee_account_id": ACT1_SAM_ACCOUNT,
+            "amount": ACT1_PRIMARY_REBATE,
+            "amount_display": format_stub_display(ACT1_PRIMARY_REBATE),
+            "role_label": "poc:rebate",
+        },
+        {
+            "payee_account_id": ACT1_SAM_ACCOUNT,
+            "amount": ACT1_SECONDARY_RETURNED,
+            "amount_display": format_stub_display(ACT1_SECONDARY_RETURNED),
+            "role_label": "poc:returned",
+        },
+    ]
+    leg_total = 0
+    for leg in legs:
+        leg_total += int(leg["amount"])
+    if str(leg_total) != ACT1_TOTAL_LOCKED:
+        raise ValueError("Act 1 allocation legs must sum to ACT1_TOTAL_LOCKED")
+    return {
+        "allocation_digest": ACT1_ALLOCATION_DIGEST,
+        "royalty_policy_digest": ACT1_ROYALTY_POLICY_DIGEST,
+        "bom_revision_digest": ACT1_BOM_DIGEST,
+        "use_receipt_digest": ACT1_RECEIPT_DIGEST,
+        "term_cid": ACT1_TERM_CID,
+        "checkpoint_seq": "2",
+        "asset_id": FIXTURE_ASSET_ID,
+        "exponent": FIXTURE_ASSET_EXPONENT,
+        "gross_amount": ACT1_TOTAL_LOCKED,
+        "gross_amount_display": format_stub_display(ACT1_TOTAL_LOCKED),
+        "legs": legs,
+        "finalized": True,
+    }
+
+
 def act2_allocation() -> dict[str, Any]:
     """Return the recorded Act 2 finalised ledger allocation legs (golden numbers)."""
     return {
@@ -505,6 +567,7 @@ __all__ = [
     "ACT1_MAYA_ACCOUNT",
     "ACT1_MAYA_NODE_ID",
     "ACT1_NODE_ID",
+    "ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST",
     "ACT1_OFFER_EPISODE_DIGEST",
     "ACT1_OPENAPI_DIGEST",
     "ACT1_OWNER_CONSOLE_BASE",
@@ -527,6 +590,7 @@ __all__ = [
     "ACT1_RELEASE_RULE_SECONDARY",
     "ACT1_REMAINING_AFTER_SETTLE",
     "ACT1_REMAINING_WHILE_LOCKED",
+    "ACT1_ROYALTY_POLICY_DIGEST",
     "ACT1_SAM_ACCOUNT",
     "ACT1_SEALED_EPISODE_DIGEST",
     "ACT1_SEALED_ID",
@@ -554,6 +618,7 @@ __all__ = [
     "PROVIDER_PERSONA",
     "PUBLISHER_PERSONA",
     "StubPersona",
+    "act1_allocation",
     "act1_bom_manifest",
     "act1_mandate_summary",
     "act2_allocation",

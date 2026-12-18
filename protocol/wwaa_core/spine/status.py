@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from wwaa_core.spine._pending_contract import GENESIS_SEEDED
 from wwaa_core.spine.model import MemoryClass, RevisionStatus
 
 
@@ -18,7 +19,8 @@ def derive_status(
     """Fold events in stream order and return one revision's status.
 
     A later promoted revision of the same non-Episode object supersedes the
-    earlier one. Promoting a result also marks its source Episode as promoted;
+    earlier one. A genesis event gives its Procedure a distinct seeded status.
+    Promoting a result also marks its source Episode as promoted;
     the link comes from the immutable revision header, not a status column.
     """
     current = revisions[revision_id]
@@ -31,6 +33,8 @@ def derive_status(
         if subject == revision_id:
             if kind == "REVISION_APPENDED":
                 status = RevisionStatus.CAPTURED
+            elif kind == GENESIS_SEEDED:
+                status = RevisionStatus.GENESIS_SEEDED
             elif kind == "PROMOTION_REQUESTED":
                 status = RevisionStatus.PROMOTION_REQUESTED
             elif kind in ("REJECTED", "PROMOTION_CONFLICT"):
@@ -47,7 +51,11 @@ def derive_status(
             and subject != revision_id
             and target["spine_class"] == current["spine_class"]
             and target["object_id"] == current["object_id"]
-            and status in (RevisionStatus.PROMOTED, RevisionStatus.SUPERSEDED)
+            and status in (
+                RevisionStatus.GENESIS_SEEDED,
+                RevisionStatus.PROMOTED,
+                RevisionStatus.SUPERSEDED,
+            )
         ):
             status = RevisionStatus.SUPERSEDED
     if status is None:
