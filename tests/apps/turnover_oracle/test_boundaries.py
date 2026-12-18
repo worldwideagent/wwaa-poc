@@ -3,6 +3,7 @@
 Verifies:
 - No external URLs in any rendered page or static asset.
 - Vendored htmx.min.js matches third_party/htmx/htmx.min.js byte-for-byte.
+- The base template htmx-config sets includeIndicatorStyles false (CSP stays style-src 'self').
 - Strictly allowed imports only (stdlib minus banned crypto/hash/AF_UNIX/dynamic
   import, fastapi, starlette, jinja2, httpx, pydantic, uvicorn, wwaa_app_sdk).
 - Ruling 3: `secrets` usage restricted to token_urlsafe, token_hex, token_bytes, compare_digest.
@@ -14,13 +15,14 @@ Verifies:
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from turnover_oracle.app import PACKAGE_DIR, STATIC_DIR, TEMPLATES_DIR, create_app
+from turnover_oracle.app import CSP_HEADER, PACKAGE_DIR, STATIC_DIR, TEMPLATES_DIR, create_app
 from turnover_oracle.config import AppSettings
 from turnover_oracle.fixtures import FixtureStateName, InMemoryPublisherPort
 
@@ -114,6 +116,46 @@ def test_vendored_htmx_is_byte_for_byte_identical_to_third_party() -> None:
     assert vendored.is_file()
     assert source.is_file(), f"Expected third_party htmx at {source}"
     assert vendored.read_bytes() == source.read_bytes()
+
+
+_HTMX_CONFIG_META = re.compile(
+    r"""<meta\s+name=["']htmx-config["']\s+content=(?P<quote>["'])(?P<body>.*?)(?P=quote)""",
+    re.DOTALL,
+)
+
+
+def _htmx_config(markup: str) -> dict[str, object]:
+    """Parse the htmx-config meta. htmx reads this JSON before it injects styles."""
+    match = _HTMX_CONFIG_META.search(markup)
+    assert match is not None, "htmx-config meta is missing"
+    parsed = json.loads(match.group("body"))
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+@pytest.mark.boundary
+@pytest.mark.apps
+def test_base_template_htmx_config_disables_indicator_styles() -> None:
+    """htmx must not inject an inline indicator style under style-src 'self'.
+
+    htmx 2 inserts a <style> for .htmx-indicator on DOMContentLoaded unless
+    includeIndicatorStyles is false. Appendix G.6 keeps the CSP; the meta is
+    the switch (ruling 22). No template uses the indicator class.
+    """
+    template = (TEMPLATES_DIR / "base.html").read_text(encoding="utf-8")
+    config = _htmx_config(template)
+    assert config.get("includeIndicatorStyles") is False
+    # The existing switches stay. This flag is added, not a replacement config.
+    assert config.get("allowEval") is False
+    assert config.get("selfRequestsOnly") is True
+
+    page = TestClient(create_app(InMemoryPublisherPort.for_fixture_state("unpublished"))).get("/")
+    assert page.status_code == 200
+    assert _htmx_config(page.text).get("includeIndicatorStyles") is False
+    policy = page.headers["content-security-policy"]
+    assert policy == CSP_HEADER
+    assert "style-src 'self'" in policy
+    assert "unsafe-inline" not in policy
 
 
 @pytest.mark.boundary
