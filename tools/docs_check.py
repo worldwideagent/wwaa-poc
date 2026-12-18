@@ -532,6 +532,105 @@ def _check_stack_consistency(
                 errors.append("README.md: missing third-party htmx notice for %s" % rel_dir)
 
 
+# Phrases that deny the verified Act 1 run. The M1 gate staying open is a separate fact.
+_STALE_ACT1_CLAIMS = (
+    "full act 1 acceptance has not yet passed",
+    "act 1 acceptance has not yet passed",
+    "act 1 end-to-end acceptance has not yet passed",
+    "act 1 stack acceptance has not yet passed",
+    "act 1 end-to-end acceptance is still in progress and does not pass",
+    "does not pass on the stack yet",
+    "act 1 acceptance is still pending",
+    "act 1 end-to-end acceptance is still pending",
+    "act 1 acceptance pending",
+    "being brought to a full act 1 end-to-end",
+    "no full act 1 or four-act stack run has passed",
+    "no end-to-end timing has been measured",
+)
+_ACT1_STATUS_REQUIRED = (
+    "walk act 1 yourself",
+    "act 1 runs end to end on the stack",
+    "make act1",
+    "by hand",
+    "still open",
+    "automated stack audit",
+    "tests/e2e",
+    "make demo",
+    "make test-stack",
+    "make audit",
+    "375",
+)
+_M1_GATE_DONE_RE = re.compile(
+    r"\bm1 (?:acceptance )?gate (?:has passed|is complete|passed)\b"
+    r"|\bmilestone m1 (?:has passed|is complete|passed)\b",
+    re.IGNORECASE,
+)
+_LATER_ACT_RE = re.compile(r"\bact(?:s)?\s+[2-4]\b", re.IGNORECASE)
+_LATER_ACT_DONE_RE = re.compile(r"\b(?:runs|ran|passed)\b", re.IGNORECASE)
+_LATER_ACT_HELD_RE = re.compile(
+    r"\b(?:plans?|planned|remain|unmet|open|not|never|without)\b",
+    re.IGNORECASE,
+)
+_BOUNDARY_RESULT_RE = re.compile(r"\b(?:passed|failed|green)\b", re.IGNORECASE)
+_BOUNDARY_HELD_RE = re.compile(
+    r"\b(?:not|no|never|without|remain|pending|open)\b",
+    re.IGNORECASE,
+)
+_ACT1_REVIEW_DOCS = (
+    "README.md",
+    "ARCHITECTURE.md",
+    "LIMITATIONS_AND_RECONCILIATION.md",
+    "SECURITY.md",
+    "docs/register/POC-DEC.md",
+)
+
+
+def _normalized(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def _later_act_overclaim(sentence: str) -> bool:
+    """True when a sentence says Act 2, 3, or 4 runs or has passed."""
+    if _LATER_ACT_RE.search(sentence) is None or _LATER_ACT_DONE_RE.search(sentence) is None:
+        return False
+    return _LATER_ACT_HELD_RE.search(sentence) is None
+
+
+def _boundaries_result_claim(sentence: str) -> bool:
+    """True when a sentence reports a pass or fail for the runtime boundary probes."""
+    lowered = sentence.lower()
+    if "boundaries-stack" not in lowered or _BOUNDARY_RESULT_RE.search(sentence) is None:
+        return False
+    return _BOUNDARY_HELD_RE.search(sentence) is None
+
+
+def _check_act1_claims(documents: Mapping[str, str], root: Path, errors: List[str]) -> None:
+    """Once the scripted Act 1 exists, forbid denying that run or closing the M1 gate."""
+    if "act1" not in _make_targets(root) or not (root / "scenarios/narrative/act1.json").is_file():
+        return
+    for name in _ACT1_REVIEW_DOCS:
+        text = documents.get(name)
+        if text is None:
+            continue
+        normalized = _normalized(text)
+        for phrase in _STALE_ACT1_CLAIMS:
+            if phrase in normalized:
+                errors.append("%s: stale Act 1 claim: %s" % (name, phrase))
+        for line in text.splitlines():
+            for sentence in re.split(r"(?<=[.!?])\s+", line):
+                gate = _M1_GATE_DONE_RE.search(sentence)
+                if gate is not None and not _clause_is_negated(sentence, gate.start()):
+                    errors.append("%s: overclaim that the M1 gate has passed" % name)
+                if _later_act_overclaim(sentence):
+                    errors.append("%s: overclaim that a later act runs or has passed" % name)
+                if _boundaries_result_claim(sentence):
+                    errors.append("%s: overclaim of a make boundaries-stack result" % name)
+    readme = _normalized(documents.get("README.md", ""))
+    missing = [phrase for phrase in _ACT1_STATUS_REQUIRED if phrase not in readme]
+    if missing:
+        errors.append("README.md: Act 1 status omits: %s" % ", ".join(missing))
+
+
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""
     root = root.resolve()
@@ -555,6 +654,7 @@ def check_repository(root: Path) -> CheckReport:
     _check_addresses_and_paths(documents, errors)
     _check_ruling_disclosures(documents, root, errors)
     _check_stack_consistency(documents, root, errors)
+    _check_act1_claims(documents, root, errors)
     return CheckReport(tuple(errors), planned_exemptions, not_in_repository_exemptions)
 
 
