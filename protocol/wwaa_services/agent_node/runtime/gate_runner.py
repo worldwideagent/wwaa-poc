@@ -1480,6 +1480,32 @@ class GateRunner:
                 ledger_epoch=ledger_epoch,
             )
 
+    def _policy_epoch_for_op(self, op: dict[str, Any]) -> str:
+        signed_env = op.get("dispatched_envelope")
+        if isinstance(signed_env, dict) and signed_env.get("att"):
+            return str(signed_env["att"][0]["ctx"]["policy_epoch"])
+        return self._engine.store.get_meta("policy_epoch", "1")
+
+    def _emit_reconciled_operation_event(self, op: dict[str, Any]) -> None:
+        self._engine.emit_event(
+            kind="operation.updated",
+            operation_id=op["operation_id"],
+            term_cid=op.get("term_cid"),
+            verification={
+                "verified": True,
+                "sender_authority_id": self._engine.account_id,
+                "policy_epoch": self._policy_epoch_for_op(op),
+                "checkpoint_seq": None,
+            },
+            payload={
+                "operation_id": op["operation_id"],
+                "action_kind": op["action_kind"],
+                "stage": op["stage"],
+                "decision": op["decision"],
+                "reconciled": True,
+            },
+        )
+
     def _apply_ledger_reconcile_final(
         self,
         op: dict[str, Any],
@@ -1528,6 +1554,7 @@ class GateRunner:
                 epoch=ledger_epoch,
             )
         self._engine.store.save_operation(op)
+        self._emit_reconciled_operation_event(op)
 
     def _apply_ledger_reconcile_rejected(
         self,
@@ -1554,6 +1581,7 @@ class GateRunner:
             epoch=ledger_epoch,
         )
         self._engine.store.save_operation(op)
+        self._emit_reconciled_operation_event(op)
 
     def reconcile_operation(
         self,
@@ -1715,6 +1743,7 @@ class GateRunner:
                     )
                     self._engine.store.save_operation(op)
                     self._run_peer_post_confirm_hooks(op, ledger_epoch)
+                    self._emit_reconciled_operation_event(op)
 
         resp = self._op_row_to_response(op)
         self._engine.store.save_idempotency(

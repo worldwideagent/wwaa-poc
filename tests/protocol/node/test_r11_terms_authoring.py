@@ -393,10 +393,15 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
         assert obs_sam.decision is Decision.ALLOW
         assert obs_alex.decision is Decision.ALLOW
 
-        # Verify Alex built the §10c unsigned settle-h1 op with NO SLOT_MISMATCH.
+        # Verify Alex built and finalized the §10c unsigned settle-h1 op with NO SLOT_MISMATCH.
         settle_op = cluster.alex.app_client.get_operation("settle-h1")
+        assert settle_op.stage is Stage.CONFIRMED
+        assert settle_op.decision is Decision.ALLOW
         assert settle_op.signer_invoked is False
         assert "SLOT_MISMATCH" not in [r.value for r in settle_op.reason_codes]
+        holds_72 = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
+        assert holds_72["h1"].state == "SETTLED"
+        assert holds_72["h2"].state == "OPEN"
 
         # +24h (+96h total): Alex HOLD_RELEASE releases h2 on the real ledger; golden numbers hold.
         cluster.advance_clock(24)
@@ -416,6 +421,7 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
         assert rel.stage is Stage.CONFIRMED
 
         holds_96 = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
+        assert holds_96["h1"].state == "SETTLED"
         assert holds_96["h2"].state == "RELEASED"
 
         sam_events_96 = cluster.sam.app_client.get_events(limit=200).events

@@ -134,7 +134,11 @@ from wwaa_services.agent_node.runtime.status import (
 from wwaa_services.agent_node.store import IdempotencyConflictError, NodeStore, SQLiteNonceStore
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
-from wwaa_services.ledger_node.contract import SequencerClient
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerProblemError,
+    SequencerClient,
+)
 
 _OPENAPI_DIGEST: str | None = None
 
@@ -617,6 +621,26 @@ class AgentNodeEngine:
                     )
                     for s in lh.frozen_slices
                 ]
+            except LedgerClientError as exc:
+                if exc.status_code == 404 or exc.code == "NOT_FOUND":
+                    continue
+                if state in {"OPEN", "FROZEN"}:
+                    live_amount = str(
+                        value_at(
+                            Account(parse_amount(row["locked_amount"]), int(row["opened_epoch"])),
+                            ledger_epoch,
+                        )
+                    )
+            except LedgerProblemError as exc:
+                if exc.status == 404 or exc.code == "NOT_FOUND":
+                    continue
+                if state in {"OPEN", "FROZEN"}:
+                    live_amount = str(
+                        value_at(
+                            Account(parse_amount(row["locked_amount"]), int(row["opened_epoch"])),
+                            ledger_epoch,
+                        )
+                    )
             except Exception:
                 if state in {"OPEN", "FROZEN"}:
                     live_amount = str(

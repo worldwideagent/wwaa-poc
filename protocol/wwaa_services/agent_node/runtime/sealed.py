@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import logging
-import secrets
 from typing import TYPE_CHECKING
 
 import httpx
@@ -96,15 +95,23 @@ class SealedManager:
             return SealedCreateResponse.model_validate(cached)
 
         if not self._has_finalized_hold(body.term_cid):
-            return SealedCreateResponse(
+            unfinal_hex = digest(
+                tag_for("sealed.kdf"),
+                dumps({"unfinal": True, "idem": idempotency_key, "body": body_digest}),
+            ).hex()
+            resp = SealedCreateResponse(
                 sealed_id=None,
-                operation_id=f"sealed-unfinal-{secrets.token_hex(6)}",
+                operation_id=f"sealed-unfinal-{unfinal_hex[:24]}",
                 decision=Decision.DENY,
                 sub_state=None,
                 reason_codes=[ReasonCode.TERMS_NOT_PINNED],
                 stage=Stage.DENIED,
                 signer_invoked=False,
             )
+            self._engine.store.save_idempotency(
+                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+            )
+            return resp
 
         # Gate check via the deterministic broker on the pre-built FrodoKEM-sealed ProposedEffect (Ruling 14).
         purpose = self._resolve_sealed_purpose()
@@ -391,6 +398,28 @@ class SealedManager:
             term_cid=body.term_cid,
             signer_invoked=True,
             epoch=ledger_epoch,
+        )
+        policy_epoch = str(
+            signed_env["att"][0]["ctx"]["policy_epoch"]
+            if isinstance(signed_env, dict) and signed_env.get("att")
+            else self._engine.store.get_meta("policy_epoch", "1")
+        )
+        self._engine.emit_event(
+            kind="operation.updated",
+            operation_id=op_id,
+            term_cid=body.term_cid,
+            verification={
+                "verified": True,
+                "sender_authority_id": self._engine.account_id,
+                "policy_epoch": policy_epoch,
+                "checkpoint_seq": None,
+            },
+            payload={
+                "operation_id": op_id,
+                "action_kind": ActionKind.DELIVER_SEALED.value,
+                "stage": final_stage.value,
+                "decision": final_decision.value,
+            },
         )
         resp = SealedCreateResponse(
             sealed_id=sealed_id,
