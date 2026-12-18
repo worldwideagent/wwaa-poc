@@ -28,6 +28,7 @@ from wwaa_core.dst import DigestError, parse_digest_text
 from wwaa_core.errors import ReasonCode
 
 from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
+from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.owner_console.security import (
     CSRF_FIELD_NAME,
     CSRF_HEADER_NAME,
@@ -397,10 +398,29 @@ def create_app(
             )
 
         assert supplied_code is not None
+        consumed_code = supplied_code.strip()
+        try:
+            approval_binding = build_approval_binding(
+                approval_code=consumed_code,
+                account_id=card.account_id,
+                node_id=card.node_id,
+                kind=card.kind,
+                payload_digest=card.signed_payload_digest,
+            )
+        except ValueError as exc:
+            raise ConsoleProblemError(
+                status=403,
+                code="DENIED",
+                title="Confirmation Code Refused",
+                detail=f"Invalid approval confirmation code for binding: {exc}",
+                reason_codes=(ReasonCode.APPROVAL_REQUIRED,),
+            ) from exc
+
         outcome = service.approve_request(
             approval_request_digest=card.approval_request_digest,
-            approval_code=supplied_code.strip(),
+            approval_code=consumed_code,
             verified_card=card,
+            approval_binding=approval_binding,
         )
         return _render(request, "result.html", {"outcome": outcome})
 

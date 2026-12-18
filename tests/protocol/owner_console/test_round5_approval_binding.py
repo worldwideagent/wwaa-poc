@@ -51,10 +51,6 @@ def _cold_owner_count(harness: ConsoleHarness, owner: str) -> int:
     return int(stats.stats["signatures_by_owner"].get(owner, 0))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5: _call_cold_device does not pass required approval_binding to cold device",
-)
 def test_round5_end_to_end_all_three_cold_ops_signed_with_approval_binding(
     console_harness: ConsoleHarness,
 ) -> None:
@@ -209,14 +205,29 @@ def test_round5_swapped_binding_payload_and_account_refused_by_cold_device(
     assert res_acct_swap.code is ReasonCode.APPROVAL_REQUIRED
     assert res_acct_swap.signature is None
 
+    # 3. Swapped binding passed through approve_request is also refused by the cold device.
+    code_swap_svc = "SWAP-SVC3"
+    binding_a_svc = build_approval_binding(
+        approval_code=code_swap_svc,
+        account_id=card_a.account_id,
+        node_id=card_a.node_id,
+        kind=card_a.kind,
+        payload_digest=card_a.canonical_payload_digest,
+    )
+    with pytest.raises(ConsoleProblemError) as exc_info:
+        console_harness.service.approve_request(
+            approval_request_digest=card_b.approval_request_digest,
+            approval_code=code_swap_svc,
+            verified_card=card_b,
+            approval_binding=binding_a_svc,
+        )
+    assert exc_info.value.status == 403
+    assert ReasonCode.APPROVAL_REQUIRED in exc_info.value.reason_codes
+
     assert _cold_owner_count(console_harness, OWNER_PRIMARY) == before_primary
     assert _cold_owner_count(console_harness, OWNER_SECONDARY) == before_secondary
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5: initial console approval fails without approval_binding",
-)
 def test_round5_reused_code_refused_by_console_and_by_cold_device_when_bypassed(
     console_harness: ConsoleHarness,
 ) -> None:
