@@ -957,6 +957,7 @@
         "WWAA_ACCOUNT_ID": "sam",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "sam",
         "WWAA_SOCKET_DIR": "/run/wwaa"
@@ -1023,9 +1024,9 @@
         }
       ],
       "environment": {
-        "WWAA_ACCOUNT_ID": "sam",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "nomad",
         "WWAA_SOCKET_DIR": "/run/wwaa"
@@ -1095,6 +1096,7 @@
         "WWAA_ACCOUNT_ID": "alex",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "alex",
         "WWAA_SOCKET_DIR": "/run/wwaa"
@@ -1164,6 +1166,7 @@
         "WWAA_ACCOUNT_ID": "maya",
         "WWAA_ALLOWED_UIDS": "10002",
         "WWAA_AUDIT_LOG": "/var/lib/wwaa/keys/audit.jsonl",
+        "WWAA_GENESIS_PATH": "/etc/wwaa/genesis/genesis.json",
         "WWAA_READY_FILE": "/tmp/signer.ready",
         "WWAA_RUNTIME": "maya",
         "WWAA_SOCKET_DIR": "/run/wwaa"
@@ -1228,7 +1231,8 @@
         "WWAA_COLD_KEYS_DIR": "/var/lib/wwaa/keys",
         "WWAA_COLD_OWNERS": "sam,alex,maya,acoustic-lab,hvac-coop",
         "WWAA_COLD_SOCKET": "/run/wwaa/cold.sock",
-        "WWAA_READY_FILE": "/tmp/cold.ready"
+        "WWAA_READY_FILE": "/tmp/cold.ready",
+        "WWAA_SEED_FILE": "/etc/wwaa/seed/seed.v1.json"
       }
     },
     "validator-1": {
