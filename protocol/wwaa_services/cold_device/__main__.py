@@ -71,6 +71,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional comma-separated allow-list of valid approval codes",
     )
     parser.add_argument(
+        "--seed",
+        default=os.environ.get("WWAA_SEED_FILE"),
+        help=(
+            "Optional read-only path to seed JSON for signing height-zero genesis "
+            "acceptances into cold_acceptances.json (env: WWAA_SEED_FILE)"
+        ),
+    )
+    parser.add_argument(
         "--ready-file",
         default=os.environ.get("WWAA_READY_FILE"),
         help="Optional path created once self-test, keys, and cold.sock are ready",
@@ -94,6 +102,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         allowed_uids=_parse_uids(args.allowed_uids),
         owners=_parse_csv(args.owners),
         expected_approval_codes=expected_codes,
+        seed_path=Path(args.seed) if args.seed else None,
         ready_file=Path(args.ready_file) if args.ready_file else None,
     )
     daemon = ColdDeviceDaemon(config)

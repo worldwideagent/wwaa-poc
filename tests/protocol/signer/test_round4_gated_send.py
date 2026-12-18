@@ -41,6 +41,7 @@ from wwaa_core.mandates import (
 from wwaa_core.types import example_for, record_digest, validate
 from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
 from wwaa_services.bootstrap import Genesis
+from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 from wwaa_services.isolated_signer.daemon.audit import verify_audit_log
 from wwaa_services.isolated_signer.daemon.keystore import compute_key_id
@@ -49,6 +50,7 @@ from .conftest import (
     CHECKPOINT_DIGEST,
     DELEGATE_A_ID,
     LEDGER_ISSUER,
+    NODE_A,
     OWNER_A,
     ColdDeviceHandle,
     IsolatedSignerHandle,
@@ -508,6 +510,13 @@ def test_round4_leaf_delegate_key_binding_and_genesis_label_fallback(
             m=ctx,
             payload=body,
             approval_code=approval_code,
+            approval_binding=build_approval_binding(
+                approval_code=approval_code,
+                account_id=OWNER_A,
+                node_id=NODE_A,
+                kind="MANDATE_ISSUE",
+                payload_digest=m_digest,
+            ),
         )
         assert res.ok and res.signature is not None, f"cold_device refused {mandate_id}: {res}"
         sig_block = {
@@ -773,6 +782,13 @@ def test_round4_standby_runtime_pin_on_rebind(
                     payload=rebind,
                     payload_type="client.rebind",
                     approval_code=approval_code,
+                    approval_binding=build_approval_binding(
+                        approval_code=approval_code,
+                        account_id=OWNER_A,
+                        node_id=NODE_A,
+                        kind="CLIENT_REBIND",
+                        payload_digest=rebind_digest,
+                    ),
                 )
                 assert cold_res.ok and cold_res.signature is not None
                 sig_hex = cold_res.signature.hex()

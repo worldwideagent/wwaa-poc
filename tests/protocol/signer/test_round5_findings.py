@@ -59,10 +59,6 @@ from .conftest import (
 pytestmark = pytest.mark.crypto
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 item 1: Amendment 6 shims (delegate_key_id, owner_approval) not yet deleted",
-)
 def test_item1_amendment6_pending_shim_cleaned_and_direct_recheck() -> None:
     """Amendment 6 shims are removed; only recheck_context on SIGN_WWAP_ENVELOPE remains pending."""
     from wwaa_services.cold_device.daemon import _pending_contract as cold_pending
@@ -131,10 +127,6 @@ def test_item1_amendment6_pending_shim_cleaned_and_direct_recheck() -> None:
     assert not hasattr(signer_recheck, "_mandate_binds_key_compat")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 item 2: isolated_signer still reads raw genesis fields instead of bootstrap accessors",
-)
 def test_item2_isolated_signer_uses_bootstrap_genesis_accessors(
     isolated_signer: IsolatedSignerHandle,
 ) -> None:
@@ -164,10 +156,6 @@ def test_item2_isolated_signer_uses_bootstrap_genesis_accessors(
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 item 3 / CR-BOOT-06: cold_device does not yet accept --seed / WWAA_SEED_FILE or sign cold_acceptances.json",
-)
 def test_item3_cold_device_signs_genesis_acceptances_and_bootstrap_verifies_e2e(
     tmp_path: Path,
     isolated_signer: IsolatedSignerHandle,
@@ -262,18 +250,17 @@ def test_item3_cold_device_signs_genesis_acceptances_and_bootstrap_verifies_e2e(
                 "publisher_account_id": OWNER_A,
                 "fee_amount": "1000000",
                 "granted_actions": ["DISCOVER", "OBSERVE"],
-                "denied_rights": ["REDISTRIBUTE"],
+                "denied_rights": ["TRANSFER"],
                 "fee_split": [
                     {"payee_account_id": OWNER_A, "basis_points": 5000},
-                    {"payee_account_id": payee_1, "basis_points": 3000},
-                    {"payee_account_id": payee_2, "basis_points": 2000},
+                    {"payee_account_id": "commons:collector", "basis_points": 5000},
                 ],
                 "pool_account_id": "commons:collector",
                 "pool_split": [
                     {"payee_account_id": payee_1, "basis_points": 6000},
                     {"payee_account_id": payee_2, "basis_points": 4000},
                 ],
-                "cascade": True,
+                "cascade": "NONE",
                 "accepting_accounts": [payee_1, payee_2],
             }
         ],
@@ -461,10 +448,6 @@ def test_item3_cold_device_signs_genesis_acceptances_and_bootstrap_verifies_e2e(
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 item 4 / Finding 22: cold_device does not yet enforce approval_binding",
-)
 def test_item4_finding22_cold_device_approval_code_binding_and_single_use(
     tmp_path: Path,
     cold_device: ColdDeviceHandle,
