@@ -255,11 +255,159 @@ def _format_field_line(
     return f"    {prop_name}: {type_expr} = Field({', '.join(field_args)})"
 
 
+_EVENT_KIND_ORDER = (
+    "request.quote",
+    "request.sealed_delivery",
+    "request.observation",
+    "request.evaluation",
+    "notice.acceptance",
+    "notice.dispute",
+    "operation.updated",
+    "approval.resolved",
+    "hold.updated",
+    "receipt.final",
+    "sealed.received",
+    "episode.captured",
+    "spine.status_changed",
+    "policy.epoch_changed",
+    "writer.fenced",
+    "bundle.updated",
+)
+
+
+def _needs_model_validator(schemas: Dict[str, Dict[str, Any]]) -> bool:
+    for name, defn in schemas.items():
+        if defn.get("dependentRequired"):
+            return True
+        if name == "AgentEvent" and "oneOf" in defn:
+            return True
+    return False
+
+
+def _ordered_event_kinds(agent: Dict[str, Any], schemas: Dict[str, Dict[str, Any]]) -> List[str]:
+    found: List[str] = []
+    for branch in agent.get("oneOf", ()):
+        if "$ref" not in branch:
+            continue
+        kind_schema = schemas[_ref_name(branch["$ref"])]["properties"]["kind"]
+        if "const" in kind_schema:
+            found.append(kind_schema["const"])
+        elif "enum" in kind_schema:
+            found.extend(kind_schema["enum"])
+    ordered: List[str] = []
+    for kind in list(_EVENT_KIND_ORDER) + found:
+        if kind in found and kind not in ordered:
+            ordered.append(kind)
+    return ordered
+
+
+def _amount_payload_pairs(
+    agent: Dict[str, Any],
+    schemas: Dict[str, Dict[str, Any]],
+) -> List[Tuple[str, str]]:
+    mapping = agent.get("discriminator", {}).get("mapping", {})
+    pairs: List[Tuple[str, str]] = []
+    for kind in _ordered_event_kinds(agent, schemas):
+        ref = mapping.get(kind)
+        if not isinstance(ref, str):
+            continue
+        payload = schemas[_ref_name(ref)].get("properties", {}).get("payload", {})
+        if "$ref" in payload:
+            pairs.append((kind, _ref_name(payload["$ref"])))
+    return pairs
+
+
+def _dependent_required_lines(rules: Dict[str, Any]) -> List[str]:
+    rendered = json.dumps(rules, sort_keys=True)
+    return [
+        "",
+        "    @model_validator(mode='before')",
+        "    @classmethod",
+        "    def _require_dependent_fields(cls, data: Any) -> Any:",
+        "        if isinstance(data, dict):",
+        "            missing: list[str] = []",
+        "            rules: dict[str, list[str]] = %s" % rendered,
+        "            for key, deps in rules.items():",
+        "                if key in data and data[key] is not None:",
+        "                    for dep in deps:",
+        "                        if data.get(dep) is None:",
+        "                            missing.append(dep)",
+        "            if missing:",
+        "                raise ValueError('missing dependent fields: ' + ', '.join(missing))",
+        "        return data",
+    ]
+
+
+def _agent_event_lines(defn: Dict[str, Any], schemas: Dict[str, Dict[str, Any]]) -> List[str]:
+    """One constructable ``AgentEvent`` whose payload stays a dict.
+
+    The snapshot types amount-bearing kinds as a ``oneOf`` on ``kind``. Apps
+    read ``payload`` with ``dict.get``, so the generated class validates the
+    matching payload model and stores the result as a dict.
+    """
+    lines: List[str] = []
+    pairs = _amount_payload_pairs(defn, schemas)
+    if pairs:
+        lines.append("")
+        lines.append("_AMOUNT_EVENT_PAYLOADS: dict[str, type[BaseModel]] = {")
+        for kind, model_name in pairs:
+            lines.append("    %r: %s," % (kind, model_name))
+        lines.append("}")
+    doc = defn.get("description") or "Generated model AgentEvent."
+    first_line = doc.strip().splitlines()[0]
+    branch = schemas[_ref_name(defn["oneOf"][0]["$ref"])]
+    props: Dict[str, Dict[str, Any]] = branch.get("properties", {})
+    required = set(branch.get("required", ()))
+    kinds = _ordered_event_kinds(defn, schemas)
+    kind_literal = "Literal[" + ", ".join(repr(kind) for kind in kinds) + "]"
+    lines.append("")
+    lines.append("class AgentEvent(_StrictSdkModel):")
+    lines.append("    %s" % (first_line.__repr__(),))
+    lines.append("")
+    for prop_name in props:
+        if prop_name == "kind":
+            lines.append("    kind: %s" % kind_literal)
+            continue
+        if prop_name == "payload":
+            lines.append("    payload: dict[str, Any] = Field(default_factory=dict)")
+            continue
+        lines.append(_format_field_line(prop_name, props[prop_name], prop_name in required))
+    if pairs:
+        lines.extend(
+            [
+                "",
+                "    @model_validator(mode='before')",
+                "    @classmethod",
+                "    def _validate_amount_payload(cls, data: Any) -> Any:",
+                "        if not isinstance(data, dict):",
+                "            return data",
+                "        kind = data.get('kind')",
+                "        if hasattr(kind, 'value'):",
+                "            kind = kind.value",
+                "        payload_model = _AMOUNT_EVENT_PAYLOADS.get(kind)",
+                "        if payload_model is None:",
+                "            return data",
+                "        payload = data.get('payload') or {}",
+                "        if not isinstance(payload, dict):",
+                "            raise ValueError('payload must be an object')",
+                "        checked = payload_model.model_validate(payload)",
+                "        rewritten = dict(data)",
+                "        rewritten['payload'] = checked.model_dump(mode='json', exclude_unset=True)",
+                "        return rewritten",
+            ]
+        )
+    lines.append("")
+    return lines
+
+
 def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
     """Generate ``sdk/wwaa_app_sdk/models.py`` from the OpenAPI snapshot."""
     schemas: Dict[str, Dict[str, Any]] = openapi_doc.get("components", {}).get("schemas", {})
     enums, models = _toposort_schemas(schemas)
     capabilities = tuple(openapi_doc.get("x-wwaa-capabilities", ()))
+    pydantic_import = "from pydantic import BaseModel, ConfigDict, Field"
+    if _needs_model_validator(schemas):
+        pydantic_import += ", model_validator"
 
     lines: List[str] = [
         '"""Generated Pydantic v2 models for the Local Agent API v1.',
@@ -274,7 +422,7 @@ def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
         "from enum import Enum",
         "from typing import Any, Literal",
         "",
-        "from pydantic import BaseModel, ConfigDict, Field",
+        pydantic_import,
         "",
         f"CAPABILITIES: tuple[str, ...] = {capabilities!r}",
         "",
@@ -301,6 +449,9 @@ def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
 
     for name in models:
         defn = schemas[name]
+        if name == "AgentEvent" and "oneOf" in defn:
+            lines.extend(_agent_event_lines(defn, schemas))
+            continue
         doc = defn.get("description") or f"Generated model {name}."
         first_line = doc.strip().splitlines()[0]
         base = "_StrictSdkModel" if defn.get("additionalProperties") is False else "BaseModel"
@@ -315,6 +466,8 @@ def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
         else:
             for prop_name in props:
                 lines.append(_format_field_line(prop_name, props[prop_name], prop_name in required))
+        if defn.get("dependentRequired"):
+            lines.extend(_dependent_required_lines(defn["dependentRequired"]))
         lines.append("")
 
     all_exports = ["CAPABILITIES", *enums, *models]

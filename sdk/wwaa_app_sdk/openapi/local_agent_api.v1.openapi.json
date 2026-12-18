@@ -51,128 +51,43 @@
         "type": "object"
       },
       "AgentEvent": {
-        "additionalProperties": false,
         "description": "One durable-cursor event delivered by long-polling GET /agent/v1/events.",
-        "properties": {
-          "deadline": {
-            "anyOf": [
-              {
-                "pattern": "^(0|[1-9][0-9]{0,19})$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Deadline"
+        "discriminator": {
+          "mapping": {
+            "approval.resolved": "#/components/schemas/UntypedAgentEvent",
+            "bundle.updated": "#/components/schemas/UntypedAgentEvent",
+            "episode.captured": "#/components/schemas/UntypedAgentEvent",
+            "hold.updated": "#/components/schemas/HoldUpdatedEvent",
+            "notice.acceptance": "#/components/schemas/NoticeAcceptanceEvent",
+            "notice.dispute": "#/components/schemas/UntypedAgentEvent",
+            "operation.updated": "#/components/schemas/UntypedAgentEvent",
+            "policy.epoch_changed": "#/components/schemas/UntypedAgentEvent",
+            "receipt.final": "#/components/schemas/ReceiptFinalEvent",
+            "request.evaluation": "#/components/schemas/UntypedAgentEvent",
+            "request.observation": "#/components/schemas/UntypedAgentEvent",
+            "request.quote": "#/components/schemas/UntypedAgentEvent",
+            "request.sealed_delivery": "#/components/schemas/UntypedAgentEvent",
+            "sealed.received": "#/components/schemas/UntypedAgentEvent",
+            "spine.status_changed": "#/components/schemas/UntypedAgentEvent",
+            "writer.fenced": "#/components/schemas/UntypedAgentEvent"
           },
-          "dispute": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DisputeNoticeProjection"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "episode_id": {
-            "anyOf": [
-              {
-                "pattern": "^s512:[0-9a-f]{128}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Episode Id"
-          },
-          "event_id": {
-            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
-            "title": "Event Id",
-            "type": "string"
-          },
-          "kind": {
-            "enum": [
-              "request.quote",
-              "request.sealed_delivery",
-              "request.observation",
-              "request.evaluation",
-              "notice.acceptance",
-              "notice.dispute",
-              "operation.updated",
-              "approval.resolved",
-              "hold.updated",
-              "receipt.final",
-              "sealed.received",
-              "episode.captured",
-              "spine.status_changed",
-              "policy.epoch_changed",
-              "writer.fenced",
-              "bundle.updated"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "operation_id": {
-            "anyOf": [
-              {
-                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
-          },
-          "payload": {
-            "additionalProperties": true,
-            "title": "Payload",
-            "type": "object"
-          },
-          "sealed_id": {
-            "anyOf": [
-              {
-                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sealed Id"
-          },
-          "seq": {
-            "pattern": "^(0|[1-9][0-9]{0,19})$",
-            "title": "Seq",
-            "type": "string"
-          },
-          "term_cid": {
-            "anyOf": [
-              {
-                "pattern": "^s512:[0-9a-f]{128}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Term Cid"
-          },
-          "verification": {
-            "$ref": "#/components/schemas/EventVerification"
-          }
+          "propertyName": "kind"
         },
-        "required": [
-          "seq",
-          "event_id",
-          "kind",
-          "verification"
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/HoldUpdatedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ReceiptFinalEvent"
+          },
+          {
+            "$ref": "#/components/schemas/NoticeAcceptanceEvent"
+          },
+          {
+            "$ref": "#/components/schemas/UntypedAgentEvent"
+          }
         ],
-        "title": "AgentEvent",
-        "type": "object"
+        "title": "AgentEvent"
       },
       "AllocationLeg": {
         "additionalProperties": false,
@@ -2038,6 +1953,356 @@
         "title": "HoldEntry",
         "type": "object"
       },
+      "HoldUpdatedEvent": {
+        "additionalProperties": false,
+        "description": "Agent event whose kind is hold.updated.",
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "dispute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisputeNoticeProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "event_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "hold.updated",
+            "title": "Kind",
+            "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/HoldUpdatedPayload"
+          },
+          "sealed_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed Id"
+          },
+          "seq": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Seq",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/EventVerification"
+          }
+        },
+        "required": [
+          "seq",
+          "event_id",
+          "kind",
+          "verification"
+        ],
+        "title": "HoldUpdatedEvent",
+        "type": "object"
+      },
+      "HoldUpdatedPayload": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "demurrage": [
+            "demurrage_display"
+          ],
+          "locked_amount": [
+            "locked_amount_display"
+          ],
+          "payee_amount": [
+            "payee_amount_display"
+          ],
+          "principal_amount": [
+            "principal_amount_display"
+          ],
+          "rebate": [
+            "rebate_display"
+          ],
+          "returned": [
+            "returned_display"
+          ]
+        },
+        "description": "Payload of hold.updated. Each present amount requires its display twin.",
+        "properties": {
+          "demurrage": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Demurrage"
+          },
+          "demurrage_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Demurrage Display"
+          },
+          "hold_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Id"
+          },
+          "hold_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Ids"
+          },
+          "locked_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Locked Amount"
+          },
+          "locked_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Locked Amount Display"
+          },
+          "payee_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Payee Amount"
+          },
+          "payee_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Payee Amount Display"
+          },
+          "principal_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Principal Amount"
+          },
+          "principal_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Principal Amount Display"
+          },
+          "rebate": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rebate"
+          },
+          "rebate_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Rebate Display"
+          },
+          "returned": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Returned"
+          },
+          "returned_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Returned Display"
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "FROZEN",
+              "SETTLED",
+              "RELEASED"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Term Cid"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "HoldUpdatedPayload",
+        "type": "object"
+      },
       "HoldsResponse": {
         "additionalProperties": false,
         "description": "Holds visible to the owner's node at the current watermark.",
@@ -2468,6 +2733,189 @@
           "amount_display"
         ],
         "title": "MoneyAmount",
+        "type": "object"
+      },
+      "NoticeAcceptanceEvent": {
+        "additionalProperties": false,
+        "description": "Agent event whose kind is notice.acceptance.",
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "dispute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisputeNoticeProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "event_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "notice.acceptance",
+            "title": "Kind",
+            "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/NoticeAcceptancePayload"
+          },
+          "sealed_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed Id"
+          },
+          "seq": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Seq",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/EventVerification"
+          }
+        },
+        "required": [
+          "seq",
+          "event_id",
+          "kind",
+          "verification"
+        ],
+        "title": "NoticeAcceptanceEvent",
+        "type": "object"
+      },
+      "NoticeAcceptancePayload": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "max_total": [
+            "max_total_display"
+          ]
+        },
+        "description": "Payload of notice.acceptance. max_total requires max_total_display.",
+        "properties": {
+          "max_total": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Total"
+          },
+          "max_total_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Max Total Display"
+          },
+          "quote_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Quote Digest"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stage"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Term Cid"
+          }
+        },
+        "title": "NoticeAcceptancePayload",
         "type": "object"
       },
       "OperationResponse": {
@@ -3218,6 +3666,259 @@
         ],
         "title": "ReasonCode",
         "type": "string"
+      },
+      "ReceiptFinalEvent": {
+        "additionalProperties": false,
+        "description": "Agent event whose kind is receipt.final.",
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "dispute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisputeNoticeProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "event_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "receipt.final",
+            "title": "Kind",
+            "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReceiptFinalPayload"
+          },
+          "sealed_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed Id"
+          },
+          "seq": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Seq",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/EventVerification"
+          }
+        },
+        "required": [
+          "seq",
+          "event_id",
+          "kind",
+          "verification"
+        ],
+        "title": "ReceiptFinalEvent",
+        "type": "object"
+      },
+      "ReceiptFinalPayload": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "payee_amount": [
+            "payee_amount_display"
+          ],
+          "payer_net_cost": [
+            "payer_net_cost_display"
+          ]
+        },
+        "description": "Payload of receipt.final. Each present amount requires its display twin.",
+        "properties": {
+          "bom_revision_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bom Revision Digest"
+          },
+          "checkpoint_seq": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checkpoint Seq"
+          },
+          "finality_basis": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finality Basis"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Operation Id"
+          },
+          "payee_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Payee Amount"
+          },
+          "payee_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Payee Amount Display"
+          },
+          "payer_net_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Payer Net Cost"
+          },
+          "payer_net_cost_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Payer Net Cost Display"
+          },
+          "receipt_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Receipt Digest"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Term Cid"
+          }
+        },
+        "title": "ReceiptFinalPayload",
+        "type": "object"
       },
       "ReceiptSummary": {
         "additionalProperties": false,
@@ -4071,6 +4772,127 @@
           "fee_display"
         ],
         "title": "TermsRightsDependencyView",
+        "type": "object"
+      },
+      "UntypedAgentEvent": {
+        "additionalProperties": false,
+        "description": "Agent event whose payload carries no protocol amount.",
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "dispute": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisputeNoticeProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "episode_id": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Id"
+          },
+          "event_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "request.quote",
+              "request.sealed_delivery",
+              "request.observation",
+              "request.evaluation",
+              "notice.dispute",
+              "operation.updated",
+              "approval.resolved",
+              "sealed.received",
+              "episode.captured",
+              "spine.status_changed",
+              "policy.epoch_changed",
+              "writer.fenced",
+              "bundle.updated"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "sealed_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed Id"
+          },
+          "seq": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Seq",
+            "type": "string"
+          },
+          "term_cid": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Term Cid"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/EventVerification"
+          }
+        },
+        "required": [
+          "seq",
+          "event_id",
+          "kind",
+          "verification"
+        ],
+        "title": "UntypedAgentEvent",
         "type": "object"
       }
     },
