@@ -1,0 +1,444 @@
+"""Round 8: inbox discovery must not freeze the console on one node.
+
+CONSOLE-1. ``GET /`` and ``GET /inbox`` are async routes that call the
+synchronous node poll. One node that accepts a TCP connection and then
+sends nothing, or that trickles a 200 body slower than the read timeout,
+blocks uvicorn's event loop: every other owner's inbox, ``POST /approve``,
+and ``GET /healthz`` wait behind it. httpx applies ``http_timeout`` (15 s)
+to each socket read, not to the whole response, so a trickle never ends.
+
+These tests build that scenario. They do not start the container stack.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from wwaa_services.agent_node.api_contract import ApprovalStatusName
+from wwaa_services.agent_node.border_contract import SyncASGITransport
+from wwaa_services.agent_node.mesh_contract import (
+    ApprovalRequestsListResponse,
+    OwnerClient,
+    create_owner_app,
+)
+from wwaa_services.owner_console import (
+    OutcomeAuditLog,
+    OwnerConsoleConfig,
+    OwnerConsoleService,
+    SessionSecurityStore,
+    create_app,
+)
+from wwaa_services.owner_console import service as console_service
+
+from .conftest import (
+    NODE_PRIMARY,
+    NODE_SECONDARY,
+    OWNER_PRIMARY,
+    PUBLIC_ORIGIN,
+    ConsoleHarness,
+    FakeOwnerBackend,
+    make_mandate_card_response,
+)
+
+pytestmark = pytest.mark.unit
+
+# Longer than a fixed discovery budget of a few seconds, shorter than the
+# 15 s read timeout the stalled call used to sit in.
+_HARNESS_BOUND_SECONDS = 6.0
+
+
+class _OverlapGate:
+    """Counts how many node list calls are inside the handler at once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.current = 0
+        self.maximum = 0
+
+    def enter(self) -> None:
+        with self._lock:
+            self.current += 1
+            self.maximum = max(self.maximum, self.current)
+        time.sleep(0.4)
+
+    def leave(self) -> None:
+        with self._lock:
+            self.current -= 1
+
+
+class _OverlapListBackend(FakeOwnerBackend):
+    """List handler that records overlap with other nodes' list handlers."""
+
+    def __init__(self, *, node_id: str, account_id: str | None, gate: _OverlapGate) -> None:
+        super().__init__(node_id=node_id, account_id=account_id)
+        self.gate = gate
+        self.list_calls = 0
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        self.list_calls += 1
+        self.gate.enter()
+        try:
+            return super().list_approval_requests(status=status)
+        finally:
+            self.gate.leave()
+
+
+class _HoldListBackend(FakeOwnerBackend):
+    """List handler that does not answer until ``release`` is set.
+
+    An in-process transport does not apply httpx's read timeout, so only an
+    explicit sweep deadline can abandon this call.
+    """
+
+    def __init__(self, *, node_id: str, account_id: str | None) -> None:
+        super().__init__(node_id=node_id, account_id=account_id)
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.list_calls = 0
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        self.list_calls += 1
+        self.started.set()
+        self.release.wait(30.0)
+        return super().list_approval_requests(status=status)
+
+
+class _SilentHandler(BaseHTTPRequestHandler):
+    """Accept the TCP connection and send no bytes until ``release``."""
+
+    def do_GET(self) -> None:  # noqa: N802
+        server: _HoldingServer = self.server  # type: ignore[assignment]
+        server.entered.set()
+        server.release.wait()
+        body = b'{"requests":[]}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+
+class _TrickleHandler(BaseHTTPRequestHandler):
+    """Send a 200 head, then one chunk forever, faster than a 15 s read timeout."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self) -> None:  # noqa: N802
+        server: _TrickleServer = self.server  # type: ignore[assignment]
+        server.started.set()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            while not server.stop.is_set():
+                chunk = b" "
+                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                self.wfile.flush()
+                server.chunks_sent += 1
+                if server.stop.wait(0.3):
+                    break
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+            server.completed_body.set()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+            return
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+
+class _HoldingServer(ThreadingHTTPServer):
+    """Loopback server whose handler accepts and then waits."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _SilentHandler)
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    @property
+    def url(self) -> str:
+        host, port = self.server_address[:2]
+        return f"http://{host}:{port}"
+
+
+class _TrickleServer(ThreadingHTTPServer):
+    """Loopback server that trickles a chunked 200 body."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _TrickleHandler)
+        self.started = threading.Event()
+        self.stop = threading.Event()
+        self.completed_body = threading.Event()
+        self.chunks_sent = 0
+
+    @property
+    def url(self) -> str:
+        host, port = self.server_address[:2]
+        return f"http://{host}:{port}"
+
+
+def _serve_in_background(server: ThreadingHTTPServer) -> threading.Thread:
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return thread
+
+
+def _build_service(
+    console_harness: ConsoleHarness,
+    tmp_path: Path,
+    owner_clients: dict[str, OwnerClient],
+) -> tuple[Any, OwnerConsoleService, list[OwnerClient]]:
+    """Service over ``owner_clients`` plus an in-process client for every other directory node."""
+    owned: list[OwnerClient] = []
+    clients = dict(owner_clients)
+    for node_id, entry in console_harness.directory.nodes.items():
+        if node_id in clients:
+            continue
+        backend = FakeOwnerBackend(node_id=node_id, account_id=entry.account_id)
+        client = OwnerClient(entry.mesh_url, transport=SyncASGITransport(create_owner_app(backend)))
+        clients[node_id] = client
+        owned.append(client)
+    cfg = OwnerConsoleConfig(
+        ui_bind="127.0.0.1:8088",
+        public_origin=PUBLIC_ORIGIN,
+        cold_socket=console_harness.cold_device.socket_path,
+        genesis_file=console_harness.config.genesis_file,
+        data_dir=tmp_path / "console_data",
+        ledger_url=console_harness.cold_device.genesis.peers.sequencer.url,
+    )
+    audit_log = OutcomeAuditLog(cfg.audit_log_path)
+    service = OwnerConsoleService(
+        config=cfg,
+        directory=console_harness.directory,
+        audit_log=audit_log,
+        cold_client=console_harness.cold_device.client,
+        owner_clients=clients,
+        sequencer_client=console_harness.service.sequencer_client,
+    )
+    app = create_app(service, security_store=SessionSecurityStore())
+    return app, service, owned
+
+
+def test_round8_discovery_polls_nodes_concurrently(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """Two nodes that are slow to list must be inside the handler at the same time."""
+    gate = _OverlapGate()
+    backends = {
+        node_id: _OverlapListBackend(node_id=node_id, account_id=entry.account_id, gate=gate)
+        for node_id, entry in console_harness.directory.nodes.items()
+        if node_id in {NODE_PRIMARY, NODE_SECONDARY}
+    }
+    clients = {
+        node_id: OwnerClient(
+            console_harness.directory.nodes[node_id].mesh_url,
+            transport=SyncASGITransport(create_owner_app(backend)),
+        )
+        for node_id, backend in backends.items()
+    }
+    _app, service, owned = _build_service(console_harness, tmp_path, clients)
+    try:
+        service.list_inbox(owner_filter=None)
+        assert backends[NODE_PRIMARY].list_calls == 1
+        assert backends[NODE_SECONDARY].list_calls == 1
+        assert gate.maximum >= 2
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_held_list_does_not_block_the_rest_of_the_inbox(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A node that never answers the list call is abandoned; a sibling's card is still shown."""
+    pending, _ = make_mandate_card_response(
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r8-held-sibling",
+    )
+    held = _HoldListBackend(node_id=NODE_SECONDARY, account_id=console_harness.directory.nodes[NODE_SECONDARY].account_id)
+    healthy = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    healthy.add_card(pending)
+    clients = {
+        NODE_SECONDARY: OwnerClient(
+            console_harness.directory.nodes[NODE_SECONDARY].mesh_url,
+            transport=SyncASGITransport(create_owner_app(held)),
+        ),
+        NODE_PRIMARY: OwnerClient(
+            console_harness.directory.nodes[NODE_PRIMARY].mesh_url,
+            transport=SyncASGITransport(create_owner_app(healthy)),
+        ),
+    }
+    _app, service, owned = _build_service(console_harness, tmp_path, clients)
+    holder: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            holder["items"] = service.list_inbox(owner_filter=None)
+        except Exception as exc:  # pragma: no cover - failure path
+            holder["error"] = exc
+
+    worker = threading.Thread(target=_run, daemon=True)
+    try:
+        worker.start()
+        assert held.started.wait(5), "held node was never polled"
+        finished = worker.join(_HARNESS_BOUND_SECONDS) is None and not worker.is_alive()
+        assert finished, "list_inbox stayed on a node that did not answer the list call"
+        assert "error" not in holder
+        items, _recent = holder["items"]
+        assert [item.approval_request_digest for item in items] == [pending.approval_request_digest]
+    finally:
+        held.release.set()
+        worker.join(5)
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_trickling_node_is_abandoned_without_reading_the_whole_body(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A 200 body that keeps arriving inside the 15 s read timeout must not hold the inbox."""
+    pending, _ = make_mandate_card_response(
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r8-trickle-sibling",
+    )
+    healthy = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    healthy.add_card(pending)
+    server = _TrickleServer()
+    server_thread = _serve_in_background(server)
+    trickle = OwnerClient(server.url, timeout=15.0)
+    clients = {
+        "aaa-trickle": trickle,
+        NODE_PRIMARY: OwnerClient(
+            console_harness.directory.nodes[NODE_PRIMARY].mesh_url,
+            transport=SyncASGITransport(create_owner_app(healthy)),
+        ),
+    }
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+    holder: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+                holder["resp"] = http.get("/")
+        except Exception as exc:  # pragma: no cover - failure path
+            holder["error"] = exc
+
+    worker = threading.Thread(target=_run, daemon=True)
+    try:
+        worker.start()
+        assert server.started.wait(5), "trickling node was never contacted"
+        finished = worker.join(_HARNESS_BOUND_SECONDS) is None and not worker.is_alive()
+        assert finished, "GET / stayed open while a node trickled its 200 body"
+        assert "error" not in holder
+        response = holder["resp"]
+        assert response.status_code == 200
+        assert pending.approval_request_digest in response.text
+        assert not server.completed_body.is_set()
+        sent = server.chunks_sent
+        time.sleep(1.0)
+        assert server.chunks_sent <= sent + 1
+    finally:
+        server.stop.set()
+        server.shutdown()
+        server.server_close()
+        server_thread.join(2)
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_stalled_node_does_not_block_healthz_on_the_event_loop(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While ``GET /`` waits on a node that accepted and sent nothing, ``GET /healthz`` still answers.
+
+    A long discovery budget keeps the inbox request in flight so the test can
+    see that healthz is not queued behind it. The default budget is covered
+    by the held-list and trickle tests.
+    """
+    if hasattr(console_service, "DISCOVERY_SWEEP_DEADLINE_SECONDS"):
+        monkeypatch.setattr(console_service, "DISCOVERY_SWEEP_DEADLINE_SECONDS", 30.0)
+    if hasattr(console_service, "DISCOVERY_CALL_TIMEOUT_SECONDS"):
+        monkeypatch.setattr(console_service, "DISCOVERY_CALL_TIMEOUT_SECONDS", 30.0)
+
+    server = _HoldingServer()
+    server_thread = _serve_in_background(server)
+    stall = OwnerClient(server.url, timeout=15.0)
+    clients = {"aaa-stall": stall}
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+
+    async def _scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=PUBLIC_ORIGIN) as http:
+            inbox_task = asyncio.create_task(http.get("/"))
+            try:
+                entered = await asyncio.to_thread(server.entered.wait, 5)
+                assert entered, "stalled node was never contacted"
+                try:
+                    health = await asyncio.wait_for(http.get("/healthz"), timeout=5)
+                except TimeoutError:
+                    server.release.set()
+                    await asyncio.wait_for(inbox_task, timeout=10)
+                    raise AssertionError(
+                        "GET /healthz did not complete while GET / waited on a stalled node"
+                    ) from None
+                assert health.status_code == 200
+                assert not inbox_task.done()
+                server.release.set()
+                inbox = await asyncio.wait_for(inbox_task, timeout=10)
+                assert inbox.status_code == 200
+            finally:
+                server.release.set()
+                if not inbox_task.done():
+                    inbox_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await inbox_task
+
+    try:
+        asyncio.run(_scenario())
+    finally:
+        server.release.set()
+        server.shutdown()
+        server.server_close()
+        server_thread.join(2)
+        for client in (*clients.values(), *owned):
+            client.close()

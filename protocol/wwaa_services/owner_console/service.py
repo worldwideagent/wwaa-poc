@@ -23,10 +23,13 @@ which is longer than the read timeout. A delivery timeout is recorded as
 
 from __future__ import annotations
 
+import logging
 import secrets
+import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -39,9 +42,11 @@ from wwaa_core.mandates import build_mandate_signed_context, key_id_for_record, 
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignerOp
 
-from wwaa_services.agent_node.border_contract import ServiceClientError
+from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
+from wwaa_services.agent_node.border_contract import ServiceClientError, service_error_from_response
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     OwnerClient,
@@ -70,6 +75,15 @@ from wwaa_services.owner_console.directory import GenesisDirectory
 from wwaa_services.owner_console.security import ConsoleProblemError
 
 DEFAULT_EXECUTION_DOMAIN_DIGEST = "s512:" + ("00" * 64)
+
+# Inbox discovery budget. Listing pending approvals is a read, not a ledger
+# finality wait. One node that accepts and then stalls, or that trickles a
+# body slower than ``http_timeout``, must not hold the sweep: httpx resets its
+# read timeout on every chunk, so a call still reading at the deadline is closed.
+DISCOVERY_SWEEP_DEADLINE_SECONDS = 3.0
+DISCOVERY_CALL_TIMEOUT_SECONDS = 2.0
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +137,50 @@ class InboxItemView:
     expires_at_epoch: str
     remaining_hours: int | None
     is_expired: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _DiscoverySweep:
+    """Digests found in one inbox poll, and the nodes that did not answer in time."""
+
+    digests: tuple[tuple[str, str], ...]
+    unreached_nodes: tuple[str, ...]
+
+
+@dataclass
+class _InflightPoll:
+    """One node's list call, running until it returns or the sweep closes it."""
+
+    node_id: str
+    abandoned: threading.Event = field(default_factory=threading.Event)
+    summaries: tuple[Any, ...] | None = None
+    unreached: bool = False
+    error: BaseException | None = None
+    thread: threading.Thread | None = None
+    _mu: threading.Lock = field(default_factory=threading.Lock)
+    _closer: Callable[[], None] | None = None
+
+    def set_closer(self, closer: Callable[[], None]) -> None:
+        with self._mu:
+            self._closer = closer
+            already_abandoned = self.abandoned.is_set()
+        if already_abandoned:
+            self._invoke_closer()
+
+    def abort(self) -> None:
+        """Stop waiting. Close a dedicated HTTP client if this call opened one."""
+        self.abandoned.set()
+        self._invoke_closer()
+
+    def _invoke_closer(self) -> None:
+        with self._mu:
+            closer = self._closer
+        if closer is None:
+            return
+        try:
+            closer()
+        except Exception:
+            logger.debug("closing a discovery call after the sweep deadline failed", exc_info=True)
 
 
 def build_signed_context(
@@ -253,7 +311,9 @@ class OwnerConsoleService:
         self._logical_clock_provider = logical_clock_provider
         self._pending_digests_provider = pending_digests_provider
         # Local index: approval_request_digest -> node_id for inbox & fast routing.
+        # Routes run in the server threadpool, so this dict is guarded.
         self._known_digests: dict[str, str] = {}
+        self._state_lock = threading.Lock()
 
     def close(self) -> None:
         """Close any HTTP clients created by this service."""
@@ -264,7 +324,8 @@ class OwnerConsoleService:
 
     def register_pending_digest(self, approval_request_digest: str, node_id: str) -> None:
         """Track a pending approval request digest for inbox display and routing."""
-        self._known_digests[approval_request_digest] = node_id
+        with self._state_lock:
+            self._known_digests[approval_request_digest] = node_id
 
     def current_logical_epoch(self) -> int | None:
         """Read the current logical clock epoch (hours) from the ledger or provider."""
@@ -486,7 +547,8 @@ class OwnerConsoleService:
                 account_status=expected_status,
             )
             ordered_nodes: list[str] = []
-            hinted = self._known_digests.get(approval_request_digest)
+            with self._state_lock:
+                hinted = self._known_digests.get(approval_request_digest)
             if hinted and hinted in candidate_nodes:
                 ordered_nodes.append(hinted)
             for nid in candidate_nodes:
@@ -494,7 +556,8 @@ class OwnerConsoleService:
                     ordered_nodes.append(nid)
         else:
             ordered_nodes = []
-            hinted = self._known_digests.get(approval_request_digest)
+            with self._state_lock:
+                hinted = self._known_digests.get(approval_request_digest)
             if hinted and hinted in self._owner_clients:
                 ordered_nodes.append(hinted)
             for nid in sorted(self._owner_clients):
@@ -577,7 +640,8 @@ class OwnerConsoleService:
                 saw_unauthorized = True
                 continue
 
-            self._known_digests[approval_request_digest] = node_id
+            with self._state_lock:
+                self._known_digests[approval_request_digest] = node_id
             return node_id, resp, status
 
         if saw_unauthorized:
@@ -704,30 +768,127 @@ class OwnerConsoleService:
         *,
         owner_filter: str | None,
         poll_nodes: list[str],
-    ) -> list[tuple[str, str]]:
+    ) -> _DiscoverySweep:
         """Poll nodes via ``GET /owner/v1/approval-requests?status=PENDING`` (Ruling 22).
 
         Summaries are discovery hints only; every returned digest still passes
         through ``fetch_verified_card`` for authorization and canonical-bytes
-        verification (Ruling 14). Unreachable or erroring nodes are skipped so
-        the inbox renders HTTP 200 with reachable nodes' items.
+        verification (Ruling 14). Nodes are polled together. A node that errors,
+        or that is still reading when ``DISCOVERY_SWEEP_DEADLINE_SECONDS``
+        passes, is unreached and skipped so the inbox renders HTTP 200 with
+        the reachable nodes' items.
         """
-        discovered: list[tuple[str, str]] = []
-        for node_id in poll_nodes:
-            client = self._owner_clients.get(node_id)
-            if client is None:
+        missing = [node_id for node_id in poll_nodes if self._owner_clients.get(node_id) is None]
+        nodes = [node_id for node_id in poll_nodes if node_id not in missing]
+        if not nodes:
+            return _DiscoverySweep(digests=(), unreached_nodes=tuple(missing))
+
+        polls = [_InflightPoll(node_id=node_id) for node_id in nodes]
+        for poll in polls:
+            poll.thread = threading.Thread(
+                target=self._poll_node_pending,
+                args=(poll,),
+                name=f"console-discover-{poll.node_id}",
+                daemon=True,
+            )
+            poll.thread.start()
+
+        deadline = time.monotonic() + DISCOVERY_SWEEP_DEADLINE_SECONDS
+        for poll in polls:
+            thread = poll.thread
+            if thread is None:
                 continue
-            try:
-                pending_resp = client.list_approval_requests(status="PENDING")
-            except (ServiceClientError, httpx.HTTPError):
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                thread.join(remaining)
+
+        digests: list[tuple[str, str]] = []
+        unreached: list[str] = list(missing)
+        errors: list[BaseException] = []
+        for poll in polls:
+            thread = poll.thread
+            if thread is not None and thread.is_alive():
+                poll.abort()
+                unreached.append(poll.node_id)
                 continue
-            for summary in pending_resp.requests:
+            if poll.error is not None:
+                errors.append(poll.error)
+                continue
+            if poll.unreached or poll.summaries is None:
+                unreached.append(poll.node_id)
+                continue
+            for summary in poll.summaries:
                 if owner_filter is not None and summary.account_id != owner_filter:
                     continue
                 if summary.status != "PENDING":
                     continue
-                discovered.append((summary.approval_request_digest, node_id))
-        return discovered
+                digests.append((summary.approval_request_digest, poll.node_id))
+        if errors:
+            raise errors[0]
+        return _DiscoverySweep(digests=tuple(digests), unreached_nodes=tuple(unreached))
+
+    def _poll_node_pending(self, poll: _InflightPoll) -> None:
+        client = self._owner_clients.get(poll.node_id)
+        if client is None:
+            poll.unreached = True
+            return
+        try:
+            listed = self._list_pending_for_discovery(client, poll)
+        except (ServiceClientError, httpx.HTTPError):
+            poll.unreached = True
+            return
+        except Exception as exc:
+            poll.error = exc
+            return
+        poll.summaries = tuple(listed.requests)
+
+    def _list_pending_for_discovery(
+        self,
+        client: OwnerClient,
+        poll: _InflightPoll,
+    ) -> ApprovalRequestsListResponse:
+        """GET the pending list with a short socket timeout, on a closable client when possible.
+
+        ``OwnerClient`` has one timeout for every call (the 15 s read budget).
+        Discovery uses its own. A real mesh socket gets a dedicated client so
+        the sweep can close it when the deadline passes; a trickle keeps each
+        read inside the socket timeout and would otherwise never return.
+        Injected transports (in-process tests) stay on the caller's client.
+        """
+        if poll.abandoned.is_set():
+            raise httpx.TimeoutException("discovery sweep deadline passed")
+        http = getattr(client, "_http", None)
+        transport = getattr(http, "_transport", None) if http is not None else None
+        timeout = httpx.Timeout(DISCOVERY_CALL_TIMEOUT_SECONDS)
+        if isinstance(http, httpx.Client) and isinstance(transport, httpx.HTTPTransport):
+            base_url = getattr(client, "_base_url", None) or str(http.base_url)
+            dedicated = httpx.Client(
+                base_url=str(base_url),
+                headers={"Accept": f"application/json, {PROBLEM_MEDIA_TYPE}"},
+                timeout=timeout,
+            )
+            poll.set_closer(dedicated.close)
+            try:
+                if poll.abandoned.is_set():
+                    raise httpx.TimeoutException("discovery sweep deadline passed")
+                response = dedicated.get(
+                    "/owner/v1/approval-requests",
+                    params={"status": "PENDING"},
+                    timeout=timeout,
+                )
+            finally:
+                dedicated.close()
+        elif isinstance(http, httpx.Client):
+            response = http.get(
+                "/owner/v1/approval-requests",
+                params={"status": "PENDING"},
+                timeout=timeout,
+            )
+        else:
+            return client.list_approval_requests(status="PENDING")
+        if response.status_code != 200:
+            raise service_error_from_response(response)
+        return ApprovalRequestsListResponse.model_validate(response.json())
 
     def list_inbox(
         self,
@@ -754,9 +915,11 @@ class OwnerConsoleService:
                 if candidate_nodes_for_owner is not None
                 else sorted(self._owner_clients)
             )
-            discovered = self._discover_pending_digests(
-                owner_filter=owner_filter,
-                poll_nodes=poll_nodes,
+            discovered = list(
+                self._discover_pending_digests(
+                    owner_filter=owner_filter,
+                    poll_nodes=poll_nodes,
+                ).digests
             )
 
         candidates: list[tuple[str, str]] = []
@@ -764,9 +927,12 @@ class OwnerConsoleService:
         for dig, nid in discovered:
             if dig not in seen:
                 seen.add(dig)
-                self._known_digests[dig] = nid
+                with self._state_lock:
+                    self._known_digests[dig] = nid
                 candidates.append((dig, nid))
-        for dig, nid in list(self._known_digests.items()):
+        with self._state_lock:
+            known_items = list(self._known_digests.items())
+        for dig, nid in known_items:
             if dig not in seen:
                 seen.add(dig)
                 candidates.append((dig, nid))
