@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_services.agent_node.api_contract import ApprovalStatusName
-from wwaa_services.agent_node.border_contract import SyncASGITransport
+from wwaa_services.agent_node.border_contract import ServiceProblemError, SyncASGITransport
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
     ApprovalRequestsListResponse,
@@ -33,6 +33,7 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerClient,
     create_owner_app,
 )
+from wwaa_services.ledger_node.contract import SequencerClient, create_sequencer_app
 from wwaa_services.owner_console import (
     OutcomeAuditLog,
     OwnerConsoleConfig,
@@ -52,10 +53,14 @@ from .conftest import (
     PUBLIC_ORIGIN,
     ConsoleHarness,
     FakeOwnerBackend,
+    FakeSequencerBackend,
     extract_csrf_and_code,
     make_approval_request_digest,
     make_mandate_card_response,
 )
+
+_HARNESS_SEQUENCER = object()
+_EMPTY_INBOX = "No pending approval requests tracked in this inbox yet."
 
 pytestmark = pytest.mark.unit
 
@@ -225,8 +230,15 @@ def _build_service(
     console_harness: ConsoleHarness,
     tmp_path: Path,
     owner_clients: dict[str, OwnerClient],
+    *,
+    sequencer: Any = _HARNESS_SEQUENCER,
+    pending_digests_provider: Any = None,
 ) -> tuple[Any, OwnerConsoleService, list[OwnerClient]]:
-    """Service over ``owner_clients`` plus an in-process client for every other directory node."""
+    """Service over ``owner_clients`` plus an in-process client for every other directory node.
+
+    ``sequencer`` defaults to the harness ledger. Pass ``None`` for genesis
+    authorization with no ledger client.
+    """
     owned: list[OwnerClient] = []
     clients = dict(owner_clients)
     for node_id, entry in console_harness.directory.nodes.items():
@@ -236,13 +248,22 @@ def _build_service(
         client = OwnerClient(entry.mesh_url, transport=SyncASGITransport(create_owner_app(backend)))
         clients[node_id] = client
         owned.append(client)
+    if sequencer is _HARNESS_SEQUENCER:
+        seq = console_harness.service.sequencer_client
+        ledger_url = console_harness.cold_device.genesis.peers.sequencer.url
+    elif sequencer is None:
+        seq = None
+        ledger_url = ""
+    else:
+        seq = sequencer
+        ledger_url = console_harness.cold_device.genesis.peers.sequencer.url
     cfg = OwnerConsoleConfig(
         ui_bind="127.0.0.1:8088",
         public_origin=PUBLIC_ORIGIN,
         cold_socket=console_harness.cold_device.socket_path,
         genesis_file=console_harness.config.genesis_file,
         data_dir=tmp_path / "console_data",
-        ledger_url=console_harness.cold_device.genesis.peers.sequencer.url,
+        ledger_url=ledger_url,
     )
     audit_log = OutcomeAuditLog(cfg.audit_log_path)
     service = OwnerConsoleService(
@@ -251,7 +272,8 @@ def _build_service(
         audit_log=audit_log,
         cold_client=console_harness.cold_device.client,
         owner_clients=clients,
-        sequencer_client=console_harness.service.sequencer_client,
+        sequencer_client=seq,
+        pending_digests_provider=pending_digests_provider,
     )
     app = create_app(service, security_store=SessionSecurityStore())
     return app, service, owned
@@ -969,3 +991,315 @@ def test_round8_wrong_confirmation_code_is_logged_on_every_attempt(
     ]
     assert len(rows) == 2
     assert all(entry.account_id == OWNER_PRIMARY for entry in rows)
+
+
+class _DownListBackend(FakeOwnerBackend):
+    """List endpoint answers 503. Card fetches are not part of this double."""
+
+    def __init__(self, *, node_id: str, account_id: str | None) -> None:
+        super().__init__(node_id=node_id, account_id=account_id)
+        self.list_calls = 0
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        self.list_calls += 1
+        _ = status
+        raise ServiceProblemError(
+            code="INDETERMINATE",
+            status=503,
+            title="Service Unavailable",
+            detail="node temporarily unavailable",
+            retryable=True,
+        )
+
+
+class _CardUnavailableBackend(FakeOwnerBackend):
+    """Lists one pending summary, then answers 503 for the card."""
+
+    def __init__(
+        self,
+        *,
+        node_id: str,
+        account_id: str | None,
+        summaries: list[ApprovalRequestSummary],
+    ) -> None:
+        super().__init__(node_id=node_id, account_id=account_id)
+        self.summaries = summaries
+
+    def list_approval_requests(
+        self,
+        *,
+        status: ApprovalStatusName | None = None,
+    ) -> ApprovalRequestsListResponse:
+        requests = self.summaries
+        if status is not None:
+            requests = [item for item in requests if item.status == status]
+        return ApprovalRequestsListResponse(requests=requests)
+
+    def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
+        _ = approval_request_digest
+        raise ServiceProblemError(
+            code="INDETERMINATE",
+            status=503,
+            title="Service Unavailable",
+            detail="approval card unreadable",
+            retryable=True,
+        )
+
+
+class _NoDelegatesSequencer(FakeSequencerBackend):
+    """Account status with an empty delegate set, so no node is authorized."""
+
+    def get_account_status(self, account_id: str) -> Any:
+        status = super().get_account_status(account_id)
+        keyset = dict(status.keyset)
+        keyset["delegate_key_ids"] = []
+        return status.model_copy(update={"keyset": keyset, "delegate_bindings": {}})
+
+
+def _clients_for(
+    console_harness: ConsoleHarness,
+    backends: dict[str, FakeOwnerBackend],
+) -> dict[str, OwnerClient]:
+    clients: dict[str, OwnerClient] = {}
+    for node_id, backend in backends.items():
+        entry = console_harness.directory.nodes.get(node_id)
+        url = entry.mesh_url if entry is not None else "http://127.0.0.1:9"
+        clients[node_id] = OwnerClient(url, transport=SyncASGITransport(create_owner_app(backend)))
+    return clients
+
+
+def _close_all(*groups: dict[str, OwnerClient] | list[OwnerClient] | OwnerClient) -> None:
+    for group in groups:
+        if isinstance(group, OwnerClient):
+            group.close()
+        elif isinstance(group, dict):
+            for client in group.values():
+                client.close()
+        else:
+            for client in group:
+                client.close()
+
+
+def test_round8_filtered_inbox_is_503_when_the_owner_node_is_unreached(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A filtered inbox whose node cannot be reached is not an empty success."""
+    primary = _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox", params={"owner": OWNER_PRIMARY})
+        assert page.status_code == 503
+        assert page.headers["content-type"].startswith("text/html")
+        assert "Pending Approvals" in page.text
+        assert "Could not reach" in page.text
+        assert NODE_PRIMARY in page.text
+        assert _EMPTY_INBOX not in page.text
+    finally:
+        _close_all(clients, owned)
+
+
+def test_round8_filtered_inbox_is_503_when_account_status_is_unavailable(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """No candidate nodes because the ledger is down is not an empty inbox."""
+    primary = _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+
+    def _ledger_down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("ledger down", request=request)
+
+    sequencer = SequencerClient(
+        console_harness.cold_device.genesis.peers.sequencer.url,
+        transport=httpx.MockTransport(_ledger_down),
+    )
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(console_harness, tmp_path, clients, sequencer=sequencer)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox", params={"owner": OWNER_PRIMARY})
+        assert page.status_code == 503
+        assert page.headers["content-type"].startswith("text/html")
+        assert f"Could not reach the ledger for account status of {OWNER_PRIMARY}." in page.text
+        assert _EMPTY_INBOX not in page.text
+        assert primary.list_calls == 0
+    finally:
+        sequencer.close()
+        _close_all(clients, owned)
+
+
+def test_round8_partial_outage_names_the_unreached_node_and_keeps_the_rest(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """One down node is a notice. A sibling that answered still supplies its card."""
+    pending = _secondary_pending(console_harness, "mandate-r8-partial-outage")
+    primary = _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    secondary = FakeOwnerBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    secondary.add_card(pending)
+    clients = _clients_for(
+        console_harness,
+        {NODE_PRIMARY: primary, NODE_SECONDARY: secondary},
+    )
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox")
+        assert page.status_code == 200
+        assert "Could not reach" in page.text
+        assert NODE_PRIMARY in page.text
+        assert pending.approval_request_digest in page.text
+    finally:
+        _close_all(clients, owned)
+
+
+def test_round8_all_nodes_unreached_is_not_an_empty_inbox(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """When every configured node misses the sweep, the page is not a successful empty list."""
+    assert set(console_harness.directory.nodes) == {NODE_PRIMARY, NODE_SECONDARY, NODE_STANDBY}
+    backends = {
+        NODE_PRIMARY: _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY),
+        NODE_SECONDARY: _DownListBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY),
+        NODE_STANDBY: _DownListBackend(node_id=NODE_STANDBY, account_id=None),
+    }
+    clients = _clients_for(console_harness, backends)
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/")
+        assert page.status_code == 503
+        assert page.headers["content-type"].startswith("text/html")
+        assert _EMPTY_INBOX not in page.text
+        for node_id in backends:
+            assert "Could not reach" in page.text
+            assert node_id in page.text
+    finally:
+        _close_all(clients, owned)
+
+
+def test_round8_reached_empty_list_stays_the_empty_state(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A node that answers 200 with an empty pending list is the empty state, HTTP 200."""
+    primary = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox", params={"owner": OWNER_PRIMARY})
+        assert page.status_code == 200
+        assert _EMPTY_INBOX in page.text
+        assert "Could not reach" not in page.text
+    finally:
+        _close_all(clients, owned)
+
+
+def test_round8_card_fetch_503_is_not_an_empty_inbox(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A node that lists a digest and then fails the card read did not answer with an empty list."""
+    digest = make_approval_request_digest("r8-card-503")
+    summary = ApprovalRequestSummary(
+        approval_request_digest=digest,
+        kind="MANDATE_ISSUE",
+        account_id=OWNER_PRIMARY,
+        status="PENDING",
+    )
+    primary = _CardUnavailableBackend(
+        node_id=NODE_PRIMARY,
+        account_id=OWNER_PRIMARY,
+        summaries=[summary],
+    )
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(console_harness, tmp_path, clients)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox", params={"owner": OWNER_PRIMARY})
+        assert page.status_code == 503
+        assert "Could not reach" in page.text
+        assert NODE_PRIMARY in page.text
+        assert _EMPTY_INBOX not in page.text
+        assert digest not in page.text
+    finally:
+        _close_all(clients, owned)
+
+
+def test_round8_pending_provider_does_not_503_when_nodes_are_down(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """An explicit digest provider replaces node polling and is not reported as unreached."""
+    primary = _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(
+        console_harness,
+        tmp_path,
+        clients,
+        pending_digests_provider=lambda _owner: [],
+    )
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox")
+        assert page.status_code == 200
+        assert _EMPTY_INBOX in page.text
+        assert primary.list_calls == 0
+    finally:
+        _close_all(clients, owned)
+
+
+def test_round8_no_authorized_node_is_an_empty_inbox(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """Account status that authorizes no node is a real empty inbox, not a 503."""
+    primary = _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    sequencer_backend = _NoDelegatesSequencer(
+        current_epoch=10,
+        observed_epoch=10,
+        max_status_age=24,
+        genesis=console_harness.cold_device.genesis,
+    )
+    sequencer = SequencerClient(
+        console_harness.cold_device.genesis.peers.sequencer.url,
+        transport=SyncASGITransport(create_sequencer_app(sequencer_backend)),
+    )
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(console_harness, tmp_path, clients, sequencer=sequencer)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox", params={"owner": OWNER_PRIMARY})
+        assert page.status_code == 200
+        assert _EMPTY_INBOX in page.text
+        assert "Could not reach" not in page.text
+        assert primary.list_calls == 0
+    finally:
+        sequencer.close()
+        _close_all(clients, owned)
+
+
+def test_round8_genesis_authorization_without_a_ledger_stays_200(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """With no ledger client, an empty answer from the genesis-bound node stays HTTP 200."""
+    primary = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    clients = _clients_for(console_harness, {NODE_PRIMARY: primary})
+    app, _service, owned = _build_service(console_harness, tmp_path, clients, sequencer=None)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox", params={"owner": OWNER_PRIMARY})
+        assert page.status_code == 200
+        assert _EMPTY_INBOX in page.text
+        assert "Could not reach" not in page.text
+    finally:
+        _close_all(clients, owned)

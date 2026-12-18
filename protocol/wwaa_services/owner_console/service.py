@@ -143,6 +143,21 @@ class InboxItemView:
 
 
 @dataclass(frozen=True, slots=True)
+class InboxState:
+    """One inbox render: verified rows, and the nodes that did not answer.
+
+    ``unavailable`` is true when the page must not claim the empty state.
+    Ruling 22 reserves that sentence for a node that answered with an empty list.
+    """
+
+    items: list[InboxItemView]
+    recent: list[OutcomeEntry]
+    unreached_nodes: tuple[str, ...]
+    unavailable: bool
+    status_notice: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class _DiscoverySweep:
     """Digests found in one inbox poll, and the nodes that did not answer in time."""
 
@@ -1003,8 +1018,43 @@ class OwnerConsoleService:
         owner_filter: str | None = None,
     ) -> tuple[list[InboxItemView], list[OutcomeEntry]]:
         """Return verified inbox items and recent audit entries, optionally filtered by owner."""
+        state = self.inbox_state(owner_filter=owner_filter)
+        return state.items, state.recent
+
+    def inbox_state(
+        self,
+        *,
+        owner_filter: str | None = None,
+    ) -> InboxState:
+        """Return inbox rows plus which nodes, if any, did not answer.
+
+        An explicit ``pending_digests_provider`` replaces the node sweep. A node
+        that answers 200 with an empty list is a real empty inbox. A filtered
+        owner whose ledger status cannot be read, or a sweep where every asked
+        node failed, is unavailable: the page must not use the empty-state sentence.
+        """
+        recent = self.audit_log.recent_entries(account_id=owner_filter, limit=20)
+        provider = self._pending_digests_provider is not None
+        account_status: AccountStatusResponse | None = None
+        if (
+            not provider
+            and owner_filter is not None
+            and self.sequencer_client is not None
+        ):
+            account_status = self._fetch_account_status(owner_filter)
+            if account_status is None and self.directory.owner_for(owner_filter) is not None:
+                return InboxState(
+                    items=[],
+                    recent=recent,
+                    unreached_nodes=(),
+                    unavailable=True,
+                    status_notice=(
+                        f"Could not reach the ledger for account status of {owner_filter}."
+                    ),
+                )
+
         candidate_nodes_for_owner = (
-            self._candidate_nodes_for_owner(owner_filter)
+            self._candidate_nodes_for_owner(owner_filter, account_status=account_status)
             if owner_filter is not None
             else None
         )
@@ -1014,24 +1064,28 @@ class OwnerConsoleService:
             else None
         )
 
-        if self._pending_digests_provider is not None:
-            discovered = self._pending_digests_provider(owner_filter)
+        unreached: set[str] = set()
+        polled: list[str] = []
+        if provider:
+            discovered = list(self._pending_digests_provider(owner_filter))
         else:
-            poll_nodes = (
-                candidate_nodes_for_owner
+            polled = (
+                list(candidate_nodes_for_owner)
                 if candidate_nodes_for_owner is not None
                 else sorted(self._owner_clients)
             )
-            discovered = list(
-                self._discover_pending_digests(
-                    owner_filter=owner_filter,
-                    poll_nodes=poll_nodes,
-                ).digests
+            sweep = self._discover_pending_digests(
+                owner_filter=owner_filter,
+                poll_nodes=polled,
             )
+            discovered = list(sweep.digests)
+            unreached.update(sweep.unreached_nodes)
 
         candidates: list[tuple[str, str]] = []
         seen: set[str] = set()
+        listed_nodes: set[str] = set()
         for dig, nid in discovered:
+            listed_nodes.add(nid)
             if dig not in seen:
                 seen.add(dig)
                 candidates.append((dig, nid))
@@ -1043,6 +1097,8 @@ class OwnerConsoleService:
                 candidates.append((dig, nid))
 
         items: list[InboxItemView] = []
+        items_from: set[str] = set()
+        card_unavailable: set[str] = set()
         for dig, nid in candidates:
             if allowed_nodes is not None and nid not in allowed_nodes:
                 continue
@@ -1055,7 +1111,9 @@ class OwnerConsoleService:
             except ConsoleProblemError as exc:
                 # A miss, a refusal, or a bad card is not fetched again. A node
                 # that could not be reached stays, so a later render can retry.
-                if exc.status != 503:
+                if exc.status == 503:
+                    card_unavailable.add(nid)
+                else:
                     self._forget_digest(dig)
                 continue
             except Exception as exc:
@@ -1074,6 +1132,7 @@ class OwnerConsoleService:
                 self._forget_digest(dig)
                 continue
             self._remember_digest(dig, card.node_id)
+            items_from.add(card.node_id)
             items.append(
                 InboxItemView(
                     approval_request_digest=card.approval_request_digest,
@@ -1087,8 +1146,30 @@ class OwnerConsoleService:
                     is_expired=card.is_expired,
                 )
             )
-        recent = self.audit_log.recent_entries(account_id=owner_filter, limit=20)
-        return items, recent
+
+        notice = tuple(sorted(unreached | card_unavailable))
+        if provider:
+            unavailable = False
+        else:
+            answered = [node_id for node_id in polled if node_id not in unreached]
+            truthful_empty = any(node_id not in listed_nodes for node_id in answered)
+            delivery_failed = {
+                node_id
+                for node_id in listed_nodes
+                if node_id not in items_from and node_id in card_unavailable
+            }
+            unavailable = (
+                not items
+                and not truthful_empty
+                and bool(polled)
+                and (not answered or set(answered) <= delivery_failed)
+            )
+        return InboxState(
+            items=items,
+            recent=recent,
+            unreached_nodes=notice,
+            unavailable=unavailable,
+        )
 
     def approve_request(
         self,

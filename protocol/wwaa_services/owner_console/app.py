@@ -180,7 +180,7 @@ def create_app(
         known_owners = service.directory.all_owner_ids()
         selected_owner = _validate_owner_filter(owner)
 
-        pending_items, recent_outcomes = service.list_inbox(owner_filter=selected_owner)
+        state = service.inbox_state(owner_filter=selected_owner)
         current_epoch = service.current_logical_epoch()
         return _render(
             request,
@@ -188,10 +188,14 @@ def create_app(
             {
                 "owners": known_owners,
                 "selected_owner": selected_owner,
-                "pending_items": pending_items,
-                "recent_outcomes": recent_outcomes,
+                "pending_items": state.items,
+                "recent_outcomes": state.recent,
                 "current_epoch": str(current_epoch) if current_epoch is not None else None,
+                "unreached_nodes": state.unreached_nodes,
+                "inbox_unavailable": state.unavailable,
+                "status_notice": state.status_notice,
             },
+            status_code=503 if state.unavailable else 200,
         )
 
     @app.get("/healthz", include_in_schema=False)
