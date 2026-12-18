@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, encode_frame
+from wwaa_core.canonical import dumps, encode_frame, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.crypto_pq.secret import generate_sig_keypair
@@ -599,18 +599,20 @@ def test_finding_10_procedures_promotion_verifies_subject_and_console_context(
         audience="acct-wrong-audience",  # wrong: must be owner_approval.node_id
         operation_id="op-f10-wrong-ctx",
     )
-    wrong_ctx_res = cold_device.client.sign_approval(
-        account_id=OWNER_A,
-        m=wrong_ctx,
-        payload=approval,
-        approval_code="CODE-F10-WRONG-CTX",
+    cold_key_doc = loads_strict(
+        (cold_device.keys_dir / f"cold_{OWNER_A}.key").read_bytes(),
+        reject_noncanonical=True,
     )
-    assert wrong_ctx_res.ok and wrong_ctx_res.signature is not None
+    wrong_ctx_sig = pq_sign(
+        SUITE_SLH_DSA_128S,
+        bytes.fromhex(cold_key_doc["secret_key"]),
+        dumps(wrong_ctx),
+    )
     wrong_ctx_sig_block = {
         "schema": "wwaa-poc/signature.block/1",
         "alg": SUITE_SLH_DSA_128S,
         "key_id": cold_device.cold_root_a_key_id,
-        "sig": wrong_ctx_res.signature.hex(),
+        "sig": wrong_ctx_sig.hex(),
         "ctx": wrong_ctx,
     }
     res_wrong_ctx = client.sign_spine_decision(

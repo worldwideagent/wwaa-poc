@@ -140,6 +140,26 @@ Ruling 16. Additive. Examples of records whose fields did not change keep their 
 
 Shim files were not edited.
 
+## Amendment 7
+
+Additive. Examples of records whose fields did not change keep their canonical bytes. `ledger.checkpoint` example digest is unchanged: `s512:71cebbd3dedad18bc83d195ab0cf1454c260e737dc5d92f7841e29d7b15f11dcae3cc54e85015a54c835bef49f352897c0efa3fd51fc4f715d5b42783a0ab5a7`. `signed.context` example digest is unchanged: `s512:a0ceaabdc595d3dfc91232ef0f7586995efb42683a181b3bc6a5fe9356b5540e5dadb2d01861fafe9165d482ef9f8cdab1832caa57848f5454b164fdcabb18ec`. The `signer.request` example omits `recheck_context` and keeps its canonical bytes.
+
+- `SIGN_WWAP_ENVELOPE` may carry `recheck_context`. The only members are `mandate_chain` and optional `public_keys`. Any other member is refused, including the epoch, amount, and `observation_history` members that `SIGN_DISPATCH` and `SIGN_CHILD_MANDATE` still accept. `mandate_chain` is a list of at most 64 signed mandates, the same list cap as `recheck_context.observation_history`. Each entry is `body` plus `signature` and nothing else. The body validates as `auth.mandate` or `auth.child_mandate`. The signature validates as `signature.block`. `public_keys` maps a key id to a `key` record for an intermediate delegate key that is not the cold root. The whole object remains capped at 262144 canonical bytes. `evidence.mandate_chain` remains a list of digests (at most 256, the array default). The signer re-derives each of those digests from the bodies and refuses when the two lists differ (`EVIDENCE_SIGNATURE_INVALID`). This record does not compare them: a body whose digest differs from the evidence entry still validates. `envelope_recheck_example` is one mandate, its digest, and one public key.
+- `SIGN_DISPATCH` and `SIGN_CHILD_MANDATE` keep the wider `recheck_context`. Their mandate-chain list has no separate length cap beyond the 262144-byte object cap.
+- Shim files were not edited. `validate_envelope_recheck_context` matches this shape and can be deleted once `SIGN_WWAP_ENVELOPE` passes `recheck_context` through `validate("signer.request")`. The shim does not cap the list at 64. This record does. The daemon's digest comparison stays in the signer. `split_pending_request` still pops `recheck_context` before the frozen validator on this operation; deleting that pop is what lets the frozen check run.
+
+## Amendment 8
+
+Additive. No record changes, so every committed example digest is unchanged. `ledger.checkpoint` example digest stays `s512:71cebbd3dedad18bc83d195ab0cf1454c260e737dc5d92f7841e29d7b15f11dcae3cc54e85015a54c835bef49f352897c0efa3fd51fc4f715d5b42783a0ab5a7`. `signed.context` example digest stays `s512:a0ceaabdc595d3dfc91232ef0f7586995efb42683a181b3bc6a5fe9356b5540e5dadb2d01861fafe9165d482ef9f8cdab1832caa57848f5454b164fdcabb18ec`.
+
+Ruling 17: an app shows the amount its node supplied, as the node wrote it. CR-0S-0B-01 gives every amount-bearing Local Agent API response a required `<f>_display` twin. This package supplies the one function that produces it.
+
+- `wwaa_core.canonical.format_display(amount: int, asset_id: str) -> str` writes the exact decimal value with every place of the asset's exponent, one space, and the asset's display label. No rounding, no thousands separator, no sign. For the fixture asset, `0` is `0.000000 KNC` and `500391598` is `500.391598 KNC`. A negative, a bool, a non-integer, more than 20 digits, or an unknown asset id is refused (`CanonicalError`). The fixture output matches `^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$`.
+- The fixture asset is already declared in `wwaa_core.dst` (`FIXTURE_ASSET_ID`, `FIXTURE_ASSET_EXPONENT`). This amendment adds `display_label` `KNC` on that entry in `ASSETS`. `protocol/schemas/registry/` has no asset file. The preimage of `execution_domain_digest` (mesh id, genesis checkpoint, asset registry) is still an open question, so no registry document was added.
+- `parse_display(text: str, asset_id: str) -> int` is the exact inverse. It refuses any string `format_display` would not produce for that asset, including a different label, a sign, a thousands separator, a leading zero, or a different number of decimal places. Tests and the runtime probes' fixtures use it.
+- Epoch counts are not amounts. Act 1 `terminal_epoch` and `time_limit` stay hour counts. The story shows them as hours, not as a display amount.
+- Consumers. NODE fills every `<f>_display` field with `format_display`. The contract-snapshot package's recorded stub node replaces `tests/stubnode/act1.py` `format_stub_display` with it. That helper takes an integer string and invents a label for an unknown id. This function takes an int and refuses an unknown id. The client helper that formats a digit string with no label is a different function and was not changed.
+
 ## Open questions
 
 - The preimage of `execution_domain_digest` (mesh id, genesis checkpoint, asset registry) is not frozen. Callers supply the digest.

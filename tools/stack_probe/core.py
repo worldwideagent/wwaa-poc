@@ -205,3 +205,16 @@ def memory_bytes(value: object) -> int:
 
 def unique(items: Iterable[str]) -> List[str]:
     return sorted(set(items))
+
+
+def stub_reasons(manifest: Dict, running: Dict) -> List[str]:
+    reasons = []
+    for name in sorted(running):
+        service = (manifest.get("services") or {}).get(name) or {}
+        if service.get("stub_reason"):
+            reasons.append("%s: %s" % (name, service["stub_reason"]))
+    return reasons
+
+
+def is_stub(manifest: Dict, name: str) -> bool:
+    return bool((manifest.get("services") or {}).get(name, {}).get("stub_reason"))

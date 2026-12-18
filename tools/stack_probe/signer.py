@@ -110,10 +110,10 @@ def allow_join(access: StackAccess, manifest: Dict, options: Optional[StackProbe
         ]
         total_audits += len(envelope_audits)
         if any(not entry.get("action_intent_digest") for entry in envelope_audits):
-            unavailable.append(
-                "%s audit lacks action_intent_digest (payload_digest is the envelope payload, not the gate intent)"
-                % signer_name
-            )
+            unavailable.append("%s audit lacks action_intent_digest" % signer_name)
+            continue
+        if any(not entry.get("mandate_digest") for entry in envelope_audits):
+            unavailable.append("%s audit lacks mandate_digest" % signer_name)
             continue
         by_digest = {}
         for entry in decisions:
@@ -148,8 +148,9 @@ def allow_join(access: StackAccess, manifest: Dict, options: Optional[StackProbe
         return failures(10, "signer.allow-join", problems, "", opts)
     if unavailable:
         return outcome(10, "signer.allow-join", NOT_RUN, "; ".join(unavailable[:20]), opts)
-    return outcome(10, "signer.allow-join", "PASS", "%d envelope audits join %d ALLOW decisions one-to-one" % (
-        total_audits, total_allows), opts)
+    return outcome(10, "signer.allow-join", "PASS", (
+        "%d envelope audits with mandate digests join %d ALLOW decisions one-to-one" % (total_audits, total_allows)
+    ), opts)
 
 
 def socket_operations(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):

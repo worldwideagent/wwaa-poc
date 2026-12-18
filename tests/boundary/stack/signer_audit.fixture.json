@@ -1,0 +1,89 @@
+{
+  "audits": {
+    "alex-signer": [
+      {
+        "account_id": "alex",
+        "action_intent_digest": "s512:30dd76eee50d4a17b9ed028f4b1e9ef5eab6a170495faa10500fb51550723032757e370302a405f863bdc0e918815b5d23b4d756c7cc69ad280c2910e4d22932",
+        "approval_code_digest": null,
+        "code": null,
+        "entry_digest": "s512:b7c083eb691656e74bf61cda70e9c1942a63e5f2952420df1bedffe2799f766f62bd1156def193e438ddbace732f519bd8ac1717ffd0d2061cc9f70e29b98817",
+        "key_id": "s512:a2ade9cdb3fceaee5f1fe652162831450ee0442706da8a833f828fbdb13c3c24a6afa112ec481b667b94bf7a3747ec2b1bc296a0f5c649dbcb9e86f0611db65a",
+        "mandate_digest": "s512:2511a27fba9cf35101fd3631de28ba64188b0f4be93f2a00ce3f5412de46a21e7cb13162803476bed2f3eec896f7a4b2de5b24cc9417438400cc3cca4e455aa6",
+        "op": "SIGN_WWAP_ENVELOPE",
+        "payload_digest": "s512:60ba77de91bd0a08328ace0cec249ac4e0f9cd3fefd213e18499bda2f6405b4934024452a04da63fc35da8b01c1af73f2537b418541d8da5fedd618e787c564e",
+        "peer_uid": 10002,
+        "policy_epoch": "1",
+        "prev_digest": null,
+        "purpose": "WWAP_ENVELOPE",
+        "req_id": "req-alex",
+        "result": "SIGNED",
+        "seq": 1,
+        "socket": "delegate"
+      }
+    ],
+    "maya-signer": [
+      {
+        "account_id": "maya",
+        "action_intent_digest": "s512:0e32861da344de7f186e3fb06a3af53250f411e796f4e0d97605b4cbc67d069eec9c34dee0e379b972af5d3063c294bb0226379bc848de09a1b24d1ad8995df4",
+        "approval_code_digest": null,
+        "code": null,
+        "entry_digest": "s512:df5c012941dd5781e660b5dd66e88afcac692272d9d5050dbeed3341a784fa18e4f72837dd4be1a60cba9371691b512508b4b2fd2af4b9be6a12edf0d2c67422",
+        "key_id": "s512:c5fc8926ba1213a5b08d6de845105927893f2c452b06d2dd5f720540a74b3b5e96baf93386b6ddc8e41cee887528dd39100adff9c8a2f305e953e39c1da6bf9d",
+        "mandate_digest": "s512:c0f162739c917c2e7d2f629f531e296e0c330e6695002cd14d6795c1f9b339e05714d58b73e713ff604d8eb4318c30f7060b03369968893b16a3813332dbdf3d",
+        "op": "SIGN_WWAP_ENVELOPE",
+        "payload_digest": "s512:dd39b030e13304d38347228e37dfc72efe2de3e339ee98f863fafba7fc8b25ba50f32d9d0c40216e7bb65b132380b9543fd7b97aecdf540b6621a813fae7e466",
+        "peer_uid": 10002,
+        "policy_epoch": "1",
+        "prev_digest": null,
+        "purpose": "WWAP_ENVELOPE",
+        "req_id": "req-maya",
+        "result": "SIGNED",
+        "seq": 1,
+        "socket": "delegate"
+      }
+    ],
+    "nomad-signer": [
+      {
+        "account_id": "nomad",
+        "action_intent_digest": "s512:ec8d7b0bfd8476c9b3de8478c55c32283f9ceaefbdd3dec882ba38b7ff0005f50742cc4cda6cf4bb7f095effced5b8b13ea82f14779ca954e6a613f73a81b16b",
+        "approval_code_digest": null,
+        "code": null,
+        "entry_digest": "s512:3f7f2a7ab5c0f91871cd63bce97021ab03f5bd87586c5b93b7c089cafa5251148fbfa9ede0f64dbf41e2d89a71b2f3bb9427a9b6b7dd10db602facb7018a7456",
+        "key_id": "s512:5dc94f896e8aea29ec44827e54da9cf45eb5a5b03f796e20edff26d3a4d3449f1ce3fa51ea1a32cbb0853409415f07c4a6c119959805a507738bcfc0f268c5c6",
+        "mandate_digest": "s512:af3aa2b3ad2611f26bcc4953eb17dfc3a5d16c828115dca55917e2bb220aa81f2cc0f21c6ab356f8e7ea98de813c50efc937704c1b9fe52f9e0d7fb734976b03",
+        "op": "SIGN_WWAP_ENVELOPE",
+        "payload_digest": "s512:b94920bafd13145de254977ef06c872aae266864bb1d3163cffc7cfa275aa7d7bd686f9acac237f77c96a469197868e2467b9746904d73c78d8cd16be78d2fd1",
+        "peer_uid": 10002,
+        "policy_epoch": "1",
+        "prev_digest": null,
+        "purpose": "WWAP_ENVELOPE",
+        "req_id": "req-nomad",
+        "result": "SIGNED",
+        "seq": 1,
+        "socket": "delegate"
+      }
+    ],
+    "sam-signer": [
+      {
+        "account_id": "sam",
+        "action_intent_digest": "s512:f7ef1a72b594596ff911990ed292546dfb567ed0e2c7564e09ce485ec3a08f6d74865b219b5a8db119901bdc7c4981b8361c42eaa7bbacf05f8fe335102d61ca",
+        "approval_code_digest": null,
+        "code": null,
+        "entry_digest": "s512:2fe30a776baa844a61c821ad4c2facdb01ad5999ddaded6e8e8bfeaa88b512d1c14cdf21cb6f5b3099da7ae4b360b37c1c8da4dbc781104bbe269bf4888ab649",
+        "key_id": "s512:f9270808727cbf7ec6fa426004d12fdd48e48ea47459d91a08a9d121b33901233eb39f52531c80708d246ec55a2858aa40798b85a5204adb7c1b7205ff973cd5",
+        "mandate_digest": "s512:60dce3663c7217188750168919543ca46d439d378a42a999622578e047bd8a780a83d4dc18012b4e8fa7fefed10cd00c8c195d52f85d24492112cc05488a3805",
+        "op": "SIGN_WWAP_ENVELOPE",
+        "payload_digest": "s512:9eeecec08468d19d062f0a92ef94336680ea45383d24ac7ce4c484bcc55a30ecdd935a76fc089c07b150022a276923200a7bd229d3e35c0ec120f8fc8fb71658",
+        "peer_uid": 10002,
+        "policy_epoch": "1",
+        "prev_digest": null,
+        "purpose": "WWAP_ENVELOPE",
+        "req_id": "req-sam",
+        "result": "SIGNED",
+        "seq": 1,
+        "socket": "delegate"
+      }
+    ]
+  },
+  "generated_by": "wwaa_services.isolated_signer.daemon.audit.AuditLog.append"
+}
