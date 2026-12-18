@@ -217,6 +217,34 @@ def test_javascript_url_fails():
     assert "javascript:" in result.detail
 
 
+def test_guest_handoff_links_pass():
+    stack = clean_stack()
+    stack.page(
+        "wwaaa-client-app",
+        "/",
+        '<html><a href="http://owner.localhost:8088/approve/s512:abc">approve</a>'
+        '<a href="http://inspector.localhost:8080/blocks/7">block</a></html>',
+    )
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "PASS", result.detail
+
+
+def test_guest_foreign_anchor_fails():
+    stack = clean_stack()
+    stack.page("wwaaa-client-app", "/", '<html><a href="http://foreign.invalid/">out</a></html>')
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "foreign.invalid" in result.detail
+
+
+def test_console_anchor_to_inspector_fails():
+    stack = clean_stack()
+    stack.page("owner-console", "/", '<html><a href="http://inspector.localhost:8080/">block</a></html>')
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "inspector.localhost" in result.detail
+
+
 def test_external_stylesheet_on_guest_page_fails():
     stack = clean_stack()
     stack.page("wwaaa-client-app", "/", "<html><link rel='stylesheet' href='https://evil.invalid/x.css'></html>")

@@ -231,13 +231,25 @@ def crawl(
     return result
 
 
+def _explicit_origin(reference: str) -> Optional[str]:
+    parsed = urllib.parse.urlsplit(reference)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.port is None:
+        return None
+    return "%s://%s:%d" % (parsed.scheme.lower(), parsed.hostname.lower(), parsed.port)
+
+
 def crawl_issues(
     crawl_result: Crawl,
     allowed_script: Optional[str] = None,
     check_scripts: bool = True,
+    allowed_navigation: Optional[Set[str]] = None,
+    console_origin: str = "",
 ) -> List[str]:
     problems = list(crawl_result.problems)
     aliases = {origin_parts(crawl_result.origin)[1]}
+    allowed = {_explicit_origin(item) for item in (allowed_navigation or set())}
+    allowed.discard(None)
+    on_console = bool(console_origin) and _explicit_origin(crawl_result.origin) == _explicit_origin(console_origin)
     for path, page in sorted(crawl_result.pages.items()):
         problems.extend(page.parser.issues)
         if check_scripts:
@@ -247,6 +259,17 @@ def crawl_issues(
                     label = " src=" + source if source else " inline"
                     problems.append("%s contains forbidden <script%s>" % (path, label))
         for tag, attribute, reference in page.parser.references:
+            # Application pages may link to the inspector and the owner console.
+            # The console itself keeps the no-remote-links rule. Every other
+            # attribute stays strictly same-origin.
+            target = _explicit_origin(reference)
+            if (
+                not on_console
+                and (tag, attribute) == ("a", "href")
+                and target is not None
+                and target in allowed
+            ):
+                continue
             if not same_origin(reference, crawl_result.origin, aliases):
                 problems.append("%s <%s %s> references other origin %s" % (path, tag, attribute, reference))
     return problems

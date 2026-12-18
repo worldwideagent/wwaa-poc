@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import urllib.parse
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 from tools.stack_probe import snippets
 from tools.stack_probe.access import AccessError, StackAccess
@@ -40,6 +40,21 @@ def _pages(manifest: Dict, opts: StackProbeOptions) -> Dict[str, Dict]:
             "aliases": {item["alias"]},
         }
     return descriptions
+
+
+def _handoff_origins(manifest: Dict, opts: StackProbeOptions) -> Tuple[Set[str], str]:
+    """Inspector and owner-console origins an application page may link to."""
+    ports = published_ports(manifest, opts)
+    origins = set()
+    console = ""
+    for item in manifest.get("published_ports") or []:
+        if item["backend"] not in ("inspector", "owner-console"):
+            continue
+        origin = "http://%s:%d" % (item["alias"], ports[item["backend"]])
+        origins.add(origin)
+        if item["backend"] == "owner-console":
+            console = origin
+    return origins, console
 
 
 def _crawl(access: StackAccess, description: Dict) -> Crawl:
@@ -82,13 +97,19 @@ def same_origin(access: StackAccess, manifest: Dict, options: Optional[StackProb
     problems = []
     unavailable = []
     count = 0
+    handoff, console_origin = _handoff_origins(manifest, opts)
     for backend, description in _pages(manifest, opts).items():
         result = _crawl(access, description)
         if not result.pages:
             unavailable.append("%s start page is unpublished" % backend)
             continue
         count += len(result.pages)
-        problems.extend(crawl_issues(result, check_scripts=False))
+        problems.extend(crawl_issues(
+            result,
+            check_scripts=False,
+            allowed_navigation=handoff,
+            console_origin=console_origin,
+        ))
         problems.extend(script_asset_issues(access, description["port"], result))
     if problems:
         return failures(11, "pages.same-origin", problems, "", opts)
