@@ -28,8 +28,13 @@
         "REVALIDATED",
         "BOM_DECLARED",
         "CHECKPOINT_ISSUED",
-        "IMPORTED"
+        "IMPORTED",
+        "GENESIS_SEEDED"
       ],
+      "type": "string"
+    },
+    "genesis_digest": {
+      "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
     "position": {
@@ -49,6 +54,10 @@
     },
     "schema": {
       "const": "wwaa-poc/spine.memory_event/1"
+    },
+    "seed_index": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
     },
     "subject_rev": {
       "pattern": "^s512:[0-9a-f]{128}$",

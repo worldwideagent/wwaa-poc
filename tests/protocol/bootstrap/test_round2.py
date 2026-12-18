@@ -45,6 +45,7 @@ from wwaa_services.bootstrap.pub_reader import (
     write_actor_public_records,
 )
 from wwaa_services.bootstrap.seed import load_peers, load_seed
+from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 
 from tests.protocol.bootstrap.conftest import (
@@ -238,11 +239,19 @@ def test_end_to_end_signer_lazy_cold_root_pin_from_genesis_and_refusal(
                     "payload_digest": approval_digest,
                 },
             )
+            approval_code = f"pin-test-{owner}-{secrets.token_hex(6)}"
             cold_res = cold_client.sign_approval(
                 account_id=owner,
                 m=approval_ctx,
                 payload=approval,
-                approval_code=f"pin-test-{owner}-{secrets.token_hex(6)}",
+                approval_code=approval_code,
+                approval_binding=build_approval_binding(
+                    approval_code=approval_code,
+                    account_id=owner,
+                    node_id=node_id,
+                    kind="PROMOTION_APPROVAL",
+                    payload_digest=approval_digest,
+                ),
             )
             assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
             approval_sig = validate(
@@ -805,3 +814,12 @@ def test_pending_contract_shim_removed_frozen_digest_tags() -> None:
     assert genesis_mod.GENESIS_POLICY_ROOT_TAG == tag_for("genesis.policy_root")
     assert genesis_mod.GENESIS_CHECKPOINT_ANCHOR_TAG == tag_for("genesis.checkpoint_anchor")
     assert genesis_mod.GENESIS_ACCEPTANCE_TAG == tag_for("genesis.acceptance")
+
+
+@pytest.mark.unit
+def test_spine_payload_tag_uses_frozen_dst_byte_identical() -> None:
+    """Bootstrap hashes seeded procedure payloads under frozen tag_for('spine.payload')."""
+    assert genesis_mod.SPINE_PAYLOAD_TAG == tag_for("spine.payload")
+    assert genesis_mod.SPINE_PAYLOAD_TAG.encode("ascii") == b"wwaa-poc/v1/spine.payload"
+    sample = {"procedure_id": "maya-turnover-v1", "revision": "1"}
+    assert genesis_mod._derive_spine_payload_digest(sample) == Store._payload_digest(sample)
