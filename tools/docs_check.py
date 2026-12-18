@@ -57,7 +57,12 @@ MAKE_TARGET_RE = re.compile(
     r"^([A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)*)\s*:(?!=)", re.MULTILINE
 )
 POC_DEC_RE = re.compile(r"\bPOC-DEC-\d{2,}\b")
-PLANNED_RE = re.compile(r"\(planned(?:\s*[;,:]|\s*\))", re.IGNORECASE)
+# A parenthetical planned marker exempts a missing path or make target on that line.
+# Forms in the documents: "(planned)", "(still planned)", "(planned; M1)".
+PLANNED_RE = re.compile(
+    r"\((?:still\s+)?planned(?:\s*[;,:][^)]*)?\s*\)",
+    re.IGNORECASE,
+)
 NOT_IN_REPOSITORY_RE = re.compile(r"\(not in repository\)", re.IGNORECASE)
 EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 URL_RE = re.compile(r"\bhttps?://[^\s<>]+", re.IGNORECASE)

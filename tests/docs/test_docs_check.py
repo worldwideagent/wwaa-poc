@@ -172,6 +172,29 @@ def test_planned_make_target_is_a_counted_exemption(document_repo: Path) -> None
     assert report.planned_exemptions == 1
 
 
+def test_still_planned_make_targets_are_counted_exemptions(document_repo: Path) -> None:
+    """`(still planned)` is the same exemption as `(planned)`."""
+    append(
+        document_repo / "README.md",
+        "Run `make demo`, `make test-stack` and `make audit` (still planned).\n",
+    )
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 3
+
+
+def test_planned_milestone_note_exempts_a_missing_path(document_repo: Path) -> None:
+    """`(planned; M1)` is the marker BOUNDARIES.md already uses."""
+    append(document_repo / "ARCHITECTURE.md", "Future shim: `scripts/` (planned; M1).\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 1
+
+
 def test_prose_containing_make_is_not_a_command(document_repo: Path) -> None:
     append(document_repo / "ARCHITECTURE.md", "Explicit names make object domains clear.\n")
 

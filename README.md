@@ -4,9 +4,9 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 
 ## Status
 
-“Exists” means the named files and tests are on this branch. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
+“Exists” means the named files and tests are on this branch. The Node-connected Act 1 row also records that the scripted and hand walks run; that row does not mean the M1 gate has passed. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
 
-**Status note (18 December 2026).** The compose stack runs on this branch: four node-connected applications (`apps/`), the generated SDK (`sdk/wwaa_app_sdk/`), the demo control page (`scenarios/control/`), four agent nodes with deterministic gate (`protocol/wwaa_services/agent_node/`), isolated signers (`protocol/wwaa_services/isolated_signer/`), the simulated cold device (`protocol/wwaa_services/cold_device/`), owner console (`protocol/wwaa_services/owner_console/`), inspector (`protocol/wwaa_services/inspector/`), and the keyless ledger sequencer with three SLH-DSA-SHAKE-128s validators (`protocol/wwaa_services/ledger_node/`). The stack is being brought to a full Act 1 end-to-end pass; Act 1 acceptance has not yet passed on the stack, later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, and nothing here may hold anything of value.
+**Status note (18 December 2026).** The compose stack runs on this branch: four node-connected applications (`apps/`), the generated SDK (`sdk/wwaa_app_sdk/`), the demo control page (`scenarios/control/`), four agent nodes with deterministic gate (`protocol/wwaa_services/agent_node/`), isolated signers (`protocol/wwaa_services/isolated_signer/`), the simulated cold device (`protocol/wwaa_services/cold_device/`), owner console (`protocol/wwaa_services/owner_console/`), inspector (`protocol/wwaa_services/inspector/`), and the keyless ledger sequencer with three SLH-DSA-SHAKE-128s validators (`protocol/wwaa_services/ledger_node/`). Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. The integrator verified both on 18 December 2026 on a 4-core Mac, including a hand walk at 375 × 812. These M1 gate items are still open: the automated stack audit (the `tests/e2e` services adapter that re-verifies every signature and the zero-sum journal); `make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 × 812 audit of every page. Later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, and nothing here may hold anything of value.
 
 | Milestone | State | Scope |
 |---|---|---|
@@ -20,11 +20,11 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 | M0 | Exists | Compose topology (`docker-compose.yml`, `deploy/`), per-plane service images (`deploy/images/`), and executable Act 1 acceptance suite (`tests/e2e/test_act1_acceptance.py`) |
 | M1 | Exists | Guest app (`apps/wwaaa_client/`) and OpenStay Host (`apps/openstay_host/`) wired to their owner nodes through `sdk/wwaa_app_sdk/`, with standalone sample-data ports for local/unit use |
 | M1 | Exists | Demo control page (`scenarios/control/`) wired to live node and sequencer hooks under `make web` (fails closed under plain `make up`), with an in-memory port for local/unit tests |
-| M1 | In progress | Node-connected Act 1: agent nodes, owner console, gate, isolated signers, cold device, SPINE memory, sealed delivery, SQLite journal, and 2-of-3 checkpoint blocks run in compose; full Act 1 acceptance has not yet passed on the stack |
+| M1 | Exists | Node-connected Act 1: agent nodes, owner console, gate, isolated signers, cold device, SPINE memory, sealed delivery, SQLite journal, and 2-of-3 checkpoint blocks run in compose. Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. These M1 gate items are still open: the automated stack audit (the `tests/e2e` services adapter that re-verifies every signature and the zero-sum journal); `make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 × 812 audit of every page |
 | M2 | Exists in part | Turnover Oracle (`apps/turnover_oracle/`) screens wired to `sdk/wwaa_app_sdk/`; Act 2 module promotion, SPINE-BOM rights binding, and illustrative fee settlement on the stack remain planned |
 | M3 | Exists in part | Nomad (`apps/nomad_client/`) screens wired to `sdk/wwaa_app_sdk/`; Act 3 active-state export, writer fence, rebind, and dual-verifier import (`nomad-verify2` is stubbed) remain planned |
 | M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery (`watchtower` and `redteam-actor` are stubbed) |
-| M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; whole-story timing, mobile and honesty audits, and optional LAN and Ollama profiles remain planned |
+| M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; four-act timing, a recorded mobile audit of every page, honesty audits, and optional LAN and Ollama profiles remain planned |
 
 ## Run what exists today
 
@@ -48,7 +48,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make strings-check` checks the exact scenario strings.
 - `make docs-check` checks the real documents and generated register on the host. This host-side command is separate from the DOCS container tests.
 
-When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above; Act 1 end-to-end acceptance is still in progress and does not pass on the stack yet. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
+When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
 
 ## Measured primitive numbers
 
