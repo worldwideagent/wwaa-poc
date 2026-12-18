@@ -195,7 +195,7 @@ def _hold_states(
         for hold in holds:
             if hold.term_cid == term_cid:
                 listed[hold.hold_id] = hold.state
-    latest: dict[str, str] = {}
+    reported: dict[str, str] = {}
     for event in events:
         if event.kind != "hold.updated":
             continue
@@ -205,10 +205,12 @@ def _hold_states(
         if state is None:
             continue
         for hold_id in _hold_tokens(event):
-            latest[hold_id] = state
+            reported[hold_id] = state
     states: dict[str, str] = {}
-    for hold_id in set(listed) | set(latest):
-        event_state = latest.get(hold_id)
+    hold_ids = set(listed)
+    hold_ids.update(reported)
+    for hold_id in hold_ids:
+        event_state = reported.get(hold_id)
         list_state = listed.get(hold_id)
         if event_state in _TERMINAL_HOLD_STATES:
             states[hold_id] = event_state
