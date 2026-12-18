@@ -10,6 +10,7 @@ tampering is detectable.
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,7 @@ class OutcomeAuditLog:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
         self._seq = 0
         self._last_digest: str | None = None
         self._resolved: dict[str, OutcomeEntry] = {}
@@ -137,20 +139,23 @@ class OutcomeAuditLog:
     @property
     def seq(self) -> int:
         """Current highest audit sequence number (0 when empty)."""
-        return self._seq
+        with self._lock:
+            return self._seq
 
     def resolved_entry(self, approval_request_digest: str) -> OutcomeEntry | None:
         """Return the terminal ``APPROVED`` or ``REJECTED`` entry for a digest, if any."""
-        return self._resolved.get(approval_request_digest)
+        with self._lock:
+            return self._resolved.get(approval_request_digest)
 
     def recent_entries(self, *, account_id: str | None = None, limit: int = 25) -> list[OutcomeEntry]:
         """Return most recent entries, optionally filtered by owner ``account_id``."""
-        filtered = (
-            [e for e in self._entries if e.account_id == account_id]
-            if account_id is not None
-            else list(self._entries)
-        )
-        return list(reversed(filtered[-limit:]))
+        with self._lock:
+            filtered = (
+                [e for e in self._entries if e.account_id == account_id]
+                if account_id is not None
+                else list(self._entries)
+            )
+            return list(reversed(filtered[-limit:]))
 
     def append(
         self,
@@ -170,6 +175,40 @@ class OutcomeAuditLog:
         logical_epoch: str | None = None,
     ) -> OutcomeEntry:
         """Append one hash-chained outcome entry and fsync it to disk."""
+        with self._lock:
+            return self._append_unlocked(
+                approval_request_digest=approval_request_digest,
+                kind=kind,
+                account_id=account_id,
+                node_id=node_id,
+                outcome=outcome,
+                canonical_payload_digest=canonical_payload_digest,
+                signed_record_type=signed_record_type,
+                cold_root_key_id=cold_root_key_id,
+                signature_len=signature_len,
+                cold_audit_seq=cold_audit_seq,
+                cold_owner_sig_count=cold_owner_sig_count,
+                reason_code=reason_code,
+                logical_epoch=logical_epoch,
+            )
+
+    def _append_unlocked(
+        self,
+        *,
+        approval_request_digest: str,
+        kind: str,
+        account_id: str,
+        node_id: str,
+        outcome: str,
+        canonical_payload_digest: str | None = None,
+        signed_record_type: str | None = None,
+        cold_root_key_id: str | None = None,
+        signature_len: int | None = None,
+        cold_audit_seq: int | None = None,
+        cold_owner_sig_count: int | None = None,
+        reason_code: str | None = None,
+        logical_epoch: str | None = None,
+    ) -> OutcomeEntry:
         next_seq = self._seq + 1
         body: dict[str, Any] = {
             "seq": next_seq,
