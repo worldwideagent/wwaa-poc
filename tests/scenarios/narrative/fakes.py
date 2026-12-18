@@ -233,13 +233,14 @@ class FakeInspectorSite:
                 200,
                 "<html><body><strong>VERIFIED</strong>"
                 "<span class='badge'>HOLD_RELEASE</span>"
-                "<a href='/blocks/7/verify?tampered=true&amp;mode=body'>Tamper the checkpoint body</a>"
+                "<a href='/blocks/7/verify?tampered=true&amp;mode=body'>Check an altered copy (one byte of the body changed)</a>"
                 "</body></html>",
             )
             return
         if method == "GET" and path == "/blocks/7/verify":
             if query.get("tampered") == ["true"]:
-                await _respond(send, 200, "<html><body><h2>FAIL · at least one named check failed</h2></body></html>")
+                await _respond(send, 200, "<html><body><p>The altered copy does not match what the validators signed, so it is rejected.</p>"
+                    "<h2>FAIL · at least one named check failed</h2></body></html>")
                 return
             await _respond(send, 200, "<html><body><strong>VERIFIED</strong></body></html>")
             return
