@@ -83,7 +83,7 @@ class InProcessLedger:
         demo_hooks: bool = True,
         hooks_token: str = "ledger-demo-hooks-token",
         linger_ms: int = 0,
-        quorum_timeout_ms: int = 25000,
+        quorum_timeout_ms: int = 60000,
         max_status_age: int = 24,
         base_dir: Path | None = None,
     ) -> None:

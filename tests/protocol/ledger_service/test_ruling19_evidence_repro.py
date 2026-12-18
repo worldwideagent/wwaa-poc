@@ -213,6 +213,7 @@ def _open_single_settle_hold(
                     operation_id=f"op-open-{tag}",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key=f"idem-open-{tag}",
         ).status
@@ -283,6 +284,7 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
                         operation_id="op-r19-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r19-open",
             ).status
@@ -309,6 +311,7 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
                 hold_id="hold-r19-deposit", amount=20_000_000, basis_digest=cosigned_dig
             ),
             evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+            wait_ms=0,
         )
         dep_res = client.submit_ledger_op(dep_req, idempotency_key="idem-r19-dep")
         assert dep_res.status == "REJECTED"
@@ -326,6 +329,7 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
                 hold_id="hold-r19-stay", amount=50_000_000, basis_digest=cosigned_dig
             ),
             evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+            wait_ms=0,
         )
         settle_res = client.submit_ledger_op(settle_req, idempotency_key="idem-settle-hold-r19-stay")
         assert settle_res.status == "FINAL"
@@ -361,6 +365,7 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
                     hold_id="hold-r19-stay", amount=50_000_000, basis_digest=cosigned_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-settle-hold-r19-stay-retry2",
         )
@@ -382,6 +387,7 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
                 hold_id="hold-r19-stay2", amount=30_000_000, basis_digest=cosigned_rev_dig
             ),
             evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_rev)],
+            wait_ms=0,
         )
         reuse_res = client.submit_ledger_op(reuse_req, idempotency_key="idem-settle-hold-r19-stay2")
         assert reuse_res.status == "REJECTED"
@@ -421,7 +427,7 @@ def test_r19_guard_pinned_terms_exist_before_nonce(
             },
         )
         r_a = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r19g-unpinned", envelope=unpinned_env),
+            LedgerOpRequest(operation_id="op-r19g-unpinned", envelope=unpinned_env, wait_ms=0),
             idempotency_key="idem-r19g-unpinned",
         )
         assert r_a.status == "REJECTED"
@@ -458,7 +464,7 @@ def test_r19_guard_slot_declared_on_terms_before_nonce(
             },
         )
         r_b = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r19g-slot", envelope=bad_slot_env),
+            LedgerOpRequest(operation_id="op-r19g-slot", envelope=bad_slot_env, wait_ms=0),
             idempotency_key="idem-r19g-slot",
         )
         assert r_b.status == "REJECTED"
@@ -505,7 +511,7 @@ def test_r19_guard_exact_payer_and_payee_before_nonce(
             },
         )
         r_c = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r19g-party", envelope=wrong_party_env),
+            LedgerOpRequest(operation_id="op-r19g-party", envelope=wrong_party_env, wait_ms=0),
             idempotency_key="idem-r19g-party",
         )
         assert r_c.status == "REJECTED"
@@ -529,6 +535,7 @@ def test_r19_guard_exact_payer_and_payee_before_nonce(
                     hold_id="hold-r19-party", amount=25_000_000, basis_digest=cosigned_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-settle-hold-r19-party",
         )
@@ -580,7 +587,7 @@ def test_r19_guard_ledger_audience_before_nonce(
             },
         )
         r_d = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r19g-aud", envelope=bad_aud_env),
+            LedgerOpRequest(operation_id="op-r19g-aud", envelope=bad_aud_env, wait_ms=0),
             idempotency_key="idem-r19g-aud",
         )
         assert r_d.status == "REJECTED"
@@ -601,6 +608,7 @@ def test_r19_guard_ledger_audience_before_nonce(
                     hold_id="hold-r19-aud", amount=25_000_000, basis_digest=bad_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=bad_cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-settle-hold-r19-aud-bad",
         )
@@ -625,6 +633,7 @@ def test_r19_guard_ledger_audience_before_nonce(
                     hold_id="hold-r19-aud", amount=25_000_000, basis_digest=good_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=good_cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-settle-hold-r19-aud-ok",
         )
@@ -666,7 +675,7 @@ def test_r19_guard_lone_statement_records_no_nonce(
             },
         )
         r_lone = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r19l-sam", envelope=lone_env),
+            LedgerOpRequest(operation_id="op-r19l-sam", envelope=lone_env, wait_ms=0),
             idempotency_key="idem-r19l-lone",
         )
         assert r_lone.status == "FINAL"
@@ -688,6 +697,7 @@ def test_r19_guard_lone_statement_records_no_nonce(
                     hold_id="hold-r19-lone", amount=25_000_000, basis_digest=cosigned_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-settle-hold-r19-lone",
         )
@@ -749,6 +759,7 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
                 body=rebind_body,
                 signature=rebind_sig,
                 new_keys={new_kid: new_key_rec},
+                wait_ms=0,
             ),
             idempotency_key="idem-r19-rebind",
         )
@@ -785,7 +796,7 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
             },
         )
         wf_reg = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-r19f-bad", envelope=bad_reg_env),
+            LedgerOpRequest(operation_id="obs-r19f-bad", envelope=bad_reg_env, wait_ms=0),
             idempotency_key="idem-obs-r19f-bad",
         )
         assert wf_reg.status == "REJECTED"
@@ -806,6 +817,7 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
                     hold_id="hold-r19f-1", amount=20_000_000, basis_digest=bad_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=bad_cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-r19f-bad",
         )
@@ -836,7 +848,7 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
             },
         )
         r1 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-r19f-1", envelope=reg1_env),
+            LedgerOpRequest(operation_id="obs-r19f-1", envelope=reg1_env, wait_ms=0),
             idempotency_key="idem-obs-r19f-1",
         )
         assert r1.status == "FINAL"
@@ -853,7 +865,7 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
             },
         )
         r2 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-r19f-2-rev", envelope=reg2_rev_env),
+            LedgerOpRequest(operation_id="obs-r19f-2-rev", envelope=reg2_rev_env, wait_ms=0),
             idempotency_key="idem-obs-r19f-2-rev",
         )
         assert r2.status == "FINAL"
@@ -872,6 +884,7 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
                     hold_id="hold-r19f-1", amount=20_000_000, basis_digest=good_dig
                 ),
                 evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=good_cosigned)],
+                wait_ms=0,
             ),
             idempotency_key="idem-settle-hold-r19f-1",
         )

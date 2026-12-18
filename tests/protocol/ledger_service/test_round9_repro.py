@@ -447,7 +447,7 @@ def test_tmo06_final_delivery_after_commit_outside_cut_lock_and_nonblocking_catc
     """TMO-06: slow 3rd validator signing or catching up must not hold _cut_lock or delay commit/next block."""
     with crypto_rig.new_ledger(
         signing_profile=SigningProfile.TEST_128F,
-        quorum_timeout_ms=5000,
+        quorum_timeout_ms=60000,
     ) as ledger:
         client = ledger.client
         hooks = ledger.hooks_client

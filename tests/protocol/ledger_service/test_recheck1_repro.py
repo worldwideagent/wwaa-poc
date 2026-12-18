@@ -213,7 +213,7 @@ def _register_mandate(
         signature=cold_res.signature,
     )
     resp = client.submit_ledger_op(
-        LedgerOpRequest(operation_id=resolved_op_id, envelope=mandate_env),
+        LedgerOpRequest(operation_id=resolved_op_id, envelope=mandate_env, wait_ms=0),
         idempotency_key=f"idem-{resolved_op_id}",
     )
     return mandate_body, m_digest, resp
@@ -297,7 +297,7 @@ def test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused(
             },
         )
         poison_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="settle-victim", envelope=unsigned_bad),
+            LedgerOpRequest(operation_id="settle-victim", envelope=unsigned_bad, wait_ms=0),
             idempotency_key="idem-poison-1",
         )
         assert poison_res.status == "REJECTED"
@@ -329,7 +329,7 @@ def test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused(
             operation_id="op-ctx-real",
         )
         mis_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-wrapper-different", envelope=mismatched_env),
+            LedgerOpRequest(operation_id="op-wrapper-different", envelope=mismatched_env, wait_ms=0),
             idempotency_key="idem-mismatch-1",
         )
         assert mis_res.status == "REJECTED"
@@ -351,7 +351,7 @@ def test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused(
         )
         with pytest.raises(LedgerClientError) as stale_err:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-future-epoch", envelope=future_env),
+                LedgerOpRequest(operation_id="op-future-epoch", envelope=future_env, wait_ms=0),
                 idempotency_key="idem-future-epoch",
             )
         assert stale_err.value.status_code == 503
@@ -412,6 +412,7 @@ def test_r1_frozen_slice_never_stops_clock_and_slice_executes_default_at_claim_w
                         operation_id="op-r1-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r1-open",
             ).status
@@ -448,6 +449,7 @@ def test_r1_frozen_slice_never_stops_clock_and_slice_executes_default_at_claim_w
                             payload=ci,
                             operation_id=f"op-{cid_lbl}",
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-{cid_lbl}",
                 ).status
@@ -512,6 +514,7 @@ def test_r2_caller_cannot_preempt_ledger_derived_tx_id(
                     operation_id="sys:attack",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-sys-attack",
         )
@@ -533,6 +536,7 @@ def test_r2_caller_cannot_preempt_ledger_derived_tx_id(
                         operation_id="time-limit-2",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-tl2",
             ).status
@@ -586,6 +590,7 @@ def test_r3_canonical_selection_across_different_insertion_orders(
                         payload=rpol,
                         operation_id="op-r3-rpol",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r3-rpol",
             ).checkpoint_seq
@@ -626,6 +631,7 @@ def test_r3_canonical_selection_across_different_insertion_orders(
                             payload=ur,
                             operation_id=f"op-r3-ur-{idx}",
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-r3-ur-{idx}",
                 ).checkpoint_seq
@@ -669,6 +675,7 @@ def test_r3_canonical_selection_across_different_insertion_orders(
                         operation_id="op-r3-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r3-open",
             ).status
@@ -687,7 +694,7 @@ def test_r3_canonical_selection_across_different_insertion_orders(
         )
         assert (
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-r3-obs", envelope=obs_env),
+                LedgerOpRequest(operation_id="op-r3-obs", envelope=obs_env, wait_ms=0),
                 idempotency_key="idem-r3-obs",
             ).checkpoint_seq
             is not None
@@ -716,6 +723,7 @@ def test_r3_canonical_selection_across_different_insertion_orders(
                     payload=settle_inst,
                     operation_id="op-r3-settle",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r3-settle",
         )
@@ -906,6 +914,7 @@ def test_r4_mandates_and_budgets_scoped_to_account(
                     operation_id="op-r4-over",
                     mandate_digest=sam_m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r4-over",
         )
@@ -951,6 +960,7 @@ def test_r5_no_uncapped_hold_without_registered_mandate_and_dead_after_rebind(
                     payload=terms,
                     operation_id="op-r5-no-m",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r5-no-m",
         )
@@ -1008,7 +1018,7 @@ def test_r5_no_uncapped_hold_without_registered_mandate_and_dead_after_rebind(
         )
         assert (
             client.submit_policy_update(
-                PolicyUpdateRequest(record_type="client.rebind", body=rebind_body, signature=rebind_sig),
+                PolicyUpdateRequest(record_type="client.rebind", body=rebind_body, signature=rebind_sig, wait_ms=0),
                 idempotency_key="idem-r5-rebind",
             ).status
             == "FINAL"
@@ -1031,6 +1041,7 @@ def test_r5_no_uncapped_hold_without_registered_mandate_and_dead_after_rebind(
                     writer_fence=fence,
                     mandate_digest=old_m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r5-dead-m",
         )
@@ -1106,6 +1117,7 @@ def test_r6_refused_block_stops_sequencer_and_reoffers_same_bytes_on_restart(
                         payload=rpol,
                         operation_id="op-r6-halted",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r6-halted",
             )
@@ -1181,6 +1193,7 @@ def test_r7_rights_fee_exceeding_hold_refused_at_open_and_bad_policy_refused(
                     payload=bad_pol,
                     operation_id="op-r7-bad-pol",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r7-bad-pol",
         )
@@ -1225,6 +1238,7 @@ def test_r7_rights_fee_exceeding_hold_refused_at_open_and_bad_policy_refused(
                     operation_id="op-r7-open",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r7-open",
         )
@@ -1273,6 +1287,7 @@ def test_r8_early_disposition_touches_only_frozen_slice(
                         operation_id="op-r8-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r8-open",
             ).status
@@ -1307,6 +1322,7 @@ def test_r8_early_disposition_touches_only_frozen_slice(
                         payload=ci,
                         operation_id="op-r8-freeze",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r8-freeze",
             ).status
@@ -1376,7 +1392,7 @@ def test_r8_early_disposition_touches_only_frozen_slice(
         )
         assert (
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-r8-dispose", envelope=disp_env),
+                LedgerOpRequest(operation_id="op-r8-dispose", envelope=disp_env, wait_ms=0),
                 idempotency_key="idem-r8-dispose",
             ).status
             == "FINAL"
@@ -1426,7 +1442,7 @@ def test_r9_cobatched_registration_and_clock_advance_agree_across_replicas(
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_reg = pool.submit(
                 client.submit_ledger_op,
-                LedgerOpRequest(operation_id="op-r9-reg-e0", envelope=reg_env),
+                LedgerOpRequest(operation_id="op-r9-reg-e0", envelope=reg_env, wait_ms=0),
                 idempotency_key="idem-r9-reg-e0",
             )
             try:
@@ -1586,6 +1602,7 @@ def test_r11_settle_slot_must_be_explicit_on_hold_line(
                         operation_id="op-r11-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r11-open",
             ).status
@@ -1603,7 +1620,7 @@ def test_r11_settle_slot_must_be_explicit_on_hold_line(
             operation_id="op-r11-arr",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r11-arr", envelope=arr_env),
+            LedgerOpRequest(operation_id="op-r11-arr", envelope=arr_env, wait_ms=0),
             idempotency_key="idem-r11-arr",
         )
         before = _snapshot_state(ledger, holds=("hold-r11-named", "hold-r11-noslot"))
@@ -1632,6 +1649,7 @@ def test_r11_settle_slot_must_be_explicit_on_hold_line(
                         payload=inst,
                         operation_id=f"op-r11-try-{hid}",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key=f"idem-r11-try-{hid}",
             )
@@ -1745,6 +1763,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
                             operation_id=op_id,
                             mandate_digest=m_dig,
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-{op_id}",
                 ).status
@@ -1762,7 +1781,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
             operation_id="op-r15-obs1",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r15-obs1", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-r15-obs1", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-r15-obs1",
         )
         s1 = validate(
@@ -1789,6 +1808,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
                         payload=s1,
                         operation_id="op-r15-s1",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r15-s1",
             ).status
@@ -1820,6 +1840,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
                     payload=s2,
                     operation_id="op-r15-reuse-t2",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r15-reuse-t2",
         )
@@ -1840,7 +1861,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
             operation_id="op-r15-wrong-slot-obs",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-r15-wrong-slot-obs", envelope=wrong_slot_env),
+            LedgerOpRequest(operation_id="op-r15-wrong-slot-obs", envelope=wrong_slot_env, wait_ms=0),
             idempotency_key="idem-r15-wrong-slot-obs",
         )
         snap_before_wrong_slot = _snapshot_state(ledger, holds=("hold-r15-t1", "hold-r15-t2"))
@@ -1867,6 +1888,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
                     payload=s_wrong_slot,
                     operation_id="op-r15-wrong-slot-settle",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r15-wrong-slot-settle",
         )
@@ -1900,6 +1922,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
                     payload=ev_inline,
                     operation_id="op-r15-ev-inline",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r15-ev-inline",
         )
@@ -1929,6 +1952,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
                     payload=ev_swap,
                     operation_id="op-r15-ev-swap",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r15-ev-swap",
         )

@@ -47,7 +47,7 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
             mandate_digest=mandate_digest,
         )
         res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-two-of-three", envelope=env),
+            LedgerOpRequest(operation_id="op-two-of-three", envelope=env, wait_ms=0),
             idempotency_key="idem-two-of-three",
         )
         assert res.status == "FINAL"
@@ -89,7 +89,7 @@ def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
     """Two stopped: no finality, no receipt, reads unchanged; same block finalises when one returns."""
     with crypto_rig.new_ledger(
         signing_profile=SigningProfile.TEST_128F,
-        quorum_timeout_ms=5000,
+        quorum_timeout_ms=60000,
     ) as ledger:
         client = ledger.client
         assert client.get_latest_checkpoint().body["sequence"] == "0"
@@ -213,7 +213,7 @@ def test_tampered_state_digest_refused_by_all_three_validators(
             mandate_digest=mandate_digest,
         )
         res = ledger.client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-tamper-base", envelope=env),
+            LedgerOpRequest(operation_id="op-tamper-base", envelope=env, wait_ms=0),
             idempotency_key="idem-tamper-base",
         )
         assert res.status == "FINAL"

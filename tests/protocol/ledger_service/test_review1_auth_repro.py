@@ -182,7 +182,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
             operation_id="op-steal-alex-bond",
         )
         steal_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-steal-alex-bond", envelope=steal_env),
+            LedgerOpRequest(operation_id="op-steal-alex-bond", envelope=steal_env, wait_ms=0),
             idempotency_key="idem-steal-alex-bond",
         )
         assert steal_res.status == "REJECTED"
@@ -287,7 +287,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
                 operation_id=op_id,
             )
             res = client.submit_ledger_op(
-                LedgerOpRequest(operation_id=op_id, envelope=env),
+                LedgerOpRequest(operation_id=op_id, envelope=env, wait_ms=0),
                 idempotency_key=f"idem-direct-refuse-{idx}",
             )
             assert res.status == "REJECTED", ptype
@@ -322,6 +322,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
                     payload=bad_sweep,
                     operation_id="op-bad-sweep",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-bad-sweep",
         )
@@ -353,6 +354,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
                     payload=own_rel,
                     operation_id="op-alex-own-bond-rel",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-alex-own-bond-rel",
         )
@@ -391,6 +393,7 @@ def test_finding_1_2_direct_bond_release_and_unfreeze_refused(
                     payload=own_sweep,
                     operation_id="op-sam-own-sweep",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-sam-own-sweep",
         )
@@ -429,6 +432,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
                     payload=terms,
                     operation_id="op-f3-alex-self-open",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f3-alex-self-open",
         )
@@ -447,7 +451,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         )
         assert (
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-f3-open", envelope=open_env),
+                LedgerOpRequest(operation_id="op-f3-open", envelope=open_env, wait_ms=0),
                 idempotency_key="idem-f3-open",
             ).status
             == "FINAL"
@@ -470,7 +474,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
             operation_id="op-f3-obs1",
         )
         obs_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-f3-obs1", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-f3-obs1", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-f3-obs1",
         )
         assert obs_res.status in {"ACCEPTED", "FINAL"}
@@ -501,6 +505,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
                     payload=sam_settle,
                     operation_id="op-f3-sam-settle",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f3-sam-settle",
         )
@@ -533,6 +538,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
                         payload=settle_pri,
                         operation_id="op-f3-settle-pri",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-f3-settle-pri",
             ).status
@@ -564,6 +570,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
                     payload=steal_sec,
                     operation_id="op-f3-steal-sec-reuse",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f3-steal-sec-reuse",
         )
@@ -584,7 +591,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
             operation_id="op-f3-obs2",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-f3-obs2", envelope=obs2_env),
+            LedgerOpRequest(operation_id="op-f3-obs2", envelope=obs2_env, wait_ms=0),
             idempotency_key="idem-f3-obs2",
         )
         snap_before_steal_b = _snapshot_state(ledger)
@@ -611,6 +618,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
                     payload=steal_sec2,
                     operation_id="op-f3-steal-sec-fresh",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f3-steal-sec-fresh",
         )
@@ -714,11 +722,11 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
             operation_id="op-reg-eq-b",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-reg-eq-a", envelope=env_a),
+            LedgerOpRequest(operation_id="op-reg-eq-a", envelope=env_a, wait_ms=0),
             idempotency_key="idem-reg-eq-a",
         )
         client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-reg-eq-b", envelope=env_b),
+            LedgerOpRequest(operation_id="op-reg-eq-b", envelope=env_b, wait_ms=0),
             idempotency_key="idem-reg-eq-b",
         )
         alex_key_rec = ledger.genesis.all_keys_for_account("alex")[sig_a["key_id"]]
@@ -741,6 +749,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
                     payload=ev,
                     operation_id="op-submit-equiv-f8",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-submit-equiv-f8",
         )
@@ -768,6 +777,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
                         operation_id="op-f8-open",
                         mandate_digest=mandate_digest,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-f8-open",
             ).status
@@ -797,6 +807,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
                     payload=bad_refund,
                     operation_id="op-f8-bad-refund",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f8-bad-refund",
         )
@@ -829,6 +840,7 @@ def test_finding_8_10_breach_refund_refuses_unrelated_decision(
                     payload=good_refund,
                     operation_id="op-f8-good-refund",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f8-good-refund",
         )
@@ -892,6 +904,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
                     payload=ev_no_bodies,
                     operation_id="op-f11-no-bodies",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f11-no-bodies",
         )
@@ -922,14 +935,14 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
         )
         assert (
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-f11-reg-1", envelope=env_1),
+                LedgerOpRequest(operation_id="op-f11-reg-1", envelope=env_1, wait_ms=0),
                 idempotency_key="idem-f11-reg-1",
             ).status
             in {"ACCEPTED", "FINAL"}
         )
         assert (
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-f11-reg-2", envelope=env_2),
+                LedgerOpRequest(operation_id="op-f11-reg-2", envelope=env_2, wait_ms=0),
                 idempotency_key="idem-f11-reg-2",
             ).status
             in {"ACCEPTED", "FINAL"}
@@ -954,6 +967,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
                     payload=ev_real,
                     operation_id="op-f11-real",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f11-real",
         )
@@ -981,6 +995,7 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
                     payload=ev_swapped,
                     operation_id="op-f11-swapped",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f11-swapped",
         )
@@ -1048,6 +1063,7 @@ def test_finding_15_two_policy_updates_including_rebind_in_one_block(
             body=maya_body,
             signature=maya_sig,
             new_keyset=maya_ks,
+            wait_ms=0,
         )
 
         # 2. client.rebind for alex (no new_keyset; rebinds to nomad runtime delegate key in genesis).
@@ -1079,6 +1095,7 @@ def test_finding_15_two_policy_updates_including_rebind_in_one_block(
             body=alex_rebind,
             signature=alex_sig,
             new_keyset=None,
+            wait_ms=0,
         )
 
         ledger.hold_batcher()
@@ -1153,6 +1170,7 @@ def test_finding_19_rebind_refuses_unsigned_new_keyset(
                     signature=cold_sig,
                     new_keyset=forged_ks,
                     new_keys={alex_cold_kid: st_alex.keys[alex_cold_kid]},
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-f19-forged",
             )
@@ -1187,6 +1205,7 @@ def test_finding_19_rebind_refuses_unsigned_new_keyset(
                     record_type="auth.policy_update",
                     body=pol_body,
                     signature=del_env["att"][0],
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-del-pol-bad",
             )
@@ -1245,7 +1264,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
             operation_id="op-reg-mandate-del-bad",
         )
         del_m_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-reg-mandate-del-bad", envelope=del_mandate_env),
+            LedgerOpRequest(operation_id="op-reg-mandate-del-bad", envelope=del_mandate_env, wait_ms=0),
             idempotency_key="idem-reg-mandate-del-bad",
         )
         assert del_m_res.status == "REJECTED"
@@ -1289,7 +1308,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
             signature=cold_res.signature,
         )
         reg_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-reg-mandate-f20", envelope=mandate_env),
+            LedgerOpRequest(operation_id="op-reg-mandate-f20", envelope=mandate_env, wait_ms=0),
             idempotency_key="idem-reg-mandate-f20",
         )
         assert reg_res.status in {"ACCEPTED", "FINAL"}
@@ -1338,6 +1357,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                     operation_id="op-f20-overspend",
                     mandate_digest=mandate_digest,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f20-overspend",
         )
@@ -1386,6 +1406,7 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
                     operation_id="op-f20-within",
                     mandate_digest=mandate_digest,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f20-within",
         )

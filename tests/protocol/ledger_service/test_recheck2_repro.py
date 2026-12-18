@@ -240,7 +240,7 @@ def test_s1_two_sig_observation_with_sys_prefix_ctx_id_refused_without_halt(
             op_id_b="op-s1-b",
         )
         res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-s1-wrapper-clean", envelope=bad_obs_env),
+            LedgerOpRequest(operation_id="op-s1-wrapper-clean", envelope=bad_obs_env, wait_ms=0),
             idempotency_key="idem-s1-wrapper-clean",
         )
         assert res.status == "REJECTED"
@@ -440,6 +440,7 @@ def test_s5_operation_id_sys_plus_hold_id_cannot_collide_with_derived_tx_id_or_s
                     operation_id="op-s5-victim",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s5-victim",
         )
@@ -474,6 +475,7 @@ def test_s5_operation_id_sys_plus_hold_id_cannot_collide_with_derived_tx_id_or_s
                     operation_id="sys",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="sys",
         )
@@ -539,6 +541,7 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
                         operation_id="op-s6-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-s6-open",
             ).status
@@ -576,6 +579,7 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
                             payload=freeze,
                             operation_id=f"op-s6-frz-{cid}",
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-s6-frz-{cid}",
                 ).status
@@ -598,7 +602,7 @@ def test_s6_disposition_idempotency_key_cannot_take_slice_limit_default_key(
             case_id="case-s6-d",
         )
         disp_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-s6-disp-decoy", envelope=disp_env),
+            LedgerOpRequest(operation_id="op-s6-disp-decoy", envelope=disp_env, wait_ms=0),
             idempotency_key="sys:slice-limit-dispose-release",
         )
         assert disp_res.status == "FINAL"
@@ -692,7 +696,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
 
         # 1. Owner's node submits mandate under its own registration operation_id.
         r1 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="reg-mandate-s7-1", envelope=mandate_env),
+            LedgerOpRequest(operation_id="reg-mandate-s7-1", envelope=mandate_env, wait_ms=0),
             idempotency_key="idem-s7-m1",
         )
         assert r1.status == "FINAL"
@@ -702,7 +706,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
         # is idempotent by record digest (never NONCE_REPLAY, state unchanged!).
         snap_after_first = _snapshot_state(ledger)
         r2 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="reg-mandate-s7-2", envelope=mandate_env),
+            LedgerOpRequest(operation_id="reg-mandate-s7-2", envelope=mandate_env, wait_ms=0),
             idempotency_key="idem-s7-m2",
         )
         assert r2.status == "FINAL"
@@ -736,6 +740,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
                     operation_id="op-s7-open",
                     mandate_digest=m_digest,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s7-open",
         )
@@ -755,7 +760,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
             operation_id="op-s7-obs",
         )
         obs_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-s7-obs", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-s7-obs", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-s7-obs",
         )
         assert obs_res.status == "FINAL"
@@ -822,7 +827,7 @@ def test_s7_node_shaped_mandate_registration_and_cosigned_nonce_handling(
         )
         snap_before_replay = _snapshot_state(ledger, holds=("hold-s7-ok",))
         replay_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-s7-obs-nonce-replay", envelope=reused_carrier),
+            LedgerOpRequest(operation_id="op-s7-obs-nonce-replay", envelope=reused_carrier, wait_ms=0),
             idempotency_key="idem-s7-obs-nonce-replay",
         )
         assert replay_res.status == "REJECTED"
@@ -1047,7 +1052,7 @@ def test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unav
             mp.setattr(seq_mod, "clone_journal_in_memory", _fail_clone)
             with pytest.raises(LedgerClientError) as seq_err:
                 ledger.client.submit_ledger_op(
-                    LedgerOpRequest(operation_id="op-s11-seq-clone", envelope=env),
+                    LedgerOpRequest(operation_id="op-s11-seq-clone", envelope=env, wait_ms=0),
                     idempotency_key="idem-s11-seq-clone",
                 )
             assert seq_err.value.status_code == 503
@@ -1097,7 +1102,7 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
             operation_id="shared-op-1",
         )
         r_sam = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="shared-op-1", envelope=sam_env),
+            LedgerOpRequest(operation_id="shared-op-1", envelope=sam_env, wait_ms=0),
             idempotency_key="shared-idem-1",
         )
         assert r_sam.status in ("ACCEPTED", "FINAL")
@@ -1112,7 +1117,7 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
             operation_id="shared-op-1",
         )
         r_alex = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="shared-op-1", envelope=alex_env),
+            LedgerOpRequest(operation_id="shared-op-1", envelope=alex_env, wait_ms=0),
             idempotency_key="shared-idem-1",
         )
         assert r_alex.status in ("ACCEPTED", "FINAL")
@@ -1121,7 +1126,7 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
         # 3. Sam replaying its own exact request -> replayed=True; Sam reusing shared-op-1 with different body -> 409!
         snap_before_conflict = _snapshot_state(ledger)
         r_sam_replay = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="shared-op-1", envelope=sam_env),
+            LedgerOpRequest(operation_id="shared-op-1", envelope=sam_env, wait_ms=0),
             idempotency_key="shared-idem-1",
         )
         assert r_sam_replay.replayed is True
@@ -1137,7 +1142,7 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
         )
         with pytest.raises(LedgerClientError) as conflict:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="shared-op-1", envelope=sam_env_diff),
+                LedgerOpRequest(operation_id="shared-op-1", envelope=sam_env_diff, wait_ms=0),
                 idempotency_key="shared-idem-other",
             )
         assert conflict.value.status_code == 409
@@ -1182,6 +1187,7 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
                         operation_id="op-s14-open-obs",
                         mandate_digest=m_s14,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-s14-open-obs",
             ).status
@@ -1198,13 +1204,13 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
             op_id_b="op-s14-obs-b",
         )
         o1 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-s14-obs-wrap-1", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-s14-obs-wrap-1", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-s14-obs-1",
         )
         assert o1.status in ("ACCEPTED", "FINAL")
         snap_obs = _snapshot_state(ledger, holds=("hold-s14-obs",))
         o2 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-s14-obs-wrap-2", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-s14-obs-wrap-2", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-s14-obs-2",
         )
         assert o2.status in ("ACCEPTED", "FINAL")
@@ -1250,6 +1256,7 @@ def test_s15_validator_refuses_proposal_with_altered_caller_tx_id_or_idem_key(
                     operation_id="op-s15-open",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s15-open",
         )
@@ -1364,7 +1371,7 @@ def test_s16_halted_sequencer_health_and_op_status(
         )
         with pytest.raises(LedgerClientError) as err:
             ledger.client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-s16-halt", envelope=env),
+                LedgerOpRequest(operation_id="op-s16-halt", envelope=env, wait_ms=0),
                 idempotency_key="idem-s16-halt",
             )
         assert err.value.status_code == 503

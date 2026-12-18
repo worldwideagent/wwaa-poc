@@ -164,7 +164,7 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
             ctx_op_id="op-t1-mandate-approval",
         )
         m_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="reg-t1-mandate", envelope=mandate_env),
+            LedgerOpRequest(operation_id="reg-t1-mandate", envelope=mandate_env, wait_ms=0),
             idempotency_key="idem-t1-mandate",
         )
         assert m_res.status == "FINAL"
@@ -185,7 +185,7 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
             operation_id="op-t1-rpol",
         )
         r_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-t1-rpol", envelope=rpol_env),
+            LedgerOpRequest(operation_id="op-t1-rpol", envelope=rpol_env, wait_ms=0),
             idempotency_key="idem-t1-rpol",
         )
         assert r_res.status == "FINAL"
@@ -221,6 +221,7 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
                         operation_id="op-t1-open",
                         mandate_digest=m_t1_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t1-open",
             ).status
@@ -237,7 +238,7 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
             op_id_b="op-t1-obs-b",
         )
         o_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-t1-obs-wrap", envelope=obs_env),
+            LedgerOpRequest(operation_id="op-t1-obs-wrap", envelope=obs_env, wait_ms=0),
             idempotency_key="idem-t1-obs-wrap",
         )
         assert o_res.status == "FINAL"
@@ -263,7 +264,7 @@ def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguou
             operation_id="shared-op-t2",
         )
         sam_res = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="shared-op-t2", envelope=sam_env),
+            LedgerOpRequest(operation_id="shared-op-t2", envelope=sam_env, wait_ms=0),
             idempotency_key="idem-t2-sam",
         )
         assert sam_res.status == "FINAL"
@@ -295,7 +296,7 @@ def test_t2_t9_operation_status_scoped_by_account_and_409_when_unscoped_ambiguou
             operation_id="shared-op-t2",
         )
         alex_rej = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="shared-op-t2", envelope=alex_bad_env),
+            LedgerOpRequest(operation_id="shared-op-t2", envelope=alex_bad_env, wait_ms=0),
             idempotency_key="idem-t2-alex",
         )
         assert alex_rej.status == "REJECTED"
@@ -541,7 +542,7 @@ def test_t5_sequencer_commit_clone_failure_returns_503_immediately_and_recovers(
         def _submit(key: str, op_id: str, env: dict[str, Any], idem: str) -> None:
             try:
                 errors[key] = client.submit_ledger_op(
-                    LedgerOpRequest(operation_id=op_id, envelope=env),
+                    LedgerOpRequest(operation_id=op_id, envelope=env, wait_ms=0),
                     idempotency_key=idem,
                 )
             except Exception as exc:
@@ -571,7 +572,7 @@ def test_t5_sequencer_commit_clone_failure_returns_503_immediately_and_recovers(
 
         # Once fault clears, re-submitting op-t5-a finalises the pending block and health recovers to ok!
         r_retry = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-t5-a", envelope=env_a),
+            LedgerOpRequest(operation_id="op-t5-a", envelope=env_a, wait_ms=0),
             idempotency_key="idem-t5-a",
         )
         assert r_retry.status == "FINAL"
@@ -721,6 +722,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                         payload=rpol,
                         operation_id="op-t8-rpol",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t8-rpol",
             ).status
@@ -750,6 +752,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                         payload=use_rec,
                         operation_id="op-t8-use",
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t8-use",
             ).status
@@ -793,6 +796,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                         operation_id="op-t8-fund",
                         mandate_digest=m_sam,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t8-fund",
             ).status
@@ -838,6 +842,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                         operation_id="op-t8-open-ma",
                         mandate_digest=m_maya,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t8-open-ma",
             ).status
@@ -872,6 +877,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                         operation_id="op-t8-open-sa",
                         mandate_digest=m_sam,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t8-open-sa",
             ).status
@@ -905,6 +911,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                         operation_id="op-t8-open-sa3",
                         mandate_digest=m_sam,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-t8-open-sa3",
             ).status
@@ -924,7 +931,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
             observed_at=1,
         )
         r1 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-h1", envelope=env_ma),
+            LedgerOpRequest(operation_id="obs-h1", envelope=env_ma, wait_ms=0),
             idempotency_key="idem-obs-h1",
         )
         assert r1.status == "FINAL"
@@ -942,7 +949,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
             observed_at=1,
         )
         r2 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-h1", envelope=env_as),
+            LedgerOpRequest(operation_id="obs-h1", envelope=env_as, wait_ms=0),
             idempotency_key="idem-obs-h1",
         )
         assert r2.status == "FINAL"
@@ -951,7 +958,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
         # Replaying S2 under a different wrapper id and Idempotency-Key returns replayed=True, state unchanged.
         snap_after = _snapshot_state(ledger, holds=("hold-t8-ma", "hold-t8-sa", "hold-t8-sa3"))
         r2_rep = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-h1-replay", envelope=env_as),
+            LedgerOpRequest(operation_id="obs-h1-replay", envelope=env_as, wait_ms=0),
             idempotency_key="idem-obs-h1-replay",
         )
         assert r2_rep.status == "FINAL"
@@ -972,7 +979,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
         )
         with pytest.raises(LedgerClientError) as conf:
             client.submit_ledger_op(
-                LedgerOpRequest(operation_id="obs-h3", envelope=env_as3),
+                LedgerOpRequest(operation_id="obs-h3", envelope=env_as3, wait_ms=0),
                 idempotency_key="idem-obs-h1",
             )
         assert conf.value.status_code == 409
@@ -998,7 +1005,7 @@ def test_t10_mandate_registration_refuses_ledger_issuer_audience(
             ctx_op_id="op-t10-mis",
         )
         r_mis = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="reg-t10-mis", envelope=env_mismatch),
+            LedgerOpRequest(operation_id="reg-t10-mis", envelope=env_mismatch, wait_ms=0),
             idempotency_key="idem-t10-mis",
         )
         assert r_mis.status == "REJECTED"
@@ -1016,7 +1023,7 @@ def test_t10_mandate_registration_refuses_ledger_issuer_audience(
             ctx_op_id="op-t10-iss",
         )
         r_iss = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="reg-t10-iss", envelope=env_issuer),
+            LedgerOpRequest(operation_id="reg-t10-iss", envelope=env_issuer, wait_ms=0),
             idempotency_key="idem-t10-iss",
         )
         assert r_iss.status == "REJECTED"
@@ -1034,7 +1041,7 @@ def test_t10_mandate_registration_refuses_ledger_issuer_audience(
             ctx_op_id="op-t10-ok",
         )
         r_ok = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="reg-t10-ok", envelope=env_ok),
+            LedgerOpRequest(operation_id="reg-t10-ok", envelope=env_ok, wait_ms=0),
             idempotency_key="idem-t10-ok",
         )
         assert r_ok.status == "FINAL"
@@ -1084,7 +1091,7 @@ def test_t14_sequencer_precheck_stops_validator_refusal_and_batch_conflict_witho
         with monkeypatch.context() as mp:
             mp.setattr(seq_mod, "execute_verified_envelopes", _refuse_marked)
             rej = client.submit_ledger_op(
-                LedgerOpRequest(operation_id="op-t14-marked", envelope=marked_env),
+                LedgerOpRequest(operation_id="op-t14-marked", envelope=marked_env, wait_ms=0),
                 idempotency_key="idem-t14-marked",
             )
         assert precheck_hit["called"] is True
@@ -1152,12 +1159,16 @@ def test_t14_sequencer_precheck_stops_validator_refusal_and_batch_conflict_witho
         head_before_batch = parse_index(client.get_latest_checkpoint().body["sequence"])
         seq.hold_batcher()
         results: dict[str, Any] = {}
+        errors: dict[str, BaseException] = {}
 
         def _run_op(k: str, oid: str, env: dict[str, Any], idk: str) -> None:
-            results[k] = client.submit_ledger_op(
-                LedgerOpRequest(operation_id=oid, envelope=env),
-                idempotency_key=idk,
-            )
+            try:
+                results[k] = client.submit_ledger_op(
+                    LedgerOpRequest(operation_id=oid, envelope=env, wait_ms=0),
+                    idempotency_key=idk,
+                )
+            except BaseException as exc:  # pragma: no cover - diagnostic capture
+                errors[k] = exc
 
         th1 = threading.Thread(target=_run_op, args=("1", "op-t14-b1", e1, "idem-t14-b1"))
         th2 = threading.Thread(target=_run_op, args=("2", "op-t14-b2", e2, "idem-t14-b2"))
@@ -1170,6 +1181,8 @@ def test_t14_sequencer_precheck_stops_validator_refusal_and_batch_conflict_witho
             seq.release_batcher()
             th1.join()
             th2.join()
+
+        assert not errors, f"batch submit threads raised unexpectedly: {errors}"
 
         statuses = sorted([results["1"].status, results["2"].status])
         assert statuses == ["FINAL", "REJECTED"]
