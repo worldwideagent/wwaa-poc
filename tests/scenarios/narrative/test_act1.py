@@ -19,8 +19,11 @@ from scenarios.control.app import create_app as create_control_app
 from scenarios.control.config import ControlSettings
 from scenarios.control.fixture_port import InMemoryControlPort
 from scenarios.fixtures import load_fixture
-from scenarios.narrative.act1 import Step, format_micro, load_act1_steps
-from scenarios.narrative.runner import NarrativeRunner, main
+from scenarios.control.catalog import build_clock_presets
+from scenarios.control.models import ClockState
+from scenarios.narrative.act1 import Step, fixture_variables, format_micro, load_act1_steps
+from scenarios.narrative.approval import OwnerConsoleApproval
+from scenarios.narrative.runner import NarrativeRunner, default_origins, main
 from tests.scenarios.narrative.fakes import FakeApprovalSite, HostRouter, SyncASGITransport
 
 pytestmark = pytest.mark.unit
@@ -228,6 +231,102 @@ def test_list_flag_and_fixture_formatting(capsys: pytest.CaptureFixture[str]) ->
     assert format_micro("0") == "0.000000"
     title = load_fixture("strings")["strings"]["listing_title"]
     assert any(title in step.expectation for step in load_act1_steps())
+
+
+def _index(steps: tuple[Step, ...], step_id: str) -> int:
+    return next(index for index, step in enumerate(steps) if step.step_id == step_id)
+
+
+def test_story_follows_the_real_stack_order() -> None:
+    """Quote, accept, then the lost ack; Sam checks out before Alex; Alex releases after +96 h."""
+    steps = load_act1_steps()
+    quote = _index(steps, "alex-issue-quote")
+    accept = _index(steps, "guest-accept-quote")
+    drop = _index(steps, "control-drop-ack")
+    book = _index(steps, "guest-ask-agent-book")
+    assert quote < accept < drop
+    assert book == drop + 1
+    assert not any(step.persona == "demo" for step in steps[drop + 1 : book])
+    assert not any(step.persona == "sam" and step.action == "fill_submit" for step in steps[drop:book])
+    assert _index(steps, "guest-submit-observation") < _index(steps, "alex-submit-observation")
+    release = _index(steps, "alex-release-hold")
+    assert _index(steps, "control-advance-96h") < release < _index(steps, "guest-await-release-receipt")
+    booked = next(step for step in steps if step.step_id == "guest-ask-agent-book")
+    assert "Decision INDETERMINATE" in booked.expectation
+    assert "Sub-state PENDING" in booked.expectation
+    checkout = next(step for step in steps if step.step_id == "guest-checkout-trip")
+    assert checkout.label == "Open booking"
+    assert checkout.within == load_fixture("strings")["strings"]["listing_title"]
+    opened = next(step for step in steps if step.step_id == "guest-open-access")
+    assert "Door code" in opened.expectation
+
+
+def test_polls_cover_another_personas_ledger_block() -> None:
+    """A poll that follows someone else's ledger action waits; settlement and release use the long budget."""
+    steps = load_act1_steps()
+    long = {"alex-await-settlement", "guest-await-interim-receipt", "guest-await-release-receipt"}
+    for index, step in enumerate(steps):
+        if step.action != "poll":
+            continue
+        previous = steps[index - 1]
+        if previous.persona != step.persona:
+            assert step.attempts >= 2
+            assert step.timeout >= 6
+        if step.persona == "alex":
+            assert previous.persona == "alex"
+            assert previous.action == "click"
+        if step.step_id in long:
+            assert (step.attempts, step.interval, step.timeout) == (30, 1.0, 30.0)
+    trip = next(step for step in steps if step.step_id == "guest-open-trip")
+    assert trip.action == "poll"
+    assert trip.expectation == ("Booked once", "Access code")
+    assert (trip.attempts, trip.interval, trip.timeout) == (10, 0.5, 6.0)
+
+
+def test_story_never_names_the_fixture_operation_id() -> None:
+    """Page assertions use visible copy. The fixture id op-1 is not a real operation id."""
+    raw = Path("scenarios/narrative/act1.json").read_text(encoding="utf-8")
+    assert "op-1" not in raw
+    assert "{operation_id}" not in raw
+    assert "operation_id" not in fixture_variables(region="lakes", access_code="code-184206")
+    for step in load_act1_steps():
+        blob = "\n".join((step.button, step.label, step.within, *step.expectation, *step.fields.values()))
+        assert "op-1" not in blob
+
+
+def test_release_clock_button_matches_the_checkout_detail() -> None:
+    """At epoch 72 the +24 h control says the host releases the hold."""
+    presets = build_clock_presets(ClockState(epoch=72), controls_enabled=True)
+    plus = next(item for item in presets if item.key == "plus_24h")
+    step = next(step for step in load_act1_steps() if step.step_id == "control-advance-96h")
+    assert step.button == f"{plus.label} {plus.detail}"
+
+
+def test_console_driver_names_the_real_approval_controls() -> None:
+    """The driver targets the owner console's inbox, code, and cold-root button."""
+    driver = OwnerConsoleApproval()
+    assert driver.inbox_link == "Review Verified Card"
+    assert driver.inbox_within == "Issue Root Mandate"
+    assert driver.code_element_id == "approval-code-display"
+    assert driver.code_field == "approval_code"
+    assert driver.approve_button == "Approve & Sign with Cold Root"
+
+
+def test_runner_waits_for_ledger_writes_and_opens_the_inspector(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sam and Alex outlast a 30 s app write. The reviewer reads the inspector origin."""
+    monkeypatch.setenv("WWAA_INSPECTOR_ORIGIN", "http://inspector.example:9090")
+    origins = default_origins()
+    assert origins["inspector"] == "http://inspector.example:9090"
+    runner = NarrativeRunner(origins, steps=())
+    try:
+        assert runner.browsers["sam"]._client.timeout.read == 40
+        assert runner.browsers["alex"]._client.timeout.read == 40
+        assert runner.browsers["demo"]._client.timeout.read >= 30
+        assert runner.browsers["reviewer"]._client.timeout.read >= 30
+        assert runner.origins["inspector"] == "http://inspector.example:9090"
+    finally:
+        for browser in runner.browsers.values():
+            browser.close()
 
 
 def test_narrative_imports_stay_on_the_http_harness_boundary() -> None:
