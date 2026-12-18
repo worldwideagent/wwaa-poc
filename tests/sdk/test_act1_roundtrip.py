@@ -781,10 +781,6 @@ def _assert_all_amounts_have_exact_display_twins(
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 TDD: stub node display amount fields (<f>_display) not yet implemented",
-)
 def test_every_recorded_stub_response_carries_exact_display_twins() -> None:
     """Ruling 17: every amount field in every recorded stub response has an exact <f>_display twin."""
     import json
@@ -844,8 +840,8 @@ def test_every_recorded_stub_response_carries_exact_display_twins() -> None:
             ),
             idempotency_key="disp-terms-1",
         )
-        assert pinned.all_in_total.amount_display == "500.391598 KNC"  # type: ignore[attr-defined]
-        assert pinned.protocol_terms.price_display == "400.000000 KNC"  # type: ignore[attr-defined]
+        assert pinned.all_in_total.amount_display == "500.391598 KNC"
+        assert pinned.protocol_terms.price_display == "400.000000 KNC"
 
         pay = client.submit_draft(
             DraftIntentRequest(

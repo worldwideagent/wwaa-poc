@@ -411,6 +411,33 @@
         "title": "LedgerAccountRow",
         "type": "object"
       },
+      "LedgerEvidenceItem": {
+        "additionalProperties": false,
+        "description": "Typed, strictly validated self-authenticating evidence record on ``LedgerOpRequest``.\n\nAccepts only frozen core records (no new record types invented):\n- ``wwap.envelope`` carrying ``obs.cosigned``, co-signed ``obs.statement``\n  (at least two ``signature.block`` entries in ``att``), or\n  ``equivocation.evidence`` (amendments 2 and 4).\n- ``obs.cosigned`` (co-signed observation statement with >=2 signatures).\n- ``equivocation.evidence`` (amendment 4 equivocation body, carrying\n  ``first_checkpoint``/``second_checkpoint`` or\n  ``first_statement``/``second_statement`` when bodies are attached).",
+        "properties": {
+          "body": {
+            "additionalProperties": true,
+            "description": "Frozen core record validated strictly via wwaa_core.types.validate (co-signed observation statement envelope or amendment-4 equivocation body).",
+            "title": "Body",
+            "type": "object"
+          },
+          "record_type": {
+            "enum": [
+              "wwap.envelope",
+              "obs.cosigned",
+              "equivocation.evidence"
+            ],
+            "title": "Record Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_type",
+          "body"
+        ],
+        "title": "LedgerEvidenceItem",
+        "type": "object"
+      },
       "LedgerFrozenSlice": {
         "additionalProperties": false,
         "description": "One provisionally frozen slice on an open hold.",
@@ -617,7 +644,7 @@
       },
       "LedgerOpRequest": {
         "additionalProperties": false,
-        "description": "Submit one signed ``wwap.envelope`` to ``POST /ledger/v1/ops``.",
+        "description": "Submit one ``wwap.envelope`` (with optional self-authenticating evidence) to ``POST /ledger/v1/ops``.\n\nAn operation submitted with self-authenticating ``evidence`` (such as a\nco-signed observation envelope) and no new delegate signature (an unsigned\n``vouch.instruction`` envelope with ``att: []``) is how a co-signed\nobservation settles a hold without invoking the delegate signer again\n(ruling 15, \"One place asks the delegate signer\").",
         "properties": {
           "await_finality": {
             "default": true,
@@ -628,6 +655,15 @@
             "description": "Frozen wire record wwap.envelope/1 validated by wwaa_core.types.validate.",
             "title": "WwapEnvelopeRecord",
             "type": "object"
+          },
+          "evidence": {
+            "description": "Optional self-authenticating evidence records (co-signed observation statement envelopes or amendment-4 equivocation bodies). Submitting a hold settlement with co-signed observation evidence and no new delegate signature is how a co-signed observation settles a hold (ruling 15).",
+            "items": {
+              "$ref": "#/components/schemas/LedgerEvidenceItem"
+            },
+            "maxItems": 32,
+            "title": "Evidence",
+            "type": "array"
           },
           "operation_id": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",

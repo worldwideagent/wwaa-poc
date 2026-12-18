@@ -552,10 +552,13 @@ def test_hooks_auth_501_strictness_and_roundtrips() -> None:
                 call()
             assert exc_info.value.status_code == 501
 
-    # Strictness: unknown fault, non-forward clock, float hours, missing Idempotency-Key -> 400.
+    # Ruling 17: unknown fault identifier -> 404 NOT_FOUND; malformed identifier & missing Idempotency-Key -> 400.
     hdrs = {"Authorization": f"Bearer {HOOKS_TOKEN}", "Idempotency-Key": "k-bad"}
     with httpx.Client(base_url="http://node-a:7900", transport=SyncASGITransport(node_unimpl)) as raw:
-        assert raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "arbitrary_fault"}).status_code == 400
+        r_unknown = raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "arbitrary_fault"})
+        assert r_unknown.status_code == 404
+        assert r_unknown.json()["code"] == "NOT_FOUND"
+        assert raw.post("/demo/v1/faults", headers=hdrs, json={"fault": "bad fault!"}).status_code == 400
         assert raw.post("/demo/v1/faults", headers={"Authorization": f"Bearer {HOOKS_TOKEN}"}, json={"fault": "drop_ack_once"}).status_code == 400
 
     with httpx.Client(base_url="http://seq:7900", transport=SyncASGITransport(seq_unimpl)) as raw:
@@ -579,10 +582,6 @@ def test_hooks_auth_501_strictness_and_roundtrips() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 TDD: Ruling 17 unknown demo hook name 404 contract not yet implemented",
-)
 def test_unknown_demo_hook_name_answers_404_not_found() -> None:
     """Ruling 17: unknown fault identifier is accepted by the request schema and answered 404 NOT_FOUND."""
     from wwaa_services.agent_node.hooks_contract import export_node_hooks_openapi

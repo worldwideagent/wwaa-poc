@@ -282,10 +282,6 @@ def _collect_reachable_schema_names(
 
 @pytest.mark.unit
 @pytest.mark.boundary
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 TDD: response display amount fields (<f>_display) not yet added to api_contract",
-)
 def test_every_response_amount_field_has_required_display_twin() -> None:
     """Ruling 17: every amount field on any 2xx response model has a required <f>_display twin."""
     snapshot = export_openapi_schema()

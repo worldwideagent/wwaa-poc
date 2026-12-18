@@ -225,10 +225,6 @@ def test_service_snapshots_include_amendment5_reason_codes(
 
 @pytest.mark.unit
 @pytest.mark.boundary
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 TDD: inspector_pages.v1.routes.json snapshot not yet generated",
-)
 def test_inspector_published_routes_snapshot_matches_live_app() -> None:
     """Committed inspector route snapshot equals the live inspector FastAPI route table."""
     from fastapi.routing import APIRoute

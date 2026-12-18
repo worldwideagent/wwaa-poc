@@ -554,10 +554,6 @@ def test_unmarked_128f_validator_vote_is_refused_by_contract_models() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 5 TDD: LedgerOpRequest.evidence typed validation not yet implemented",
-)
 def test_ledger_op_request_evidence_validation_and_unsigned_observation_settlement() -> None:
     """Ruling 15 + Amendment 4: LedgerOpRequest.evidence validates co-signed observations and equivocation bodies."""
     from wwaa_core.dst import digest_text
