@@ -104,6 +104,15 @@ _PAYLOAD_AMOUNT_KEYS = (
 )
 
 
+def _act1_hold_amounts(hold_id: str | None = None) -> dict[str, str]:
+    """Golden principal and locked amount for one Act 1 hold. Primary when the hold is unnamed."""
+    if hold_id == ACT1_HOLD_SECONDARY_ID:
+        principal, locked = ACT1_SECONDARY_PRINCIPAL, ACT1_SECONDARY_LOCKED
+    else:
+        principal, locked = ACT1_PRIMARY_PRINCIPAL, ACT1_PRIMARY_LOCKED
+    return {"principal_amount": principal, "locked_amount": locked}
+
+
 def _with_event_display_twins(payload: dict[str, Any]) -> dict[str, Any]:
     """Attach ``<f>_display`` beside each top-level amount. Does not walk ``app_terms``."""
     out = copy.deepcopy(payload)
@@ -1637,7 +1646,11 @@ class StubNode:
                 episode_id=ACT1_QUOTE_EPISODE_DIGEST,
                 term_cid=resolved_term,
                 sender_authority_id=ACT1_SAM_ACCOUNT,
-                payload={"stage": "QUOTE_ACCEPTED", "term_cid": resolved_term},
+                payload={
+                    "stage": "QUOTE_ACCEPTED",
+                    "term_cid": resolved_term,
+                    "max_total": ACT1_TOTAL_LOCKED,
+                },
             )
             self._append_event(
                 "hold.updated",
@@ -1645,7 +1658,11 @@ class StubNode:
                 term_cid=resolved_term,
                 checkpoint_seq="1",
                 sender_authority_id=ACT1_SAM_ACCOUNT,
-                payload={"hold_ids": [ACT1_HOLD_PRIMARY_ID, ACT1_HOLD_SECONDARY_ID], "state": "OPEN"},
+                payload={
+                    "hold_ids": [ACT1_HOLD_PRIMARY_ID, ACT1_HOLD_SECONDARY_ID],
+                    "state": "OPEN",
+                    **_act1_hold_amounts(),
+                },
             )
             self._append_event(
                 "request.sealed_delivery",
@@ -1750,7 +1767,11 @@ class StubNode:
                 operation_id=op_id,
                 episode_id=ACT1_QUOTE_EPISODE_DIGEST,
                 term_cid=resolved_term,
-                payload={"stage": "QUOTE_ACCEPTED", "term_cid": resolved_term},
+                payload={
+                    "stage": "QUOTE_ACCEPTED",
+                    "term_cid": resolved_term,
+                    "max_total": ACT1_TOTAL_LOCKED,
+                },
             )
             return 200, self._draft_decision_from_op(op_rec), json_hdr
 
@@ -1876,6 +1897,7 @@ class StubNode:
                     "payee_amount": ACT1_PRIMARY_PRINCIPAL,
                     "demurrage": ACT1_PRIMARY_DEMURRAGE,
                     "rebate": ACT1_PRIMARY_REBATE,
+                    **_act1_hold_amounts(ACT1_HOLD_PRIMARY_ID),
                 },
             )
             self._append_event(
@@ -1888,6 +1910,7 @@ class StubNode:
                     "state": "RELEASED",
                     "demurrage": ACT1_SECONDARY_DEMURRAGE,
                     "returned": ACT1_SECONDARY_RETURNED,
+                    **_act1_hold_amounts(ACT1_HOLD_SECONDARY_ID),
                 },
             )
             self._append_event(
@@ -1969,6 +1992,7 @@ class StubNode:
                     "payee_amount": ACT1_PRIMARY_PRINCIPAL,
                     "demurrage": ACT1_PRIMARY_DEMURRAGE,
                     "rebate": ACT1_PRIMARY_REBATE,
+                    **_act1_hold_amounts(ACT1_HOLD_PRIMARY_ID),
                 },
             )
             self._append_event(
@@ -2000,6 +2024,7 @@ class StubNode:
                     "state": "RELEASED",
                     "demurrage": ACT1_SECONDARY_DEMURRAGE,
                     "returned": ACT1_SECONDARY_RETURNED,
+                    **_act1_hold_amounts(ACT1_HOLD_SECONDARY_ID),
                 },
             )
             self._append_event(
@@ -2097,7 +2122,11 @@ class StubNode:
             operation_id=op_id,
             term_cid=term_cid,
             checkpoint_seq="1",
-            payload={"hold_ids": [ACT1_HOLD_PRIMARY_ID, ACT1_HOLD_SECONDARY_ID], "state": "OPEN"},
+            payload={
+                "hold_ids": [ACT1_HOLD_PRIMARY_ID, ACT1_HOLD_SECONDARY_ID],
+                "state": "OPEN",
+                **_act1_hold_amounts(),
+            },
         )
         self._append_event(
             "sealed.received",

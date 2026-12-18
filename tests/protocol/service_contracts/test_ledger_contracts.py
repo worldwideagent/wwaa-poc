@@ -244,7 +244,12 @@ class _MockSequencerBackend:
             checkpoint_digest=D2,
         )
 
-    def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:
+    def get_ledger_operation(
+        self,
+        operation_id: str,
+        *,
+        account_id: str | None = None,
+    ) -> LedgerOperationStatusResponse:
         return LedgerOperationStatusResponse(
             operation_id=operation_id,
             original_operation_id=operation_id,
