@@ -1410,6 +1410,15 @@ class SequencerService:
                                 t.account_scope.startswith("multi:obs.statement:")
                                 and t.record_digest_key is not None
                             )
+                            is_evidence_settle = (
+                                t.account_scope.startswith("evidence:hold_settle:")
+                                and t.record_digest_key is not None
+                            )
+                            if is_evidence_settle:
+                                prev_rec = staged_ops_by_rec.get(t.record_digest_key)
+                                if prev_rec is not None and prev_rec[0] == t.envelope_digest:
+                                    cobatched_duplicates.append((t, prev_rec[1]))
+                                    continue
                             prev_op = staged_ops_by_store.get(t.store_key)
                             if prev_op is not None:
                                 if is_multisig_obs and prev_op[1] == t.envelope_digest:
@@ -1577,8 +1586,14 @@ class SequencerService:
                                 reason_codes=[exc.reason],
                                 replayed=False,
                             )
-                            # Trust-path finding 8: never persist a refusal for an unauthenticated request.
-                            if exc.authenticated and t.account_scope != "unauthenticated":
+                            # Trust-path finding 8 / NLSEC-02: never persist a refusal for an
+                            # unauthenticated request or unsigned evidence:hold_settle: wrapper.
+                            is_evidence_scope = t.account_scope.startswith("evidence:hold_settle:")
+                            if (
+                                exc.authenticated
+                                and t.account_scope != "unauthenticated"
+                                and not is_evidence_scope
+                            ):
                                 try:
                                     with self._state_lock:
                                         self._store.record_operation(
@@ -1622,7 +1637,13 @@ class SequencerService:
                                 reason_codes=[reason],
                                 replayed=False,
                             )
-                            if t.account_scope != "unauthenticated":
+                            # NLSEC-02: never persist a JournalError/ValueError refusal for an
+                            # unsigned evidence:hold_settle: wrapper, which would poison the
+                            # counterparties' predictable operation_id / Idempotency-Key.
+                            if (
+                                t.account_scope != "unauthenticated"
+                                and not t.account_scope.startswith("evidence:hold_settle:")
+                            ):
                                 try:
                                     with self._state_lock:
                                         self._store.record_operation(
@@ -2075,6 +2096,20 @@ class SequencerService:
                 t.account_scope.startswith("multi:obs.statement:")
                 and t.record_digest_key is not None
             )
+            is_evidence_settle = (
+                t.account_scope.startswith("evidence:hold_settle:")
+                and t.record_digest_key is not None
+            )
+            if is_evidence_settle:
+                assert t.record_digest_key is not None
+                by_rec = self._store.get_operation_by_record_digest_key(t.record_digest_key)
+                if by_rec is not None and by_rec.envelope_digest == t.envelope_digest:
+                    resp = LedgerOpResponse.model_validate(by_rec.response)
+                    t.result = resp.model_copy(
+                        update={"operation_id": req.operation_id, "replayed": True}
+                    )
+                    t.done.set()
+                    return True
             stored = self._store.get_operation_by_store_key(t.store_key)
             if stored is not None:
                 if is_multisig_obs and stored.envelope_digest == t.envelope_digest:
@@ -2247,6 +2282,9 @@ class SequencerService:
         # digest inside the sorted signer-pair scope; wrapper id & Idempotency-Key are replay keys
         # inside that scope only.
         is_multisig_obs = account_scope.startswith("multi:obs.statement:") and rec_key is not None
+        is_evidence_settle = (
+            account_scope.startswith("evidence:hold_settle:") and rec_key is not None
+        )
         store_key = rec_key if is_multisig_obs else derive_op_store_key(account_scope, body.operation_id)
         assert store_key is not None
         idem_store_key = derive_idem_store_key(account_scope, idempotency_key)
@@ -2260,6 +2298,14 @@ class SequencerService:
         with self._state_lock:
             try:
                 if account_scope != "unauthenticated":
+                    if is_evidence_settle:
+                        assert rec_key is not None
+                        by_rec = self._store.get_operation_by_record_digest_key(rec_key)
+                        if by_rec is not None and by_rec.envelope_digest == env_digest:
+                            resp = LedgerOpResponse.model_validate(by_rec.response)
+                            return resp.model_copy(
+                                update={"operation_id": body.operation_id, "replayed": True}
+                            )
                     existing = self._store.get_operation_by_store_key(store_key)
                     if existing is not None:
                         if is_multisig_obs and existing.envelope_digest == env_digest:
@@ -2333,6 +2379,12 @@ class SequencerService:
                     pending.bundle.get("reg_items", [])
                 )
                 for pitem in pending_items:
+                    if (
+                        is_evidence_settle
+                        and pitem.get("record_digest_key") == rec_key
+                        and pitem.get("envelope_digest") == env_digest
+                    ):
+                        continue
                     if pitem.get("store_key") == store_key:
                         is_same_multisig_obs = (
                             is_multisig_obs and pitem.get("envelope_digest") == env_digest

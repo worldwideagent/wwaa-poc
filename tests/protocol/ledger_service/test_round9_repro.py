@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from wwaa_core.canonical import format_amount, parse_amount
+from wwaa_core.canonical import format_amount, format_hex, parse_amount
+from wwaa_core.crypto_pq import SUITE_SLH_DSA_128F
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode
-from wwaa_core.types import validate
+from wwaa_core.types import record_digest, validate
+from wwaa_core.types.signing import SignPurpose
+from wwaa_core.wwap import prepare_signed_context, unsigned_envelope
 from wwaa_core.wwap.terms import pin
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
-from wwaa_services.ledger_node.contract import LedgerOpRequest
+from wwaa_services.ledger_node.contract import LedgerEvidenceItem, LedgerOpRequest
 
 from tests.protocol.ledger_service.conftest import (
     SessionCryptoRig,
@@ -221,3 +224,214 @@ def test_nlsec01_payer_cannot_release_hold_after_claim_window_before_limit(
         )
         assert alex_rel_res.status == "FINAL"
         assert client.get_ledger_hold("nlsec01-h2").state == "RELEASED"
+
+
+def _sign_obs_block(
+    rig: SessionCryptoRig,
+    ledger: Any,
+    *,
+    account_id: str,
+    statement: dict[str, Any],
+    operation_id: str,
+    nonce: bytes,
+) -> dict[str, Any]:
+    st = ledger.client.get_account_status(account_id)
+    mat = prepare_signed_context(
+        suite_id=SUITE_SLH_DSA_128F,
+        execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
+        account_id=account_id,
+        policy_epoch=st.policy_state["policy_epoch"],
+        authority_id=account_id,
+        audience=ledger.genesis.ledger.issuer,
+        operation_id=operation_id,
+        nonce=nonce,
+        not_before=0,
+        expires_at=10_000,
+        keyset_commitment=st.policy_state["keyset_commitment"],
+        payload_type="obs.statement",
+        payload=statement,
+        purpose=SignPurpose.WWAP_ENVELOPE.value,
+        writer_fence=st.active_writer_fence,
+    )
+    kid, sig = rig.sign_delegate_bytes(account_id, mat.canonical_bytes)
+    return validate(
+        "signature.block",
+        {
+            "schema": "wwaa-poc/signature.block/1",
+            "alg": SUITE_SLH_DSA_128F,
+            "key_id": kid,
+            "sig": format_hex(sig),
+            "ctx": mat.context,
+        },
+    )
+
+
+def test_nlsec02_evidence_hold_settle_cannot_poison_scope_or_409_equivalent_replay(
+    crypto_rig: SessionCryptoRig,
+) -> None:
+    """NLSEC-02: bad asset/exponent on unsigned evidence HOLD_SETTLE must not poison op_id/idem; equivalent evidence replays without 409."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client = ledger.client
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-nlsec02-mandate"
+        )
+        terms_h1, term_cid = _hold_terms(
+            ledger.genesis,
+            hold_id="nlsec02-h1",
+            amount=50_000_000,
+            max_hold_epochs=168,
+            default_action="release",
+            settle_slot="poc:completion",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-nlsec02-open",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=terms_h1,
+                        operation_id="op-nlsec02-open",
+                        mandate_digest=mandate_digest,
+                    ),
+                    wait_ms=0,
+                ),
+                idempotency_key="idem-nlsec02-open",
+            ).status
+            == "FINAL"
+        )
+
+        # Alex and Sam co-sign the checkout observation.
+        stmt = validate(
+            "obs.statement",
+            {
+                "schema": "wwaa-poc/obs.statement/1",
+                "subject_ref": term_cid,
+                "role": "poc:observer",
+                "kind": "poc:completion",
+                "observed_at": "0",
+                "measurements_digest": digest_text(digest("wwaa-poc/v1/obs.statement", b"nlsec02")),
+                "previous_digest": None,
+                "observation_slot": "poc:completion",
+            },
+        )
+        blk_alex = _sign_obs_block(
+            crypto_rig,
+            ledger,
+            account_id="alex",
+            statement=stmt,
+            operation_id="op-nlsec02-obs-alex",
+            nonce=b"nlsec02-alex-001",
+        )
+        blk_sam = _sign_obs_block(
+            crypto_rig,
+            ledger,
+            account_id="sam",
+            statement=stmt,
+            operation_id="op-nlsec02-obs-sam",
+            nonce=b"nlsec02-sam-0001",
+        )
+        cosigned_ab = validate(
+            "obs.cosigned",
+            {"schema": "wwaa-poc/obs.cosigned/1", "statement": stmt, "att": [blk_alex, blk_sam]},
+        )
+        cosigned_ba = validate(
+            "obs.cosigned",
+            {"schema": "wwaa-poc/obs.cosigned/1", "statement": stmt, "att": [blk_sam, blk_alex]},
+        )
+        stmt_digest = digest_text(record_digest("obs.statement", stmt))
+
+        # 1. Poison attempt: Sam submits unsigned HOLD_SETTLE with wrong exponent=7 under
+        # Alex's predictable op_id and Idempotency-Key.
+        bad_exp_inst = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": 7,
+                "hold_id": "nlsec02-h1",
+                "op": "HOLD_SETTLE",
+                "amount": "50000000",
+                "basis_digest": stmt_digest,
+            },
+        )
+        bad_exp_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="settle-nlsec02-h1",
+                envelope=unsigned_envelope("vouch.instruction", bad_exp_inst),
+                evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_ab)],
+                wait_ms=0,
+            ),
+            idempotency_key="idem-settle-nlsec02-h1",
+        )
+        assert bad_exp_res.status == "REJECTED"
+        assert ReasonCode.UNTYPED_PROPOSAL in bad_exp_res.reason_codes
+        assert client.get_ledger_hold("nlsec02-h1").state == "OPEN"
+
+        # 2. Poison attempt with wrong asset_id under the same predictable op_id / idem key.
+        bad_asset_inst = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": "fake:usd",
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "nlsec02-h1",
+                "op": "HOLD_SETTLE",
+                "amount": "50000000",
+                "basis_digest": stmt_digest,
+            },
+        )
+        bad_asset_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="settle-nlsec02-h1",
+                envelope=unsigned_envelope("vouch.instruction", bad_asset_inst),
+                evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_ab)],
+                wait_ms=0,
+            ),
+            idempotency_key="idem-settle-nlsec02-h1",
+        )
+        assert bad_asset_res.status == "REJECTED"
+        assert ReasonCode.UNTYPED_PROPOSAL in bad_asset_res.reason_codes
+        assert client.get_ledger_hold("nlsec02-h1").state == "OPEN"
+
+        # 3. Alex's legitimate settlement using the exact same op_id and Idempotency-Key MUST succeed (no 409!).
+        good_inst = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "nlsec02-h1",
+                "op": "HOLD_SETTLE",
+                "amount": "50000000",
+                "basis_digest": stmt_digest,
+            },
+        )
+        good_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="settle-nlsec02-h1",
+                envelope=unsigned_envelope("vouch.instruction", good_inst),
+                evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_ab)],
+                wait_ms=0,
+            ),
+            idempotency_key="idem-settle-nlsec02-h1",
+        )
+        assert good_res.status == "FINAL"
+        assert client.get_ledger_hold("nlsec02-h1").state == "SETTLED"
+
+        # 4. Equivalent replay with reversed att order using the SAME op_id and Idempotency-Key
+        # MUST resolve via by_rec/env_digest equivalence as FINAL (replayed=True), NOT 409!
+        eq_replay = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="settle-nlsec02-h1",
+                envelope=unsigned_envelope("vouch.instruction", good_inst),
+                evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_ba)],
+                wait_ms=0,
+            ),
+            idempotency_key="idem-settle-nlsec02-h1",
+        )
+        assert eq_replay.status == "FINAL"
+        assert eq_replay.replayed is True
+        assert eq_replay.tx_id == good_res.tx_id

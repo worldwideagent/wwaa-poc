@@ -2404,6 +2404,24 @@ def _plan_evidence_hold_settle(
             f"hold {hold_id!r} not found in pinned terms",
             authenticated=False,
         )
+    expected_asset_id = str(pinned.terms["asset_id"])
+    expected_exponent = int(pinned.terms["exponent"])
+    if (
+        str(inst["asset_id"]) != expected_asset_id
+        or str(inst["asset_id"]) != hold_row.asset_id
+        or str(inst["asset_id"]) != genesis.ledger.asset_id
+    ):
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"settle asset_id {inst['asset_id']!r} does not match pinned/genesis asset {expected_asset_id!r}",
+            authenticated=False,
+        )
+    if int(inst["exponent"]) != expected_exponent or int(inst["exponent"]) != genesis.ledger.exponent:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"settle exponent {inst['exponent']!r} does not match pinned/genesis exponent {expected_exponent!r}",
+            authenticated=False,
+        )
     if subject_ref != hold_row.term_cid:
         if subject_ref not in meta.pinned_terms:
             raise TranslationRejected(
