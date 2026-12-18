@@ -73,17 +73,46 @@ def _failure_name(reason: str) -> str:
     return "validator signatures and quorum"
 
 
-def _rejected_vote_details(candidate: Mapping[str, Any], result: Any) -> tuple[str, ...]:
+def _rejected_vote_rows(candidate: Mapping[str, Any], result: Any) -> tuple[tuple[str, str], ...]:
     if result.quorum is None:
         return ()
-    details: list[str] = []
+    rows: list[tuple[str, str]] = []
     signatures = candidate.get("signatures", [])
     for rejection in result.quorum.rejected:
         validator = rejection.key_id or "unknown validator"
         if 0 <= rejection.index < len(signatures):
             validator = signatures[rejection.index]["signature"]["ctx"]["account_id"]
-        details.append(f"{validator}, {rejection.reason}")
-    return tuple(details)
+        rows.append((str(validator), str(rejection.reason)))
+    return tuple(rows)
+
+
+def _join_names(names: tuple[str, ...]) -> str:
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return ", ".join(names[:-1]) + f", and {names[-1]}"
+
+
+def _plain_vote_result(
+    *,
+    valid_count: int,
+    vote_total: int,
+    threshold: int,
+    rejected_validators: tuple[str, ...],
+) -> str:
+    """One sentence for a corrupted-vote copy, using the report's own counts and names."""
+    meets = valid_count >= threshold
+    head = "Still final" if meets else "Not final"
+    relation = "meet" if meets else "do not meet"
+    sentence = (
+        f"{head}: {valid_count} of {vote_total} valid votes {relation} "
+        f"the threshold of {threshold}"
+    )
+    names = tuple(dict.fromkeys(name for name in rejected_validators if name))
+    if len(names) == 1:
+        sentence += f"; the corrupted vote from {names[0]} was rejected"
+    elif names:
+        sentence += f"; the corrupted votes from {_join_names(names)} were rejected"
+    return f"{sentence}."
 
 
 def _report(
@@ -160,7 +189,18 @@ def verify_block(
         expected_execution_domain_digest=anchors.execution_domain_digest,
         verify_fn=public_verify,
     )
-    rejected_votes = _rejected_vote_details(candidate, result)
+    rejected_rows = _rejected_vote_rows(candidate, result)
+    rejected_votes = tuple(f"{name}, {reason}" for name, reason in rejected_rows)
+    plain_result = None
+    quorum = result.quorum
+    if mode == "vote" and quorum is not None:
+        signatures = candidate.get("signatures") or ()
+        plain_result = _plain_vote_result(
+            valid_count=quorum.valid_count,
+            vote_total=len(signatures),
+            threshold=quorum.threshold,
+            rejected_validators=tuple(name for name, _reason in rejected_rows),
+        )
     signature_name = "validator signatures and quorum"
     if result.valid:
         detail = (
@@ -208,12 +248,15 @@ def verify_block(
         pass
     checks.append(CheckResult("previous checkpoint chain link", link_passed, link_detail))
     valid = all(check.passed for check in checks)
+    if quorum is not None and quorum.valid_count < quorum.threshold:
+        valid = False
     return _report(
         valid,
         mode,
         profile,
         tuple(checks),
         rejected_votes=rejected_votes,
+        plain_result=plain_result,
     )
 
 

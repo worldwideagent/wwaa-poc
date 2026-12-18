@@ -42,6 +42,26 @@ def _verify_result(html: str) -> str:
     return html.split('id="verify-result"', 1)[1].split("</section>", 1)[0]
 
 
+def test_vote_tamper_below_threshold_says_not_final_and_fails(client: TestClient) -> None:
+    """Two signatures at threshold 2: corrupting one leaves the block short, so it fails."""
+    response = client.get("/blocks/1/verify?tampered=true&mode=vote")
+    assert response.status_code == 200
+    text = response.text
+    assert "Verify a tampered copy" in text
+    assert "1 vote rejected:" in text
+    name = text.split("1 vote rejected:", 1)[1].split(",", 1)[0].strip()
+    sentence = (
+        "Not final: 1 of 2 valid votes do not meet the threshold of 2; "
+        f"the corrupted vote from {name} was rejected."
+    )
+    result = _verify_result(text)
+    assert sentence in result
+    assert "FAIL · at least one named check failed" in result
+    assert result.index(sentence) < result.index("FAIL · at least one named check failed")
+    assert "PASS · checkpoint and chain link verified" not in text
+    assert "<table>" in result
+
+
 def test_body_tamper_says_the_altered_copy_is_rejected(client: TestClient) -> None:
     """A reviewer sees why the altered body fails before reading the check table."""
     response = client.get("/blocks/1/verify?tampered=true&mode=body")
