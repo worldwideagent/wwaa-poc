@@ -391,6 +391,16 @@ def _role_word(object_id: str, purpose: str, revision_id: str) -> str:
     return revision_id
 
 
+def _reliance_kind(object_id: str, purpose: str, revision_id: str) -> str:
+    """offer, quote, or mandate when the node named one of those. Otherwise empty."""
+    word = _role_word(object_id, purpose, revision_id)
+    if word in {"offer", "quote", "mandate"}:
+        return word
+    if "offer" in " ".join((object_id, purpose, revision_id)).lower():
+        return "offer"
+    return ""
+
+
 def _plain_disclosure(raw: str) -> str:
     """The disclosure word the node stored, or the known phrase for that token."""
     return _DISCLOSURE_WORDS.get(raw, raw)
@@ -1641,14 +1651,26 @@ class SdkLocalAgentPort:
         for dep in bom.dependencies:
             memory_class = ""
             role = dep.ref.revision_id
+            object_id = ""
+            purpose = ""
             try:
                 revision = client.get_spine_revision(dep.ref.digest)
             except NotFoundError:
                 revision = None
             if revision is not None:
                 memory_class = _SPINE_WORDS.get(str(revision.spine_class), "")
-                role = _role_word(revision.object_id, revision.purpose, dep.ref.revision_id)
-            entries.append(MemoryEntry(memory_class, dep.ref.revision_id, role))
+                object_id = revision.object_id
+                purpose = revision.purpose
+                role = _role_word(object_id, purpose, dep.ref.revision_id)
+            entries.append(
+                MemoryEntry(
+                    memory_class,
+                    dep.ref.revision_id,
+                    role,
+                    issuer=dep.ref.issuer,
+                    kind=_reliance_kind(object_id, purpose, dep.ref.revision_id),
+                )
+            )
         term = operation.term_cid or bom.artifact.digest
         return BillOfMaterials(
             bom_revision_digest=bom.bom_revision_digest,

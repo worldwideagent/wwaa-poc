@@ -806,9 +806,9 @@ def _bom() -> BillOfMaterials:
         bom_revision_digest=BOM_ID,
         completeness_label="COMPLETE_FOR_DECLARED_CLOSURE",
         memory_entries=(
-            MemoryEntry("Episodes", "ep-offer-act1", "offer"),
-            MemoryEntry("Episodes", "ep-quote-act1", "quote"),
-            MemoryEntry("State", MANDATE_ID, "mandate"),
+            MemoryEntry("Episodes", "ep-offer-act1", "offer", issuer=RECIPIENT, kind="offer"),
+            MemoryEntry("Episodes", "ep-quote-act1", "quote", issuer=RECIPIENT, kind="quote"),
+            MemoryEntry("State", MANDATE_ID, "mandate", issuer=ACCOUNT_ID, kind="mandate"),
         ),
         term_cid=TERM_CID,
         mandate_id=MANDATE_ID,

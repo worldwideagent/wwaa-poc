@@ -245,10 +245,8 @@ def _guest(*, quote: bool, outer: type[httpx.BaseTransport] | None = None) -> It
     payer = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
     provider = _publish(payer, quote=quote)
     inner: httpx.BaseTransport = payer.transport()
-    if outer is _PayHoldTimesOut:
-        inner = _PayHoldTimesOut(inner)
-    elif outer is _EpisodeRevisions:
-        inner = _EpisodeRevisions(inner)
+    if outer is not None:
+        inner = outer(inner)
     recorder = _Recorder(inner)
     port = SdkLocalAgentPort(_NODE, payer.token, transport=recorder)
     with TestClient(create_app(port, _settings(payer.token))) as client:

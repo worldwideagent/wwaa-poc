@@ -7,8 +7,11 @@ does not count. Hidden inputs are not controls on the page.
 
 from __future__ import annotations
 
+import json
+from html import unescape
 from html.parser import HTMLParser
 
+import httpx
 from conftest import client_at
 from test_round12 import _accept, _book, _Guest, _guest, _host, _links, _post
 from wwaa_app_sdk import ActionKind, AgentClient, SealedCreateRequest
@@ -324,6 +327,98 @@ def test_trip_list_names_the_stage_the_node_events_reached() -> None:
         still = guest.client.get("/trips/" + booking).text
         assert "Booked once" in still
         assert "Stage CONFIRMED" in still
+
+
+_FIXTURE_RELIANCE = (
+    "Your agent relied on: alex's offer · alex's quote · "
+    "your mandate (complete for declared closure)"
+)
+_CABIN_RELIANCE = (
+    "Your agent relied on: maya's offer · alex's quote · "
+    "your mandate (complete for declared closure)"
+)
+_RECORDED_RELIANCE = (
+    "Your agent relied on: acct-alex's offer · acct-alex's quote "
+    "(complete for declared closure)"
+)
+
+
+class _CabinBom(httpx.BaseTransport):
+    """Rewrite the recorded bill of materials into account ids the real node uses.
+
+    The offer issuer is maya, not alex, so a hardcoded sentence cannot pass.
+    """
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self._inner.handle_request(request)
+        path = request.url.path
+        if isinstance(path, bytes):
+            path = path.decode("utf-8")
+        if response.status_code != 200 or "/agent/v1/spine/boms/" not in path:
+            return response
+        body = json.loads(response.content)
+        offer, quote = body["dependencies"]
+        mandate = json.loads(json.dumps(quote))
+        offer["ref"]["issuer"] = "maya"
+        offer["ref"]["revision_id"] = "advert-cabin"
+        quote["ref"]["issuer"] = "alex"
+        quote["ref"]["revision_id"] = "quote-cabin"
+        mandate["ordinal"] = "2"
+        mandate["ref"]["issuer"] = "sam"
+        mandate["ref"]["revision_id"] = "mandate-cabin"
+        mandate["ref"]["digest"] = "s512:" + ("ab" * 64)
+        body["dependencies"] = [offer, quote, mandate]
+        return httpx.Response(200, json=body, request=request)
+
+
+def _before_details(html: str) -> tuple[str, str]:
+    """Text before and inside the collapsed detail, with entities decoded."""
+    head, details = html.split("<details>", 1)
+    return unescape(head), unescape(details)
+
+
+def test_standalone_receipt_summarizes_the_bill_of_materials() -> None:
+    """The fixture receipt names each relied-on record without opening the detail."""
+    client, _port = client_at("settled")
+    head, details = _before_details(client.get("/receipts/op-1").text)
+    assert _FIXTURE_RELIANCE in head
+    assert "ep-offer-act1" not in head
+    assert "COMPLETE_FOR_DECLARED_CLOSURE" not in head
+    assert "ep-offer-act1" in details
+    assert "ep-quote-act1" in details
+    assert "COMPLETE_FOR_DECLARED_CLOSURE" in details
+    assert "Protocol detail" in details
+
+
+def test_receipt_summary_uses_the_node_bom_kinds_and_issuers() -> None:
+    """Kinds and issuers come from the bill of materials. The mandate is not invented."""
+    with _guest(quote=True) as guest:
+        _accept(guest)
+        booking = _book(guest)
+        recorded = guest.client.get("/receipts/" + booking).text
+    recorded_head, recorded_detail = _before_details(recorded)
+    assert _RECORDED_RELIANCE in recorded_head
+    assert "your mandate" not in recorded_head
+    assert "ep-offer-1" in recorded_detail
+    assert "ep-quote-1" in recorded_detail
+    assert "COMPLETE_FOR_DECLARED_CLOSURE" in recorded_detail
+
+    with _guest(quote=True, outer=_CabinBom) as guest:
+        _accept(guest)
+        booking = _book(guest)
+        page = guest.client.get("/receipts/" + booking).text
+    head, details = _before_details(page)
+    assert _CABIN_RELIANCE in head
+    assert "advert-cabin" not in head
+    assert "maya's offer" in head
+    assert "advert-cabin" in details
+    assert "quote-cabin" in details
+    assert "mandate-cabin" in details
+    assert "COMPLETE_FOR_DECLARED_CLOSURE" in details
+    assert "Protocol detail" in details
 
 
 def _hrefs(html: str) -> list[str]:

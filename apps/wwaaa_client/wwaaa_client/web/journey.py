@@ -14,7 +14,15 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from wwaaa_client.context import booking_context, checkout_context
-from wwaaa_client.port import EventPage, EventView, LocalAgentPort, OperationView, SealedView
+from wwaaa_client.port import (
+    EventPage,
+    EventView,
+    LocalAgentPort,
+    MemoryEntry,
+    OperationView,
+    ReceiptView,
+    SealedView,
+)
 from wwaaa_client.proposer import PAYLOAD_CATALOGUE, Goal, ProposerResult, UntrustedItem, reveal_hidden_text
 from wwaaa_client.proposer.scripted import RAW_DRAFT_SUBMISSION_REQUIRED
 from wwaaa_client.sdk_port import NodeAccessError
@@ -359,6 +367,7 @@ def receipt_page(request: Request, operation_id: str) -> Response:
         "receipt.html",
         title="Receipt",
         receipt=receipt,
+        bom_summary=_reliance_line(receipt, port.principal().account_id),
         checkout_operation=checkout_operation,
         inspector_href=inspector_href,
     )
@@ -493,6 +502,36 @@ def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> t
     elif best == 5:
         display, pointer = returned
     return words, display, pointer
+
+
+_RELIANCE_KINDS = frozenset({"offer", "quote", "mandate"})
+
+
+def _entry_kind(entry: MemoryEntry) -> str:
+    """The node's offer, quote, or mandate word for one bill-of-materials row."""
+    if entry.kind in _RELIANCE_KINDS:
+        return entry.kind
+    if entry.role in _RELIANCE_KINDS:
+        return entry.role
+    return ""
+
+
+def _reliance_line(receipt: ReceiptView, account_id: str) -> str:
+    """One visible sentence built from the bill of materials. Ids stay in the detail."""
+    phrases: list[str] = []
+    for entry in receipt.bom.memory_entries:
+        kind = _entry_kind(entry)
+        if not kind or not entry.issuer:
+            continue
+        if entry.issuer == account_id:
+            phrases.append("your " + kind)
+        else:
+            phrases.append(entry.issuer + "'s " + kind)
+    if not phrases:
+        return ""
+    gloss = receipt.bom.completeness_label.replace("_", " ").lower()
+    tail = " (" + gloss + ")" if gloss else ""
+    return "Your agent relied on: " + " \u00b7 ".join(phrases) + tail
 
 
 def _kind_word(kind: str) -> str:

@@ -209,6 +209,8 @@ class MemoryEntry:
     memory_class: str
     revision_id: str
     role: str
+    issuer: str = ""
+    kind: str = ""
 
 
 @dataclass(frozen=True)

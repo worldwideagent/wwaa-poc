@@ -51,6 +51,9 @@
   {% if inspector_href %}
     <p><a href="{{ inspector_href }}">Ledger block</a></p>
   {% endif %}
+  {% if bom_summary %}
+    <p>{{ bom_summary }}</p>
+  {% endif %}
 </article>
 <article class="card">
   <h2>Bill of materials</h2>
