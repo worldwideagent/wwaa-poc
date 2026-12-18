@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from wwaa_core.canonical import dumps, format_hex, format_index
+from wwaa_core.canonical import dumps, format_hex, format_index, loads_strict
 from wwaa_core.crypto_pq import (
     SUITE_FRODOKEM_640_SHAKE,
     SUITE_SLH_DSA_128F,
@@ -44,12 +44,15 @@ from wwaa_core.wwap import (
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.bootstrap import (
     Genesis,
+    build_acceptance_signing_material,
     build_genesis,
     load_peers,
     load_seed,
+    read_cold_device_public_record,
     read_public_directories,
+    write_cold_acceptances_record,
 )
-from wwaa_services.cold_device.client import ColdDeviceClient
+from wwaa_services.cold_device.client import ColdDeviceClient, build_approval_binding
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
 from wwaa_services.ledger_node.core import DEFAULT_VALIDATOR_IDS, InProcessLedger
 from wwaa_services.ledger_node.validator.keystore import ValidatorKeystore
@@ -369,6 +372,42 @@ def crypto_rig(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SessionCryp
         seed = load_seed(SEED_PATH)
         peers = load_peers(PEERS_PATH)
 
+        # Sign height-zero payee acceptances with the cold device's real 128s keys (Ruling 14)
+        # so every test exercises strict genesis verification without allow_unsigned_acceptances.
+        cold_pub_rec = read_cold_device_public_record(cold_pub)
+        acc_materials = build_acceptance_signing_material(seed, cold_pub_rec)
+
+        def _sign_acceptance(item: Any) -> tuple[str, dict[str, Any]]:
+            key_doc = loads_strict(
+                (cold_keys / f"cold_{item.account_id}.key").read_bytes(),
+                reject_noncanonical=True,
+            )
+            sk = bytes.fromhex(key_doc["secret_key"])
+            sig_bytes = pq_sign(SUITE_SLH_DSA_128S, sk, dumps(item.signed_context))
+            sig_block = validate(
+                "signature.block",
+                {
+                    "schema": "wwaa-poc/signature.block/1",
+                    "alg": SUITE_SLH_DSA_128S,
+                    "key_id": item.cold_root_key_id,
+                    "sig": format_hex(sig_bytes),
+                    "ctx": dict(item.signed_context),
+                },
+            )
+            return (
+                item.acceptance_id,
+                {
+                    "acceptance_id": item.acceptance_id,
+                    "account_id": item.account_id,
+                    "acceptance_digest": item.acceptance_digest,
+                    "signature": sig_block,
+                },
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(acc_materials))) as pool:
+            signed_acceptances = dict(pool.map(_sign_acceptance, acc_materials))
+        write_cold_acceptances_record(cold_pub, signed_acceptances)
+
         common_pubs = [h.pub_dir for h in signers.values()] + [cold_handle.pub_dir]
         bundle_128f = read_public_directories(
             common_pubs + list(val_pubs_128f.values()),
@@ -627,11 +666,20 @@ def sign_cold_policy_update(
         payload=body,
         purpose=SignPurpose.POLICY_UPDATE.value,
     )
+    binding_kind = "CLIENT_REBIND" if record_type == "client.rebind" else "EPOCH_BUMP"
+    binding = build_approval_binding(
+        approval_code=approval_code,
+        account_id=account_id,
+        node_id=f"node-{account_id}",
+        kind=binding_kind,
+        payload_digest=str(mat.context["payload_digest"]),
+    )
     res = rig.cold.client.sign_policy_update(
         account_id=account_id,
         m=mat.context,
         payload=body,
         approval_code=approval_code,
+        approval_binding=binding,
         payload_type=record_type,
     )
     assert res.ok and res.signature is not None and res.key_id is not None, f"cold refused: {res}"
@@ -712,11 +760,20 @@ def register_account_mandate(
         payload=mandate_body,
         purpose=SignPurpose.ROOT_MANDATE.value,
     )
+    code = f"CODE-{secrets.token_hex(6).upper()}"
+    binding = build_approval_binding(
+        approval_code=code,
+        account_id=account_id,
+        node_id=f"node-{account_id}",
+        kind="MANDATE_ISSUE",
+        payload_digest=str(m_mat.context["payload_digest"]),
+    )
     cold_res = rig.cold.client.sign_root_mandate(
         account_id=account_id,
         m=m_mat.context,
         payload=mandate_body,
-        approval_code=f"CODE-{operation_id.upper()}",
+        approval_code=code,
+        approval_binding=binding,
     )
     assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
     mandate_env = attach_signature(

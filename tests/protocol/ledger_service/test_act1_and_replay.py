@@ -34,6 +34,7 @@ from tests.protocol.ledger_service.conftest import (
     register_account_mandate,
     sign_wwap_envelope,
 )
+from tests.protocol.ledger_service.test_recheck1_repro import _snapshot_state
 
 
 def _acct_row(accounts_resp: Any, ref: str) -> Any:
@@ -152,12 +153,14 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             payload=bad_settle_payload,
             operation_id="op-act1-settle-nocosign",
         )
+        snap_before_nocosign = _snapshot_state(ledger, holds=("act1-primary", "act1-secondary"))
         bad_res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-act1-settle-nocosign", envelope=bad_settle_env),
             idempotency_key="idem-settle-nocosign",
         )
         assert bad_res.status == "REJECTED"
         assert ReasonCode.COSIGN_MISSING in bad_res.reason_codes
+        assert _snapshot_state(ledger, holds=("act1-primary", "act1-secondary")) == snap_before_nocosign
 
         # Register real co-signed observation signed by BOTH Sam and Alex.
         cosign_env, cosign_digest = build_cosigned_observation_envelope(
@@ -202,12 +205,14 @@ def test_act1_money_flow_golden_numbers_and_chain_verification(
             payload=sam_settle_payload,
             operation_id="op-act1-settle-wrongparty",
         )
+        snap_before_wrong_party = _snapshot_state(ledger, holds=("act1-primary", "act1-secondary"))
         wrong_party_res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-act1-settle-wrongparty", envelope=sam_settle_env),
             idempotency_key="idem-settle-wrongparty",
         )
         assert wrong_party_res.status == "REJECTED"
         assert ReasonCode.PRINCIPAL_MISMATCH in wrong_party_res.reason_codes
+        assert _snapshot_state(ledger, holds=("act1-primary", "act1-secondary")) == snap_before_wrong_party
 
         # Alex (pinned payee) instructs HOLD_SETTLE with verified co-signed observation digest.
         alex_settle_env = sign_wwap_envelope(

@@ -1,0 +1,683 @@
+"""Differential Hypothesis property test for the ledger service (Ruling 20).
+
+Executes randomly generated sequences of real SLH-DSA-signed operations through
+the in-process sequencer and three validator replicas and checks four invariants
+on every step:
+1. Whatever the sequencer finalises, all three validator replicas accept with
+   byte-identical checkpoint bodies and identical ``replica_substates``.
+2. Every finalised block conserves value per asset (``verify_conservation`` and
+   every transaction's postings sum to zero per asset).
+3. Every refused operation changes nothing (full state snapshot equality).
+4. No caller input ever puts the sequencer into a halted state.
+
+Environment variable ``WWAA_LEDGER_PROP_EXAMPLES`` controls the Hypothesis
+``max_examples`` count (default ``6`` for the fast tier; set higher for deeper
+property runs).
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import threading
+import time
+from collections import defaultdict
+from typing import Any
+
+import httpx
+import pytest
+from hypothesis import HealthCheck, Phase, example, given, settings
+from hypothesis import strategies as st
+from wwaa_core.actions import ActionKind
+from wwaa_core.canonical import dumps, parse_amount, parse_index
+from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
+from wwaa_core.types import record_digest, validate
+from wwaa_core.types.signing import SignPurpose
+from wwaa_core.wwap import attach_signature, prepare_signed_context, unsigned_envelope
+from wwaa_ledger.quorum import SigningProfile
+from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
+from wwaa_services.cold_device.client import build_approval_binding
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerOpRequest,
+    SyncASGITransport,
+)
+from wwaa_services.ledger_node.sequencer.translation import (
+    derive_system_tx_id,
+    replica_substates,
+)
+
+from .conftest import (
+    SessionCryptoRig,
+    build_cosigned_observation_envelope,
+    sign_wwap_envelope,
+)
+from .test_recheck1_repro import _make_terms, _snapshot_state
+from .test_recheck2_repro import _sign_bilateral_disposition, _sign_two_party_obs_statement
+
+PROP_EXAMPLES_ENV = "WWAA_LEDGER_PROP_EXAMPLES"
+DEFAULT_PROP_EXAMPLES = 6
+
+
+def _configured_examples() -> int:
+    raw = os.environ.get(PROP_EXAMPLES_ENV, str(DEFAULT_PROP_EXAMPLES))
+    return max(1, int(raw))
+
+
+_HOSTILE_IDS = st.sampled_from(
+    [
+        "sys",
+        "sys:",
+        "SYS:",
+        "s\u0443s:lookalike",
+        "\u0455ys:lookalike",
+        "sys:time-limit-release:deadbeef",
+        "shared-collision-id",
+        "op-normal-1",
+    ]
+)
+
+_STEP_STRATEGY = st.one_of(
+    st.tuples(
+        st.just("open_hold"),
+        st.sampled_from(["settle", "release"]),
+        st.integers(min_value=1, max_value=4),  # max_hold_epochs
+        st.integers(min_value=0, max_value=2),  # claim_window_epochs
+        st.sampled_from(["normal", "sys_op", "derived_suffix", "no_mandate"]),
+    ),
+    st.tuples(
+        st.just("clock_jump"),
+        st.integers(min_value=1, max_value=5),
+    ),
+    st.tuples(
+        st.just("freeze_slice"),
+        st.booleans(),  # full_slice
+    ),
+    st.tuples(
+        st.just("dispose_slice"),
+        st.booleans(),  # valid_conservation
+        st.sampled_from(["normal", "hostile_slice_idem", "sys_prefix_idem"]),
+    ),
+    st.tuples(
+        st.just("two_sig_obs"),
+        st.sampled_from(["valid_obs_and_settle", "hostile_sys_ctx"]),
+    ),
+    st.tuples(
+        st.just("cobatch_reg_and_clock"),
+        st.integers(min_value=1, max_value=2),
+    ),
+    st.tuples(
+        st.just("cross_account_collision"),
+        st.sampled_from(["shared-op-a", "shared-op-b", "sys"]),
+    ),
+    st.tuples(
+        st.just("raw_hostile_http"),
+        _HOSTILE_IDS,
+        _HOSTILE_IDS,
+    ),
+)
+
+_SEQUENCE_STRATEGY = st.lists(_STEP_STRATEGY, min_size=5, max_size=8)
+
+
+def _assert_replicas_and_conservation(ledger: Any) -> None:
+    """Assert sequencer and all 3 validators agree byte-for-byte and conserve value per asset."""
+    seq = ledger._sequencer  # noqa: SLF001
+    assert seq is not None
+    assert seq.halted_state is None, f"sequencer halted unexpectedly: {seq.halted_state}"
+    assert ledger.client.get_healthz().status == "ok"
+
+    seq_cp = ledger.client.get_latest_checkpoint()
+    seq_height = parse_index(seq_cp.body["sequence"])
+    seq_body_bytes = dumps(seq_cp.body)
+    seq_substates = replica_substates(seq._journal, seq._meta)  # noqa: SLF001
+    seq._journal.verify_conservation()  # noqa: SLF001
+
+    # Check per-transaction per-asset posting sum == 0 across every finalised block.
+    for h in range(seq_height + 1):
+        prop = seq._store.get_proposal_archive(h)  # noqa: SLF001
+        assert prop is not None
+        for tx in prop["transactions"]:
+            totals: dict[str, int] = defaultdict(int)
+            for posting in tx["postings"]:
+                amt = parse_amount(posting["amount"])
+                asset = str(posting["asset_id"])
+                totals[asset] += amt if posting["side"] == "CREDIT" else -amt
+            for asset, net in totals.items():
+                assert net == 0, f"block {h} tx {tx['tx_id']} unbalanced for {asset}: {net}"
+
+    # Check every validator replica has the exact same finalized checkpoint body and substates.
+    for vid, vsvc in ledger._validators.items():  # noqa: SLF001
+        assert ledger.validator_clients[vid].get_healthz().status == "ok"
+        v_head = vsvc._vote_store.head()  # noqa: SLF001
+        assert v_head is not None
+        assert v_head.sequence == seq_height, f"{vid} head {v_head.sequence} != {seq_height}"
+        v_fin = vsvc._vote_store.get_finalized(seq_height)  # noqa: SLF001
+        assert v_fin is not None
+        assert dumps(v_fin["body"]) == seq_body_bytes, f"{vid} checkpoint body differs at height {seq_height}"
+        assert vsvc._meta is not None  # noqa: SLF001
+        v_substates = replica_substates(vsvc._journal, vsvc._meta)  # noqa: SLF001
+        assert v_substates == seq_substates, f"{vid} substates differ at height {seq_height}"
+        vsvc._journal.verify_conservation()  # noqa: SLF001
+
+
+@pytest.fixture(scope="module")
+def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]:
+    """Sign one real cold-root SLH-DSA-128s mandate for Sam once per module for fast Hypothesis runs."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        st_sam = ledger.client.get_account_status("sam")
+    delegate_kid = st_sam.keyset["delegate_key_ids"][0]
+    mandate_body = validate(
+        "auth.mandate",
+        {
+            "schema": "wwaa-poc/auth.mandate/1",
+            "mandate_id": "m-prop-session",
+            "principal_id": "sam",
+            "delegate_id": "sam",
+            "delegate_key_id": delegate_kid,
+            "audience": crypto_rig.genesis_128f.ledger.issuer,
+            "policy_digest": st_sam.policy_state["active_policy_root"],
+            "allowed_actions": [ActionKind.PAY_HOLD.value, ActionKind.OBSERVE.value],
+            "recipient_rules": ["alex"],
+            "purpose_rules": ["poc:commerce"],
+            "data_scope": ["poc:summary"],
+            "procedure_digest": None,
+            "runtime_profile_digest": None,
+            "tool_bindings": [],
+            "per_asset_limits": [{"asset_id": FIXTURE_ASSET_ID, "max_amount": "1500000000"}],
+            "fee_limits": [{"asset_id": FIXTURE_ASSET_ID, "max_amount": "50000000"}],
+            "budget_window_and_refund_rule": {"window_epochs": "168", "refund_rule_digest": None},
+            "budget_authority_id": "budget-sam-prop-session",
+            "challenge_policy": None,
+            "expires_at": "10000",
+            "status_reference": st_sam.checkpoint_digest,
+            "attenuation": {
+                "parent_mandate_digest": None,
+                "depth_remaining": "1",
+                "issuer_key_id": st_sam.keyset["cold_root_key_id"],
+            },
+        },
+    )
+    m_mat = prepare_signed_context(
+        suite_id=SUITE_SLH_DSA_128S,
+        execution_domain_digest=crypto_rig.genesis_128f.ledger.execution_domain_digest,
+        account_id="sam",
+        policy_epoch=st_sam.policy_state["policy_epoch"],
+        authority_id="sam",
+        audience=crypto_rig.genesis_128f.ledger.issuer,
+        operation_id="op-prop-session-mandate",
+        nonce=secrets.token_bytes(16),
+        not_before=0,
+        expires_at=10_000,
+        keyset_commitment=st_sam.policy_state["keyset_commitment"],
+        payload_type="auth.mandate",
+        payload=mandate_body,
+        purpose=SignPurpose.ROOT_MANDATE.value,
+    )
+    code = f"CODE-{secrets.token_hex(6).upper()}"
+    cold_res = crypto_rig.cold.client.sign_root_mandate(
+        account_id="sam",
+        m=m_mat.context,
+        payload=mandate_body,
+        approval_code=code,
+        approval_binding=build_approval_binding(
+            approval_code=code,
+            account_id="sam",
+            node_id="node-sam",
+            kind="MANDATE_ISSUE",
+            payload_digest=str(m_mat.context["payload_digest"]),
+        ),
+    )
+    assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
+    mandate_env = attach_signature(
+        unsigned_envelope("auth.mandate", mandate_body),
+        m_mat,
+        key_id=cold_res.key_id,
+        signature=cold_res.signature,
+    )
+    return mandate_env, digest_text(record_digest("auth.mandate", mandate_body))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Ruling 20 differential property test: exposes S1/S5/S6/S14/S15 defects before Round 4 fixes",
+)
+@settings(
+    max_examples=_configured_examples(),
+    deadline=None,
+    database=None,
+    phases=[Phase.explicit, Phase.reuse, Phase.generate],
+    suppress_health_check=[HealthCheck.function_scoped_fixture, HealthCheck.too_slow],
+)
+@example(
+    steps=[
+        ("open_hold", "release", 2, 1, "normal"),
+        ("open_hold", "release", 3, 0, "sys_op"),
+        ("cross_account_collision", "shared-op-a"),
+        ("two_sig_obs", "hostile_sys_ctx"),
+        ("freeze_slice", True),
+        ("dispose_slice", True, "hostile_slice_idem"),
+        ("cobatch_reg_and_clock", 2),
+        ("raw_hostile_http", "SYS:", "s\u0443s:lookalike"),
+    ]
+)
+@given(steps=_SEQUENCE_STRATEGY)
+def test_ruling20_differential_property_sequencer_vs_validators(
+    crypto_rig: SessionCryptoRig,
+    prop_sam_mandate: tuple[dict[str, Any], str],
+    steps: list[tuple[Any, ...]],
+) -> None:
+    """Differential property test over random hostile/normal sequences on 1 sequencer + 3 validators."""
+    mandate_env, sam_mandate = prop_sam_mandate
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
+        assert ledger._sequencer is not None  # noqa: SLF001
+
+        reg_m = client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-prop-session-mandate", envelope=mandate_env),
+            idempotency_key="idem-prop-session-mandate",
+        )
+        assert reg_m.status in ("ACCEPTED", "FINAL")
+        _assert_replicas_and_conservation(ledger)
+
+        # Track opened holds: list of (hold_id, term_cid, default_action, principal, limit_epoch, claim_window)
+        tracked_holds: list[dict[str, Any]] = []
+        rule_rel = digest_text(digest("wwaa-poc/v1/terms", b"default:release"))
+        rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
+
+        # Always include a deterministic hostile probe sequence prefix? No — let Hypothesis drive steps,
+        # and ensure each step kind exercises real hostile values cleanly.
+        for step_idx, step in enumerate(steps):
+            kind = step[0]
+            all_hids = tuple(h["hold_id"] for h in tracked_holds)
+
+            if kind == "open_hold":
+                _, default_act, max_ep, claim_w, mode = step
+                cur_ep = parse_index(client.get_healthz().current_epoch)
+                hid = f"hold-p-{step_idx}-{secrets.token_hex(3)}"
+                op_id = f"op-p-open-{step_idx}"
+                idem_key = f"idem-p-open-{step_idx}"
+                use_mandate: str | None = sam_mandate
+
+                if mode == "sys_op":
+                    op_id = "sys"
+                    idem_key = "sys"
+                    if tracked_holds:
+                        victim = tracked_holds[-1]
+                        target = derive_system_tx_id(
+                            "time-limit-release", victim["hold_id"], str(victim["limit_epoch"])
+                        )
+                        hid = target.removeprefix("sys:")
+                elif mode == "derived_suffix":
+                    target = derive_system_tx_id("time-limit-settle", f"h-{step_idx}", str(cur_ep + max_ep))
+                    op_id = target
+                    idem_key = target
+                elif mode == "no_mandate":
+                    use_mandate = None
+
+                line: dict[str, Any] = {
+                    "hold_id": hid,
+                    "amount": "10000000",
+                    "release_rule_digest": rule_set if default_act == "settle" else rule_rel,
+                    "max_hold_epochs": str(max_ep),
+                    "default_action": default_act,
+                }
+                if default_act == "settle":
+                    line["settle_slot"] = "poc:completion"
+                if claim_w > 0:
+                    line["claim_window_epochs"] = str(claim_w)
+
+                terms, term_cid = _make_terms(ledger.genesis, holds=[line], tag=f"prop-{step_idx}-{secrets.token_hex(2)}")
+                snap_before = _snapshot_state(ledger, holds=all_hids + (hid,))
+                env = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=terms,
+                    operation_id=op_id,
+                    mandate_digest=use_mandate,
+                )
+                try:
+                    resp = client.submit_ledger_op(
+                        LedgerOpRequest(operation_id=op_id, envelope=env),
+                        idempotency_key=idem_key,
+                    )
+                    if resp.status == "REJECTED":
+                        assert _snapshot_state(ledger, holds=all_hids + (hid,)) == snap_before
+                    else:
+                        assert resp.status == "FINAL"
+                        tracked_holds.append(
+                            {
+                                "hold_id": hid,
+                                "term_cid": term_cid,
+                                "default_action": default_act,
+                                "principal": 10_000_000,
+                                "limit_epoch": cur_ep + max_ep,
+                                "claim_window": claim_w,
+                            }
+                        )
+                except LedgerClientError as exc:
+                    assert 400 <= exc.status_code < 500
+                    assert _snapshot_state(ledger, holds=all_hids + (hid,)) == snap_before
+
+            elif kind == "clock_jump":
+                _, hours = step
+                clk = hooks.advance_clock(
+                    ClockAdvanceRequest(hours=hours, reason=f"prop-jump-{step_idx}"),
+                    idempotency_key=f"clk-p-{step_idx}-{secrets.token_hex(3)}",
+                )
+                assert parse_index(clk.new_epoch) == parse_index(clk.previous_epoch) + hours
+
+            elif kind == "freeze_slice":
+                _, full_slice = step
+                open_candidates = [
+                    h for h in tracked_holds if client.get_ledger_hold(h["hold_id"]).state == "OPEN"
+                ]
+                if open_candidates:
+                    target_h = open_candidates[0]
+                    amt = target_h["principal"] if full_slice else target_h["principal"] // 2
+                    frz = validate(
+                        "dispute.case_intent",
+                        {
+                            "schema": "wwaa-poc/dispute.case_intent/1",
+                            "case_id": f"case-p-{step_idx}-{secrets.token_hex(2)}",
+                            "term_cid": target_h["term_cid"],
+                            "hold_id": target_h["hold_id"],
+                            "claimant_authority_id": "alex",
+                            "asset_id": FIXTURE_ASSET_ID,
+                            "exponent": FIXTURE_ASSET_EXPONENT,
+                            "held_amount": str(amt),
+                            "reason": "prop freeze",
+                        },
+                    )
+                    snap_before = _snapshot_state(ledger, holds=all_hids)
+                    op_id = f"op-p-frz-{step_idx}"
+                    resp = client.submit_ledger_op(
+                        LedgerOpRequest(
+                            operation_id=op_id,
+                            envelope=sign_wwap_envelope(
+                                crypto_rig,
+                                ledger.genesis,
+                                account_id="alex",
+                                payload_type="dispute.case_intent",
+                                payload=frz,
+                                operation_id=op_id,
+                            ),
+                        ),
+                        idempotency_key=f"idem-p-frz-{step_idx}",
+                    )
+                    if resp.status == "REJECTED":
+                        assert _snapshot_state(ledger, holds=all_hids) == snap_before
+
+            elif kind == "dispose_slice":
+                _, valid_cons, idem_mode = step
+                frozen_candidates = [
+                    h for h in tracked_holds if client.get_ledger_hold(h["hold_id"]).state == "FROZEN"
+                ]
+                if frozen_candidates:
+                    target_h = frozen_candidates[0]
+                    h_view = client.get_ledger_hold(target_h["hold_id"])
+                    frozen_amt = parse_amount(h_view.frozen_slices[0].amount)
+                    rel_amt = frozen_amt // 2
+                    pay_amt = (frozen_amt - rel_amt) if valid_cons else (frozen_amt - rel_amt + 1)
+                    op_id = f"op-p-disp-{step_idx}"
+                    if idem_mode == "hostile_slice_idem":
+                        slice_lim = target_h["limit_epoch"] + target_h["claim_window"]
+                        idem_key = derive_system_tx_id(
+                            "slice-limit-dispose-release", target_h["hold_id"], str(slice_lim)
+                        )
+                    elif idem_mode == "sys_prefix_idem":
+                        idem_key = f"SYS:disp-{step_idx}"
+                    else:
+                        idem_key = f"idem-p-disp-{step_idx}"
+                    disp_env = _sign_bilateral_disposition(
+                        crypto_rig,
+                        ledger.genesis,
+                        hold_id=target_h["hold_id"],
+                        term_cid=target_h["term_cid"],
+                        held_amount=frozen_amt,
+                        release_amount=rel_amt,
+                        payee_award=pay_amt,
+                        op_id=op_id,
+                        case_id=f"case-d-{step_idx}",
+                    )
+                    snap_before = _snapshot_state(ledger, holds=all_hids)
+                    resp = client.submit_ledger_op(
+                        LedgerOpRequest(operation_id=op_id, envelope=disp_env),
+                        idempotency_key=idem_key,
+                    )
+                    if resp.status == "REJECTED":
+                        assert _snapshot_state(ledger, holds=all_hids) == snap_before
+                    else:
+                        assert valid_cons is True
+                        assert resp.status == "FINAL"
+
+            elif kind == "two_sig_obs":
+                _, mode = step
+                cur_ep = parse_index(client.get_healthz().current_epoch)
+                if mode == "hostile_sys_ctx":
+                    subj = digest_text(digest("wwaa-poc/v1/terms", f"prop-hostile-obs-{step_idx}".encode()))
+                    bad_env, _ = _sign_two_party_obs_statement(
+                        crypto_rig,
+                        ledger.genesis,
+                        signer_a="sam",
+                        signer_b="alex",
+                        subject_ref=subj,
+                        slot="poc:completion",
+                        op_id_a=f"sys:prop-halt-{step_idx}",
+                        op_id_b=f"op-p-obs-b-{step_idx}",
+                        observed_at=cur_ep,
+                    )
+                    snap_before = _snapshot_state(ledger, holds=all_hids)
+                    resp = client.submit_ledger_op(
+                        LedgerOpRequest(operation_id=f"op-p-obs-wrap-{step_idx}", envelope=bad_env),
+                        idempotency_key=f"idem-p-obs-wrap-{step_idx}",
+                    )
+                    assert resp.status == "REJECTED"
+                    assert _snapshot_state(ledger, holds=all_hids) == snap_before
+                else:
+                    settle_open = [
+                        h
+                        for h in tracked_holds
+                        if h["default_action"] == "settle"
+                        and client.get_ledger_hold(h["hold_id"]).state == "OPEN"
+                    ]
+                    if settle_open:
+                        target_h = settle_open[0]
+                        obs_env, obs_dig = build_cosigned_observation_envelope(
+                            crypto_rig,
+                            ledger.genesis,
+                            carrier_account_id="alex",
+                            signer_a="sam",
+                            signer_b="alex",
+                            subject_ref=target_h["term_cid"],
+                            slot="poc:completion",
+                            observed_at=cur_ep,
+                            operation_id=f"op-p-cosign-{step_idx}",
+                        )
+                        obs_r = client.submit_ledger_op(
+                            LedgerOpRequest(operation_id=f"op-p-cosign-{step_idx}", envelope=obs_env),
+                            idempotency_key=f"idem-p-cosign-{step_idx}",
+                        )
+                        assert obs_r.status in ("ACCEPTED", "FINAL")
+                        inst = validate(
+                            "vouch.instruction",
+                            {
+                                "schema": "wwaa-poc/vouch.instruction/1",
+                                "asset_id": FIXTURE_ASSET_ID,
+                                "exponent": FIXTURE_ASSET_EXPONENT,
+                                "hold_id": target_h["hold_id"],
+                                "op": "HOLD_SETTLE",
+                                "amount": str(target_h["principal"]),
+                                "basis_digest": obs_dig,
+                            },
+                        )
+                        s_op = f"op-p-settle-{step_idx}"
+                        snap_before = _snapshot_state(ledger, holds=all_hids)
+                        s_r = client.submit_ledger_op(
+                            LedgerOpRequest(
+                                operation_id=s_op,
+                                envelope=sign_wwap_envelope(
+                                    crypto_rig,
+                                    ledger.genesis,
+                                    account_id="alex",
+                                    payload_type="vouch.instruction",
+                                    payload=inst,
+                                    operation_id=s_op,
+                                ),
+                            ),
+                            idempotency_key=f"idem-p-settle-{step_idx}",
+                        )
+                        if s_r.status == "REJECTED":
+                            assert _snapshot_state(ledger, holds=all_hids) == snap_before
+
+            elif kind == "cobatch_reg_and_clock":
+                _, hrs = step
+                rpol = validate(
+                    "royalty_policy",
+                    {
+                        "schema": "wwaa-poc/royalty_policy/1",
+                        "bom_revision_digest": digest_text(digest("wwaa-poc/v1/spine.bom", f"cb-{step_idx}".encode())),
+                        "license_digest": digest_text(digest("wwaa-poc/v1/rights.grant", f"cb-{step_idx}".encode())),
+                        "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "pool_account_id": "maya",
+                        "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                        "cascade": "NONE",
+                    },
+                )
+                reg_op = f"op-p-cb-reg-{step_idx}"
+                reg_env = sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="royalty_policy",
+                    payload=rpol,
+                    operation_id=reg_op,
+                )
+                seq_svc = ledger._sequencer  # noqa: SLF001
+                seq_svc.hold_batcher()
+                out: dict[str, Any] = {}
+                errs: list[Exception] = []
+
+                def _send_reg(
+                    _out: dict[str, Any] = out,
+                    _errs: list[Exception] = errs,
+                    _op: str = reg_op,
+                    _env: dict[str, Any] = reg_env,
+                    _idx: int = step_idx,
+                ) -> None:
+                    try:
+                        _out["reg"] = client.submit_ledger_op(
+                            LedgerOpRequest(operation_id=_op, envelope=_env),
+                            idempotency_key=f"idem-p-cb-reg-{_idx}",
+                        )
+                    except Exception as exc:  # pragma: no cover
+                        _errs.append(exc)
+
+                def _send_clk(
+                    _out: dict[str, Any] = out,
+                    _errs: list[Exception] = errs,
+                    _hrs: int = hrs,
+                    _idx: int = step_idx,
+                ) -> None:
+                    try:
+                        _out["clk"] = hooks.advance_clock(
+                            ClockAdvanceRequest(hours=_hrs, reason=f"cb-clk-{_idx}"),
+                            idempotency_key=f"clk-p-cb-{_idx}",
+                        )
+                    except Exception as exc:  # pragma: no cover
+                        _errs.append(exc)
+
+                t1 = threading.Thread(target=_send_reg)
+                t2 = threading.Thread(target=_send_clk)
+                t1.start()
+                t2.start()
+                deadline = time.monotonic() + 5.0
+                while seq_svc.batch_queue_size() < 2 and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                seq_svc.release_batcher()
+                t1.join(timeout=15.0)
+                t2.join(timeout=15.0)
+                assert not errs, f"co-batched registration+clock failed: {errs}"
+                assert out["reg"].checkpoint_seq == out["clk"].checkpoint_seq
+
+            elif kind == "cross_account_collision":
+                _, shared_id = step
+                for acct in ("sam", "alex"):
+                    rpol = validate(
+                        "royalty_policy",
+                        {
+                            "schema": "wwaa-poc/royalty_policy/1",
+                            "bom_revision_digest": digest_text(
+                                digest("wwaa-poc/v1/spine.bom", f"col-{acct}-{step_idx}".encode())
+                            ),
+                            "license_digest": digest_text(
+                                digest("wwaa-poc/v1/rights.grant", f"col-{acct}-{step_idx}".encode())
+                            ),
+                            "fee_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                            "pool_account_id": "maya",
+                            "pool_split": [{"payee_account_id": "maya", "basis_points": 10000}],
+                            "cascade": "NONE",
+                        },
+                    )
+                    env = sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id=acct,
+                        payload_type="royalty_policy",
+                        payload=rpol,
+                        operation_id=shared_id,
+                    )
+                    snap_before = _snapshot_state(ledger, holds=all_hids)
+                    try:
+                        r = client.submit_ledger_op(
+                            LedgerOpRequest(operation_id=shared_id, envelope=env),
+                            idempotency_key=shared_id,
+                        )
+                        if r.status == "REJECTED":
+                            assert _snapshot_state(ledger, holds=all_hids) == snap_before
+                    except LedgerClientError as exc:
+                        # A same-account re-use on a later step is a legitimate 409 conflict.
+                        assert exc.status_code == 409
+                        assert _snapshot_state(ledger, holds=all_hids) == snap_before
+
+            elif kind == "raw_hostile_http":
+                _, hostile_op, hostile_idem = step
+                snap_before = _snapshot_state(ledger, holds=all_hids)
+                with httpx.Client(
+                    base_url="http://ledger-sequencer:7200",
+                    transport=SyncASGITransport(ledger.sequencer_app),
+                ) as raw_http:
+                    try:
+                        headers = {"Idempotency-Key": hostile_idem}
+                        raw_resp = raw_http.post(
+                            "/ledger/v1/ops",
+                            headers=headers,
+                            json={
+                                "operation_id": hostile_op,
+                                "envelope": {"schema": "wwaa-poc/wwap.envelope/1", "v": 1, "type": "terms", "payload": {}, "att": []},
+                            },
+                        )
+                        assert raw_resp.status_code < 500
+                        if raw_resp.status_code == 200:
+                            assert raw_resp.json()["status"] == "REJECTED"
+                    except UnicodeEncodeError:
+                        # HTTP headers are ASCII/latin-1 only; test Unicode inside JSON body operation_id instead.
+                        raw_resp = raw_http.post(
+                            "/ledger/v1/ops",
+                            headers={"Idempotency-Key": "ascii-idem-unicode-body"},
+                            json={
+                                "operation_id": hostile_op,
+                                "envelope": {"schema": "wwaa-poc/wwap.envelope/1", "v": 1, "type": "terms", "payload": {}, "att": []},
+                            },
+                        )
+                        assert raw_resp.status_code < 500
+                        if raw_resp.status_code == 200:
+                            assert raw_resp.json()["status"] == "REJECTED"
+                assert _snapshot_state(ledger, holds=all_hids) == snap_before
+
+            _assert_replicas_and_conservation(ledger)

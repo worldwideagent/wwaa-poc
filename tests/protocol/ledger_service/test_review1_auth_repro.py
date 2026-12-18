@@ -23,6 +23,7 @@ from wwaa_core.wwap import attach_signature, pin, prepare_signed_context, unsign
 from wwaa_ledger.evidence import build_equivocation_evidence
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
+from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.ledger_node.contract import (
     LedgerClientError,
     LedgerOpRequest,
@@ -401,7 +402,7 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
     crypto_rig: SessionCryptoRig,
     golden: dict[str, Any],
 ) -> None:
-    """Completion observation settles only act1-primary; reusing it on act1-secondary or T2 is refused, and Act 1 reaches golden numbers."""
+    """Completion observation settles only act1-primary; reusing it or another observation on act1-secondary is refused, and Act 1 reaches golden numbers."""
     act1 = golden["act1"]
     primary = act1["primary"]
     secondary = act1["secondary"]
@@ -1258,6 +1259,13 @@ def test_finding_20_mandate_registration_enforces_ledger_budget(
             m=m_mat.context,
             payload=mandate_body,
             approval_code="CODE-F20-MANDATE",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-F20-MANDATE",
+                account_id="sam",
+                node_id="node-sam",
+                kind="MANDATE_ISSUE",
+                payload_digest=str(m_mat.context["payload_digest"]),
+            ),
         )
         assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
         mandate_env = attach_signature(

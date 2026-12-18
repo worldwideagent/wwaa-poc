@@ -27,6 +27,7 @@ from wwaa_ledger.checkpoint import build_checkpoint
 from wwaa_ledger.evidence import build_equivocation_evidence
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
+from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.ledger_node.contract import (
     LedgerClientError,
     LedgerOpRequest,
@@ -191,11 +192,19 @@ def _register_mandate(
         payload=mandate_body,
         purpose=SignPurpose.ROOT_MANDATE.value,
     )
+    code = f"CODE-{secrets.token_hex(6).upper()}"
     cold_res = rig.cold.client.sign_root_mandate(
         account_id=account_id,
         m=m_mat.context,
         payload=mandate_body,
-        approval_code=f"CODE-{resolved_op_id.upper()}",
+        approval_code=code,
+        approval_binding=build_approval_binding(
+            approval_code=code,
+            account_id=account_id,
+            node_id=f"node-{account_id}",
+            kind="MANDATE_ISSUE",
+            payload_digest=str(m_mat.context["payload_digest"]),
+        ),
     )
     assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
     mandate_env = attach_signature(
@@ -953,7 +962,8 @@ def test_r5_no_uncapped_hold_without_registered_mandate_and_dead_after_rebind(
             "holds": {"hold-r5-uncapped": None},
         }
 
-        # 2. Mandate without delegate_key_id is refused (Ruling 16).
+        # 2. Mandate without delegate_key_id is refused (Ruling 16) with full state unchanged (S17).
+        snap_before_no_dk = _snapshot_state(ledger)
         _, _, no_dk_res = _register_mandate(
             crypto_rig,
             ledger,
@@ -964,6 +974,7 @@ def test_r5_no_uncapped_hold_without_registered_mandate_and_dead_after_rebind(
         )
         assert no_dk_res.status == "REJECTED"
         assert ReasonCode.KEY_NOT_IN_KEYSET in no_dk_res.reason_codes
+        assert _snapshot_state(ledger) == snap_before_no_dk
 
         # 3. Register valid mandate for Sam's initial key, then rebind Sam to nomad's delegate key -> old mandate is dead!
         _, old_m_dig, ok_m_res = _register_mandate(
@@ -1686,7 +1697,7 @@ def test_r14_state_digest_covers_policy_states_and_last_external_update(
 def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and_reuse(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """Proves NONCE_REPLAY on T2 reuse, SLOT_MISMATCH, and post-slash COORDINATE_ALREADY_SIGNED with zero state change."""
+    """Proves NONCE_REPLAY on T2 reuse, wrong-slot SLOT_MISMATCH, and post-slash COORDINATE_ALREADY_SIGNED with zero state change."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
         hooks = ledger.hooks_client
@@ -1819,6 +1830,53 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
         assert reuse_res.status == "REJECTED"
         assert ReasonCode.NONCE_REPLAY in reuse_res.reason_codes
         assert _snapshot_state(ledger, holds=("hold-r15-t1", "hold-r15-t2")) == snap_before_reuse
+
+        # Wrong-slot observation on hold-r15-t2 -> SLOT_MISMATCH, state unchanged (S17).
+        wrong_slot_env, wrong_slot_dig = build_cosigned_observation_envelope(
+            crypto_rig,
+            ledger.genesis,
+            carrier_account_id="alex",
+            signer_a="sam",
+            signer_b="alex",
+            subject_ref=_cid2,
+            slot="poc:wrong_slot",
+            observed_at=0,
+            operation_id="op-r15-wrong-slot-obs",
+        )
+        client.submit_ledger_op(
+            LedgerOpRequest(operation_id="op-r15-wrong-slot-obs", envelope=wrong_slot_env),
+            idempotency_key="idem-r15-wrong-slot-obs",
+        )
+        snap_before_wrong_slot = _snapshot_state(ledger, holds=("hold-r15-t1", "hold-r15-t2"))
+        s_wrong_slot = validate(
+            "vouch.instruction",
+            {
+                "schema": "wwaa-poc/vouch.instruction/1",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "hold_id": "hold-r15-t2",
+                "op": "HOLD_SETTLE",
+                "amount": "10000000",
+                "basis_digest": wrong_slot_dig,
+            },
+        )
+        wrong_slot_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-r15-wrong-slot-settle",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="vouch.instruction",
+                    payload=s_wrong_slot,
+                    operation_id="op-r15-wrong-slot-settle",
+                ),
+            ),
+            idempotency_key="idem-r15-wrong-slot-settle",
+        )
+        assert wrong_slot_res.status == "REJECTED"
+        assert ReasonCode.SLOT_MISMATCH in wrong_slot_res.reason_codes
+        assert _snapshot_state(ledger, holds=("hold-r15-t1", "hold-r15-t2")) == snap_before_wrong_slot
 
         # Post-slash equivocation dedupe test: prove swapped evidence AFTER slash fails COORDINATE_ALREADY_SIGNED!
         subj = digest_text(digest("wwaa-poc/v1/terms", b"r15-equiv"))
