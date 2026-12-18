@@ -240,6 +240,22 @@ class VerifiedApprovalCard:
         """True only when pending, unexpired, and verified against the logical clock."""
         return self.status == "PENDING" and not self.is_expired and not self.clock_unavailable
 
+    @property
+    def signed_payload_digest(self) -> str:
+        """Digest of the exact record passed to the cold device for signing.
+
+        Equals ``canonical_payload_digest`` for ``MANDATE_ISSUE``, ``EPOCH_BUMP``,
+        ``CLIENT_REBIND``, ``PROMOTION_APPROVAL``, and digest-only ``ACTION_APPROVAL``;
+        for ``action_intent``-backed ``ACTION_APPROVAL`` it is the digest of the
+        wrapping ``spine.owner_approval`` record.
+        """
+        if (
+            self.signed_record_type == self.canonical_payload_type
+            and self.signed_record == self.canonical_payload
+        ):
+            return self.canonical_payload_digest
+        return digest_text(record_digest(self.signed_record_type, self.signed_record))
+
 
 def _resolve_payload_type(kind: str, parsed: Mapping[str, Any]) -> str:
     schema = parsed.get("schema")
