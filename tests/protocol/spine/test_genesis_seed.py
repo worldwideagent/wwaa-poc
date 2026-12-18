@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 from wwaa_core.canonical import dumps, loads_strict
-from wwaa_core.dst import digest, digest_text, tag_for
+from wwaa_core.dst import digest, digest_text, object_digest, tag_for
 from wwaa_core.spine import MemoryClass, RevisionStatus, Store
 from wwaa_core.spine_bom import build, verify
 from wwaa_core.types.examples import D
@@ -44,7 +44,6 @@ def _load(store: Store, header: dict, payload: dict, *, seed_index: int = 0):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="CR-SPINE-01: no genesis-seeded revision loader or provenance status")
 def test_genesis_seed_verifies_and_bom_shows_genesis() -> None:
     store = Store()
     header, payload = _revision()
@@ -71,7 +70,6 @@ def test_genesis_seed_verifies_and_bom_shows_genesis() -> None:
     assert verify(manifest, store).checked_revisions == 2
 
 
-@pytest.mark.xfail(strict=True, reason="CR-SPINE-01: identical genesis seed loading is not idempotent")
 def test_same_genesis_seed_twice_is_noop() -> None:
     store = Store()
     header, payload = _revision()
@@ -86,7 +84,6 @@ def test_same_genesis_seed_twice_is_noop() -> None:
     assert len(store.events()) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="CR-SPINE-01: a seed index is not bound to one revision and genesis digest")
 def test_different_revision_or_digest_at_seed_index_is_refused() -> None:
     store = Store()
     header, payload = _revision()
@@ -103,7 +100,6 @@ def test_different_revision_or_digest_at_seed_index_is_refused() -> None:
         )
 
 
-@pytest.mark.xfail(strict=True, reason="CR-SPINE-01: genesis seeding must be restricted to Procedures")
 def test_genesis_seed_into_other_classes_is_refused() -> None:
     for spine_class in ("STATE", "INVARIANTS", "NOTES", "EPISODES"):
         store = Store()
@@ -113,7 +109,6 @@ def test_genesis_seed_into_other_classes_is_refused() -> None:
         assert store.position == 0
 
 
-@pytest.mark.xfail(strict=True, reason="CR-SPINE-01: a seed after normal operation must be refused")
 def test_genesis_seed_after_normal_operation_is_refused() -> None:
     store = Store()
     store.capture("object-1", {"value": 1}, capabilities={"ingest"})
@@ -123,7 +118,6 @@ def test_genesis_seed_after_normal_operation_is_refused() -> None:
     assert store.revisions(MemoryClass.PROCEDURES) == []
 
 
-@pytest.mark.xfail(strict=True, reason="CR-SPINE-01: forged genesis provenance is not checked")
 def test_forged_genesis_digest_fails_verification(tmp_path) -> None:
     path = tmp_path / "memory.sqlite"
     store = Store(path)
@@ -136,12 +130,17 @@ def test_forged_genesis_digest_fails_verification(tmp_path) -> None:
     raw = connection.execute("SELECT body_jcs FROM events WHERE position = 1").fetchone()[0]
     body = loads_strict(bytes(raw), reject_noncanonical=True)
     body["genesis_digest"] = D(1299)
-    connection.execute("UPDATE events SET body_jcs = ? WHERE position = 1", (dumps(body),))
+    event_digest = digest_text(object_digest("spine.memory_event", body))
+    connection.execute(
+        "UPDATE events SET body_jcs = ?, event_digest = ? WHERE position = 1",
+        (dumps(body), event_digest),
+    )
     connection.commit()
     connection.close()
 
     report = Store(path).verify_chain()
     assert not report.ok
+    assert "provenance" in report.error
 
 
 def test_existing_non_genesis_chain_verifies_unchanged() -> None:
@@ -151,3 +150,16 @@ def test_existing_non_genesis_chain_verifies_unchanged() -> None:
     assert first.status is RevisionStatus.CAPTURED
     assert second.status is RevisionStatus.CAPTURED
     assert store.verify_chain().ok
+
+
+def test_genesis_seed_export_replays_with_provenance() -> None:
+    store = Store()
+    header, payload = _revision()
+    revision = _load(store, header, payload)
+    exported = store.export_events()
+    replayed = Store.from_export(exported, lambda _epoch: None, ledger_epoch=0)
+
+    assert replayed.chain_head() == store.chain_head()
+    assert replayed.revision(revision.revision_id).status is RevisionStatus.GENESIS_SEEDED
+    assert replayed.head(MemoryClass.PROCEDURES, "module-1").revision_id == revision.revision_id
+    assert replayed.verify_chain().ok

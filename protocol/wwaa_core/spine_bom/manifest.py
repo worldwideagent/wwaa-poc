@@ -86,7 +86,7 @@ def build(
     """Build an immutable manifest, filling digests and statuses from ``store``.
 
     ``artifact`` needs a ``revision_id`` and may select kind ``ANSWER`` for an
-    Episode or ``PROCEDURE`` for a promoted Procedures revision. Dependencies
+    Episode or ``PROCEDURE`` for a promoted or genesis-seeded Procedures revision. Dependencies
     need ``revision_id``; issuer, edge, materiality, rights, and royalty default
     to the frozen record's ordinary values.
     """
@@ -350,8 +350,11 @@ def _check_artifact_rule(revision: Any, kind: str, *, verification: bool) -> Non
     expected = MemoryClass.PROCEDURES if kind == "PROCEDURE" else MemoryClass.EPISODES
     if revision.spine_class is not expected:
         raise error(f"artifact kind {kind} requires class {expected.value}")
-    if kind == "PROCEDURE" and revision.status is not RevisionStatus.PROMOTED:
-        raise error("PROCEDURE artifact must be PROMOTED at the declared position")
+    if kind == "PROCEDURE" and revision.status not in (
+        RevisionStatus.GENESIS_SEEDED,
+        RevisionStatus.PROMOTED,
+    ):
+        raise error("PROCEDURE artifact must be promoted or genesis-seeded at the declared position")
 
 
 def _check_reference(revision: Any, object_id: str, claimed_digest: str, label: str) -> None:
