@@ -699,6 +699,15 @@ class LedgerHoldResponse(_StrictLedgerModel):
     state: LedgerHoldStateName
     max_hold_epochs: IndexStr
     frozen_slices: list[LedgerFrozenSlice] = Field(default_factory=list)
+    bond_lien_released: AmountStr | None = Field(
+        default=None,
+        description=(
+            "The amount of the payee's bond lien released when this hold reached a "
+            "terminal state (HOLD_SETTLE, HOLD_RELEASE or the time-limit default), as "
+            "the ledger journal computed it (wwaa_ledger HoldResult.bond_release); null "
+            "while the hold is open or when the hold carried no lien."
+        ),
+    )
 
 
 class JournalEntryView(_StrictLedgerModel):
