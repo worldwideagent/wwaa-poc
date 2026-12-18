@@ -17,8 +17,6 @@ from urllib.parse import unquote
 import httpx
 from fastapi.testclient import TestClient
 from test_forms import _field
-from tests.stubnode import act1, build_act1_provider_stub_node, build_act1_stub_node
-from tests.stubnode.server import StubNode
 from wwaa_app_sdk import (
     ActionKind,
     AgentClient,
@@ -36,6 +34,9 @@ from wwaa_app_sdk import (
 from wwaaa_client.app import create_app
 from wwaaa_client.sdk_port import SdkLocalAgentPort
 from wwaaa_client.settings import Settings
+
+from tests.stubnode import act1, build_act1_provider_stub_node, build_act1_stub_node
+from tests.stubnode.server import StubNode
 
 _NODE = "http://sam-node:7100"
 _HOST = "http://alex-node:7100"
@@ -443,7 +444,9 @@ def test_checkout_lands_on_the_interim_receipt() -> None:
     with _guest(quote=True) as guest:
         _accept(guest)
         booking = _book(guest)
-        _host(guest, ActionKind.OBSERVE, "openstay:booking.observe", "r12-host-observe")
+        # The wire purpose is action:observe. openstay:booking.observe has a dot,
+        # so DraftIntentRequest rejects it, and the guest co-sign must match.
+        _host(guest, ActionKind.OBSERVE, "action:observe", "r12-host-observe")
         form = guest.client.get("/checkout/" + booking)
         posted = _post(guest.client, "/checkout/" + booking, form.text, follow=False)
         assert posted.status_code == 303, posted.text
@@ -474,7 +477,7 @@ def test_payee_release_shows_the_returned_hold_and_episodes() -> None:
     with _guest(quote=True, outer=_EpisodeRevisions) as guest:
         _accept(guest)
         booking = _book(guest)
-        _host(guest, ActionKind.OBSERVE, "openstay:booking.observe", "r12-settle-host")
+        _host(guest, ActionKind.OBSERVE, "action:observe", "r12-settle-host")
         form = guest.client.get("/checkout/" + booking)
         _post(guest.client, "/checkout/" + booking, form.text, follow=True)
         _host(guest, ActionKind.HOLD_RELEASE, "action:release", "r12-release")

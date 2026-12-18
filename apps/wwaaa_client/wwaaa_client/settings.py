@@ -5,6 +5,10 @@
 in-memory fixture runs and the page keeps its standalone banner. A token
 file, when set, wins over ``WWAA_APP_TOKEN``. A missing file means an empty
 token, not the fixture.
+
+``WWAA_INSPECTOR_ORIGIN`` is an optional origin for a plain link from a
+receipt to a ledger block. Empty means the page shows the block number the
+node reported and no link. This process does not fetch that origin.
 """
 
 from __future__ import annotations
@@ -30,6 +34,8 @@ class Settings:
     # Copied into a mandate request. Empty env values keep these defaults.
     mandate_limit: str = "600000000"
     mandate_duration_epochs: str = "168"
+    # Optional inspector origin. Empty hides the block link.
+    inspector_origin: str = ""
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -55,6 +61,7 @@ class Settings:
             public_origin=os.environ.get("WWAA_PUBLIC_ORIGIN", "http://guest.localhost:8081").strip(),
             mandate_limit=limit or "600000000",
             mandate_duration_epochs=window or "168",
+            inspector_origin=os.environ.get("WWAA_INSPECTOR_ORIGIN", "").strip(),
         )
 
     def node_label(self) -> str:

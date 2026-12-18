@@ -3,31 +3,29 @@
     <p>The node has no operation yet.</p>
   {% else %}
     <div class="agent-split">
-      <section class="pane draft-pane">
-        <h2>Unsigned draft</h2>
-        <p class="state-chip" data-state="DRAFT"><span class="mark" aria-hidden="true">{{ state_mark("DRAFT") }}</span> UNSIGNED</p>
-        <pre>{{ draft_text }}</pre>
-      </section>
       <section class="pane decision-pane">
-        <h2>Gate decision</h2>
+        <h2>Node status</h2>
         <p class="state-chip" data-state="{{ operation.decision }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.decision) }}</span> Decision {{ operation.decision }}</p>
         <p class="state-chip" data-state="{{ operation.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.stage) }}</span> Stage {{ operation.stage }}</p>
         {% if operation.sub_state %}
           <p class="state-chip" data-state="{{ operation.sub_state }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.sub_state) }}</span> Sub-state {{ operation.sub_state }}</p>
+        {% endif %}
+        {% if operation.signer_invoked and operation.stage == "UNKNOWN" %}
+          <p>The gate allowed this draft and the signer signed it once. The ledger's answer was lost; the node is checking, not retrying.</p>
         {% endif %}
         <p>Action {{ operation.action }}</p>
         <h3>Reason codes</h3>
         {% if operation.reason_codes %}
           <ul class="reasons">
             {% for code in operation.reason_codes %}
-              <li>{{ code }}</li>
+              <li>{{ code }}{% if reason_gloss(code) %}: {{ reason_gloss(code) }}{% endif %}</li>
             {% endfor %}
           </ul>
         {% else %}
           <p>No reason codes</p>
         {% endif %}
         <p>Signer calls {{ operation.signer_call_count }}</p>
-        <p>Node intent reference {{ operation.intent_ref }}</p>
+        <p>Node intent reference {{ short_id(operation.intent_ref) }} <details><summary>Show full id</summary>{{ operation.intent_ref }}</details></p>
         {% if operation.amount and operation.amount.display %}
           <p>Amount <span data-wwaa-amount="{{ operation.amount.display }}" data-wwaa-node-route="{{ operation.amount.route }}" data-wwaa-node-pointer="{{ operation.amount.pointer }}">{{ operation.amount.display }}</span></p>
         {% endif %}
@@ -52,7 +50,14 @@
         {% if show_trip_link %}
           <a class="btn secondary touch" href="/trips/{{ operation.operation_id }}">Trip timeline</a>
         {% endif %}
+        {% for link in sealed_links %}
+          <a class="btn secondary touch" href="/access/{{ link.sealed_id }}">Access code</a>
+        {% endfor %}
       </section>
+      <details class="pane draft-pane">
+        <summary>Unsigned draft · UNSIGNED</summary>
+        <pre>{{ draft_text }}</pre>
+      </details>
     </div>
   {% endif %}
 </div>

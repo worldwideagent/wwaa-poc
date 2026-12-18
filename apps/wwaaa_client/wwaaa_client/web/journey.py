@@ -17,11 +17,14 @@ from wwaaa_client.context import booking_context, checkout_context
 from wwaaa_client.port import EventPage, EventView, LocalAgentPort, OperationView, SealedView
 from wwaaa_client.proposer import PAYLOAD_CATALOGUE, Goal, ProposerResult, UntrustedItem, reveal_hidden_text
 from wwaaa_client.proposer.scripted import RAW_DRAFT_SUBMISSION_REQUIRED
+from wwaaa_client.sdk_port import NodeAccessError
 from wwaaa_client.web.flow import (
     booking_ready,
     feed,
     latest_operation,
+    offer_by_id,
     panel_context,
+    pin_quote_refs,
     port_of,
     proposer_of,
     quote_for_booking,
@@ -35,6 +38,22 @@ reads = APIRouter()
 writes = APIRouter(dependencies=[Depends(require_csrf)])
 
 _NO_STORE = {"Cache-Control": "no-store"}
+
+_KIND_WORDS = {
+    "operation.updated": "Booking status changed",
+    "sealed.received": "Sealed delivery arrived",
+    "hold.updated": "Hold updated",
+    "receipt.final": "Receipt ready",
+    "episode.captured": "Offer captured",
+    "notice.acceptance": "Terms pinned",
+    "request.quote": "Quote requested",
+    "request.observation": "Observation requested",
+    "request.evaluation": "Evaluation requested",
+    "request.sealed_delivery": "Delivery requested",
+}
+
+_NOT_FINAL = "Not opened: the stay payment is not final yet"
+_NO_DELIVERY = "No delivery for you here"
 
 
 @reads.get("/agent")
@@ -115,9 +134,31 @@ def agent_live(request: Request, cursor: str = "", op: str = "") -> Response:
 
 @reads.get("/trips")
 def trips(request: Request) -> Response:
-    """Event feed as a timeline. Stages come from the events, not a local clock."""
-    page = feed(port_of(request))
-    rows = [_row(event) for event in page.events]
+    """One row per booking. The link name is stable; the id is not the label."""
+    port = port_of(request)
+    page = feed(port)
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for event in page.events:
+        operation_id = event.operation_id or ""
+        if operation_id == "" or operation_id in seen or not valid_id(operation_id):
+            continue
+        operation = port.operation(operation_id)
+        if operation is None or operation.action != "PAY_HOLD":
+            continue
+        seen.add(operation_id)
+        title, host = _booking_names(port, operation)
+        rows.append(
+            {
+                "kind": _kind_word(event.kind),
+                "stage": operation.stage,
+                "summary": cap_text(title),
+                "operation_id": operation_id,
+                "title": cap_text(title),
+                "host": host,
+                "link": "Open booking",
+            }
+        )
     return render_page(request, "trips.html", title="Trips", rows=rows)
 
 
@@ -127,13 +168,20 @@ def trip_detail(request: Request, operation_id: str) -> Response:
     operation, page = _loaded(request, operation_id)
     if operation is None or page is None:
         return _missing(request, "Trip", "The node has no operation for that id.")
+    port = port_of(request)
+    title, host = _booking_names(port, operation)
+    holds = ()
+    if operation.term_cid and operation.stage in {"CONFIRMED", "SETTLED"}:
+        holds = tuple(row for row in port.holds() if row.term_cid == operation.term_cid)
     return render_page(
         request,
         "trip.html",
         title="Trip",
-        rows=[_row(event) for event in page.events if event.operation_id == operation_id],
-        sealed_ids=_sealed_ids(page),
-        has_receipt=port_of(request).receipt(operation_id) is not None,
+        title_text=cap_text(title),
+        host_id=host,
+        holds=holds,
+        rows=[_timeline_row(event, operation.stage) for event in page.events if event.operation_id == operation_id],
+        has_receipt=port.receipt(operation_id) is not None,
         ready=booking_ready(operation),
         **panel_context(
             operation,
@@ -141,6 +189,7 @@ def trip_detail(request: Request, operation_id: str) -> Response:
             live_path=f"/trips/{operation.operation_id}/live?",
             cursor=page.next_cursor,
             show_trip_link=False,
+            sealed_links=_sealed_for(page, operation),
         ),
     )
 
@@ -155,6 +204,8 @@ def trip_live(request: Request, operation_id: str, cursor: str = "") -> Response
     if _quiet(cursor, page.events, page.next_cursor):
         return Response(status_code=204)
     operation = port.operation(operation_id)
+    whole = feed(port)
+    sealed = _sealed_for(whole, operation) if operation is not None else ()
     context = _fragment_context(
         request,
         panel_context(
@@ -163,6 +214,7 @@ def trip_live(request: Request, operation_id: str, cursor: str = "") -> Response
             live_path="/trips/" + operation_id + "/live?",
             cursor=page.next_cursor,
             show_trip_link=False,
+            sealed_links=sealed,
         ),
     )
     return render_fragment("operation_panel.html", **context)
@@ -201,8 +253,15 @@ def open_access(request: Request, sealed_id: str) -> Response:
     port = port_of(request)
     current = port.sealed(sealed_id)
     if current is None:
-        return _access_response(request, None, sealed_id)
-    port.open_sealed(sealed_id, idempotency_key=key)
+        return _access_response(request, None, sealed_id, message=_NO_DELIVERY)
+    try:
+        port.open_sealed(sealed_id, idempotency_key=key)
+    except NodeAccessError as exc:
+        if exc.status_code == 503:
+            return _access_response(request, current, sealed_id, message=_NOT_FINAL)
+        if exc.status_code == 404:
+            return _access_response(request, None, sealed_id, message=_NO_DELIVERY)
+        raise
     response = redirect_local("/access/" + sealed_id)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -214,12 +273,19 @@ def checkout_get(request: Request, operation_id: str) -> Response:
     operation = _operation(request, operation_id)
     if operation is None:
         return _missing(request, "Checkout", "The node has no operation for that id.")
+    port = port_of(request)
+    quote = quote_for_booking(port, operation)
+    stay = quote.price if quote is not None else None
+    refundable = quote.refundable_hold if quote is not None else None
     return render_page(
         request,
         "checkout.html",
         title="Checkout",
         operation=operation,
         ready=booking_ready(operation),
+        watermark=port.principal().watermark,
+        stay=stay,
+        refundable=refundable,
     )
 
 
@@ -257,8 +323,10 @@ def checkout_post(request: Request, operation_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Checkout", f"No draft was submitted. {detail}")
-    submit_prepared(port, result.draft, key)
-    return redirect_local(f"/receipts/{operation.operation_id}")
+    observed = submit_prepared(port, pin_quote_refs(result.draft, quote), key)
+    if not valid_id(observed.operation_id):
+        return _missing(request, "Checkout", "The node returned an operation id this app will not open.")
+    return redirect_local(f"/receipts/{operation.operation_id}?checkout={observed.operation_id}")
 
 
 @reads.get("/receipts/{operation_id}")
@@ -266,10 +334,23 @@ def receipt_page(request: Request, operation_id: str) -> Response:
     """Amounts, fee lines, and the bill of materials, as the node stored them."""
     if not valid_id(operation_id):
         return _missing(request, "Receipt", "The node has no receipt for that id.")
-    receipt = port_of(request).receipt(operation_id)
+    port = port_of(request)
+    receipt = port.receipt(operation_id)
     if receipt is None:
         return _missing(request, "Receipt", "The node has no receipt for that id.")
-    return render_page(request, "receipt.html", title="Receipt", receipt=receipt)
+    checkout_id = request.query_params.get("checkout", "")
+    checkout_operation = port.operation(checkout_id) if valid_id(checkout_id) else None
+    origin = request.app.state.settings.inspector_origin.strip().rstrip("/")
+    block = receipt.verified_block or receipt.booked_block
+    inspector_href = origin + "/blocks/" + block if origin and block else ""
+    return render_page(
+        request,
+        "receipt.html",
+        title="Receipt",
+        receipt=receipt,
+        checkout_operation=checkout_operation,
+        inspector_href=inspector_href,
+    )
 
 
 def _agent_operation(port: LocalAgentPort, page: EventPage, op: str) -> OperationView | None:
@@ -346,22 +427,46 @@ def _fragment_context(request: Request, context: dict[str, object]) -> dict[str,
     return context
 
 
-def _row(event: EventView) -> dict[str, str]:
+def _kind_word(kind: str) -> str:
+    """Plain words for an event kind. An unknown kind keeps its token, with spaces."""
+    return _KIND_WORDS.get(kind, kind.replace(".", " ").replace("_", " "))
+
+
+def _timeline_row(event: EventView, stage: str) -> dict[str, str]:
+    """Timeline stage is the operation's stage, not the dispatch-time event."""
     return {
-        "kind": event.kind,
-        "stage": event.stage or "",
+        "kind": _kind_word(event.kind),
+        "stage": stage,
         "summary": cap_text(event.summary),
         "operation_id": event.operation_id or "",
         "sealed_id": event.sealed_id or "",
     }
 
 
-def _sealed_ids(page: EventPage) -> list[str]:
-    found: list[str] = []
+def _booking_names(port: LocalAgentPort, operation: OperationView) -> tuple[str, str]:
+    """Listing title and host account from the quote this booking named."""
+    quote = quote_for_booking(port, operation)
+    if quote is None:
+        return "", ""
+    offer = offer_by_id(port, quote.offer_id)
+    if offer is None:
+        return "", quote.recipient_authority_id
+    return offer.title, offer.counterparty_id or quote.recipient_authority_id
+
+
+def _sealed_for(page: EventPage, operation: OperationView) -> tuple[dict[str, str], ...]:
+    """Sealed deliveries whose term matches this booking. One link each."""
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
     for event in page.events:
-        if event.sealed_id and event.sealed_id not in found:
-            found.append(event.sealed_id)
-    return found
+        sealed_id = event.sealed_id or ""
+        if event.kind != "sealed.received" or sealed_id == "" or sealed_id in seen:
+            continue
+        if operation.term_cid and event.term_cid != operation.term_cid:
+            continue
+        seen.add(sealed_id)
+        found.append({"sealed_id": sealed_id})
+    return tuple(found)
 
 
 def _loaded(request: Request, operation_id: str) -> tuple[OperationView | None, EventPage | None]:
@@ -377,14 +482,25 @@ def _operation(request: Request, operation_id: str) -> OperationView | None:
     return port_of(request).operation(operation_id)
 
 
-def _access_response(request: Request, sealed: SealedView | None, sealed_id: str) -> Response:
+def _access_response(
+    request: Request,
+    sealed: SealedView | None,
+    sealed_id: str,
+    message: str = "",
+) -> Response:
     opened = False
-    plaintext = ""
+    secret = ""
+    sender = ""
+    title_text = ""
+    disclosure = ""
     known = sealed is not None
     shown_id = sealed_id
     if sealed is not None:
-        opened = bool(sealed.opened and sealed.plaintext)
-        plaintext = cap_text(sealed.plaintext or "")
+        opened = bool(sealed.opened and (sealed.secret or sealed.plaintext))
+        secret = cap_text(sealed.secret or sealed.plaintext or "")
+        sender = sealed.sender
+        title_text = cap_text(sealed.title)
+        disclosure = cap_text(sealed.disclosure)
         shown_id = sealed.sealed_id
     return render_page(
         request,
@@ -394,8 +510,12 @@ def _access_response(request: Request, sealed: SealedView | None, sealed_id: str
         hx_history=opened,
         known=known,
         opened=opened,
-        plaintext=plaintext,
+        secret=secret,
+        sender=sender,
+        title_text=title_text,
+        disclosure=disclosure,
         sealed_id=shown_id,
+        message=message,
     )
 
 

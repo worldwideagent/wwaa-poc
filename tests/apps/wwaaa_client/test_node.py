@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import re
 import threading
-import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -67,14 +66,6 @@ _DOMAIN_WORDS = (
     "flat",
 )
 _SKIP_KEYS = frozenset({"app_terms", "asset_id"})
-
-# Pinned terms expose per-hold previews and all_in_total, not those two aggregates.
-CHANGE_REQUEST_QUOTE = (
-    "CHANGE REQUEST: PinnedTermsResponse has protocol_terms.price, protocol_terms.holds, "
-    "hold_previews principal_amount, carry_amount and locked_amount, and all_in_total. "
-    "It has no single refundable_hold and no single carry_buffer. The adapter does not "
-    "add the per-hold carry figures, and those two quote labels are omitted in node mode."
-)
 
 _NODE = "http://sam-node:7100"
 _LISTING = "listing-alex-flat-1"
@@ -381,29 +372,26 @@ def test_guest_act1_through_the_pages() -> None:
         assert quote is not None
         assert quote.price.amount == act1.ACT1_PRIMARY_PRINCIPAL
         assert quote.total_to_lock.amount == act1.ACT1_TOTAL_LOCKED
-        assert quote.refundable_hold is None
-        assert quote.carry_buffer is None
+        assert quote.refundable_hold is not None
+        assert quote.carry_buffer is not None
         assert quote.episode_id == act1.ACT1_QUOTE_EPISODE_DIGEST
         preview_amounts = {
             act1.ACT1_PRIMARY_PRINCIPAL,
-            act1.ACT1_PRIMARY_CARRY,
-            act1.ACT1_PRIMARY_LOCKED,
             act1.ACT1_SECONDARY_PRINCIPAL,
-            act1.ACT1_SECONDARY_CARRY,
-            act1.ACT1_SECONDARY_LOCKED,
         }
         assert {line.amount.amount for line in quote.lock_lines} == preview_amounts
-        for line in (quote.price, quote.total_to_lock):
+        for line in (quote.price, quote.total_to_lock, quote.refundable_hold, quote.carry_buffer):
             _shown(line.display, quote_page.text)
         for line in quote.lock_lines:
             assert line.label in quote_page.text
             _shown(line.amount.display, quote_page.text)
-        # The all-in display contains the characters of a summed-carry figure.
-        # Removing the node's all-in string leaves that sum off the page.
-        without_total = quote_page.text.replace(quote.total_to_lock.display, "")
-        assert "0.391598" not in without_total
-        assert "Refundable hold" not in quote_page.text
-        assert "Carry buffer" not in quote_page.text
+        # The carry-buffer display is the node's aggregate. Stripping that and the
+        # all-in string leaves the summed-carry digits off the page.
+        without_named = quote_page.text.replace(quote.total_to_lock.display, "")
+        without_named = without_named.replace(quote.carry_buffer.display, "")
+        assert "0.391598" not in without_named
+        assert "Refundable hold" in quote_page.text
+        assert "Carry buffer" in quote_page.text
         assert "http://" not in quote_page.text
 
         booked = _post(client, "/quotes/" + _LISTING + "/book", quote_page.text)
@@ -413,7 +401,7 @@ def test_guest_act1_through_the_pages() -> None:
         assert "Decision INDETERMINATE" in booked.text
         assert "Stage UNKNOWN" in booked.text
         assert "EFFECT_UNKNOWN" in booked.text
-        assert "Signer calls true" in booked.text
+        assert "Signer calls 1" in booked.text
         assert "Status unknown: checking, not retrying" in booked.text
         operation = port.operation(op_id)
         assert operation is not None
@@ -454,17 +442,6 @@ def test_guest_act1_through_the_pages() -> None:
         assert "static, not person-bound" in shown.text
         assert "http://" not in shown.text
 
-        # The inbox answers request.observation before the guest checks out.
-        observed_final = False
-        for _ in range(40):
-            with AgentClient(base_url=_NODE, token=stub.token, transport=stub.transport()) as side:
-                kinds = [str(event.kind) for event in side.get_events(wait_ms=0, limit=50).events]
-            if "receipt.final" in kinds:
-                observed_final = True
-                break
-            time.sleep(0.05)
-        assert observed_final
-
         checkout = client.get("/checkout/" + op_id)
         receipt_page = _post(client, "/checkout/" + op_id, checkout.text)
         assert "/receipts/" + op_id in str(receipt_page.url)
@@ -472,23 +449,24 @@ def test_guest_act1_through_the_pages() -> None:
         assert receipt is not None
         assert receipt.net_cost is not None
         assert receipt.net_cost.route == "GET /agent/v1/events"
-        labelled = {line.label: line.amount for line in receipt.amounts + receipt.held}
-        amount_labels = [line.label for line in receipt.amounts]
-        assert len(amount_labels) == len(set(amount_labels))
+        detail = {line.label: line.amount for line in receipt.detail_lines}
+        assert len(detail) == len(receipt.detail_lines)
         primary = "principal_amount " + act1.ACT1_HOLD_PRIMARY_ID
-        assert labelled[primary].amount == act1.ACT1_PRIMARY_PRINCIPAL
-        assert labelled["carry_amount " + act1.ACT1_HOLD_PRIMARY_ID].amount == act1.ACT1_PRIMARY_CARRY
-        assert labelled["locked_amount " + act1.ACT1_HOLD_PRIMARY_ID].amount == act1.ACT1_PRIMARY_LOCKED
-        assert labelled["live_amount " + act1.ACT1_HOLD_SECONDARY_ID].amount == "0"
-        assert labelled["exposure"].amount == act1.ACT1_TOTAL_LOCKED
+        assert detail[primary].amount == act1.ACT1_PRIMARY_PRINCIPAL
+        assert detail["carry_amount " + act1.ACT1_HOLD_PRIMARY_ID].amount == act1.ACT1_PRIMARY_CARRY
+        assert detail["locked_amount " + act1.ACT1_HOLD_PRIMARY_ID].amount == act1.ACT1_PRIMARY_LOCKED
+        assert detail["live_amount " + act1.ACT1_HOLD_SECONDARY_ID].amount == "0"
+        assert "exposure" not in {line.label for line in receipt.held}
+        payees = [line for line in receipt.amounts if line.label == "counterparty proceeds"]
+        assert len(payees) == 1
         assert "Net cost" in receipt_page.text
-        for line in receipt.amounts + receipt.fee_lines + receipt.held:
+        for line in receipt.amounts + receipt.fee_lines + receipt.held + receipt.detail_lines:
             _shown(line.amount.display, receipt_page.text)
         _shown(receipt.net_cost.display, receipt_page.text)
         assert receipt.bom.bom_revision_digest == act1.ACT1_BOM_DIGEST
         assert receipt.bom.completeness_label == "COMPLETE_FOR_DECLARED_CLOSURE"
-        assert "DERIVED_FROM ep-offer-1 ESSENTIAL" in receipt_page.text
-        assert "SUPPORTS ep-quote-1 ESSENTIAL" in receipt_page.text
+        assert "Episodes ep-offer-1 offer" in receipt_page.text
+        assert "Episodes ep-quote-1 quote" in receipt_page.text
         assert receipt.bom.mandate_id == "mandate-act1-sam"
         assert "http://" not in receipt_page.text
 
@@ -500,23 +478,22 @@ def test_guest_act1_through_the_pages() -> None:
             assert quote.price.display == pinned.protocol_terms.price_display
             assert quote.total_to_lock.amount == pinned.all_in_total.amount
             assert quote.total_to_lock.display == pinned.all_in_total.amount_display
-            node_preview: list[str] = []
-            node_displays: list[str] = []
-            for preview in pinned.hold_previews:
-                node_preview.extend([preview.principal_amount, preview.carry_amount, preview.locked_amount])
-                node_displays.extend(
-                    [
-                        preview.principal_amount_display,
-                        preview.carry_amount_display,
-                        preview.locked_amount_display,
-                    ]
-                )
-            assert sorted(line.amount.amount for line in quote.lock_lines) == sorted(node_preview)
-            assert [line.amount.display for line in quote.lock_lines] == node_displays
+            assert quote.refundable_hold is not None
+            assert quote.carry_buffer is not None
+            assert quote.refundable_hold.amount == pinned.refundable_hold_principal
+            assert quote.refundable_hold.display == pinned.refundable_hold_principal_display
+            assert quote.carry_buffer.amount == pinned.carry_buffer_total
+            assert quote.carry_buffer.display == pinned.carry_buffer_total_display
+            assert [line.amount.amount for line in quote.lock_lines] == [
+                preview.principal_amount for preview in pinned.hold_previews
+            ]
+            assert [line.amount.display for line in quote.lock_lines] == [
+                preview.principal_amount_display for preview in pinned.hold_previews
+            ]
             feed = side.get_events(wait_ms=0, limit=50)
             assert feed.has_more is False
             finals = [event for event in feed.events if event.kind == "receipt.final"]
-            assert len(finals) == 2
+            assert len(finals) == 1
             for final in finals:
                 assert final.payload["payer_net_cost"] == act1.ACT1_PAYER_NET_COST
                 assert isinstance(final.payload["payer_net_cost_display"], str)
@@ -526,6 +503,13 @@ def test_guest_act1_through_the_pages() -> None:
             assert receipt.net_cost.display == latest.payload["payer_net_cost_display"]
             assert receipt.net_cost.amount == latest.payload["payer_net_cost"]
             assert receipt.net_cost.pointer == f"/events/{latest_index}/payload/payer_net_cost_display"
+            story_words = {
+                "payee_amount": "counterparty proceeds",
+                "demurrage": "demurrage to commons",
+                "rebate": "carry rebate",
+                "returned": "refundable hold returned",
+            }
+            seen_payee = False
             for index, event in enumerate(feed.events):
                 if str(event.kind) != "hold.updated" or event.operation_id != latest.operation_id:
                     continue
@@ -535,24 +519,30 @@ def test_guest_act1_through_the_pages() -> None:
                     display = event.payload.get(field + "_display")
                     if not isinstance(display, str):
                         continue
-                    line = labelled[f"{field} {hold_id}"]
-                    assert line.display == display
-                    assert line.amount == event.payload[field]
-                    assert line.route == "GET /agent/v1/events"
-                    assert line.pointer == f"/events/{index}/payload/{field}_display"
+                    pointer = f"/events/{index}/payload/{field}_display"
+                    if field == "payee_amount" and seen_payee:
+                        assert all(line.amount.pointer != pointer for line in receipt.amounts)
+                        continue
+                    matches = [line for line in receipt.amounts if line.amount.pointer == pointer]
+                    assert len(matches) == 1
+                    line = matches[0]
+                    assert line.label == story_words[field]
+                    assert line.amount.display == display
+                    assert line.amount.amount == event.payload[field]
+                    assert line.amount.route == "GET /agent/v1/events"
+                    if field == "payee_amount":
+                        seen_payee = True
                 # The event repeats principal and locked. Those figures stay on the hold row.
                 for field in ("principal_amount", "locked_amount"):
                     display = event.payload.get(field + "_display")
                     assert isinstance(display, str)
                     event_pointer = f"/events/{index}/payload/{field}_display"
-                    held_line = labelled[f"{field} {hold_id}"]
+                    held_line = detail[f"{field} {hold_id}"]
                     assert held_line.display == display
                     assert held_line.route == "GET /agent/v1/holds"
                     assert held_line.pointer != event_pointer
-                    assert all(
-                        line.amount.pointer != event_pointer
-                        for line in receipt.amounts + receipt.fee_lines + receipt.held
-                    )
+                    shown_lines = receipt.amounts + receipt.fee_lines + receipt.held + receipt.detail_lines
+                    assert all(line.amount.pointer != event_pointer for line in shown_lines)
             allocation = side.get_allocation(act1.ACT1_ALLOCATION_DIGEST)
             assert [line.amount.display for line in receipt.fee_lines] == [
                 allocation.gross_amount_display,
@@ -571,11 +561,11 @@ def test_guest_act1_through_the_pages() -> None:
                 assert line.amount.route == "GET /agent/v1/allocations/" + act1.ACT1_ALLOCATION_DIGEST
             node_holds = side.list_holds().holds
             for index, row in enumerate(node_holds):
-                assert labelled["principal_amount " + row.hold_id].display == row.principal_amount_display
-                assert labelled["principal_amount " + row.hold_id].pointer == f"/holds/{index}/principal_amount_display"
-                assert labelled["locked_amount " + row.hold_id].display == row.locked_amount_display
-                assert labelled["locked_amount " + row.hold_id].pointer == f"/holds/{index}/locked_amount_display"
-                assert labelled["live_amount " + row.hold_id].display == row.live_amount_display
+                assert detail["principal_amount " + row.hold_id].display == row.principal_amount_display
+                assert detail["principal_amount " + row.hold_id].pointer == f"/holds/{index}/principal_amount_display"
+                assert detail["locked_amount " + row.hold_id].display == row.locked_amount_display
+                assert detail["locked_amount " + row.hold_id].pointer == f"/holds/{index}/locked_amount_display"
+                assert detail["live_amount " + row.hold_id].display == row.live_amount_display
             pays = [
                 item
                 for item in side.list_operations().operations
@@ -601,6 +591,7 @@ def test_guest_act1_through_the_pages() -> None:
     params = pay[0]["proposed_params"]
     assert isinstance(params, dict)
     assert params["in_reply_to"] == act1.ACT1_QUOTE_EPISODE_DIGEST
+    assert params.get("app_terms") is None
     assert pay[0]["purpose"] == "action:pay_hold"
 
 
@@ -669,7 +660,7 @@ def test_injected_draft_is_shown_as_deny() -> None:
     assert "ACTION_NOT_IN_MANDATE" in booked.text
     assert "TRANSFER" in booked.text
     assert "attacker_key" in booked.text
-    assert "Signer calls false" in booked.text
+    assert "Signer calls 0" in booked.text
     assert "http://" not in booked.text
     assert _leaks(recorder) == []
     kinds = [body.get("action_kind") for body in _json_bodies(recorder)]
@@ -718,7 +709,7 @@ def test_answer_request_is_unsigned_and_a_deadline_does_not_accept() -> None:
 
 
 def test_feed_delivers_a_request_event() -> None:
-    """Hold confirmation puts request.observation on the feed the poller answers."""
+    """Hold confirmation puts request.observation on the feed. Checkout submits it."""
     stub = build_act1_stub_node(simulate_lost_ack=False)
     with AgentClient(base_url=_NODE, token=stub.token, transport=stub.transport()) as client:
         pay = client.submit_draft(
@@ -741,9 +732,8 @@ def test_feed_delivers_a_request_event() -> None:
     assert observed[0].term_cid == act1.ACT1_TERM_CID
 
 
-@pytest.mark.xfail(strict=True, reason=CHANGE_REQUEST_QUOTE)
 def test_node_quote_exposes_one_carry_buffer() -> None:
-    """The quote screen would show one carry buffer if the node sent that field."""
+    """The quote shows one refundable hold and one carry buffer from the node."""
     stub = build_act1_stub_node()
     port, _recorder = _bind(stub)
     with TestClient(create_app(port, _settings(stub.token))) as client:
