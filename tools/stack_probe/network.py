@@ -13,11 +13,9 @@ from tools.stack_probe.core import (
     endpoint_address,
     exec_json,
     failures,
-    is_stub,
     listener_port,
     outcome,
     running_containers,
-    stub_reasons,
 )
 
 
@@ -35,10 +33,10 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
     running = running_containers(access)
     services = manifest.get("services") or {}
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     cells = 0
     for source_name, source_doc in sorted(running.items()):
-        if not actual_networks(source_doc) or is_stub(manifest, source_name):
+        if not actual_networks(source_doc):
             continue
         source_networks = set(_source_networks(manifest, source_name))
         source_container = str(source_doc.get("Name") or "").lstrip("/") or source_name
@@ -53,7 +51,7 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
                 for endpoint_listener in endpoint.get("listeners") or []:
                     allowed.add((endpoint_ip, listener_port(endpoint_listener, opts)))
         for target_name, _target_doc in sorted(running.items()):
-            if target_name == source_name or is_stub(manifest, target_name):
+            if target_name == source_name:
                 continue
             target_service = services.get(target_name) or {}
             for item in target_service.get("endpoints") or []:
@@ -120,10 +118,10 @@ def no_default_routes(access: StackAccess, manifest: Dict, options: Optional[Sta
     opts = _options(options)
     running = running_containers(access)
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     checked = 0
     for name, document in sorted(running.items()):
-        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document) or is_stub(manifest, name):
+        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document):
             continue
         container = str(document.get("Name") or "").lstrip("/") or name
         answer, error = exec_json(access, container, snippets.ROUTES)
@@ -149,10 +147,10 @@ def egress_connect(access: StackAccess, manifest: Dict, options: Optional[StackP
         return outcome(8, "reachability.egress-connect", NOT_RUN, "--egress-connect was not selected", opts)
     running = running_containers(access)
     problems = []
-    unavailable = stub_reasons(manifest, running)
+    unavailable = []
     checked = 0
     for name, document in sorted(running.items()):
-        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document) or is_stub(manifest, name):
+        if name in ("edge-proxy", "ollama-gateway") or not actual_networks(document):
             continue
         container = str(document.get("Name") or "").lstrip("/") or name
         answer, error = exec_json(

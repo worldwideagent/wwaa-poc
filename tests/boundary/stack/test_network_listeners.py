@@ -17,11 +17,7 @@ LISTENER_PROBES = (
 @pytest.mark.parametrize("name", NETWORK_PROBES + LISTENER_PROBES)
 def test_clean_network_and_listeners(name):
     result = run_probe(clean_stack(), name)
-    if name in ("reachability.matrix", "reachability.no-default-routes"):
-        assert result.status == "NOT_RUN", result.detail
-        assert "Milestone M4 service" in result.detail
-    else:
-        assert result.status == "PASS", result.detail
+    assert result.status == "PASS", result.detail
 
 
 def test_app_can_connect_to_other_apps_node_fails():
@@ -69,6 +65,15 @@ def test_name_connect_to_undeclared_listener_fails():
     assert "7100" in result.detail
 
 
+@pytest.mark.parametrize("service", ["watchtower", "redteam-actor"])
+def test_default_route_in_stub_fails(service):
+    stack = clean_stack()
+    stack.default_routes.add(service)
+    result = run_probe(stack, "reachability.no-default-routes")
+    assert result.status == "FAIL"
+    assert service in result.detail
+
+
 @pytest.mark.parametrize("service", ["sam-node", "alex-node"])
 def test_default_route_in_node_fails(service):
     stack = clean_stack()
@@ -82,8 +87,7 @@ def test_clean_optional_egress_connect():
     stack = clean_stack()
     stack.options.egress_connect = True
     result = run_probe(stack, "reachability.egress-connect")
-    assert result.status == "NOT_RUN"
-    assert "redteam-actor package not yet merged" in result.detail
+    assert result.status == "PASS", result.detail
 
 
 def test_ollama_profile_is_named_egress_exception():
@@ -91,11 +95,11 @@ def test_ollama_profile_is_named_egress_exception():
     stack.add_profile("ollama-gateway")
     assert run_probe(stack, "topology.networks").status == "PASS"
     result = run_probe(stack, "reachability.no-default-routes")
-    assert result.status == "NOT_RUN"
+    assert result.status == "PASS", result.detail
     assert "ollama-gateway has default route" not in result.detail
     stack.options.egress_connect = True
     stack.open_cells.add(("ollama-gateway", "192.0.2.1", 80))
-    assert run_probe(stack, "reachability.egress-connect").status == "NOT_RUN"
+    assert run_probe(stack, "reachability.egress-connect").status == "PASS"
 
 
 def test_llm_out_without_ollama_profile_fails():
