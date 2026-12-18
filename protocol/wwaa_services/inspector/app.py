@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as RoutePath
@@ -22,7 +22,7 @@ from .anchors import VerificationAnchors
 from .journal import format_amount, matching_transactions, summarize_journal
 from .readers import collect_hooks, unavailable_status
 from .security import install_security
-from .verification import block_sequence, signature_rows, tampered_checkpoint, verify_block
+from .verification import block_sequence, signature_rows, tampered_checkpoint, tampered_vote, verify_block
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _JOURNAL_PAGE_SIZE = 100
@@ -229,13 +229,14 @@ def create_app(
         request: Request,
         seq: int = RoutePath(ge=0),
         tampered: bool = Query(default=False),
+        mode: Literal["body", "vote"] = Query(default="body"),
     ) -> Response:
         block, previous = checkpoint_with_previous(seq)
         report = verify_block(
             block,
             previous=previous,
             anchors=app.state.anchors,
-            tampered=tampered,
+            tampered=mode if tampered else False,
         )
         return render(
             request,
@@ -246,7 +247,13 @@ def create_app(
                 "report": report,
                 "signatures": signature_rows(block),
                 "validator_set": app.state.anchors.validator_set if app.state.anchors else None,
-                "altered": tampered_checkpoint(block) if tampered else None,
+                "altered": (
+                    tampered_checkpoint(block)
+                    if tampered and mode == "body"
+                    else tampered_vote(block)
+                    if tampered
+                    else None
+                ),
             },
         )
 

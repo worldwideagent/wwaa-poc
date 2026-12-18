@@ -74,6 +74,11 @@ class NodeStore:
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA synchronous = FULL")
         self._conn.executescript(NODE_SCHEMA_SQL)
+        event_cols = {
+            str(r["name"]) for r in self._conn.execute("PRAGMA table_info(events)").fetchall()
+        }
+        if "dispute_json" not in event_cols:
+            self._conn.execute("ALTER TABLE events ADD COLUMN dispute_json TEXT")
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
@@ -794,17 +799,19 @@ class NodeStore:
         term_cid: str | None = None,
         sealed_id: str | None = None,
         deadline: str | None = None,
+        dispute: Mapping[str, Any] | None = None,
         payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self.write_tx():
             row = self._conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM events").fetchone()
             next_seq = int(row["m"]) + 1
             event_id = f"evt-{next_seq}"
+            dispute_dict = None if dispute is None else dict(dispute)
             self._conn.execute(
                 "INSERT INTO events("
                 "seq, event_id, kind, operation_id, episode_id, term_cid, sealed_id, "
-                "verification_json, deadline, payload_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "verification_json, deadline, dispute_json, payload_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     next_seq,
                     event_id,
@@ -815,6 +822,7 @@ class NodeStore:
                     sealed_id,
                     json.dumps(dict(verification), sort_keys=True),
                     deadline,
+                    None if dispute_dict is None else json.dumps(dispute_dict, sort_keys=True),
                     json.dumps(dict(payload or {}), sort_keys=True),
                 ),
             )
@@ -828,6 +836,7 @@ class NodeStore:
                 "sealed_id": sealed_id,
                 "verification": dict(verification),
                 "deadline": deadline,
+                "dispute": dispute_dict,
                 "payload": dict(payload or {}),
             }
 
@@ -863,6 +872,9 @@ class NodeStore:
                     "sealed_id": r["sealed_id"],
                     "verification": json.loads(str(r["verification_json"])),
                     "deadline": r["deadline"],
+                    "dispute": (
+                        None if r["dispute_json"] is None else json.loads(str(r["dispute_json"]))
+                    ),
                     "payload": json.loads(str(r["payload_json"])),
                 }
                 for r in page_rows
@@ -1693,6 +1705,14 @@ class NodeStore:
                 (allocation_digest,),
             ).fetchone()
             return None if row is None else json.loads(str(row["allocation_json"]))
+
+    def list_royalty_allocations(self) -> list[dict[str, Any]]:
+        """Return all stored royalty allocation rows in insertion order."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT allocation_json FROM royalty_allocations ORDER BY rowid ASC"
+            ).fetchall()
+            return [json.loads(str(r["allocation_json"])) for r in rows]
 
 
 __all__ = [

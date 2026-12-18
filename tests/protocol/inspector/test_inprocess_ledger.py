@@ -24,8 +24,15 @@ def test_ledger_pages_use_real_finalized_journal_and_block(live_ledger: InProces
         tampered = client.get("/blocks/0/verify?tampered=true")
         assert tampered.status_code == 200
         assert "FAIL · at least one named check failed" in tampered.text
-        assert "validator signatures and quorum" in tampered.text
-        assert "cryptographic signature verification failed" in tampered.text
+        assert "checkpoint body digest" in tampered.text
+        assert "declared body_digest does not match recomputed checkpoint body digest" in tampered.text
+
+        rejected = client.get("/blocks/0/verify?tampered=true&mode=vote")
+        assert rejected.status_code == 200
+        assert "PASS · checkpoint and chain link verified" in rejected.text
+        assert "2 valid distinct votes; threshold 2" in rejected.text
+        assert "1 vote rejected: validator-" in rejected.text
+        assert "cryptographic signature verification failed" in rejected.text
 
         for path in ("/ledger/accounts", "/ledger/journal"):
             response = client.get(path)

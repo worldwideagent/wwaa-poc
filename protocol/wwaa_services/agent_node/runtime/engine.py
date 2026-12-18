@@ -18,13 +18,14 @@ from typing import Any
 import httpx
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker.budget import BudgetKey, in_flight_for, spent_for
-from wwaa_core.canonical import dumps, format_index, parse_amount
+from wwaa_core.canonical import dumps, format_index, parse_amount, parse_index
 from wwaa_core.demurrage_q64 import Account, value_at
-from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
-from wwaa_core.spine import ChainHead
+from wwaa_core.spine import ChainHead, MemoryClass
 from wwaa_core.spine import Store as SpineStore
 from wwaa_core.types import validate
+from wwaa_core.vouch.royalty import PolicyWeight, largest_remainder
 
 from wwaa_services.agent_node.api_contract import (
     API_VERSION,
@@ -46,8 +47,11 @@ from wwaa_services.agent_node.api_contract import (
     BundleImportsListResponse,
     BundleResponse,
     CallerAuth,
+    DisputeNoticeProjection,
     DraftDecisionResponse,
     DraftIntentRequest,
+    EarningsPayeeTotal,
+    EarningsResponse,
     EpisodeIngestRequest,
     EpisodeIngestResponse,
     EventFeedResponse,
@@ -70,6 +74,7 @@ from wwaa_services.agent_node.api_contract import (
     PromotionProposalResponse,
     ReconcileRequest,
     RoyaltyPolicyResponse,
+    RoyaltySplitWeight,
     SealedCreateRequest,
     SealedCreateResponse,
     SealedOpenRequest,
@@ -389,9 +394,15 @@ class AgentNodeEngine:
         term_cid: str | None = None,
         sealed_id: str | None = None,
         deadline: str | None = None,
+        dispute: DisputeNoticeProjection | Mapping[str, Any] | None = None,
         payload: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Append one monotonic event and wake any long-polling ``GET /agent/v1/events`` waiter."""
+        dispute_dict: Mapping[str, Any] | None
+        if isinstance(dispute, DisputeNoticeProjection):
+            dispute_dict = dispute.model_dump(mode="json")
+        else:
+            dispute_dict = dispute
         evt = self.store.append_event(
             kind=kind,
             verification=verification,
@@ -400,6 +411,7 @@ class AgentNodeEngine:
             term_cid=term_cid,
             sealed_id=sealed_id,
             deadline=deadline,
+            dispute=dispute_dict,
             payload=payload,
         )
         with self._event_cond:
@@ -971,16 +983,198 @@ class AgentNodeEngine:
             reason_codes=[ReasonCode(c) for c in row["reason_codes"]],
         )
 
+    def _resolve_pinned_module_fee(
+        self,
+        *,
+        royalty_policy_digest: str,
+        bom_revision_digest: str,
+        policy_row: Mapping[str, Any],
+    ) -> int | None:
+        """Resolve the pinned module fee for ``royalty_policy_digest`` without inventing numbers."""
+        for pt in self.store.list_pinned_terms():
+            terms = pt.get("terms") or {}
+            for dep in terms.get("rights_dependencies") or ():
+                if str(dep.get("royalty_policy_digest")) == royalty_policy_digest:
+                    return parse_amount(str(dep["fee"]))
+        for rev in self.memory.spine.revisions(spine_class=MemoryClass.PROCEDURES):
+            payload = rev.payload
+            bom = payload.get("bom") if isinstance(payload, Mapping) else None
+            content = payload.get("content") if isinstance(payload, Mapping) else None
+            if (
+                isinstance(content, Mapping)
+                and content.get("fee_amount") is not None
+                and isinstance(bom, Mapping)
+                and (
+                    str(bom.get("bom_id", "")) == bom_revision_digest
+                    or payload.get("bom_revision_digest") == bom_revision_digest
+                    or self.store.get_bom(bom_revision_digest) is not None
+                )
+            ):
+                return parse_amount(str(content["fee_amount"]))
+        for acc in self.genesis.initial_acceptances:
+            ref = acc.royalty_policy_ref
+            if (
+                ref.get("fee_amount") is not None
+                and (
+                    acc.acceptance_digest == royalty_policy_digest
+                    or ref.get("royalty_policy_digest") == royalty_policy_digest
+                    or (
+                        ref.get("pool_account_id") == policy_row.get("pool_account_id")
+                        and len(ref.get("fee_split") or ()) == len(policy_row.get("fee_split") or ())
+                    )
+                )
+            ):
+                return parse_amount(str(ref["fee_amount"]))
+        raw_fee = policy_row.get("fee_amount") or policy_row.get("module_fee")
+        if raw_fee is not None:
+            return parse_amount(str(raw_fee))
+        return None
+
     def get_royalty_policy(
         self,
         caller: CallerAuth,
         royalty_policy_digest: str,
     ) -> RoyaltyPolicyResponse:
+        """Return a signed royalty policy with per-use shares computed by ``largest_remainder``."""
         del caller
         row = self.store.get_royalty_policy(royalty_policy_digest)
         if row is None:
             raise ApiProblemError.not_found(f"royalty policy {royalty_policy_digest} not found")
-        return RoyaltyPolicyResponse.model_validate(row)
+        asset_id = str(row["asset_id"])
+        fee_split_raw = list(row["fee_split"])
+        pool_split_raw = list(row["pool_split"])
+        module_fee = self._resolve_pinned_module_fee(
+            royalty_policy_digest=royalty_policy_digest,
+            bom_revision_digest=str(row["bom_revision_digest"]),
+            policy_row=row,
+        )
+        fee_shares: tuple[int, ...] | None = None
+        pool_shares: tuple[int, ...] | None = None
+        if module_fee is not None:
+            fee_weights = tuple(
+                PolicyWeight(str(item["payee_account_id"]), int(item["basis_points"]))
+                for item in fee_split_raw
+            )
+            fee_shares = largest_remainder(module_fee, fee_weights)
+            pool_total = 0
+            for item, share in zip(fee_split_raw, fee_shares, strict=True):
+                if str(item["payee_account_id"]) == str(row["pool_account_id"]):
+                    pool_total = share
+                    break
+            pool_weights = tuple(
+                PolicyWeight(str(item["payee_account_id"]), int(item["basis_points"]))
+                for item in pool_split_raw
+            )
+            pool_shares = largest_remainder(pool_total, pool_weights)
+
+        fee_split = [
+            RoyaltySplitWeight(
+                payee_account_id=str(item["payee_account_id"]),
+                basis_points=str(item["basis_points"]),
+                role_label=item.get("role_label"),
+                per_use_amount=None if fee_shares is None else str(fee_shares[idx]),
+                per_use_amount_display=(
+                    None if fee_shares is None else display_amount(fee_shares[idx], asset_id)
+                ),
+            )
+            for idx, item in enumerate(fee_split_raw)
+        ]
+        pool_split = [
+            RoyaltySplitWeight(
+                payee_account_id=str(item["payee_account_id"]),
+                basis_points=str(item["basis_points"]),
+                role_label=item.get("role_label"),
+                per_use_amount=None if pool_shares is None else str(pool_shares[idx]),
+                per_use_amount_display=(
+                    None if pool_shares is None else display_amount(pool_shares[idx], asset_id)
+                ),
+            )
+            for idx, item in enumerate(pool_split_raw)
+        ]
+        return RoyaltyPolicyResponse(
+            royalty_policy_digest=str(row["royalty_policy_digest"]),
+            bom_revision_digest=str(row["bom_revision_digest"]),
+            license_digest=str(row["license_digest"]),
+            asset_id=asset_id,
+            exponent=int(row["exponent"]),
+            fee_split=fee_split,
+            pool_account_id=str(row["pool_account_id"]),
+            pool_split=pool_split,
+            cascade="NONE",
+        )
+
+    def get_earnings(self, caller: CallerAuth) -> EarningsResponse:
+        """Sum per-payee credits across ledger-final settled allocations at the current watermark."""
+        del caller
+        self.status.sync_holds_and_clock()
+        verified_cp_seq = self.status._cached_checkpoint_seq
+        try:
+            latest_cp = self.status.verify_latest_checkpoint()
+            if latest_cp is not None:
+                verified_cp_seq = parse_index(str(latest_cp.body["sequence"]))
+        except StatusUnavailableError:
+            pass
+
+        totals: dict[tuple[str, str | None], int] = {}
+        order: list[tuple[str, str | None]] = []
+        asset_id = FIXTURE_ASSET_ID
+        exponent = FIXTURE_ASSET_EXPONENT
+        commons_demurrage_total = 0
+
+        for row in self.store.list_royalty_allocations():
+            if row.get("finalized") is not True:
+                continue
+            cp_raw = row.get("checkpoint_seq")
+            if cp_raw is not None and parse_index(str(cp_raw)) > verified_cp_seq:
+                continue
+            asset_id = str(row.get("asset_id") or asset_id)
+            exponent = int(row.get("exponent", exponent))
+            legs = list(row.get("legs") or ())
+            legs_sum = 0
+            has_demurrage_leg = False
+            for leg in legs:
+                payee_id = str(leg["payee_account_id"])
+                role_label = leg.get("role_label")
+                amt = parse_amount(str(leg["amount"]))
+                legs_sum += amt
+                if payee_id == "commons:decay" or role_label == "poc:commons_demurrage":
+                    has_demurrage_leg = True
+                key = (payee_id, role_label)
+                if key not in totals:
+                    order.append(key)
+                    totals[key] = 0
+                totals[key] += amt
+            if not has_demurrage_leg:
+                explicit_dem = row.get("commons_demurrage")
+                if explicit_dem is not None:
+                    commons_demurrage_total += parse_amount(str(explicit_dem))
+                else:
+                    gross = parse_amount(str(row["gross_amount"]))
+                    if gross > legs_sum:
+                        commons_demurrage_total += gross - legs_sum
+
+        payees = [
+            EarningsPayeeTotal(
+                payee_account_id=payee_id,
+                role_label=role_label,
+                amount=str(totals[(payee_id, role_label)]),
+                amount_display=display_amount(totals[(payee_id, role_label)], asset_id),
+            )
+            for payee_id, role_label in order
+        ]
+        commons_dem_str = str(commons_demurrage_total) if commons_demurrage_total > 0 else None
+        commons_dem_disp = (
+            display_amount(commons_demurrage_total, asset_id) if commons_demurrage_total > 0 else None
+        )
+        return EarningsResponse(
+            account_id=self.account_id,
+            watermark=str(self.status.current_watermark()),
+            asset_id=asset_id,
+            exponent=exponent,
+            payees=payees,
+            commons_demurrage=commons_dem_str,
+            commons_demurrage_display=commons_dem_disp,
+        )
 
     def get_allocation(
         self,

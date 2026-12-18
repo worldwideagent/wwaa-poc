@@ -84,7 +84,10 @@ from wwaa_services.agent_node.api_contract import (
     TermsRightsDependencyView,
 )
 from wwaa_services.agent_node.border_contract import ServiceClientError
-from wwaa_services.agent_node.runtime.border_intake import compute_terms_previews
+from wwaa_services.agent_node.runtime.border_intake import (
+    compute_terms_aggregates,
+    compute_terms_previews,
+)
 from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
@@ -223,6 +226,7 @@ class GateRunner:
                 "carry_total": str(carry_total),
                 "hold_previews": previews,
                 "signed": False,
+                "recorded_epoch": epoch,
             }
         )
 
@@ -275,6 +279,12 @@ class GateRunner:
             "app_schema_cid": terms["app_terms"]["app_schema_cid"],
             "body": terms["app_terms"]["body"],
         }
+        opened_epoch = int(row.get("recorded_epoch", 0))
+        carry_total, seller_lien_total, refundable_principal = compute_terms_aggregates(
+            terms,
+            hold_previews=row["hold_previews"],
+            opened_epoch=opened_epoch,
+        )
         return PinnedTermsResponse(
             term_cid=row["term_cid"],
             hash_suite=terms["hash_suite"],
@@ -299,6 +309,12 @@ class GateRunner:
                 )
                 for p in row["hold_previews"]
             ],
+            carry_buffer_total=str(carry_total),
+            carry_buffer_total_display=display_amount(carry_total, asset_id),
+            seller_lien=str(seller_lien_total),
+            seller_lien_display=display_amount(seller_lien_total, asset_id),
+            refundable_hold_principal=str(refundable_principal),
+            refundable_hold_principal_display=display_amount(refundable_principal, asset_id),
             signed=bool(row["signed"]),
         )
 

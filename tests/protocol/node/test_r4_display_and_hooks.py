@@ -89,8 +89,13 @@ def _assert_display_twins_in_payload(
         if key.endswith("_display"):
             base = key[: -len("_display")]
             assert base in obj, f"display field {key!r} missing base field {base!r}"
+            base_val = obj[base]
+            if base_val is None and val is None:
+                continue
+            assert isinstance(base_val, str), f"base field {base!r} must be a canonical string, got {base_val!r}"
+            assert isinstance(val, str), f"display field {key!r} missing when {base!r}={base_val!r}"
             assert asset_id is not None, f"cannot determine asset_id for {key!r}"
-            raw_int = parse_amount(str(obj[base]))
+            raw_int = parse_amount(base_val)
             expected = format_display(raw_int, asset_id)
             assert val == expected, f"{key}: got {val!r}, expected {expected!r}"
             assert parse_display(val, asset_id) == raw_int
@@ -299,6 +304,9 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
             ("TermsHoldPreview", "principal_amount_display"),
             ("TermsHoldPreview", "carry_amount_display"),
             ("TermsHoldPreview", "locked_amount_display"),
+            ("PinnedTermsResponse", "carry_buffer_total_display"),
+            ("PinnedTermsResponse", "seller_lien_display"),
+            ("PinnedTermsResponse", "refundable_hold_principal_display"),
         }
     )
 
@@ -479,19 +487,91 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
     assert alloc_raw["legs"][0]["amount_display"] == "7.000000 KNC"
     covered.update({("AllocationResponse", "gross_amount_display"), ("AllocationLeg", "amount_display")})
 
-    # DisputeNoticeProjection via shared helper.
+    # DisputeNoticeProjection via shared helper (including party limits from pinned terms + proposed party amounts).
+    pinned_row = cluster.alex.engine.store.get_pinned_terms(pinned.term_cid)
+    assert pinned_row is not None
     disp = build_dispute_notice_projection(
         case_id="case-r4-1",
         hold_id="hold-act1-secondary",
         asset_id=FIXTURE_ASSET_ID,
         exponent=6,
         disputed_amount="25000000",
-        state="PROVISIONAL_HOLD",
+        state="REVIEW_READY",
         deadline_epoch="96",
+        pinned_terms=pinned_row["terms"],
+        proposed_payer_amount="10000000",
+        proposed_payee_amount="15000000",
     )
     assert isinstance(disp, DisputeNoticeProjection)
     _assert_display_twins_in_payload(disp.model_dump(mode="json"), checked=[])
-    covered.add(("DisputeNoticeProjection", "disputed_amount_display"))
+    covered.update(
+        {
+            ("DisputeNoticeProjection", "disputed_amount_display"),
+            ("DisputeNoticeProjection", "payer_receives_limit_display"),
+            ("DisputeNoticeProjection", "payee_receives_limit_display"),
+            ("DisputeNoticeProjection", "proposed_payer_amount_display"),
+            ("DisputeNoticeProjection", "proposed_payee_amount_display"),
+        }
+    )
+
+    # RoyaltyPolicyResponse (RoyaltySplitWeight.per_use_amount_display) + EarningsResponse (payees + commons_demurrage).
+    cluster.alex.engine.store.save_royalty_policy(
+        royalty_policy_digest=sample_dig,
+        policy={
+            "royalty_policy_digest": sample_dig,
+            "bom_revision_digest": sample_dig,
+            "license_digest": sample_dig,
+            "asset_id": FIXTURE_ASSET_ID,
+            "exponent": 6,
+            "fee_split": [
+                {"payee_account_id": "maya", "basis_points": "7000"},
+                {"payee_account_id": "upstream-pool", "basis_points": "2800"},
+                {"payee_account_id": "commons:reserve", "basis_points": "200"},
+            ],
+            "pool_account_id": "upstream-pool",
+            "pool_split": [
+                {"payee_account_id": "acoustic-lab", "basis_points": "6000"},
+                {"payee_account_id": "hvac-coop", "basis_points": "4000"},
+            ],
+            "cascade": "NONE",
+        },
+        epoch=0,
+    )
+    pol_raw = cluster.alex.app_client._req("GET", f"/agent/v1/royalty-policies/{sample_dig}")
+    _assert_display_twins_in_payload(pol_raw, checked=[])
+    assert pol_raw["fee_split"][0]["per_use_amount_display"] is not None
+    covered.add(("RoyaltySplitWeight", "per_use_amount_display"))
+
+    act2_alloc_dig = "s512:" + ("33" * 64)
+    cluster.alex.engine.store.save_royalty_allocation(
+        allocation_digest=act2_alloc_dig,
+        allocation={
+            "allocation_digest": act2_alloc_dig,
+            "royalty_policy_digest": sample_dig,
+            "bom_revision_digest": sample_dig,
+            "asset_id": FIXTURE_ASSET_ID,
+            "exponent": 6,
+            "gross_amount": "10000000",
+            "legs": [
+                {"payee_account_id": "maya", "amount": "7000000", "role_label": "poc:publisher"},
+                {"payee_account_id": "acoustic-lab", "amount": "1680000", "role_label": "poc:upstream_primary"},
+                {"payee_account_id": "hvac-coop", "amount": "1120000", "role_label": "poc:upstream_secondary"},
+                {"payee_account_id": "commons:reserve", "amount": "62350", "role_label": "poc:commons"},
+            ],
+            "finalized": True,
+        },
+        epoch=0,
+    )
+    earn_raw = cluster.alex.app_client._req("GET", "/agent/v1/earnings")
+    _assert_display_twins_in_payload(earn_raw, checked=[])
+    assert earn_raw["commons_demurrage"] == "137650"
+    assert earn_raw["commons_demurrage_display"] == "0.137650 KNC"
+    covered.update(
+        {
+            ("EarningsPayeeTotal", "amount_display"),
+            ("EarningsResponse", "commons_demurrage_display"),
+        }
+    )
 
     # Complete Act 1 remaining steps: sealed delivery, OBSERVE pair, +96h HOLD_RELEASE, Ruling 15 counters!
     sealed = cluster.alex.app_client.create_sealed(
