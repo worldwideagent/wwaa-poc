@@ -1487,6 +1487,7 @@ def test_r10_rights_settle_default_without_receipt_executes_as_release(
                     payload=rpol,
                     operation_id="op-r10-rpol",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-r10-rpol",
         )
@@ -1529,6 +1530,7 @@ def test_r10_rights_settle_default_without_receipt_executes_as_release(
                         operation_id="op-r10-open",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-r10-open",
             ).status

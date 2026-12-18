@@ -342,7 +342,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
         assert ledger._sequencer is not None  # noqa: SLF001
 
         reg_m = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="op-prop-session-mandate", envelope=mandate_env),
+            LedgerOpRequest(operation_id="op-prop-session-mandate", envelope=mandate_env, wait_ms=0),
             idempotency_key="idem-prop-session-mandate",
         )
         assert reg_m.status == "FINAL"
@@ -417,7 +417,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 )
                 try:
                     resp = client.submit_ledger_op(
-                        LedgerOpRequest(operation_id=op_id, envelope=env),
+                        LedgerOpRequest(operation_id=op_id, envelope=env, wait_ms=0),
                         idempotency_key=idem_key,
                     )
                     if resp.status == "REJECTED":
@@ -489,6 +489,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                                 payload=frz,
                                 operation_id=op_id,
                             ),
+                            wait_ms=0,
                         ),
                         idempotency_key=f"idem-p-frz-{step_idx}",
                     )
@@ -530,7 +531,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     )
                     snap_before = _snapshot_state(ledger, holds=all_hids)
                     resp = client.submit_ledger_op(
-                        LedgerOpRequest(operation_id=op_id, envelope=disp_env),
+                        LedgerOpRequest(operation_id=op_id, envelope=disp_env, wait_ms=0),
                         idempotency_key=idem_key,
                     )
                     if resp.status == "REJECTED":
@@ -557,7 +558,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     )
                     snap_before = _snapshot_state(ledger, holds=all_hids)
                     resp = client.submit_ledger_op(
-                        LedgerOpRequest(operation_id=f"op-p-obs-wrap-{step_idx}", envelope=bad_env),
+                        LedgerOpRequest(operation_id=f"op-p-obs-wrap-{step_idx}", envelope=bad_env, wait_ms=0),
                         idempotency_key=f"idem-p-obs-wrap-{step_idx}",
                     )
                     assert resp.status == "REJECTED"
@@ -583,7 +584,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             operation_id=f"op-p-cosign-{step_idx}",
                         )
                         obs_r = client.submit_ledger_op(
-                            LedgerOpRequest(operation_id=f"op-p-cosign-{step_idx}", envelope=obs_env),
+                            LedgerOpRequest(operation_id=f"op-p-cosign-{step_idx}", envelope=obs_env, wait_ms=0),
                             idempotency_key=f"idem-p-cosign-{step_idx}",
                         )
                         assert obs_r.status == "FINAL"
@@ -612,6 +613,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                                     payload=inst,
                                     operation_id=s_op,
                                 ),
+                                wait_ms=0,
                             ),
                             idempotency_key=f"idem-p-settle-{step_idx}",
                         )
@@ -655,7 +657,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 ) -> None:
                     try:
                         _out["reg"] = client.submit_ledger_op(
-                            LedgerOpRequest(operation_id=_op, envelope=_env),
+                            LedgerOpRequest(operation_id=_op, envelope=_env, wait_ms=0),
                             idempotency_key=f"idem-p-cb-reg-{_idx}",
                         )
                     except Exception as exc:  # pragma: no cover
@@ -767,7 +769,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     ) -> None:
                         try:
                             _res[k] = client.submit_ledger_op(
-                                LedgerOpRequest(operation_id=oid, envelope=env_obj),
+                                LedgerOpRequest(operation_id=oid, envelope=env_obj, wait_ms=0),
                                 idempotency_key=idk,
                             )
                         except Exception as exc:  # pragma: no cover
@@ -903,7 +905,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 ) -> None:
                     try:
                         _res[k] = client.submit_ledger_op(
-                            LedgerOpRequest(operation_id=oid, envelope=env_obj),
+                            LedgerOpRequest(operation_id=oid, envelope=env_obj, wait_ms=0),
                             idempotency_key=idk,
                         )
                     except Exception as exc:  # pragma: no cover
@@ -966,7 +968,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     first_use_by_acct = shared_id not in used_ids_per_account[acct]
                     try:
                         r = client.submit_ledger_op(
-                            LedgerOpRequest(operation_id=shared_id, envelope=env),
+                            LedgerOpRequest(operation_id=shared_id, envelope=env, wait_ms=0),
                             idempotency_key=shared_id,
                         )
                         if r.status == "REJECTED":
@@ -1023,6 +1025,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                                 operation_id=open_op,
                                 mandate_digest=sam_mandate,
                             ),
+                            wait_ms=0,
                         ),
                         idempotency_key=f"idem-{open_op}",
                     )
@@ -1077,6 +1080,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         basis_digest=cosigned_dig,
                     ),
                     evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+                    wait_ms=0,
                 )
                 ev_res = client.submit_ledger_op(ev_req, idempotency_key=f"idem-{ev_op_id}")
                 assert ev_res.status == "FINAL"
@@ -1125,6 +1129,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             operation_id=open_op,
                             mandate_digest=sam_mandate,
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-{open_op}",
                 )
@@ -1175,6 +1180,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             payload=frz_body,
                             operation_id=frz_op,
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-{frz_op}",
                 )
@@ -1210,7 +1216,7 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     case_id=frz_case,
                 )
                 disp_r = client.submit_ledger_op(
-                    LedgerOpRequest(operation_id=disp_op, envelope=disp_env),
+                    LedgerOpRequest(operation_id=disp_op, envelope=disp_env, wait_ms=0),
                     idempotency_key=f"idem-{disp_op}",
                 )
                 assert disp_r.status == "FINAL"
