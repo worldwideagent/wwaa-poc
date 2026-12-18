@@ -250,6 +250,22 @@ class OpenApiValidator:
         """Recursively validate ``value`` against an OpenAPI 3.1 JSON Schema node."""
         resolved = self._resolve(schema)
 
+        if "oneOf" in resolved:
+            errors: list[str] = []
+            matched = 0
+            for branch in resolved["oneOf"]:
+                try:
+                    self.validate_value(value, branch, path)
+                except SchemaValidationError as exc:
+                    errors.append(str(exc))
+                else:
+                    matched += 1
+            if matched == 1:
+                return
+            if matched == 0:
+                raise SchemaValidationError(path, f"matched no oneOf branch: {'; '.join(errors)}")
+            raise SchemaValidationError(path, f"matched {matched} oneOf branches")
+
         if "anyOf" in resolved:
             errors: list[str] = []
             for branch in resolved["anyOf"]:
@@ -316,6 +332,14 @@ class OpenApiValidator:
             for req in resolved.get("required", ()):
                 if req not in value:
                     raise SchemaValidationError(f"{path}.{req}", "missing required field")
+            for key, deps in resolved.get("dependentRequired", {}).items():
+                if key in value and value[key] is not None:
+                    for dep in deps:
+                        if dep not in value or value[dep] is None:
+                            raise SchemaValidationError(
+                                f"{path}.{dep}",
+                                f"required when {key} is present",
+                            )
             additional = resolved.get("additionalProperties", True)
             for key, item in value.items():
                 if key in props:

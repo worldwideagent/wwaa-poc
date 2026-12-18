@@ -9,8 +9,6 @@ from wwaa_app_sdk import ActionKind, AgentClient, Decision, DraftIntentRequest, 
 from tests.stubnode import act1, build_act1_provider_stub_node, build_act1_stub_node
 from tests.stubnode.act1 import format_stub_display
 
-_ROUND6 = "round 6: Act 1 feed, allocation, or raw draft bytes are not in place yet"
-
 
 def _draft(action: ActionKind, proposal_id: str, *, term_cid: str | None = None) -> DraftIntentRequest:
     return DraftIntentRequest(
@@ -32,7 +30,6 @@ def _assert_display(payload: dict[str, object], amount_key: str) -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(strict=True, reason=_ROUND6)
 def test_act1_feed_carries_quote_sealed_delivery_and_checkout_observation() -> None:
     """Host quote and sealed-door requests, then the guest checkout observation."""
     provider = build_act1_provider_stub_node()
@@ -87,7 +84,6 @@ def test_act1_feed_carries_quote_sealed_delivery_and_checkout_observation() -> N
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(strict=True, reason=_ROUND6)
 def test_act1_event_amounts_carry_display_twins() -> None:
     payer = build_act1_stub_node(simulate_lost_ack=False)
     with AgentClient("http://sam-node:7100", payer.token, transport=payer.transport()) as client:
@@ -158,7 +154,6 @@ def test_act1_event_amounts_carry_display_twins() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(strict=True, reason=_ROUND6)
 def test_act1_allocation_named_by_the_receipt_is_served() -> None:
     stub = build_act1_stub_node()
     with AgentClient("http://sam-node:7100", stub.token, transport=stub.transport()) as client:
@@ -208,7 +203,6 @@ class _RecordingTransport(httpx.BaseTransport):
 
 
 @pytest.mark.unit
-@pytest.mark.xfail(strict=True, reason=_ROUND6)
 def test_submit_raw_draft_posts_the_bytes_unchanged() -> None:
     raw = b'{"proposal_id":"a","proposal_id":"b","amount":1.50,"delta":-0}'
     transport = _RecordingTransport()

@@ -80,10 +80,6 @@ def _assert_conditional_twins(payload: dict[str, Any], amounts: tuple[str, ...])
 
 @pytest.mark.unit
 @pytest.mark.boundary
-@pytest.mark.xfail(
-    strict=True,
-    reason="round 6: amount-bearing event payloads are still untyped and have no display twins",
-)
 def test_amount_bearing_event_payloads_are_a_kind_union_with_display_twins() -> None:
     """``GET /agent/v1/events`` types each amount-bearing kind and twins its amounts."""
     snapshot = export_openapi_schema()
@@ -151,10 +147,6 @@ def _event(kind: str, payload: dict[str, Any]) -> AgentEvent:
 
 @pytest.mark.unit
 @pytest.mark.boundary
-@pytest.mark.xfail(
-    strict=True,
-    reason="round 6: AgentEvent still accepts amount payloads with no display twin",
-)
 def test_agent_event_requires_display_twin_only_when_the_amount_is_present() -> None:
     dispute = AgentEvent(
         seq="5",

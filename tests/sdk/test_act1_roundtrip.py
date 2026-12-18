@@ -738,6 +738,12 @@ _STUB_AMOUNT_KEYS = frozenset(
         "live",
         "disputed_amount",
         "gross_amount",
+        "payee_amount",
+        "demurrage",
+        "rebate",
+        "returned",
+        "payer_net_cost",
+        "max_total",
     }
 )
 

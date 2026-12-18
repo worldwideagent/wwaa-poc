@@ -10,7 +10,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CAPABILITIES: tuple[str, ...] = ('read', 'draft', 'ingest', 'sealed.open')
 
@@ -342,6 +342,42 @@ class HealthResponse(_StrictSdkModel):
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
+class HoldUpdatedPayload(_StrictSdkModel):
+    'Payload of hold.updated. Each present amount requires its display twin.'
+
+    demurrage: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    demurrage_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    hold_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    hold_ids: list[str] | None = None
+    locked_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    locked_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    payee_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    payee_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    principal_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    principal_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    rebate: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    rebate_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    returned: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    returned_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    state: Literal['OPEN', 'FROZEN', 'SETTLED', 'RELEASED']
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"demurrage": ["demurrage_display"], "locked_amount": ["locked_amount_display"], "payee_amount": ["payee_amount_display"], "principal_amount": ["principal_amount_display"], "rebate": ["rebate_display"], "returned": ["returned_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
+
+
 class MandateActionLimitView(_StrictSdkModel):
     'Response view of a mandate per-action spending cap with node-formatted display string.'
 
@@ -377,6 +413,31 @@ class MoneyAmount(_StrictSdkModel):
     exponent: int = Field(ge=0.0, le=18.0)
 
 
+class NoticeAcceptancePayload(_StrictSdkModel):
+    'Payload of notice.acceptance. max_total requires max_total_display.'
+
+    max_total: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    max_total_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    quote_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    stage: str | None = None
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"max_total": ["max_total_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
+
+
 class PromotionProposalRequest(_StrictSdkModel):
     'Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).'
 
@@ -385,6 +446,36 @@ class PromotionProposalRequest(_StrictSdkModel):
     source_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     target_object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     target_spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES']
+
+
+class ReceiptFinalPayload(_StrictSdkModel):
+    'Payload of receipt.final. Each present amount requires its display twin.'
+
+    bom_revision_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    checkpoint_seq: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    finality_basis: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payee_amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    payee_amount_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    payer_net_cost: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    payer_net_cost_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    receipt_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _require_dependent_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            missing: list[str] = []
+            rules: dict[str, list[str]] = {"payee_amount": ["payee_amount_display"], "payer_net_cost": ["payer_net_cost_display"]}
+            for key, deps in rules.items():
+                if key in data and data[key] is not None:
+                    for dep in deps:
+                        if data.get(dep) is None:
+                            missing.append(dep)
+            if missing:
+                raise ValueError('missing dependent fields: ' + ', '.join(missing))
+        return data
 
 
 class ReceiptSummary(_StrictSdkModel):
@@ -531,22 +622,6 @@ class TermsRightsDependencyView(_StrictSdkModel):
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class AgentEvent(_StrictSdkModel):
-    'One durable-cursor event delivered by long-polling GET /agent/v1/events.'
-
-    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
-    dispute: DisputeNoticeProjection | None = None
-    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
-    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
-    kind: Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.acceptance', 'notice.dispute', 'operation.updated', 'approval.resolved', 'hold.updated', 'receipt.final', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
-    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
-    payload: dict[str, Any] = Field(default_factory=dict)
-    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
-    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
-    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
-    verification: EventVerification
-
-
 class AllocationResponse(_StrictSdkModel):
     'Finalised ledger allocation legs bound to a royalty policy and BOM revision.'
 
@@ -619,6 +694,22 @@ class HoldEntry(_StrictSdkModel):
     term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
+class HoldUpdatedEvent(_StrictSdkModel):
+    'Agent event whose kind is hold.updated.'
+
+    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    dispute: DisputeNoticeProjection | None = None
+    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    kind: Literal['hold.updated']
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: HoldUpdatedPayload | None = None
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verification: EventVerification
+
+
 class MandateRequestInput(_StrictSdkModel):
     'Unsigned request asking the owner to issue a mandate on the owner console.'
 
@@ -655,6 +746,22 @@ class MandateSummary(_StrictSdkModel):
     recipient_rules: list[str]
 
 
+class NoticeAcceptanceEvent(_StrictSdkModel):
+    'Agent event whose kind is notice.acceptance.'
+
+    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    dispute: DisputeNoticeProjection | None = None
+    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    kind: Literal['notice.acceptance']
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: NoticeAcceptancePayload | None = None
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verification: EventVerification
+
+
 class PinnedProtocolTermsView(_StrictSdkModel):
     'Response view of pinned protocol terms carrying node-formatted display strings (ruling 17).'
 
@@ -686,6 +793,22 @@ class ProtocolTermsInput(_StrictSdkModel):
     rights_dependencies: list[TermsRightsDependency] = Field(default_factory=list)
 
 
+class ReceiptFinalEvent(_StrictSdkModel):
+    'Agent event whose kind is receipt.final.'
+
+    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    dispute: DisputeNoticeProjection | None = None
+    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    kind: Literal['receipt.final']
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: ReceiptFinalPayload | None = None
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verification: EventVerification
+
+
 class RoyaltyPolicyResponse(_StrictSdkModel):
     'Final signed royalty policy weights pinned to a BOM revision (spec p.416).'
 
@@ -705,6 +828,63 @@ class SpineQueryResponse(_StrictSdkModel):
 
     revisions: list[SpineRevisionView]
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class UntypedAgentEvent(_StrictSdkModel):
+    'Agent event whose payload carries no protocol amount.'
+
+    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    dispute: DisputeNoticeProjection | None = None
+    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    kind: Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.dispute', 'operation.updated', 'approval.resolved', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: dict[str, Any] = Field(default_factory=dict)
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verification: EventVerification
+
+
+_AMOUNT_EVENT_PAYLOADS: dict[str, type[BaseModel]] = {
+    'notice.acceptance': NoticeAcceptancePayload,
+    'hold.updated': HoldUpdatedPayload,
+    'receipt.final': ReceiptFinalPayload,
+}
+
+class AgentEvent(_StrictSdkModel):
+    'One durable-cursor event delivered by long-polling GET /agent/v1/events.'
+
+    deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    dispute: DisputeNoticeProjection | None = None
+    episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    kind: Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.acceptance', 'notice.dispute', 'operation.updated', 'approval.resolved', 'hold.updated', 'receipt.final', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
+    operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    payload: dict[str, Any] = Field(default_factory=dict)
+    sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verification: EventVerification
+
+    @model_validator(mode='before')
+    @classmethod
+    def _validate_amount_payload(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        kind = data.get('kind')
+        if hasattr(kind, 'value'):
+            kind = kind.value
+        payload_model = _AMOUNT_EVENT_PAYLOADS.get(kind)
+        if payload_model is None:
+            return data
+        payload = data.get('payload') or {}
+        if not isinstance(payload, dict):
+            raise ValueError('payload must be an object')
+        checked = payload_model.model_validate(payload)
+        rewritten = dict(data)
+        rewritten['payload'] = checked.model_dump(mode='json', exclude_unset=True)
+        return rewritten
 
 
 class BomDraftRequest(_StrictSdkModel):
@@ -757,14 +937,6 @@ class DraftIntentRequest(_StrictSdkModel):
     source_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
-class EventFeedResponse(_StrictSdkModel):
-    'Page of ordered events plus durable cursor for the next long-poll.'
-
-    events: list[AgentEvent]
-    has_more: bool
-    next_cursor: str
-
-
 class HoldsResponse(_StrictSdkModel):
     "Holds visible to the owner's node at the current watermark."
 
@@ -801,6 +973,14 @@ class TermsDraftRequest(_StrictSdkModel):
 
     app_terms: AppTermsObject
     protocol_terms: ProtocolTermsInput
+
+
+class EventFeedResponse(_StrictSdkModel):
+    'Page of ordered events plus durable cursor for the next long-poll.'
+
+    events: list[AgentEvent]
+    has_more: bool
+    next_cursor: str
 
 
 class BundleImportsListResponse(_StrictSdkModel):
@@ -946,11 +1126,14 @@ __all__ = [
     'EventVerification',
     'FrozenSliceView',
     'HealthResponse',
+    'HoldUpdatedPayload',
     'MandateActionLimitView',
     'MandateAssetLimitView',
     'MetaResponse',
     'MoneyAmount',
+    'NoticeAcceptancePayload',
     'PromotionProposalRequest',
+    'ReceiptFinalPayload',
     'ReceiptSummary',
     'ReconcileRequest',
     'RoyaltySplitWeight',
@@ -965,27 +1148,31 @@ __all__ = [
     'TermsHoldPreview',
     'TermsRightsDependency',
     'TermsRightsDependencyView',
-    'AgentEvent',
     'AllocationResponse',
     'BalancesResponse',
     'BomDependency',
     'BomRevokedDependency',
     'DraftProposedParams',
     'HoldEntry',
+    'HoldUpdatedEvent',
     'MandateRequestInput',
     'MandateSummary',
+    'NoticeAcceptanceEvent',
     'PinnedProtocolTermsView',
     'ProtocolTermsInput',
+    'ReceiptFinalEvent',
     'RoyaltyPolicyResponse',
     'SpineQueryResponse',
+    'UntypedAgentEvent',
+    'AgentEvent',
     'BomDraftRequest',
     'BomResponse',
     'DraftIntentRequest',
-    'EventFeedResponse',
     'HoldsResponse',
     'PinnedTermsResponse',
     'PrincipalResponse',
     'TermsDraftRequest',
+    'EventFeedResponse',
     'BundleImportsListResponse',
     'BundleResponse',
     'DraftDecisionResponse',
