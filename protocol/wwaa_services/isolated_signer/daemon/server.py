@@ -60,10 +60,6 @@ from wwaa_core.types.signing import KeyRole, SignerOp, SignerResult, SignPurpose
 
 from wwaa_services.bootstrap.genesis import Genesis, GenesisError
 from wwaa_services.bootstrap.genesis import load as load_genesis
-from wwaa_services.isolated_signer.daemon._pending_contract import (
-    loads_canonical_object,
-    split_pending_request,
-)
 from wwaa_services.isolated_signer.daemon.audit import AuditLog
 from wwaa_services.isolated_signer.daemon.keystore import (
     STATE_FILENAME,
@@ -154,6 +150,13 @@ def _safe_req_id(candidate: Any, fallback: str = "req-invalid") -> str:
     if isinstance(candidate, str) and _ID_RE.fullmatch(candidate) is not None:
         return candidate
     return fallback
+
+
+def _loads_canonical_object(raw_body: bytes) -> dict[str, Any]:
+    value = loads_strict(raw_body, reject_noncanonical=True, max_bytes=MAX_FRAME_BODY)
+    if type(value) is not dict:
+        raise CanonicalError("top-level JSON value must be an object")
+    return value
 
 
 class IsolatedSignerDaemon:
@@ -504,7 +507,7 @@ class IsolatedSignerDaemon:
                 return
 
             try:
-                parsed = loads_canonical_object(raw_body)
+                parsed = _loads_canonical_object(raw_body)
             except CanonicalError:
                 response = self._refuse(
                     socket_name=socket_name,
@@ -671,8 +674,7 @@ class IsolatedSignerDaemon:
             )
 
         try:
-            frozen_req, pending = split_pending_request(parsed)
-            admitted = _ADMITTERS[socket_name](frozen_req)
+            admitted = _ADMITTERS[socket_name](parsed)
         except DecisionError as exc:
             return self._refuse(
                 socket_name=socket_name,
@@ -729,7 +731,7 @@ class IsolatedSignerDaemon:
             return self._op_apply_policy_update(socket_name, peer_uid, admitted, active_key)
         if op is SignerOp.KEM_DECAPSULATE:
             return self._op_kem_decapsulate(socket_name, peer_uid, admitted, active_key)
-        return self._op_sign(socket_name, peer_uid, op, admitted, pending, active_key)
+        return self._op_sign(socket_name, peer_uid, op, admitted, active_key)
 
     def _op_get_public(
         self,
@@ -855,7 +857,6 @@ class IsolatedSignerDaemon:
         peer_uid: int,
         op: SignerOp,
         core: dict[str, Any],
-        pending: dict[str, Any],
         key: StoredKey,
     ) -> dict[str, Any]:
         assert self.keystore is not None
@@ -957,7 +958,7 @@ class IsolatedSignerDaemon:
             action_intent = evidence.get("action_intent")
             authorization = evidence.get("authorization")
             evidence_chain = evidence.get("mandate_chain") or []
-            recheck_ctx = pending.get("recheck_context") or {}
+            recheck_ctx = core.get("recheck_context") or {}
             mandate_chain = deserialize_mandate_chain(recheck_ctx.get("mandate_chain"))
 
             if (

@@ -32,7 +32,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, dumps
+from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, dumps, loads_strict
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.crypto_pq.secret import sign as pq_sign
@@ -54,11 +54,9 @@ from wwaa_services.bootstrap import (
     read_cold_acceptances_record,
     write_cold_acceptances_record,
 )
-from wwaa_services.cold_device.daemon._pending_contract import (
+from wwaa_services.cold_device.client import (
     APPROVAL_CODE_DOMAIN_TAG,
     compute_approval_binding_digest,
-    loads_canonical_object,
-    split_cold_pending_request,
 )
 from wwaa_services.cold_device.daemon.keystore import ColdKeyStore
 from wwaa_services.cold_device.protocol import COLD_OPS, COLD_SOCKET, admit_cold, encode_response
@@ -136,6 +134,13 @@ def _safe_req_id(candidate: Any, fallback: str = "req-invalid") -> str:
     if isinstance(candidate, str) and _ID_RE.fullmatch(candidate) is not None:
         return candidate
     return fallback
+
+
+def _loads_canonical_object(raw_body: bytes) -> dict[str, Any]:
+    value = loads_strict(raw_body, reject_noncanonical=True, max_bytes=MAX_FRAME_BODY)
+    if type(value) is not dict:
+        raise CanonicalError("top-level JSON value must be an object")
+    return value
 
 
 class ColdDeviceDaemon:
@@ -429,7 +434,7 @@ class ColdDeviceDaemon:
                 return
 
             try:
-                parsed = loads_canonical_object(raw_body)
+                parsed = _loads_canonical_object(raw_body)
             except CanonicalError:
                 response = self._refuse(
                     peer_uid=peer_uid,
@@ -571,8 +576,7 @@ class ColdDeviceDaemon:
             )
 
         try:
-            frozen_req, approval_binding = split_cold_pending_request(parsed)
-            admitted = admit_cold(frozen_req)
+            admitted = admit_cold(parsed)
         except DecisionError as exc:
             return self._refuse(
                 peer_uid=peer_uid,
@@ -601,7 +605,7 @@ class ColdDeviceDaemon:
             return self._op_get_public(peer_uid, admitted)
         if op is SignerOp.GET_STATS:
             return self._op_get_stats(peer_uid, admitted)
-        return self._op_sign(peer_uid, op, admitted, approval_binding)
+        return self._op_sign(peer_uid, op, admitted)
 
     def _op_get_public(self, peer_uid: int, core: dict[str, Any]) -> dict[str, Any]:
         assert self.keystore is not None
@@ -748,13 +752,13 @@ class ColdDeviceDaemon:
         peer_uid: int,
         op: SignerOp,
         core: dict[str, Any],
-        approval_binding: dict[str, str] | None,
     ) -> dict[str, Any]:
         assert self.keystore is not None
         owner = core["account_id"]
         m = core["m"]
         purpose = m["purpose"]
         pdigest = m["payload_digest"]
+        approval_binding: dict[str, str] | None = core.get("approval_binding")
 
         key = self.keystore.get_owner_key(owner)
         if key is None:

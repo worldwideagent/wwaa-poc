@@ -20,10 +20,7 @@ from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.types import SchemaError, record_digest
 from wwaa_core.types.signing import SignerOp, SignerResult
 
-from wwaa_services.isolated_signer.daemon._pending_contract import (
-    encode_request_pending,
-)
-from wwaa_services.isolated_signer.protocol import decode_response
+from wwaa_services.isolated_signer.protocol import decode_response, encode_request
 
 if TYPE_CHECKING:
     from wwaa_core.broker.gate import GateEvaluation
@@ -204,8 +201,8 @@ class IsolatedSignerClient:
             raise SignerClientError(f"signer call failed on {path}: {exc}") from exc
 
     def call(self, socket_name: str, request: Mapping[str, Any]) -> SignerCallResult:
-        """Validate, frame, and execute one request on ``socket_name``."""
-        frame = encode_request_pending(request)
+        """Validate against frozen ``signer.request``, frame, and execute one request."""
+        frame = encode_request(request)
         return self.call_raw_frame(socket_name, frame)
 
     def get_public(
