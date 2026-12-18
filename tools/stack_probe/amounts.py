@@ -22,7 +22,6 @@ from tools.stack_probe.core import (
 )
 from tools.stack_probe.html import crawl, json_pointer
 
-
 # Ruling 17 node display: six fractional digits, optional asset code.
 AMOUNT_TEXT = re.compile(r"(?<![\w.])[0-9]+\.[0-9]{6}(?: [A-Z][A-Z0-9]*)?(?!\w)")
 
