@@ -60,7 +60,6 @@ from nomad_client.port import (
 from nomad_client.sdk_translate import (
     EVENTS_ROUTE,
     PRINCIPAL_ROUTE,
-    TERMS_ROUTE,
     amount_view,
     approval_view,
     balance_view,
@@ -76,6 +75,7 @@ from nomad_client.sdk_translate import (
     principal_view,
     sealed_plaintext_view,
     sealed_ref_view,
+    terms_route,
 )
 
 APP_SCHEMA_DOCUMENT = {
@@ -557,7 +557,7 @@ class SdkNomadPort:
             else amount_view(
                 terms.protocol_terms.price,
                 terms.protocol_terms.price_display,
-                TERMS_ROUTE,
+                terms_route(terms.term_cid),
                 "/protocol_terms/price_display",
             )
         )
@@ -566,13 +566,13 @@ class SdkNomadPort:
             carry = amount_view(
                 preview.carry_amount,
                 preview.carry_amount_display,
-                TERMS_ROUTE,
+                terms_route(terms.term_cid),
                 "/hold_previews/0/carry_amount_display",
             )
         total = hold_projection.total_locked_micro if hold_projection else amount_view(
             terms.all_in_total.amount,
             terms.all_in_total.amount_display,
-            TERMS_ROUTE,
+            terms_route(terms.term_cid),
             "/all_in_total/amount_display",
         )
         body = terms.app_terms.body
@@ -697,7 +697,7 @@ class SdkNomadPort:
                     total_locked_micro=amount_view(
                         terms.all_in_total.amount,
                         terms.all_in_total.amount_display,
-                        TERMS_ROUTE,
+                        terms_route(terms.term_cid),
                         "/all_in_total/amount_display",
                     ),
                     payout_to_host_micro=payout,
