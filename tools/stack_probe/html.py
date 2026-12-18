@@ -198,6 +198,16 @@ def crawl(
             for match in CSS_URL.finditer(response.body):
                 parser.references.append(("style", "url()", match.group(2)))
         result.pages[path] = CrawledPage(path, response, parser)
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.headers.get("location", "")
+            parser.references.append(("http", "location", location))
+            if not location:
+                result.problems.append("%s redirect without Location" % path)
+            else:
+                destination = local_path(location, path, origin, aliases)
+                if destination is not None and destination not in seen and destination not in queue:
+                    queue.append(destination)
+            continue
         if response.status != 200:
             result.problems.append("%s returned HTTP %d" % (path, response.status))
             continue

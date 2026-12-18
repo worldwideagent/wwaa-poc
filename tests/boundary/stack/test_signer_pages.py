@@ -278,6 +278,27 @@ def test_checkpoint_change_during_crawl_fails():
     assert "checkpoint changed" in result.detail
 
 
+def test_same_origin_root_redirect_is_not_an_http_error():
+    stack = clean_stack()
+    port = stack.ports["wwaaa-client-app"]
+    stack.access.pages[port]["/"] = (303, {"location": "/search", "content-type": "text/html"}, "")
+    stack.page("wwaaa-client-app", "/search", "<html><main>ok</main></html>")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "PASS", result.detail
+    assert "returned HTTP 303" not in result.detail
+
+
+def test_cross_origin_redirect_is_other_origin():
+    stack = clean_stack()
+    port = stack.ports["wwaaa-client-app"]
+    stack.access.pages[port]["/"] = (
+        303, {"location": "http://foreign.example/", "content-type": "text/html"}, ""
+    )
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "references other origin" in result.detail
+
+
 def test_failed_get_during_crawl_fails():
     stack = clean_stack()
     stack.access.pages[stack.ports["inspector"]]["/"] = (500, {}, "broken")

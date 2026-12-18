@@ -498,6 +498,20 @@ def test_invalid_amount_route_syntax_fails(route):
     assert route in result.detail
 
 
+def test_root_redirect_to_marked_page_is_followed():
+    stack = clean_stack()
+    port = stack.ports["openstay-host-app"]
+    marker = (
+        '<html><span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="GET /agent/v1/balances" '
+        'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span></html>'
+    )
+    stack.access.pages[port]["/"] = (303, {"location": "/listings", "content-type": "text/html"}, "")
+    stack.page("openstay-host-app", "/listings", marker)
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "PASS", result.detail
+    assert "openstay-host-app" not in result.detail
+
+
 def test_unmarked_current_style_page_is_not_run():
     stack = clean_stack()
     stack.page("turnover-oracle-app", "/", "<html><dd class='amount-value'>7.000000</dd></html>")
