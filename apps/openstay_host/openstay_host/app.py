@@ -161,10 +161,32 @@ class ReleaseForm:
     term_cid: str
 
 
+def _event_hold_state(events: tuple[Event, ...] | list[Event], term_cid: str, hold_id: str) -> str | None:
+    """Latest hold.updated state for one hold, used when the hold list is behind the feed."""
+    found: str | None = None
+    for event in events:
+        if event.kind != "hold.updated" or event.term_cid != term_cid:
+            continue
+        names: list[str] = []
+        raw = event.payload.get("hold_ids")
+        if isinstance(raw, list):
+            names.extend(item for item in raw if isinstance(item, str) and item)
+        one = event.payload.get("hold_id")
+        if isinstance(one, str) and one:
+            names.append(one)
+        if hold_id not in names:
+            continue
+        state = event.payload.get("state")
+        if isinstance(state, str) and state:
+            found = state
+    return found
+
+
 def _release_panel(
     listing: Listing,
     holds: tuple[HoldView, ...],
     acceptance: Event | None,
+    events: tuple[Event, ...],
 ) -> tuple[ReleaseForm | None, str | None]:
     """Show the payee release only after the stay hold has settled and the refundable line is open."""
     if listing.term_cid is None or listing.terms_draft is None:
@@ -184,9 +206,10 @@ def _release_panel(
     release_row = next((hold for hold in term_holds if hold.hold_id == release.hold_id), None)
     if settle_row is None or settle_row.state != "SETTLED":
         return None, _RELEASE_NOT_SETTLED
+    reported = _event_hold_state(events, listing.term_cid, release.hold_id)
+    if reported == "RELEASED" or (release_row is not None and release_row.state == "RELEASED"):
+        return None, _RELEASE_ALREADY
     if release_row is None or release_row.state != "OPEN":
-        if release_row is not None and release_row.state == "RELEASED":
-            return None, _RELEASE_ALREADY
         return None, _RELEASE_NOT_OPEN
     return (
         ReleaseForm(
@@ -271,7 +294,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             ),
             None,
         )
-        release_form, release_reason = _release_panel(listing, holds, acceptance)
+        release_form, release_reason = _release_panel(listing, holds, acceptance, feed.events)
         return {
             "stays": stays,
             "activity": activity,

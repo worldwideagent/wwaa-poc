@@ -267,6 +267,21 @@ def _booking_text(events: Sequence[Event], account_id: str | None) -> str:
     return f"Booking paid ({provenance})"
 
 
+def _stay_settled(term_cid: str | None, holds: Sequence[HoldView], pairs: Sequence[Pair]) -> bool:
+    """True once the stay hold is SETTLED on the hold list or on a hold event."""
+    for hold in holds:
+        if hold.state != "SETTLED":
+            continue
+        if term_cid is None or hold.term_cid == term_cid:
+            return True
+    for event, _operation in pairs:
+        if event.kind != "hold.updated" or _payload_text(event, "state") != "SETTLED":
+            continue
+        if term_cid is None or event.term_cid == term_cid:
+            return True
+    return False
+
+
 def _guest_name(acceptance: Event | None, pairs: Sequence[Pair]) -> str:
     if acceptance is not None and acceptance.counterparty_authority_id:
         return acceptance.counterparty_authority_id
@@ -414,6 +429,9 @@ def _build(
     )
     term_cid = acceptance.term_cid if acceptance is not None and acceptance.term_cid else ""
     sent = door and acceptance is not None
+    hide_observation = checkout or _stay_settled(term_cid or None, holds, pairs)
+    if hide_observation:
+        observation_events.clear()
     return StayView(
         term_cid=term_cid,
         title=_title(listing, acceptance),
