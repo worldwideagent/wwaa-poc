@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 import pytest
-from hypothesis import HealthCheck, Phase, example, given, settings
+from hypothesis import HealthCheck, Phase, example, given, note, settings
 from hypothesis import strategies as st
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import dumps, parse_amount, parse_index
@@ -67,9 +67,55 @@ PROP_EXAMPLES_ENV = "WWAA_LEDGER_PROP_EXAMPLES"
 DEFAULT_PROP_EXAMPLES = 6
 
 
+class _PropMandate:
+    """Session mandate whose repr is the digest, not the SLH-DSA signature."""
+
+    __slots__ = ("envelope", "digest")
+
+    def __init__(self, envelope: dict[str, Any], digest: str) -> None:
+        self.envelope = envelope
+        self.digest = digest
+
+    def __iter__(self) -> Any:
+        yield self.envelope
+        yield self.digest
+
+    def __repr__(self) -> str:
+        return f"_PropMandate(digest={self.digest})"
+
+    def _repr_pretty_(self, printer: Any, cycle: bool) -> None:
+        printer.text("...") if cycle else printer.text(repr(self))
+
+
 def _configured_examples() -> int:
     raw = os.environ.get(PROP_EXAMPLES_ENV, str(DEFAULT_PROP_EXAMPLES))
     return max(1, int(raw))
+
+
+def test_property_argument_repr_is_compact() -> None:
+    """A failing example must stay a short summary.
+
+    Hypothesis pretty-prints dataclass fields and ignores ``__repr__`` unless
+    the type defines ``_repr_pretty_``. Walking ``SessionCryptoRig`` printed
+    genesis bytes and signing keys (about 1.5 MB), and the suite runner's
+    last 3000 characters then cut off the assertion and the seed.
+    """
+    from hypothesis.vendor.pretty import pretty
+
+    mandate = _PropMandate({"att": [{"sig": "ab" * 4000}]}, "s512:mandate-digest")
+    mandate_text = pretty(mandate)
+    assert mandate_text == "_PropMandate(digest=s512:mandate-digest)"
+    assert "abababab" not in mandate_text
+
+    rig = SessionCryptoRig.__new__(SessionCryptoRig)
+    rig.signers = {"sam-signer": object()}
+    rig.genesis_128f = type("G", (), {"digest_text": "f-digest", "canonical_bytes": b"\x00" * 80_000})()
+    rig.genesis_128s = type("G", (), {"digest_text": "s-digest", "canonical_bytes": b"\x11" * 80_000})()
+    rig_text = pretty(rig)
+    assert "canonical_bytes" not in rig_text
+    assert "delegate_secret" not in rig_text
+    assert "f-digest" in rig_text and "s-digest" in rig_text
+    assert len(rig_text) < 400
 
 
 _HOSTILE_IDS = st.sampled_from(
@@ -199,7 +245,7 @@ def _assert_replicas_and_conservation(ledger: Any) -> None:
 
 
 @pytest.fixture(scope="module")
-def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]:
+def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> _PropMandate:
     """Sign one real cold-root SLH-DSA-128s mandate for Sam once per module for fast Hypothesis runs."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         st_sam = ledger.client.get_account_status("sam")
@@ -272,7 +318,7 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
         key_id=cold_res.key_id,
         signature=cold_res.signature,
     )
-    return mandate_env, digest_text(record_digest("auth.mandate", mandate_body))
+    return _PropMandate(mandate_env, digest_text(record_digest("auth.mandate", mandate_body)))
 
 
 @settings(
@@ -328,10 +374,49 @@ def prop_sam_mandate(crypto_rig: SessionCryptoRig) -> tuple[dict[str, Any], str]
         ("clock_jump", 1),
     ]
 )
+# Ruling 20: sam's hold stores caller id "sys"; a later royalty policy that reuses
+# it with a different body is 409 IDEMPOTENCY_KEY_REUSED and changes nothing.
+# Alex's first use of the same string is not a conflict (S14).
+@example(
+    steps=[
+        ("open_hold", "release", 1, 0, "sys_op"),
+        ("cross_account_collision", "sys"),
+        ("evidence_settle", False),
+        ("past_limit_slice_dispose", "all_payee", 1),
+    ]
+)
+# Ruling 20: two dispositions share one Idempotency-Key in the bilateral scope.
+# The second is 409 and changes nothing.
+@example(
+    steps=[
+        ("open_hold", "release", 2, 0, "normal"),
+        ("freeze_slice", True),
+        ("dispose_slice", True, "s6_real_collision"),
+        ("open_hold", "release", 2, 0, "normal"),
+        ("freeze_slice", True),
+        ("dispose_slice", True, "s6_real_collision"),
+        ("evidence_settle", False),
+        ("past_limit_slice_dispose", "split", 1),
+    ]
+)
+# Seed 42: a disposition that balances at frozen_slice+1. The schema accepts it;
+# the ledger refuses the slice mismatch and changes nothing.
+@example(
+    steps=[
+        ("freeze_slice", True),
+        ("cobatch_conflict",),
+        ("open_hold", "release", 2, 2, "normal"),
+        ("evidence_settle", False),
+        ("freeze_slice", True),
+        ("dispose_slice", False, "s6_real_collision"),
+        ("past_limit_slice_dispose", "all_payee", 2),
+        ("past_limit_slice_dispose", "all_payer", 1),
+    ]
+)
 @given(steps=_SEQUENCE_STRATEGY)
 def test_ruling20_differential_property_sequencer_vs_validators(
     crypto_rig: SessionCryptoRig,
-    prop_sam_mandate: tuple[dict[str, Any], str],
+    prop_sam_mandate: _PropMandate,
     steps: list[tuple[Any, ...]],
 ) -> None:
     """Differential property test over random hostile/normal sequences on 1 sequencer + 3 validators."""
@@ -352,12 +437,29 @@ def test_ruling20_differential_property_sequencer_vs_validators(
         # Track opened holds and per-account used operation ids (T13: never mask S14 409s on first use).
         tracked_holds: list[dict[str, Any]] = []
         used_ids_per_account: dict[str, set[str]] = {"sam": set(), "alex": set()}
+        # Ruling 20: operation id and Idempotency-Key are replay keys scoped to the
+        # signing account. A different body under a key that account already stored
+        # is HTTP 409 IDEMPOTENCY_KEY_REUSED, and that refusal changes nothing.
+        stored_ops: dict[str, set[str]] = defaultdict(set)
+        stored_idems: dict[str, set[str]] = defaultdict(set)
+
+        def _remember_stored(scope: str, op_id: str, idem: str, status: str) -> None:
+            # A reserved sys: operation id is refused before the store (Ruling 18 R2).
+            if status != "FINAL" and (status != "REJECTED" or op_id.lower().startswith("sys:")):
+                return
+            stored_ops[scope].add(op_id)
+            stored_idems[scope].add(idem)
+
+        def _replay_key_stored(scope: str, op_id: str, idem: str) -> bool:
+            return op_id in stored_ops[scope] or idem in stored_idems[scope]
+
         rule_rel = digest_text(digest("wwaa-poc/v1/terms", b"default:release"))
         rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
 
         # Always include a deterministic hostile probe sequence prefix? No — let Hypothesis drive steps,
         # and ensure each step kind exercises real hostile values cleanly.
         for step_idx, step in enumerate(steps):
+            note(f"step {step_idx}: {step!r}")
             kind = step[0]
             all_hids = tuple(h["hold_id"] for h in tracked_holds)
 
@@ -436,8 +538,15 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                                 "is_s6_decoy": mode == "s6_hex32_decoy",
                             }
                         )
+                    _remember_stored("acct:sam", op_id, idem_key, resp.status)
                 except LedgerClientError as exc:
-                    assert 400 <= exc.status_code < 500
+                    # Ruling 20: 409 is a different body under a key this account already stored.
+                    if exc.status_code == 409:
+                        assert _replay_key_stored("acct:sam", op_id, idem_key), (
+                            f"step {step_idx}: 409 on new hold op {op_id!r} idem {idem_key!r}"
+                        )
+                    else:
+                        assert 400 <= exc.status_code < 500, f"step {step_idx}: {exc}"
                     assert _snapshot_state(ledger, holds=all_hids + (hid,)) == snap_before
 
             elif kind == "clock_jump":
@@ -510,8 +619,18 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         target_h = frozen_candidates[0]
                     h_view = client.get_ledger_hold(target_h["hold_id"])
                     frozen_amt = parse_amount(h_view.frozen_slices[0].amount)
-                    rel_amt = frozen_amt // 2
-                    pay_amt = (frozen_amt - rel_amt) if valid_cons else (frozen_amt - rel_amt + 1)
+                    # Schema require_sum rejects an award that does not add up to
+                    # held_amount, so that body never reaches the ledger. A record
+                    # that balances at frozen_slice+1 is schema-valid; the ledger
+                    # refuses it because held_amount is not the frozen slice.
+                    if valid_cons:
+                        held_amt = frozen_amt
+                        rel_amt = frozen_amt // 2
+                        pay_amt = frozen_amt - rel_amt
+                    else:
+                        held_amt = frozen_amt + 1
+                        rel_amt = held_amt // 2
+                        pay_amt = held_amt - rel_amt
                     op_id = f"op-p-disp-{step_idx}"
                     if idem_mode == "s6_real_collision":
                         idem_key = "sys:slice-limit-dispose-release"
@@ -524,22 +643,42 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         ledger.genesis,
                         hold_id=target_h["hold_id"],
                         term_cid=target_h["term_cid"],
-                        held_amount=frozen_amt,
+                        held_amount=held_amt,
                         release_amount=rel_amt,
                         payee_award=pay_amt,
                         op_id=op_id,
                         case_id=f"case-d-{step_idx}",
                     )
                     snap_before = _snapshot_state(ledger, holds=all_hids)
-                    resp = client.submit_ledger_op(
-                        LedgerOpRequest(operation_id=op_id, envelope=disp_env, wait_ms=0),
-                        idempotency_key=idem_key,
-                    )
-                    if resp.status == "REJECTED":
+                    disp_scope = "bilateral:alex,sam"
+                    try:
+                        resp = client.submit_ledger_op(
+                            LedgerOpRequest(operation_id=op_id, envelope=disp_env, wait_ms=0),
+                            idempotency_key=idem_key,
+                        )
+                    except LedgerClientError as exc:
+                        # Ruling 20: same bilateral scope, same Idempotency-Key, different body.
+                        assert exc.status_code == 409, f"step {step_idx}: {exc}"
+                        assert _replay_key_stored(disp_scope, op_id, idem_key), (
+                            f"step {step_idx}: 409 on new disposition {op_id!r} idem {idem_key!r}"
+                        )
                         assert _snapshot_state(ledger, holds=all_hids) == snap_before
                     else:
-                        assert valid_cons is True
-                        assert resp.status == "FINAL"
+                        if resp.status == "REJECTED":
+                            assert _snapshot_state(ledger, holds=all_hids) == snap_before
+                            if not valid_cons:
+                                from wwaa_core.errors import ReasonCode
+
+                                assert ReasonCode.UNTYPED_PROPOSAL in resp.reason_codes, (
+                                    f"step {step_idx}: slice mismatch refused as {resp.reason_codes}"
+                                )
+                        else:
+                            assert valid_cons is True
+                            assert resp.status == "FINAL"
+                        # The slice-mismatch refusal is authenticated=False, so the
+                        # ledger does not store it. Remembering it would hide a later 409.
+                        if valid_cons:
+                            _remember_stored(disp_scope, op_id, idem_key, resp.status)
 
             elif kind == "two_sig_obs":
                 _, mode = step
@@ -966,7 +1105,12 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                         operation_id=shared_id,
                     )
                     snap_before = _snapshot_state(ledger, holds=all_hids)
-                    first_use_by_acct = shared_id not in used_ids_per_account[acct]
+                    scope = f"acct:{acct}"
+                    # T13 / S14: 409 is legitimate only when THIS account already stored the id.
+                    # Another account's use of the same string must not collide.
+                    already = shared_id in used_ids_per_account[acct] or _replay_key_stored(
+                        scope, shared_id, shared_id
+                    )
                     try:
                         r = client.submit_ledger_op(
                             LedgerOpRequest(operation_id=shared_id, envelope=env, wait_ms=0),
@@ -976,12 +1120,13 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                             assert _snapshot_state(ledger, holds=all_hids) == snap_before
                         else:
                             used_ids_per_account[acct].add(shared_id)
+                        _remember_stored(scope, shared_id, shared_id, r.status)
                     except LedgerClientError as exc:
-                        # T13: a 409 is ONLY legitimate if THIS SAME account already used shared_id!
-                        assert not first_use_by_acct, (
-                            f"S14 regression: {acct!r} got 409 on FIRST use of {shared_id!r}"
+                        assert already, (
+                            f"step {step_idx}: S14 regression: {acct!r} "
+                            f"got 409 on first use of {shared_id!r}"
                         )
-                        assert exc.status_code == 409
+                        assert exc.status_code == 409, f"step {step_idx}: {exc}"
                         assert _snapshot_state(ledger, holds=all_hids) == snap_before
 
             elif kind == "evidence_settle":

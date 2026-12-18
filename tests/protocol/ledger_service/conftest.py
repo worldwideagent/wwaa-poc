@@ -175,6 +175,19 @@ class SessionCryptoRig:
     def delegate_key_id(self, runtime_id: str) -> str:
         return self.signers[f"{runtime_id}-signer"].delegate_key_id
 
+    def __repr__(self) -> str:
+        # Genesis canonical bytes include FrodoKEM public keys. Pretty-printing those
+        # bytes is about 1.5 MB and hides the step list and the seed.
+        return (
+            f"SessionCryptoRig(signers={sorted(self.signers)}, "
+            f"genesis_128f={self.genesis_128f.digest_text}, "
+            f"genesis_128s={self.genesis_128s.digest_text})"
+        )
+
+    def _repr_pretty_(self, printer: Any, cycle: bool) -> None:
+        # Hypothesis pretty-prints dataclass fields and ignores __repr__.
+        printer.text("...") if cycle else printer.text(repr(self))
+
     def new_ledger(
         self,
         *,
