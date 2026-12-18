@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from wwaa_core.canonical import dumps, format_amount, format_index, parse_index
+from wwaa_core.canonical import dumps, format_amount, format_hex, format_index, parse_index
 from wwaa_core.crypto_pq import (
     SUITE_FRODOKEM_640_SHAKE,
     SUITE_SLH_DSA_128F,
@@ -43,6 +45,7 @@ from wwaa_services.agent_node.mesh_contract import (
     InspectSpineResponse,
 )
 from wwaa_services.bootstrap import (
+    ColdAcceptanceSignature,
     ColdDevicePublicRecord,
     Genesis,
     PeerDirectory,
@@ -51,6 +54,7 @@ from wwaa_services.bootstrap import (
     SeedConfig,
     SignerPublicRecord,
     ValidatorPublicRecord,
+    build_acceptance_signing_material,
     build_genesis,
     load,
     load_peers,
@@ -115,10 +119,51 @@ def key_material() -> KeyMaterial:
             adjudicator=_public_record(SUITE_SLH_DSA_128F, adjudicator),
             kem=_public_record(SUITE_FRODOKEM_640_SHAKE, kem),
         )
-    cold_keys: dict[str, PublicKeyRecord] = {}
-    for account_id in seed.keyed_account_ids():
-        cold_keys[account_id] = _public_record(SUITE_SLH_DSA_128S, _keypair(SUITE_SLH_DSA_128S))
+    cold_pairs = {
+        account_id: _keypair(SUITE_SLH_DSA_128S) for account_id in seed.keyed_account_ids()
+    }
+    cold_keys = {
+        account_id: _public_record(SUITE_SLH_DSA_128S, pair)
+        for account_id, pair in cold_pairs.items()
+    }
     cold = ColdDevicePublicRecord(holder_id="cold-device", owners=cold_keys)
+    signing_material = build_acceptance_signing_material(seed, cold)
+
+    def sign_acceptance(item: Any) -> tuple[str, ColdAcceptanceSignature]:
+        context = item.signed_context
+        signature = sign(
+            SUITE_SLH_DSA_128S,
+            cold_pairs[item.account_id].secret_key,
+            dumps(context),
+        )
+        block = validate(
+            "signature.block",
+            {
+                "schema": "wwaa-poc/signature.block/1",
+                "alg": SUITE_SLH_DSA_128S,
+                "key_id": item.cold_root_key_id,
+                "sig": format_hex(signature),
+                "ctx": context,
+            },
+        )
+        return item.acceptance_id, ColdAcceptanceSignature(
+            acceptance_id=item.acceptance_id,
+            account_id=item.account_id,
+            acceptance_digest=item.acceptance_digest,
+            signature=block,
+        )
+
+    previous_stack_size = threading.stack_size(8 * 1024 * 1024)
+    try:
+        with ThreadPoolExecutor(max_workers=len(signing_material)) as pool:
+            acceptances = dict(pool.map(sign_acceptance, signing_material))
+    finally:
+        threading.stack_size(previous_stack_size)
+    cold = ColdDevicePublicRecord(
+        holder_id="cold-device",
+        owners=cold_keys,
+        acceptances=acceptances,
+    )
     validators: dict[SigningProfile, dict[str, ValidatorPublicRecord]] = {}
     keypairs: dict[SigningProfile, dict[str, KeyPair]] = {}
     for profile in SigningProfile:
