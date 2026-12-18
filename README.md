@@ -50,6 +50,32 @@ The base images need Docker. `make base` builds all five base images and uses th
 
 When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
 
+## Walk Act 1 yourself
+
+`make down VOLUMES=1 && make web` starts a fresh stack with demo controls on. Then run `make act1`, or follow the five beats below by hand.
+
+`make act1` drives 50 scripted steps through the same pages over HTTP. It measured 39 s on a freshly built stack and 142 s earlier the same day under heavy machine load (18 December 2026, 4-core Mac).
+
+The pages are:
+
+- Inspector: http://inspector.localhost:8080
+- Guest: http://guest.localhost:8081
+- Host: http://host.localhost:8082
+- Demo control: http://control.localhost:8084
+- Owner console: http://owner.localhost:8088
+
+Button and link labels are the ones in `scenarios/narrative/act1.json`. Amounts come from the golden-number fixture (`tests/fixtures/contract/golden_numbers.json`) and from the node. The door code is static, not person-bound.
+
+1. Mandates on the owner console. On the host Listings page, Alex submits "Request provider mandate". The owner console shows the card. The owner types the per-approval code the card displays, and the card shows APPROVED. Alex submits "Publish offer as unsigned draft". Sam opens "Me" and submits "Request mandate". The card shows DISCOVER, QUOTE_ACCEPT, PAY_HOLD, OBSERVE, a 600.000000 limit, expiry epoch 168, and "AI training denied". It is approved the same way and shows under Me as Limit 600.000000.
+
+2. Search, quote and booking in the guest app. Search region "lakes" (field "Coarse region", button "Search this region") finds the listing, labelled "from host, unverified". "See the quote" waits on "Waiting for the host's quote". On the host, open "Stays" and submit "Issue quote with pinned terms". The quote shows Stay 400.000000, Refundable damage hold 100.000000, Carry buffer 0.391598 and Total to be locked 500.391598. "Accept quote" shows Decision ALLOW, Stage CONFIRMED. The lost acknowledgement is optional: on demo control, submit "Drop next acknowledgement once" with Target node sam-node. "Ask my agent to book" shows "Status unknown: checking, not retrying". "Check the operation again" shows Booked once, Signer calls 1.
+
+3. The gate's decision, then the door code. Host "Stays" shows "Booking paid (both holds, from ledger, verified)": 400.313278 and 100.078320 locked. Submit "Send through node sealed delivery". In the guest app, open "Trips", then "Open booking", then "Access code", then "Open sealed delivery". The door code is shown, labelled "static, not person-bound".
+
+4. Checkout and release in the host app. On demo control, submit "To check-out (epoch 72) +72 h to Act check-out". In the guest app, open "Checkout" and submit "Check out". On the host, open "Stays" and submit "Draft observation co-signature". The stay hold settles: 400.000000 to Alex, demurrage 0.134292 to commons, carry 0.178986 returned to Sam, bond lien released 0.313418. On demo control, submit "+24 hours +24 h (24 h after check-out). Next: the host releases the refundable hold. Nothing is returned automatically before the 168 h limit." On the host, submit "Draft refundable-hold release": 100.033558 returned to Sam, demurrage 0.044762. Sam's receipt shows Net cost 400.179054, with the bill of materials naming the offer, quote and mandate.
+
+5. The signed block in the inspector. "Inspect block" shows VERIFIED: three 7,856-byte slh-dsa-shake-128s votes, threshold 2. "Check an altered copy (one byte of the body changed)" shows FAIL, with the sentence "The altered copy does not match what the validators signed, so it is rejected." "Check a copy with one vote corrupted" shows "Still final: 2 of 3 valid votes meet the threshold of 2; ...".
+
 ## Measured primitive numbers
 
 These are one development machine's results: Intel Core i5-8259U, portable C build of liboqs 0.17.0, five runs per operation. They are primitive timings, not story or stack timings. Reproduce them with `make bench`; the benchmark prints the machine, library version, operation sizes, and timing distribution.
@@ -63,7 +89,7 @@ These are one development machine's results: Intel Core i5-8259U, portable C bui
 | 128f verification | about 3.5 ms | — |
 | FrodoKEM-640-SHAKE key generation, encapsulation, decapsulation | about 2 ms each | public key 9,616 bytes; ciphertext 9,752 bytes; shared secret 16 bytes |
 
-On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). No full Act 1 or four-act stack run has passed acceptance or been benchmarked end to end. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup (POC-DEC-27).
+On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). Scripted Act 1 (`make act1`) measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026. A four-act run has not been timed. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup, and that figure is not an accepted gate (POC-DEC-27).
 
 ## Code planes and the one bridge
 
