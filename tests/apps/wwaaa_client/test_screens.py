@@ -360,7 +360,7 @@ def test_chrome_names_the_app_and_the_agent(client: TestClient) -> None:
     agent, _port = client_at("unknown")
     panel = agent.get("/agent")
     assert "Unsigned draft" in panel.text
-    assert "Gate decision" in panel.text
+    assert "Node status" in panel.text
     assert "Reason codes" in panel.text
     assert "What happens next" in panel.text
     assert 'class="timeline"' in agent.get("/trips").text

@@ -25,7 +25,7 @@ from starlette.staticfiles import StaticFiles
 from wwaaa_client.fixture import FixturePort
 from wwaaa_client.port import LocalAgentPort, PortConflict, RawDraftRejected
 from wwaaa_client.proposer import ScriptedProposer
-from wwaaa_client.sdk_port import MISSING_CONFIG, NodeAccessError, SdkLocalAgentPort
+from wwaaa_client.sdk_port import MISSING_CONFIG, DraftStatusUnknown, NodeAccessError, SdkLocalAgentPort
 from wwaaa_client.settings import Settings
 from wwaaa_client.web import account, browse, journey
 from wwaaa_client.web.errors import ClientError
@@ -135,6 +135,17 @@ def _install_handlers(app: FastAPI) -> None:
             "error.html",
             status_code=exc.status_code,
             title=exc.title,
+            message=exc.message,
+        )
+
+    @app.exception_handler(DraftStatusUnknown)
+    async def draft_status_unknown(request: Request, exc: DraftStatusUnknown) -> HTMLResponse:
+        # The read timed out. The node may still be finishing the block.
+        return render_page(
+            request,
+            "status_unknown.html",
+            status_code=200,
+            title="Status unknown",
             message=exc.message,
         )
 

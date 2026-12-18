@@ -7,6 +7,8 @@ in insertion order. This is not a protocol canonical form and it is not hashed.
 from __future__ import annotations
 
 import json
+import re
+from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
@@ -16,6 +18,8 @@ from wwaaa_client.port import EventPage, LocalAgentPort, OfferView, OperationVie
 from wwaaa_client.proposer import Proposer
 from wwaaa_client.web.errors import ClientError
 from wwaaa_client.web.guards import safe_cursor
+
+_DIGEST = re.compile(r"^s512:[0-9a-f]{128}$")
 
 _CONFIRMED_ENOUGH = frozenset({"CONFIRMED", "SETTLED"})
 
@@ -101,6 +105,31 @@ def submit_prepared(port: LocalAgentPort, draft: dict[str, object], key: str) ->
         ) from exc
 
 
+def pin_quote_refs(draft: dict[str, Any], quote: QuoteView) -> dict[str, Any]:
+    """Fill term and reply from the quote when the draft does not already carry a digest.
+
+    ``in_reply_to`` stays unset unless the quote's episode id is a real id the
+    node issued. An empty id, or one equal to the term id, is not copied.
+    """
+    copied = dict(draft)
+    params = copied.get("proposed_params")
+    params = dict(params) if isinstance(params, dict) else {}
+    term = params.get("term_cid")
+    if _DIGEST.fullmatch(quote.term_cid) and not (isinstance(term, str) and _DIGEST.fullmatch(term)):
+        params["term_cid"] = quote.term_cid
+    elif (not isinstance(term, str) or term == "") and quote.term_cid:
+        params["term_cid"] = quote.term_cid
+    reply = params.get("in_reply_to")
+    episode = quote.episode_id
+    if episode and episode != quote.term_cid:
+        if _DIGEST.fullmatch(episode) and not (isinstance(reply, str) and _DIGEST.fullmatch(reply)):
+            params["in_reply_to"] = episode
+        elif (not isinstance(reply, str) or reply == "") and episode:
+            params["in_reply_to"] = episode
+    copied["proposed_params"] = params
+    return copied
+
+
 def redirect_local(path: str) -> RedirectResponse:
     """303 to a path on this origin. The path is built by the app, not by a template."""
     if not path.startswith("/") or path.startswith("//"):
@@ -115,6 +144,7 @@ def panel_context(
     live_path: str,
     cursor: str,
     show_trip_link: bool,
+    sealed_links: tuple[dict[str, str], ...] = (),
 ) -> dict[str, object]:
     """Variables for the operation panel.
 
@@ -136,6 +166,7 @@ def panel_context(
         "cursor": safe_cursor(cursor),
         "show_trip_link": show_trip_link,
         "booking_flag": booking_flag,
+        "sealed_links": sealed_links,
     }
 
 

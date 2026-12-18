@@ -2,11 +2,17 @@
 {% block body %}
 <h1>Access</h1>
 <article class="card">
-  <p class="access-kind">static, not person-bound</p>
-  {% if not known %}
-    <p>The node has no sealed delivery for that id.</p>
+  {% if sender or title_text %}
+    <p>From {{ sender }} · {{ title_text }}</p>
+  {% endif %}
+  {% if disclosure %}
+    <p class="access-kind">{{ disclosure }}</p>
+  {% endif %}
+  {% if message %}
+    <p>{{ message }}</p>
   {% elif opened %}
-    <p><bdi hx-disable>{{ plaintext }}</bdi></p>
+    <p>Door code</p>
+    <p id="door-code"><bdi hx-disable>{{ secret }}</bdi></p>
   {% else %}
     <form method="post" action="/access/{{ sealed_id }}/open">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">

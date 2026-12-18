@@ -84,6 +84,21 @@ def test_vendored_htmx_matches_the_third_party_file() -> None:
     )
 
 
+def test_same_origin_htmx_config_script_carries_matching_integrity() -> None:
+    """Rule 11: the same-origin config script carries a sha384 of its served bytes."""
+    import base64
+    import hashlib
+
+    from conftest import client_at
+
+    script = Path(wwaaa_client.__file__).resolve().parent / "static" / "htmx-config.js"
+    digest = base64.b64encode(hashlib.sha384(script.read_bytes()).digest()).decode("ascii")
+    token = "sha384-" + digest
+    client, _port = client_at("ready")
+    html = client.get("/search").text
+    assert f'src="/static/htmx-config.js" integrity="{token}"' in html
+
+
 def test_static_files_have_no_external_url() -> None:
     from conftest import client_at
 

@@ -7,8 +7,8 @@ would compute them; the screen still only displays what the port returns.
 Simplifications, on purpose:
 
 - Lost acknowledgement is a scripted stage, not a dropped packet. The first
-  PAY_HOLD is born as UNKNOWN after a DISPATCHED event. Reconcile moves that
-  same operation to CONFIRMED and does not call the signer again.
+  PAY_HOLD is born INDETERMINATE / PENDING at stage UNKNOWN. Reconcile moves
+  that same operation to ALLOW / CONFIRMED and does not call the signer again.
 - A second PAY_HOLD returns the original operation, so the demo cannot
   double-book. A real node keys that on idempotency plus the ledger.
 - The +96 h release is ``FixturePort.at("settled")`` only. The app has no
@@ -16,9 +16,9 @@ Simplifications, on purpose:
 - The spendable balance is a fixed opening figure. It is not an Act 1 story
   number and it does not demurrage here.
 - ``poc:needs-owner`` is a fixture switch that returns INDETERMINATE /
-  NEEDS_APPROVAL. Act 1's own booking is ALLOW. The approval URL uses the
-  owner console on port 8088 (rulings), and this app does not build the URL
-  in a template.
+  NEEDS_APPROVAL. Act 1's own booking stays INDETERMINATE until reconcile.
+  The approval URL uses the owner console on port 8088 (rulings), and this
+  app does not build the URL in a template.
 - ``intent_ref`` and ``bom_revision_digest`` are labels. A node would send
   digests it computed. This app does not hash.
 - The access-code plaintext is remembered in this process after open so a
@@ -117,6 +117,7 @@ BOM_ID = "fixture-bom-act1"
 
 STORY_STATES = (
     "ready",
+    "quoted",
     "needs_approval",
     "denied",
     "unknown",
@@ -150,6 +151,40 @@ def _hold_money(amount: str, index: int) -> Money:
     return _money(amount, _ROUTE_HOLDS, f"/holds/{index}/live_amount_display")
 
 
+def _story_holds(
+    price_state: str,
+    price_note: str,
+    refund_state: str,
+    refund_note: str,
+    refund_live: str,
+) -> list[HoldView]:
+    """Stay and refundable lines. Live stays the wallet figure; principal and locked are beside it."""
+    return [
+        HoldView(
+            OPERATION_ID + "-price",
+            TERM_CID,
+            _hold_money(LOCK_PRICE_U, 0),
+            price_state,
+            "168 h limit",
+            price_note,
+            label="Stay",
+            principal=_money(PRICE_U, _ROUTE_HOLDS, "/holds/0/principal_amount_display"),
+            locked=_money(LOCK_PRICE_U, _ROUTE_HOLDS, "/holds/0/locked_amount_display"),
+        ),
+        HoldView(
+            OPERATION_ID + "-refundable",
+            TERM_CID,
+            _hold_money(refund_live, 1),
+            refund_state,
+            "24 h after checkout",
+            refund_note,
+            label="Refundable damage hold",
+            principal=_money(REFUNDABLE_U, _ROUTE_HOLDS, "/holds/1/principal_amount_display"),
+            locked=_money(LOCK_REFUNDABLE_U, _ROUTE_HOLDS, "/holds/1/locked_amount_display"),
+        ),
+    ]
+
+
 @dataclass
 class _Op:
     operation_id: str
@@ -180,6 +215,7 @@ class _Event:
     stage: str | None = None
     sealed_id: str | None = None
     summary: str = ""
+    term_cid: str | None = None
 
 
 @dataclass
@@ -220,6 +256,7 @@ class FixturePort:
         port = cls(_ready_world())
         script = {
             "ready": (),
+            "quoted": (),
             "needs_approval": ("approval",),
             "denied": ("deny",),
             "unknown": ("book",),
@@ -230,6 +267,10 @@ class FixturePort:
         }[state]
         for step in script:
             port._run(step)
+        if state == "quoted":
+            # The host has not been accepted yet. Ready quotes stay one tap.
+            current = port.world.quotes[OFFER_ID]
+            port.world.quotes[OFFER_ID] = replace(current, accepted=False)
         port.calls.clear()
         return port
 
@@ -392,13 +433,26 @@ class FixturePort:
             raise PortConflict(idempotency_key)
         self.world.idempotency[idempotency_key] = (fingerprint, operation_id)
         if op.stage == "UNKNOWN":
+            op.decision = "ALLOW"
             op.stage = "CONFIRMED"
             op.reason_codes = ()
             op.replayed = False
             op.sub_state = None
             self._event("operation.updated", operation_id=operation_id, stage="CONFIRMED", summary="CONFIRMED")
-            self.world.sealed[SEALED_ID] = SealedView(sealed_id=SEALED_ID, opened=False, plaintext=None)
-            self._event("sealed.received", sealed_id=SEALED_ID, summary=SEALED_ID)
+            self.world.sealed[SEALED_ID] = SealedView(
+                sealed_id=SEALED_ID,
+                opened=False,
+                plaintext=None,
+                sender=RECIPIENT,
+                title=LISTING_TITLE,
+                disclosure="static, not person-bound",
+            )
+            self._event(
+                "sealed.received",
+                sealed_id=SEALED_ID,
+                summary=SEALED_ID,
+                term_cid=TERM_CID,
+            )
         else:
             op.replayed = True
         self.world.latest_operation_id = operation_id
@@ -413,7 +467,15 @@ class FixturePort:
         current = self.world.sealed.get(sealed_id)
         if current is None:
             raise KeyError(sealed_id)
-        opened = SealedView(sealed_id=sealed_id, opened=True, plaintext=ACCESS_CODE)
+        opened = SealedView(
+            sealed_id=sealed_id,
+            opened=True,
+            plaintext=ACCESS_CODE,
+            sender=current.sender or RECIPIENT,
+            title=current.title or LISTING_TITLE,
+            disclosure=current.disclosure or "static, not person-bound",
+            secret=ACCESS_CODE,
+        )
         self.world.sealed[sealed_id] = opened
         return opened
 
@@ -463,20 +525,18 @@ class FixturePort:
             self.world.idempotency[idempotency_key] = (fingerprint, OPERATION_ID)
             self.world.latest_operation_id = OPERATION_ID
             return _operation_view(existing)
-        op = self._make(draft, OPERATION_ID, "ALLOW", None, ("EFFECT_UNKNOWN",), "UNKNOWN", True)
+        op = self._make(
+            draft,
+            OPERATION_ID,
+            "INDETERMINATE",
+            "PENDING",
+            ("EFFECT_UNKNOWN",),
+            "UNKNOWN",
+            True,
+        )
         self._event("operation.updated", operation_id=OPERATION_ID, stage="DISPATCHED", summary="DISPATCHED")
         self._event("operation.updated", operation_id=OPERATION_ID, stage="UNKNOWN", summary="UNKNOWN")
-        self.world.holds = [
-            HoldView(OPERATION_ID + "-price", TERM_CID, _hold_money(LOCK_PRICE_U, 0), "open", "168 h limit", "open"),
-            HoldView(
-                OPERATION_ID + "-refundable",
-                TERM_CID,
-                _hold_money(LOCK_REFUNDABLE_U, 1),
-                "open",
-                "24 h after checkout",
-                "still held",
-            ),
-        ]
+        self.world.holds = _story_holds("open", "open", "open", "still held", LOCK_REFUNDABLE_U)
         self.world.remaining_u = REMAINING_LOCKED_U
         return self._finish_new(op, idempotency_key, fingerprint)
 
@@ -503,24 +563,7 @@ class FixturePort:
         booking.stage = "SETTLED"
         self._event("operation.updated", operation_id="op-checkout", stage="CONFIRMED", summary="CONFIRMED")
         self._event("operation.updated", operation_id=OPERATION_ID, stage="SETTLED", summary="SETTLED")
-        self.world.holds = [
-            HoldView(
-                OPERATION_ID + "-price",
-                TERM_CID,
-                _hold_money(LOCK_PRICE_U, 0),
-                "settled",
-                "168 h limit",
-                "settled",
-            ),
-            HoldView(
-                OPERATION_ID + "-refundable",
-                TERM_CID,
-                _hold_money(LOCK_REFUNDABLE_U, 1),
-                "open",
-                "24 h after checkout",
-                "still held",
-            ),
-        ]
+        self.world.holds = _story_holds("settled", "settled", "open", "still held", LOCK_REFUNDABLE_U)
         self.world.receipts[OPERATION_ID] = _receipt_checked_out()
         self._event("receipt.final", operation_id=OPERATION_ID, summary="checked_out")
         self._event("hold.updated", operation_id=OPERATION_ID, summary="refundable hold still held")
@@ -602,6 +645,7 @@ class FixturePort:
         stage: str | None = None,
         sealed_id: str | None = None,
         summary: str = "",
+        term_cid: str | None = None,
     ) -> None:
         seq = str(len(self.world.events) + 1)
         self.world.events.append(
@@ -614,6 +658,7 @@ class FixturePort:
                 stage=stage,
                 sealed_id=sealed_id,
                 summary=summary,
+                term_cid=term_cid,
             )
         )
 
@@ -647,24 +692,7 @@ class FixturePort:
         if booking is None or booking.stage != "SETTLED":
             raise RuntimeError("release runs only after checkout")
         self.world.remaining_u = REMAINING_DONE_U
-        self.world.holds = [
-            HoldView(
-                OPERATION_ID + "-price",
-                TERM_CID,
-                _hold_money(LOCK_PRICE_U, 0),
-                "settled",
-                "168 h limit",
-                "settled",
-            ),
-            HoldView(
-                OPERATION_ID + "-refundable",
-                TERM_CID,
-                _hold_money(REFUND_U, 1),
-                "released",
-                "24 h after checkout",
-                "returned",
-            ),
-        ]
+        self.world.holds = _story_holds("settled", "settled", "released", "returned", REFUND_U)
         self.world.receipts[OPERATION_ID] = _receipt_settled()
         self._event("hold.updated", operation_id=OPERATION_ID, summary="refundable hold returned")
         self._event("receipt.final", operation_id=OPERATION_ID, summary="settled")
@@ -779,6 +807,7 @@ def _receipt_checked_out() -> ReceiptView:
         held=(_line("refundable hold still held", LOCK_REFUNDABLE_U, _ROUTE_HOLDS, "/holds/1/live_amount_display"),),
         net_cost=None,
         bom=_bom(),
+        interim=True,
     )
 
 
@@ -935,6 +964,7 @@ def _event_view(row: _Event) -> EventView:
         stage=row.stage,
         sealed_id=row.sealed_id,
         summary=row.summary,
+        term_cid=row.term_cid,
     )
 
 

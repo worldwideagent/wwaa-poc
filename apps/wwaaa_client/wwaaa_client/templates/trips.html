@@ -5,15 +5,14 @@
 <ol class="timeline">
   {% for row in rows %}
     <li>
+      {% if row.title %}<span class="kind">{{ row.title }}</span>{% endif %}
       <span class="kind">{{ row.kind }}</span>
       {% if row.stage %}
         <span class="stage-chip" data-state="{{ row.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(row.stage) }}</span> {{ row.stage }}</span>
       {% endif %}
+      {% if row.host %}<span>Host account {{ row.host }}</span>{% endif %}
       {% if row.operation_id %}
-        <a href="/trips/{{ row.operation_id }}">{{ row.operation_id }}</a>
-      {% endif %}
-      {% if row.sealed_id %}
-        <a href="/access/{{ row.sealed_id }}">{{ row.sealed_id }}</a>
+        <a href="/trips/{{ row.operation_id }}">{{ row.link }}</a>
       {% endif %}
       <span>{{ row.summary }}</span>
     </li>

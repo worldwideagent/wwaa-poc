@@ -1,39 +1,79 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Receipt</h1>
+{% if checkout_operation %}
+  <article class="card">
+    <p class="state-chip" data-state="{{ checkout_operation.decision }}">Decision {{ checkout_operation.decision }}</p>
+    <p class="state-chip" data-state="{{ checkout_operation.stage }}">Stage {{ checkout_operation.stage }}</p>
+    {% if checkout_operation.decision == "ALLOW" and checkout_operation.stage == "CONFIRMED" %}
+      <p>Checkout signed; waiting for the host to co-sign</p>
+    {% elif checkout_operation.reason_codes %}
+      <ul class="reasons">
+        {% for code in checkout_operation.reason_codes %}
+          <li>{{ code }}{% if reason_gloss(code) %}: {{ reason_gloss(code) }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </article>
+{% endif %}
 <article class="card">
   <h2>Amounts</h2>
   <div class="figures">
     {% for line in receipt.amounts %}
-      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
+      <p data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.label }} {{ line.amount.display }}</p>
     {% endfor %}
   </div>
-  <h2>Fee lines</h2>
-  <div class="figures">
-    {% for line in receipt.fee_lines %}
-      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
-    {% endfor %}
-  </div>
-  <h2>Held</h2>
-  <div class="figures">
-    {% for line in receipt.held %}
-      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
-    {% endfor %}
-  </div>
+  {% if receipt.fee_lines %}
+    <h2>Fee lines</h2>
+    <div class="figures">
+      {% for line in receipt.fee_lines %}
+        <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
+      {% endfor %}
+    </div>
+  {% endif %}
+  {% if receipt.held %}
+    <h2>Held</h2>
+    <div class="figures">
+      {% for line in receipt.held %}
+        <p data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.label }} {{ line.amount.display }}</p>
+      {% endfor %}
+    </div>
+  {% endif %}
   {% if receipt.net_cost and receipt.net_cost.display %}
-    <p class="total">Net cost <span data-wwaa-amount="{{ receipt.net_cost.display }}" data-wwaa-node-route="{{ receipt.net_cost.route }}" data-wwaa-node-pointer="{{ receipt.net_cost.pointer }}">{{ receipt.net_cost.display }}</span></p>
+    <p class="total" data-wwaa-amount="{{ receipt.net_cost.display }}" data-wwaa-node-route="{{ receipt.net_cost.route }}" data-wwaa-node-pointer="{{ receipt.net_cost.pointer }}">Net cost {{ receipt.net_cost.display }}</p>
+  {% endif %}
+  {% if receipt.booked_block %}
+    <p>Booked in ledger block {{ receipt.booked_block }}</p>
+  {% endif %}
+  {% if receipt.verified_block %}
+    <p>Verified against ledger block {{ receipt.verified_block }}</p>
+  {% endif %}
+  {% if inspector_href %}
+    <p><a href="{{ inspector_href }}">Ledger block</a></p>
   {% endif %}
 </article>
 <article class="card">
   <h2>Bill of materials</h2>
-  <p>Terms id {{ receipt.bom.term_cid }}</p>
-  <p>Mandate {{ receipt.bom.mandate_id }}</p>
-  <p>Completeness {{ receipt.bom.completeness_label }}</p>
-  <p>Node token {{ receipt.bom.bom_revision_digest }}</p>
-  <ul class="actions">
-    {% for entry in receipt.bom.memory_entries %}
-      <li class="bom-line">{{ entry.memory_class }} {{ entry.revision_id }} {{ entry.role }}</li>
-    {% endfor %}
-  </ul>
+  <details>
+    <summary>Protocol detail</summary>
+    <p>Terms id {{ short_id(receipt.bom.term_cid) }} <span class="full-id">{{ receipt.bom.term_cid }}</span></p>
+    <p>Mandate {{ receipt.bom.mandate_id }}</p>
+    {% if receipt.bom.completeness_label %}
+      <p>Completeness {{ receipt.bom.completeness_label }}</p>
+    {% endif %}
+    {% if receipt.bom.bom_revision_digest %}
+      <p>Bill of materials id {{ short_id(receipt.bom.bom_revision_digest) }} <span class="full-id">{{ receipt.bom.bom_revision_digest }}</span></p>
+    {% endif %}
+    <ul class="actions">
+      {% for entry in receipt.bom.memory_entries %}
+        <li class="bom-line">{{ entry.memory_class }} {{ entry.revision_id }} {{ entry.role }}</li>
+      {% endfor %}
+    </ul>
+    <div class="figures">
+      {% for line in receipt.detail_lines %}
+        <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
+      {% endfor %}
+    </div>
+  </details>
 </article>
 {% endblock %}

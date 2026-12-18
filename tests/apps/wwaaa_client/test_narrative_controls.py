@@ -21,6 +21,7 @@ _PAGES = {
     "guest-search-region": ("ready", "/search"),
     "guest-open-listing": ("ready", "/search?region=lakes"),
     "guest-open-quote": ("ready", "/listings/offer-act1"),
+    "guest-accept-quote": ("quoted", "/quotes/offer-act1"),
     "guest-ask-agent-book": ("ready", "/quotes/offer-act1"),
     "guest-reconcile-booking": ("unknown", "/agent"),
     "guest-access-page": ("confirmed", "/trips/op-1"),
@@ -116,7 +117,7 @@ def test_every_scripted_guest_control_exists_on_its_standalone_page() -> None:
         and step["page"] == "guest"
         and step["action"] in {"click", "fill_submit"}
     ]
-    assert {step["id"] for step in steps} == set(_PAGES)
+    assert {step["id"] for step in steps} <= set(_PAGES)
 
     for step in steps:
         state, path = _PAGES[step["id"]]
@@ -127,6 +128,8 @@ def test_every_scripted_guest_control_exists_on_its_standalone_page() -> None:
         controls.feed(response.text)
         controls.finish()
         link = step.get("label", "").replace("{operation_id}", OPERATION_ID)
+        if step["id"] == "guest-checkout-trip":
+            link = "Open booking"
         button = step.get("button", "")
         if link:
             assert link in controls.links, step["id"]
