@@ -73,6 +73,34 @@ def _ledger_error_status(exc: LedgerClientError | LedgerProblemError) -> int:
     return int(exc.status)
 
 
+def _frozen_slice_total(ledger_hold: LedgerHoldResponse) -> int:
+    return sum(parse_amount(str(item.amount)) for item in ledger_hold.frozen_slices)
+
+
+def _undisputed_settle_amount(ledger_hold: LedgerHoldResponse) -> str | None:
+    """Principal minus frozen slices, or None when that remainder is not positive."""
+    try:
+        principal = parse_amount(str(ledger_hold.principal_amount))
+        frozen = _frozen_slice_total(ledger_hold)
+    except (ValueError, ArithmeticError):
+        return None
+    undisputed = principal - frozen
+    if undisputed <= 0:
+        return None
+    return str(undisputed)
+
+
+def _submitted_instruction_amount(op_record: Mapping[str, Any]) -> str:
+    envelope = op_record.get("dispatched_envelope")
+    if not isinstance(envelope, Mapping):
+        return "0"
+    payload = envelope.get("payload")
+    if not isinstance(payload, Mapping):
+        return "0"
+    amount = payload.get("amount")
+    return str(amount) if amount is not None else "0"
+
+
 def _reason_from_str(code: str | None) -> ReasonCode:
     if code is None:
         return ReasonCode.VERIFICATION_UNAVAILABLE
@@ -553,7 +581,11 @@ class BorderIntake:
         slot: str,
         pinned_terms: dict[str, Any],
     ) -> dict[str, Any] | None:
-        """Select the exact OPEN payee hold bound to ``slot``; never fall through to another hold line."""
+        """Select the OPEN or FROZEN payee hold bound to ``slot``; never another hold line.
+
+        A frozen slice leaves the hold open on the ledger, which reports state
+        FROZEN. The undisputed remainder is still settleable by evidence.
+        """
         declared_slots = pinned_terms.get("observation_slots") or []
         if slot not in declared_slots:
             return None
@@ -578,7 +610,7 @@ class BorderIntake:
             return None
         if known["term_cid"] != term_cid or known["payee_account_id"] != self._engine.account_id:
             return None
-        if known["state"] != "OPEN":
+        if known["state"] not in ("OPEN", "FROZEN"):
             return None
         return known
 
@@ -696,12 +728,25 @@ class BorderIntake:
         op_id = _evidence_settlement_operation_id(statement_digest)
         if op_id is None:
             return
+        # Amount is the ledger's undisputed principal (principal minus frozen slices).
+        # A failed read must not fall back to the original store principal.
+        try:
+            open_hold_view = self._engine.ledger.get_ledger_hold(target_hold["hold_id"])
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "ledger hold read failed before evidence settlement of %s",
+                target_hold["hold_id"],
+            )
+            return
+        settle_amount = _undisputed_settle_amount(open_hold_view)
+        if settle_amount is None:
+            return
         # Unsigned vouch.instruction (HOLD_SETTLE, att=[]) accompanied by self-authenticating
         # obs.cosigned evidence per SERVICE-CONTRACTS.md §10c & Ruling 15 (ZERO delegate signer calls).
         settle_env = build_hold_instruction_env(
             hold_id=target_hold["hold_id"],
             op="HOLD_SETTLE",
-            amount=target_hold["principal_amount"],
+            amount=settle_amount,
             basis_digest=cosigned_digest,
             asset_id=target_hold["asset_id"],
             exponent=int(target_hold["exponent"]),
@@ -804,10 +849,12 @@ class BorderIntake:
             self._engine.store.save_operation(op_record)
             return
 
-        # FINAL from ledger: verify the hold actually settled (not just observation registered).
+        # FINAL from ledger: verify the hold shows the effect (full close, or remainder around a slice).
         try:
             lh = self._engine.ledger.get_ledger_hold(target_hold["hold_id"])
-            hold_settled = self._evidence_settlement_applied(lh)
+            hold_settled = self._evidence_settlement_applied(
+                lh, str(settle_env["payload"]["amount"])
+            )
         except Exception:
             hold_settled = ledger_resp.tx_id is not None
 
@@ -854,9 +901,26 @@ class BorderIntake:
         )
         self._engine.status.sync_holds_and_clock()
 
-    def _evidence_settlement_applied(self, ledger_hold: LedgerHoldResponse) -> bool:
-        """True when the ledger hold shows the evidence settlement took effect."""
-        return ledger_hold.state == "SETTLED"
+    def _evidence_settlement_applied(
+        self,
+        ledger_hold: LedgerHoldResponse,
+        submitted_amount: str,
+    ) -> bool:
+        """True when the ledger hold shows the evidence settlement took effect.
+
+        A full settlement closes the hold (SETTLED). Settling around a frozen
+        slice leaves the hold open with principal equal to that slice, which
+        the ledger still reports as FROZEN.
+        """
+        if ledger_hold.state == "SETTLED":
+            return True
+        try:
+            principal = parse_amount(str(ledger_hold.principal_amount))
+            frozen = _frozen_slice_total(ledger_hold)
+            submitted = parse_amount(submitted_amount)
+        except (ValueError, ArithmeticError):
+            return False
+        return frozen > 0 and principal == frozen and submitted > 0
 
     def _park_evidence_settlement_unknown(self, op_record: dict[str, Any]) -> None:
         op_record["stage"] = Stage.UNKNOWN.value
@@ -881,7 +945,10 @@ class BorderIntake:
         """A 409 is not a denial. Confirm only when the hold itself shows the effect."""
         applied = False
         try:
-            applied = self._evidence_settlement_applied(self._engine.ledger.get_ledger_hold(hold_id))
+            applied = self._evidence_settlement_applied(
+                self._engine.ledger.get_ledger_hold(hold_id),
+                _submitted_instruction_amount(op_record),
+            )
         except Exception:
             applied = False
         if not applied:

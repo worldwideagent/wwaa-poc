@@ -5,14 +5,23 @@ Each test states whether it runs against ``InProcessLedger`` or ``FakeLedgerSequ
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Callable
 from typing import Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.dst import FIXTURE_ASSET_ID
+from wwaa_core.canonical import dumps, format_index, loads_strict
+from wwaa_core.crypto_pq.secret import sign as pq_sign
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import Decision, Stage, SubState
+from wwaa_core.types import record_digest, validate
+from wwaa_core.types.signing import SignPurpose
 from wwaa_services.agent_node.api_contract import DraftIntentRequest, DraftProposedParams
-from wwaa_services.ledger_node.contract import LedgerClientError, LedgerHoldResponse, LedgerOpRequest
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerHoldResponse,
+    LedgerOpRequest,
+)
 
 from tests.protocol.node.conftest import NodeTestCluster
 from tests.protocol.node.test_r5_ruling19_events_spine import _setup_open_act1_holds
@@ -316,3 +325,136 @@ def test_r14_payer_hold_release_is_not_drafted(cluster: NodeTestCluster) -> None
     )
     assert released.decision is Decision.ALLOW
     assert released.signer_invoked is True
+
+
+def _sign_account_envelope(
+    cluster: NodeTestCluster,
+    *,
+    account_id: str,
+    env_type: str,
+    payload: dict[str, Any],
+    operation_id: str,
+) -> dict[str, Any]:
+    """Sign one ledger envelope with the account's real delegate key."""
+    status = cluster.ledger_client.get_account_status(account_id)
+    key_id = status.keyset["delegate_key_ids"][0]
+    suite_id = status.keys[key_id]["suite_id"]
+    key_doc = loads_strict(
+        (cluster.crypto.signers[f"{account_id}-signer"].keys_dir / "delegate.key").read_bytes(),
+        reject_noncanonical=True,
+    )
+    now = int(status.observed_epoch)
+    ctx = validate(
+        "signed.context",
+        {
+            "schema": "wwaa-poc/signed.context/1",
+            "protocol_id": "wwaa-poc",
+            "profile_version": "1",
+            "suite_id": suite_id,
+            "execution_domain_digest": status.execution_domain_digest,
+            "account_id": account_id,
+            "policy_epoch": status.policy_state["policy_epoch"],
+            "authority_id": f"delegate-{account_id}",
+            "purpose": SignPurpose.WWAP_ENVELOPE.value,
+            "audience": cluster.genesis.ledger_issuer(),
+            "operation_id": operation_id,
+            "nonce": secrets.token_bytes(32).hex(),
+            "validity_and_fence": {
+                "not_before": format_index(now),
+                "expires_at": format_index(now + 168),
+                "writer_fence": status.active_writer_fence,
+            },
+            "keyset_commitment": digest_text(record_digest("keyset", status.keyset)),
+            "payload_digest": digest_text(record_digest(env_type, payload)),
+        },
+    )
+    sig_bytes = pq_sign(suite_id, bytes.fromhex(key_doc["secret_key"]), dumps(ctx))
+    return validate(
+        "wwap.envelope",
+        {
+            "schema": "wwaa-poc/wwap.envelope/1",
+            "v": 1,
+            "type": env_type,
+            "payload": payload,
+            "att": [
+                {
+                    "schema": "wwaa-poc/signature.block/1",
+                    "alg": suite_id,
+                    "key_id": key_id,
+                    "sig": sig_bytes.hex(),
+                    "ctx": ctx,
+                }
+            ],
+        },
+    )
+
+
+def test_r14_frozen_slice_remainder_settles_on_cosigned_checkout(
+    fresh_real_cluster: NodeTestCluster,
+) -> None:
+    """Ledger: InProcessLedger. A FROZEN hold settles principal minus the frozen slice on co-signed checkout."""
+    pinned = _setup_open_act1_holds(fresh_real_cluster, suffix="nlsec05")
+    fresh_real_cluster.advance_clock(48)
+    case_intent = validate(
+        "dispute.case_intent",
+        {
+            "schema": "wwaa-poc/dispute.case_intent/1",
+            "asset_id": FIXTURE_ASSET_ID,
+            "exponent": FIXTURE_ASSET_EXPONENT,
+            "case_id": "case-r14-slice",
+            "term_cid": pinned.term_cid,
+            "hold_id": ACT1_HOLD_PRIMARY_ID,
+            "held_amount": "50000000",
+            "alleged_rule": "poc:rule",
+            "claimant_authority_id": "sam",
+            "respondent_authority_id": "alex",
+            "evidence_digest": digest_text(digest("wwaa-poc/v1/dispute.case_intent", b"r14-freeze")),
+            "opened_at": "48",
+        },
+    )
+    freeze = fresh_real_cluster.ledger_client.submit_ledger_op(
+        LedgerOpRequest(
+            operation_id="op-r14-freeze",
+            envelope=_sign_account_envelope(
+                fresh_real_cluster,
+                account_id="sam",
+                env_type="dispute.case_intent",
+                payload=case_intent,
+                operation_id="op-r14-freeze",
+            ),
+            await_finality=True,
+            wait_ms=fresh_real_cluster.sam.config.ledger_wait_ms,
+        ),
+        idempotency_key="op-r14-freeze",
+    )
+    assert freeze.status == "FINAL", freeze.reason_codes
+    listed = {
+        h.hold_id: h for h in fresh_real_cluster.alex.app_client.list_holds().holds
+    }
+    assert listed[ACT1_HOLD_PRIMARY_ID].state == "FROZEN"
+    known = fresh_real_cluster.alex.engine.store.get_known_hold(ACT1_HOLD_PRIMARY_ID)
+    assert known is not None and known["state"] == "FROZEN"
+    fresh_real_cluster.advance_clock(24)
+    known_at_checkout = fresh_real_cluster.alex.engine.store.get_known_hold(ACT1_HOLD_PRIMARY_ID)
+    assert known_at_checkout is not None and known_at_checkout["state"] == "FROZEN"
+
+    signs_before = fresh_real_cluster.alex.delegate_sign_count()
+    _cosign_checkout(fresh_real_cluster, pinned.term_cid, "nlsec05")
+    slot = pinned.protocol_terms.observation_slots[0]
+    obs = fresh_real_cluster.alex.engine.store.get_observation(f"{pinned.term_cid}:{slot}")
+    assert obs is not None
+    settle_op = fresh_real_cluster.alex.engine.store.get_operation(str(obs["statement_digest"])[5:])
+    assert settle_op is not None
+    assert settle_op["stage"] == Stage.CONFIRMED.value
+    assert settle_op["dispatched_envelope"]["payload"]["amount"] == "350000000"
+    assert fresh_real_cluster.alex.delegate_sign_count() - signs_before == 1
+    ledger_hold = fresh_real_cluster.ledger_client.get_ledger_hold(ACT1_HOLD_PRIMARY_ID)
+    assert ledger_hold.state == "FROZEN"
+    assert ledger_hold.principal_amount == "50000000"
+    assert [s.amount for s in ledger_hold.frozen_slices] == ["50000000"]
+    settled_events = [
+        ev
+        for ev in fresh_real_cluster.sam.app_client.get_events(limit=200).events
+        if ev.kind == "hold.updated" and ev.payload.get("state") == "SETTLED"
+    ]
+    assert settled_events == []
