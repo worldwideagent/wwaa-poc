@@ -12,6 +12,7 @@ This module never imports ``wwaa_core.crypto_pq.secret``.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
@@ -35,15 +36,33 @@ DEFAULT_LINGER_MS = 150
 DEFAULT_QUORUM_TIMEOUT_MS = 10_000
 DEFAULT_MAX_STATUS_AGE = 24
 
-_WILDCARD_ADDRESSES: frozenset[str] = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
-
-
 def reject_wildcard_bind(address: str, *, label: str = "bind address") -> str:
-    """Validate that ``address`` is a single explicit non-wildcard bind address."""
+    """Parse ``address`` as a literal IP address and refuse unspecified/wildcard binds.
+
+    Uses ``ipaddress.ip_address`` so every equivalent spelling of an unspecified
+    address (``0.0.0.0``, ``0``, ``0.0.0``, ``::``, ``::0``, ``0:0:0:0:0:0:0:0``,
+    ``::ffff:0.0.0.0``) and non-literal names are refused (Ruling 12, finding 25).
+    """
     cleaned = address.strip()
-    if cleaned in _WILDCARD_ADDRESSES:
-        raise ValueError(f"{label} must be an explicit non-wildcard address, got {address!r}")
-    return cleaned
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        raise ValueError(f"{label} must be an explicit non-wildcard IP address, got {address!r}")
+    try:
+        parsed = ipaddress.ip_address(cleaned)
+    except ValueError as exc:
+        raise ValueError(
+            f"{label} must be an explicit non-wildcard IP address, got {address!r}"
+        ) from exc
+    if parsed.is_unspecified or (
+        isinstance(parsed, ipaddress.IPv6Address)
+        and parsed.ipv4_mapped is not None
+        and parsed.ipv4_mapped.is_unspecified
+    ):
+        raise ValueError(
+            f"{label} must be a non-wildcard, non-unspecified IP address, got {address!r}"
+        )
+    return str(parsed)
 
 
 def parse_address_port(spec: str, *, default_port: int) -> tuple[str, int]:
@@ -65,7 +84,7 @@ def parse_address_port(spec: str, *, default_port: int) -> tuple[str, int]:
             port = default_port
         else:
             raise ValueError(f"malformed IPv6 bind spec: {spec!r}")
-    elif ":" in raw:
+    elif raw.count(":") == 1:
         addr, port_str = raw.rsplit(":", 1)
         port = int(port_str)
     else:

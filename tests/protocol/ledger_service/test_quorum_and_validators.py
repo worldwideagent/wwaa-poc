@@ -19,6 +19,7 @@ from wwaa_services.ledger_node.contract import (
 from tests.protocol.ledger_service.conftest import (
     SessionCryptoRig,
     build_act1_terms,
+    register_account_mandate,
     sign_wwap_envelope,
 )
 
@@ -30,6 +31,9 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
     """With one validator stopped, blocks finalise with 2-of-3 valid signatures and say so."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-two-of-three-mandate"
+        )
         ledger.stop_validator("validator-3")
 
         terms, _cid = build_act1_terms(ledger.genesis, golden)
@@ -40,15 +44,16 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
             payload_type="terms",
             payload=terms,
             operation_id="op-two-of-three",
+            mandate_digest=mandate_digest,
         )
         res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-two-of-three", envelope=env),
             idempotency_key="idem-two-of-three",
         )
         assert res.status == "FINAL"
-        assert res.checkpoint_seq == "1"
+        assert res.checkpoint_seq == "2"
 
-        cp_view = client.get_checkpoint("1")
+        cp_view = client.get_checkpoint("2")
         cp = cp_view.to_finalized_checkpoint()
         assert len(cp.signatures) == 2
         v_res = verify_checkpoint(
@@ -62,7 +67,7 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
         assert v_res.quorum is not None
         assert v_res.quorum.valid_count == 2
 
-        # When validator-3 returns, it catches up cleanly and participates in block 2!
+        # When validator-3 returns, it catches up cleanly and participates in block 3!
         ledger.start_validator("validator-3")
         ledger.stop_validator("validator-1")
         assert ledger.hooks_client is not None
@@ -72,8 +77,8 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
             ClockAdvanceRequest(hours=1, reason="catchup check"),
             idempotency_key="clk-catchup-1",
         )
-        assert clk.checkpoint_seq == "2"
-        assert ledger.validator_clients["validator-3"].get_healthz().head_sequence == "2"
+        assert clk.checkpoint_seq == "3"
+        assert ledger.validator_clients["validator-3"].get_healthz().head_sequence == "3"
 
 
 def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
@@ -87,6 +92,10 @@ def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
     ) as ledger:
         client = ledger.client
         assert client.get_latest_checkpoint().body["sequence"] == "0"
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-quorum-lost-mandate"
+        )
+        assert client.get_latest_checkpoint().body["sequence"] == "1"
         ledger.stop_validator("validator-2")
         ledger.stop_validator("validator-3")
 
@@ -98,6 +107,7 @@ def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
             payload_type="terms",
             payload=terms,
             operation_id="op-quorum-lost",
+            mandate_digest=mandate_digest,
         )
         req = LedgerOpRequest(operation_id="op-quorum-lost", envelope=env, wait_ms=500)
         with pytest.raises(LedgerClientError) as exc_info:
@@ -106,27 +116,27 @@ def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
         assert ReasonCode.VERIFICATION_UNAVAILABLE in exc_info.value.reason_codes
         assert exc_info.value.retryable is True
 
-        # No receipt, operation is UNKNOWN, and finalised read routes show NO hold and head still 0!
+        # No receipt, operation is UNKNOWN, and finalised read routes show NO hold and head still 1!
         op_st = client.get_ledger_operation("op-quorum-lost")
         assert op_st.status == "UNKNOWN"
         assert op_st.stage is Stage.UNKNOWN
         assert op_st.receipt is None
-        assert client.get_latest_checkpoint().body["sequence"] == "0"
+        assert client.get_latest_checkpoint().body["sequence"] == "1"
         with pytest.raises(LedgerClientError) as hold_err:
             client.get_ledger_hold("act1-primary")
         assert hold_err.value.status_code == 404
 
-        # Record the exact body_digest validator-1 voted for at height 1.
+        # Record the exact body_digest validator-1 voted for at height 2.
         pending = ledger._sequencer._store.get_pending_proposal()  # noqa: SLF001
         assert pending is not None
-        assert pending.sequence == 1
+        assert pending.sequence == 2
         frozen_body_digest = pending.body_digest
 
         # Bring validator-2 back online and retry the SAME operation: exact same block finalises!
         ledger.start_validator("validator-2")
         final_res = client.submit_ledger_op(req, idempotency_key="idem-quorum-lost")
         assert final_res.status == "FINAL"
-        assert final_res.checkpoint_seq == "1"
+        assert final_res.checkpoint_seq == "2"
         assert final_res.checkpoint_digest == frozen_body_digest
         assert final_res.receipt is not None
         assert client.get_ledger_hold("act1-primary").state == "OPEN"
@@ -139,7 +149,10 @@ def test_validator_refuses_second_different_block_at_same_height(
 ) -> None:
     """A validator refuses a conflicting proposal at a height it has already voted for."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
-        # Stop v2 and v3 so v1 votes for Block 1 without finalising it yet.
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-equiv-mandate"
+        )
+        # Stop v2 and v3 so v1 votes for Block 2 without finalising it yet.
         ledger.stop_validator("validator-2")
         ledger.stop_validator("validator-3")
 
@@ -151,6 +164,7 @@ def test_validator_refuses_second_different_block_at_same_height(
             payload_type="terms",
             payload=terms,
             operation_id="op-equiv-1",
+            mandate_digest=mandate_digest,
         )
         with pytest.raises(LedgerClientError):
             ledger.client.submit_ledger_op(
@@ -184,8 +198,9 @@ def test_tampered_state_digest_refused_by_all_three_validators(
 ) -> None:
     """A proposal whose sub-state digest / omniroot is wrong is refused by all three validators."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
-        # Build a legitimate proposal for height 1 by stopping v2 & v3, then tamper it and test on v2 & v3
-        # (and test a tampered height-2 proposal on ALL THREE validators!).
+        mandate_digest = register_account_mandate(
+            crypto_rig, ledger, operation_id="op-tamper-mandate"
+        )
         terms, _cid = build_act1_terms(ledger.genesis, golden)
         env = sign_wwap_envelope(
             crypto_rig,
@@ -194,19 +209,20 @@ def test_tampered_state_digest_refused_by_all_three_validators(
             payload_type="terms",
             payload=terms,
             operation_id="op-tamper-base",
+            mandate_digest=mandate_digest,
         )
         res = ledger.client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-tamper-base", envelope=env),
             idempotency_key="idem-tamper-base",
         )
         assert res.status == "FINAL"
-        assert res.checkpoint_seq == "1"
+        assert res.checkpoint_seq == "2"
 
-        # Construct a height-2 proposal with a tampered sub-state digest in compartment_manifest.
-        archived_1 = ledger._sequencer._store.get_proposal_archive(1)  # noqa: SLF001
-        assert archived_1 is not None
-        tampered = copy.deepcopy(archived_1)
-        tampered["body"]["sequence"] = "2"
+        # Construct a height-3 proposal with a tampered sub-state digest in compartment_manifest.
+        archived_2 = ledger._sequencer._store.get_proposal_archive(2)  # noqa: SLF001
+        assert archived_2 is not None
+        tampered = copy.deepcopy(archived_2)
+        tampered["body"]["sequence"] = "3"
         tampered["body"]["previous_checkpoint_digest"] = res.checkpoint_digest
         tampered["compartment_manifest"]["compartments"][0]["revision_root"] = digest_text(
             digest("wwaa-poc/v1/ledger.checkpoint", b"tampered-substate")
@@ -235,6 +251,12 @@ def test_production_128s_block_finality_and_profile_separation(
         quorum_timeout_ms=20_000,
     ) as ledger:
         client = ledger.client
+        mandate_digest = register_account_mandate(
+            crypto_rig,
+            ledger,
+            operation_id="op-prod-128s-mandate",
+            wait_ms=20_000,
+        )
         terms, _cid = build_act1_terms(ledger.genesis, golden)
         env = sign_wwap_envelope(
             crypto_rig,
@@ -243,17 +265,19 @@ def test_production_128s_block_finality_and_profile_separation(
             payload_type="terms",
             payload=terms,
             operation_id="op-prod-128s",
+            mandate_digest=mandate_digest,
         )
         res = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-prod-128s", envelope=env, wait_ms=20_000),
             idempotency_key="idem-prod-128s",
         )
         assert res.status == "FINAL"
-        assert res.checkpoint_seq == "1"
+        assert res.checkpoint_seq == "2"
 
         blocks = [
             client.get_checkpoint("0").to_finalized_checkpoint(),
             client.get_checkpoint("1").to_finalized_checkpoint(),
+            client.get_checkpoint("2").to_finalized_checkpoint(),
         ]
         # Every validator signature is real SLH-DSA-SHAKE-128s (7,856 bytes = 15,712 hex chars).
         for blk in blocks:
@@ -272,7 +296,7 @@ def test_production_128s_block_finality_and_profile_separation(
             expected_execution_domain_digest=ledger.genesis.ledger.execution_domain_digest,
         )
         assert ok_res.valid
-        assert ok_res.verified_blocks == 2
+        assert ok_res.verified_blocks == 3
 
         wrong_profile = verify_chain(
             blocks,

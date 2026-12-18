@@ -34,6 +34,21 @@ CREATE TABLE IF NOT EXISTS replica_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     meta_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS pending_final (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    sequence INTEGER NOT NULL,
+    body_digest TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    finalized_json TEXT NOT NULL,
+    meta_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chain_identity (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    genesis_digest TEXT NOT NULL,
+    key_id TEXT NOT NULL
+);
 """
 
 
@@ -181,6 +196,93 @@ class ValidatorVoteStore:
         ).fetchone()
         return None if row is None else json.loads(row["finalized_json"])
 
+    def bind_identity(self, *, genesis_digest: str, key_id: str) -> None:
+        """Pin ``(genesis_digest, key_id)`` on first use; refuse any later mismatch."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._conn.execute(
+                "SELECT genesis_digest, key_id FROM chain_identity WHERE singleton = 1"
+            ).fetchone()
+            if row is not None:
+                if str(row["genesis_digest"]) != genesis_digest or str(row["key_id"]) != key_id:
+                    self._conn.execute("ROLLBACK")
+                    raise ValueError(
+                        "validator vote store is already bound to a different genesis or key_id"
+                    )
+                self._conn.execute("COMMIT")
+                return
+            self._conn.execute(
+                "INSERT INTO chain_identity (singleton, genesis_digest, key_id) VALUES (1, ?, ?)",
+                (genesis_digest, key_id),
+            )
+            self._conn.execute("COMMIT")
+        except ValueError:
+            raise
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def stage_pending_final(
+        self,
+        *,
+        sequence: int,
+        body_digest: str,
+        issued_at: int,
+        finalized_dict: dict[str, Any],
+        meta_dict: dict[str, Any],
+    ) -> None:
+        """Persist a write-ahead intent BEFORE committing ``replica.sqlite3`` backup."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO pending_final (
+                    singleton, sequence, body_digest, issued_at, finalized_json, meta_json
+                ) VALUES (1, ?, ?, ?, ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    sequence = excluded.sequence,
+                    body_digest = excluded.body_digest,
+                    issued_at = excluded.issued_at,
+                    finalized_json = excluded.finalized_json,
+                    meta_json = excluded.meta_json
+                """,
+                (
+                    sequence,
+                    body_digest,
+                    issued_at,
+                    json.dumps(finalized_dict, sort_keys=True),
+                    json.dumps(meta_dict, sort_keys=True),
+                ),
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def get_pending_final(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT sequence, body_digest, issued_at, finalized_json, meta_json "
+            "FROM pending_final WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "sequence": int(row["sequence"]),
+            "body_digest": str(row["body_digest"]),
+            "issued_at": int(row["issued_at"]),
+            "finalized_dict": json.loads(row["finalized_json"]),
+            "meta_dict": json.loads(row["meta_json"]),
+        }
+
+    def clear_pending_final(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute("DELETE FROM pending_final WHERE singleton = 1")
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
     def record_finalized(
         self,
         *,
@@ -190,7 +292,7 @@ class ValidatorVoteStore:
         finalized_dict: dict[str, Any],
         meta_dict: dict[str, Any],
     ) -> None:
-        """Persist one finalised checkpoint and updated replica metadata."""
+        """Persist one finalised checkpoint, updated replica metadata, and clear pending intent."""
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             self._conn.execute(
@@ -207,6 +309,7 @@ class ValidatorVoteStore:
                 """,
                 (json.dumps(meta_dict, sort_keys=True),),
             )
+            self._conn.execute("DELETE FROM pending_final WHERE singleton = 1")
             self._conn.execute("COMMIT")
         except Exception:
             self._conn.execute("ROLLBACK")

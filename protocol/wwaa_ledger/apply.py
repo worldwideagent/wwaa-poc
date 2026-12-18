@@ -23,9 +23,9 @@ from wwaa_core.types import record_digest, validate
 from wwaa_core.types.model import ID_PATTERN, SchemaError
 
 from wwaa_ledger.handlers import register_all
-from wwaa_ledger.handlers._pending_contract import APPLY_BODY_TAG, canonical_supplement
 from wwaa_ledger.handlers.books import Books
 from wwaa_ledger.handlers.context import Frame, bind, reset
+from wwaa_ledger.handlers.supplements import APPLY_BODY_TAG, canonical_supplement
 from wwaa_ledger.journal import IdempotencyConflict, Journal, JournalError
 from wwaa_ledger.sql.effects import Effect, PostingDraft
 from wwaa_ledger.txtypes import PAYLOAD_TYPE, ZERO_POSTING_OPS, LedgerOp
@@ -219,7 +219,7 @@ def apply(
     if "asset_id" in validated:
         # Money payloads name an asset. This PoC posts only the fixture asset.
         books.ensure_asset(str(validated["asset_id"]), int(validated["exponent"]))
-    token = bind(Frame(journal, books, parsed))
+    token = bind(Frame(journal, books, parsed, header["principal_id"]))
     try:
         try:
             produced = dispatch_op(op, validated)

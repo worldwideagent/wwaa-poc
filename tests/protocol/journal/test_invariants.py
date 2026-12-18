@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 import wwaa_ledger.apply  # noqa: F401  (registers handlers on import)
-from wwaa_core.dst import digest_text
+from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest
 from wwaa_ledger.handlers import register_all
@@ -311,6 +311,8 @@ def test_time_limit_default_and_budget(journal: Journal) -> None:
         },
         {"claimant_account": PAYEE},
     )
+    budget_digest = marker("payer-budget")
+    journal.register_budget("payer-1", budget_digest, FIXTURE_ASSET_ID, 1)
     with pytest.raises(JournalError) as exceeded:
         script.apply(
             "HOLD_OPEN",
@@ -326,8 +328,7 @@ def test_time_limit_default_and_budget(journal: Journal) -> None:
             {
                 "bond_account": "bond_free:cover-1",
                 "default_action": "settle",
-                "budget_authority_id": "payer-budget",
-                "budget_cap": amount(1),
+                "budget_authority_id": budget_digest,
             },
         )
     assert exceeded.value.reason is ReasonCode.BUDGET_EXCEEDED
