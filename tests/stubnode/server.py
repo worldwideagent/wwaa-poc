@@ -10,7 +10,9 @@ reads.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -38,6 +40,7 @@ from tests.stubnode.act1 import (
     ACT1_OPENAPI_DIGEST,
     ACT1_OWNER_CONSOLE_BASE,
     ACT1_PAYER_NET_COST,
+    ACT1_PRIMARY_BOND_LIEN_RELEASED,
     ACT1_PRIMARY_CARRY,
     ACT1_PRIMARY_DEMURRAGE,
     ACT1_PRIMARY_LOCKED,
@@ -102,9 +105,14 @@ _PAYLOAD_AMOUNT_KEYS = (
     "demurrage",
     "rebate",
     "returned",
+    "bond_lien_released",
     "payer_net_cost",
     "max_total",
 )
+
+# Genesis ledger issuer (deploy/seed/seed.v1.json). Ledger-originated hold and
+# receipt events use this sender, matching status.py.
+_LEDGER_ISSUER = "ledger-sequencer"
 
 
 def _act1_hold_amounts(hold_id: str | None = None) -> dict[str, str]:
@@ -438,6 +446,12 @@ class StubNode:
         self._bundle_import_ids: list[str] = []
         self._lost_ack_pending_op_id: str | None = None
         self.request_log: list[tuple[str, str, int]] = []
+        self.draft_delay_s = 0.0
+        self._observations: dict[tuple[str, str], dict[str, Any]] = {}
+        self._term_parties: dict[str, dict[str, str | None]] = {}
+        self._receipts_emitted: set[str] = set()
+        self._open_hold_notified: set[str] = set()
+        self._pay_operation_ids: dict[str, str] = {}
 
         self._seed_act1_state()
 
@@ -738,6 +752,10 @@ class StubNode:
 
     def _next_op_id(self, prefix: str = "op-act1") -> str:
         self._op_counter += 1
+        if self._fresh:
+            # Node operation ids are a 64-byte digest written as 128 hex characters.
+            material = f"{self._node_id}:{prefix}:{self._op_counter}".encode()
+            return hashlib.sha512(material).hexdigest()
         return f"{prefix}-{self._op_counter}"
 
     def _append_event(
@@ -1201,6 +1219,7 @@ class StubNode:
                 pinned["carry_buffer_total_display"] = format_stub_display(carry_text, asset_id)
             self._terms[term_cid] = pinned
             self._term_sources[term_cid] = copy.deepcopy(pterms)
+            self._note_parties(term_cid, payee=self._account_id)
             return 201, copy.deepcopy(pinned), json_hdr
 
         if op == "get_terms":
@@ -1422,6 +1441,8 @@ class StubNode:
             return 200, copy.deepcopy(found), json_hdr
 
         if op == "create_sealed":
+            if self._fresh:
+                return self._fresh_create_sealed(body, json_hdr)
             op_id = self._next_op_id("op-sealed")
             sealed_id = f"sealed-{self._op_counter}"
             ep_digest = self._next_digest()
@@ -1451,6 +1472,8 @@ class StubNode:
             }, json_hdr
 
         if op == "open_sealed":
+            if self._fresh:
+                return self._fresh_open_sealed(params, raw_path)
             found = self._sealed.get(params["sealed_id"])
             if found is None:
                 return self._problem(
@@ -1807,6 +1830,7 @@ class StubNode:
         preview = copy.deepcopy(pinned_row)
         preview["signed"] = False
         self._terms[term_cid] = preview
+        self._note_parties(term_cid, payee=sender_account_id, payer=self._account_id)
         payload = {
             "schema": "wwaa-poc/route.advert/1",
             "revision": "1",
@@ -1887,6 +1911,420 @@ class StubNode:
             "expires_at": expires_at,
         }
 
+    @staticmethod
+    def _canonical_json(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+    def _app_terms_mismatch(self, body: dict[str, Any], term_cid: str | None) -> bool:
+        """True when a term-bound draft carries app_terms other than the pinned object.
+
+        Null app_terms is allowed, matching the gate. Canonical JSON stands in for
+        ``record_digest``, which this recording cannot import.
+        """
+        if not term_cid:
+            return False
+        draft_terms = (body.get("proposed_params") or {}).get("app_terms")
+        if draft_terms is None:
+            return False
+        pinned = (self._terms.get(term_cid) or {}).get("app_terms")
+        if not isinstance(pinned, dict):
+            return False
+        return self._canonical_json(draft_terms) != self._canonical_json(pinned)
+
+    def _note_parties(self, term_cid: str, *, payer: str | None = None, payee: str | None = None) -> None:
+        # Payee and payer stay off the pinned-terms response (extra=forbid).
+        row = self._term_parties.setdefault(term_cid, {"payer": None, "payee": None})
+        if payer is not None:
+            row["payer"] = payer
+        if payee is not None:
+            row["payee"] = payee
+
+    def _protocol_holds(self, term_cid: str) -> list[dict[str, Any]]:
+        source = self._term_sources.get(term_cid)
+        if source and source.get("holds"):
+            return list(source["holds"])
+        row = self._terms.get(term_cid) or {}
+        return list((row.get("protocol_terms") or {}).get("holds") or [])
+
+    def _observation_slot(self, term_cid: str) -> str | None:
+        source = self._term_sources.get(term_cid) or {}
+        slots = list(source.get("observation_slots") or [])
+        if not slots:
+            row = self._terms.get(term_cid) or {}
+            slots = list((row.get("protocol_terms") or {}).get("observation_slots") or [])
+        if not slots:
+            return None
+        return str(slots[0])
+
+    def _bound_hold_id(self, term_cid: str, slot: str) -> str:
+        lines = self._protocol_holds(term_cid)
+        for line in lines:
+            if line.get("settle_slot") == slot:
+                return str(line["hold_id"])
+        if lines:
+            return str(lines[0]["hold_id"])
+        return ACT1_HOLD_PRIMARY_ID
+
+    def _refundable_hold_id(self, term_cid: str) -> str:
+        for line in self._protocol_holds(term_cid):
+            if line.get("default_action") == "release" and not line.get("settle_slot"):
+                return str(line["hold_id"])
+        return ACT1_HOLD_SECONDARY_ID
+
+    def _ensure_term_holds(self, term_cid: str) -> None:
+        if any(hold.get("term_cid") == term_cid for hold in self._holds):
+            return
+        self._holds = self._open_act1_holds_list(term_cid)
+
+    def _mark_hold(self, hold_id: str, state: str) -> None:
+        for hold in self._holds:
+            if hold["hold_id"] != hold_id:
+                continue
+            hold["state"] = state
+            if state in {"SETTLED", "RELEASED"}:
+                hold["live_amount"] = "0"
+                hold["live_amount_display"] = format_stub_display("0")
+            return
+
+    def _term_has_ledger_hold(self, term_cid: str) -> bool:
+        # sealed.py treats OPEN as finalized: a ledger row exists, not a terminal state.
+        final = {"OPEN", "FROZEN", "SETTLED", "RELEASED"}
+        return any(hold.get("term_cid") == term_cid and hold.get("state") in final for hold in self._holds)
+
+    def _fresh_observe_reason(self, body: dict[str, Any], term_cid: str | None) -> str | None:
+        if not term_cid:
+            return None
+        slot = self._observation_slot(term_cid)
+        if slot is None:
+            return None
+        existing = self._observations.get((term_cid, slot))
+        if existing is None:
+            return None
+        if existing["role"] != body["purpose"]:
+            return "DATA_SCOPE_EXCEEDED"
+        return None
+
+    def _fresh_release_reason(self, body: dict[str, Any], term_cid: str | None) -> str | None:
+        # The ledger's code when the signer is not the payee is PRINCIPAL_MISMATCH.
+        # Ruling 23 admits only the payee, and only when the draft is addressed to the payer.
+        parties = self._term_parties.get(term_cid or "") or {}
+        if parties.get("payee") != self._account_id:
+            return "PRINCIPAL_MISMATCH"
+        if body["recipient_authority_id"] != parties.get("payer"):
+            return "RECIPIENT_NOT_ALLOWED"
+        return None
+
+    def _push_notice_acceptance(self, body: dict[str, Any], term_cid: str, op_id: str) -> None:
+        peer = self._linked.get(body["recipient_authority_id"])
+        if peer is None:
+            return
+        pinned = self._terms.get(term_cid) or {}
+        all_in = (pinned.get("all_in_total") or {}).get("amount") or ACT1_TOTAL_LOCKED
+        peer._note_parties(term_cid, payer=self._account_id, payee=peer._account_id)
+        peer._append_event(
+            "notice.acceptance",
+            operation_id=op_id,
+            term_cid=term_cid,
+            sender_authority_id=self._account_id,
+            payload={
+                "quote_digest": self._next_digest(),
+                "max_total": str(all_in),
+                "term_cid": term_cid,
+            },
+        )
+
+    def _push_first_observation(
+        self,
+        body: dict[str, Any],
+        term_cid: str,
+        op_id: str,
+        slot: str,
+        digest: str,
+    ) -> None:
+        record = {
+            "role": body["purpose"],
+            "statement_digest": digest,
+            "signers": {self._account_id},
+            "slot": slot,
+            "term_cid": term_cid,
+        }
+        self._observations[(term_cid, slot)] = record
+        peer = self._linked.get(body["recipient_authority_id"])
+        if peer is None:
+            return
+        peer._observations[(term_cid, slot)] = {
+            "role": body["purpose"],
+            "statement_digest": digest,
+            "signers": {self._account_id},
+            "slot": slot,
+            "term_cid": term_cid,
+        }
+        peer._append_event(
+            "request.observation",
+            operation_id=op_id,
+            term_cid=term_cid,
+            sender_authority_id=self._account_id,
+            payload={"term_cid": term_cid, "slot": slot, "statement_digest": digest},
+        )
+
+    def _already_emitted_hold(self, hold_id: str, state: str) -> bool:
+        return any(
+            event["kind"] == "hold.updated"
+            and event["payload"].get("hold_id") == hold_id
+            and event["payload"].get("state") == state
+            for event in self._events
+        )
+
+    def _emit_hold_settled(self, term_cid: str, hold_id: str) -> None:
+        if self._already_emitted_hold(hold_id, "SETTLED"):
+            return
+        self._ensure_term_holds(term_cid)
+        self._mark_hold(hold_id, "SETTLED")
+        payload: dict[str, Any] = {
+            "hold_id": hold_id,
+            "state": "SETTLED",
+            "term_cid": term_cid,
+            "payee_amount": ACT1_PRIMARY_PRINCIPAL,
+            "demurrage": ACT1_PRIMARY_DEMURRAGE,
+            "rebate": ACT1_PRIMARY_REBATE,
+            **_act1_hold_amounts(hold_id),
+        }
+        if hold_id == ACT1_HOLD_PRIMARY_ID:
+            payload["bond_lien_released"] = ACT1_PRIMARY_BOND_LIEN_RELEASED
+        self._append_event(
+            "hold.updated",
+            operation_id=self._pay_operation_ids.get(term_cid),
+            term_cid=term_cid,
+            sender_authority_id=_LEDGER_ISSUER,
+            payload=payload,
+        )
+
+    def _emit_hold_released(self, term_cid: str, hold_id: str) -> None:
+        if self._already_emitted_hold(hold_id, "RELEASED"):
+            return
+        self._ensure_term_holds(term_cid)
+        self._mark_hold(hold_id, "RELEASED")
+        secondary = hold_id == ACT1_HOLD_SECONDARY_ID
+        self._append_event(
+            "hold.updated",
+            operation_id=self._pay_operation_ids.get(term_cid),
+            term_cid=term_cid,
+            sender_authority_id=_LEDGER_ISSUER,
+            payload={
+                "hold_id": hold_id,
+                "state": "RELEASED",
+                "term_cid": term_cid,
+                "demurrage": ACT1_SECONDARY_DEMURRAGE if secondary else "0",
+                "returned": ACT1_SECONDARY_RETURNED if secondary else "0",
+                **_act1_hold_amounts(hold_id),
+            },
+        )
+
+    def _maybe_receipt_final(self, term_cid: str) -> None:
+        parties = self._term_parties.get(term_cid) or {}
+        if parties.get("payer") != self._account_id or term_cid in self._receipts_emitted:
+            return
+        holds = [hold for hold in self._holds if hold.get("term_cid") == term_cid]
+        if not holds or any(hold["state"] not in {"SETTLED", "RELEASED"} for hold in holds):
+            return
+        self._receipts_emitted.add(term_cid)
+        op_id = self._pay_operation_ids.get(term_cid)
+        payload: dict[str, Any] = {
+            "receipt_digest": ACT1_RECEIPT_DIGEST,
+            "payer_net_cost": ACT1_PAYER_NET_COST,
+            "payee_amount": ACT1_PRIMARY_PRINCIPAL,
+            "term_cid": term_cid,
+        }
+        if op_id is not None:
+            payload["operation_id"] = op_id
+        self._append_event(
+            "receipt.final",
+            operation_id=op_id,
+            term_cid=term_cid,
+            sender_authority_id=_LEDGER_ISSUER,
+            payload=payload,
+        )
+
+    def _fresh_commit_observe(self, body: dict[str, Any], term_cid: str, op_id: str) -> None:
+        slot = self._observation_slot(term_cid) or "openstay:checkout_v1"
+        key = (term_cid, slot)
+        existing = self._observations.get(key)
+        if existing is None:
+            # Minted fixture digest, not a protocol record_digest.
+            self._push_first_observation(body, term_cid, op_id, slot, self._next_digest())
+            return
+        if self._account_id in existing["signers"]:
+            return
+        existing["signers"].add(self._account_id)
+        if len(existing["signers"]) < 2:
+            return
+        self._emit_hold_settled(term_cid, self._bound_hold_id(term_cid, slot))
+        peer = self._linked.get(body["recipient_authority_id"])
+        if peer is None:
+            return
+        peer_existing = peer._observations.get(key)
+        if peer_existing is not None and self._account_id not in peer_existing["signers"]:
+            peer_existing["signers"].add(self._account_id)
+        peer._emit_hold_settled(term_cid, peer._bound_hold_id(term_cid, slot))
+
+    def _fresh_commit_release(self, body: dict[str, Any], term_cid: str) -> None:
+        del body
+        hold_id = self._refundable_hold_id(term_cid)
+        self._emit_hold_released(term_cid, hold_id)
+        payer_id = (self._term_parties.get(term_cid) or {}).get("payer")
+        payer = self._linked.get(payer_id) if isinstance(payer_id, str) else None
+        if payer is None:
+            return
+        payer._emit_hold_released(term_cid, hold_id)
+        payer._maybe_receipt_final(term_cid)
+
+    def _notify_provider_holds_open(self, term_cid: str) -> None:
+        if term_cid in self._open_hold_notified:
+            return
+        parties = self._term_parties.get(term_cid) or {}
+        payee = parties.get("payee")
+        peer = self._linked.get(payee) if isinstance(payee, str) else None
+        if peer is None:
+            return
+        self._open_hold_notified.add(term_cid)
+        peer._ensure_term_holds(term_cid)
+        for hold in peer._holds:
+            if hold.get("term_cid") != term_cid:
+                continue
+            peer._append_event(
+                "hold.updated",
+                operation_id=None,
+                term_cid=term_cid,
+                sender_authority_id=_LEDGER_ISSUER,
+                payload={
+                    "hold_id": hold["hold_id"],
+                    "state": "OPEN",
+                    "term_cid": term_cid,
+                    **_act1_hold_amounts(hold["hold_id"]),
+                },
+            )
+
+    def _fresh_create_sealed(
+        self,
+        body: dict[str, Any],
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        """Confirm on the sender. The plaintext and sealed.received live only on the recipient."""
+        op_id = self._next_op_id("op-sealed")
+        sealed_id = f"sealed-{op_id[:24]}"
+        term_cid = body["term_cid"]
+        recipient = body["recipient_authority_id"]
+        record = {
+            "sealed_id": sealed_id,
+            "term_cid": term_cid,
+            "sender_authority_id": self._account_id,
+            "recipient_authority_id": recipient,
+            "episode_digest": self._next_digest(),
+            "plaintext": copy.deepcopy(body["plaintext"]),
+        }
+        peer = self._linked.get(recipient)
+        if peer is not None:
+            peer._sealed[sealed_id] = copy.deepcopy(record)
+            peer._append_event(
+                "sealed.received",
+                operation_id=op_id,
+                episode_id=record["episode_digest"],
+                term_cid=term_cid,
+                sealed_id=sealed_id,
+                sender_authority_id=self._account_id,
+                payload={
+                    "sealed_id": sealed_id,
+                    "term_cid": term_cid,
+                    "sender_authority_id": self._account_id,
+                },
+            )
+        op_rec = self._confirmed_record(
+            op_id=op_id,
+            proposal_id=sealed_id,
+            action="DELIVER_SEALED",
+            intent_digest=self._next_digest(),
+            term_cid=term_cid,
+        )
+        self._operations[op_id] = op_rec
+        self._append_event(
+            "operation.updated",
+            operation_id=op_id,
+            term_cid=term_cid,
+            sealed_id=sealed_id,
+            sender_authority_id=self._account_id,
+            payload={
+                "operation_id": op_id,
+                "action_kind": "DELIVER_SEALED",
+                "stage": "CONFIRMED",
+                "decision": "ALLOW",
+            },
+        )
+        return 202, {
+            "sealed_id": sealed_id,
+            "operation_id": op_id,
+            "decision": "ALLOW",
+            "sub_state": None,
+            "reason_codes": [],
+            "stage": "CONFIRMED",
+            "signer_invoked": True,
+        }, json_hdr
+
+    def _fresh_open_sealed(
+        self,
+        params: dict[str, str],
+        raw_path: str,
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        sealed_id = params["sealed_id"]
+        found = self._sealed.get(sealed_id)
+        if found is None or found.get("recipient_authority_id") != self._account_id:
+            return self._problem(
+                status=404,
+                code="NOT_FOUND",
+                detail=f"sealed delivery {sealed_id} not found",
+                instance=raw_path,
+            )
+        if not self._term_has_ledger_hold(found["term_cid"]):
+            return self._problem(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                detail="cannot open sealed delivery before its hold is finalized on the ledger",
+                instance=raw_path,
+            )
+        headers = {"Content-Type": "application/json", "Cache-Control": "no-store"}
+        return 200, {
+            "sealed_id": found["sealed_id"],
+            "term_cid": found["term_cid"],
+            "sender_authority_id": found["sender_authority_id"],
+            "episode_digest": found["episode_digest"],
+            "plaintext": copy.deepcopy(found["plaintext"]),
+        }, headers
+
+    def _fresh_reconcile_confirmed(
+        self,
+        op_rec: dict[str, Any],
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        op_rec["decision"] = "ALLOW"
+        op_rec["sub_state"] = None
+        op_rec["reason_codes"] = []
+        op_rec["stage"] = "CONFIRMED"
+        op_rec["reconciled"] = True
+        op_rec["next_poll_ms"] = None
+        self._append_event(
+            "operation.updated",
+            operation_id=op_rec["operation_id"],
+            term_cid=op_rec.get("term_cid"),
+            sender_authority_id=self._account_id,
+            payload={
+                "operation_id": op_rec["operation_id"],
+                "action_kind": op_rec["action_kind"],
+                "stage": "CONFIRMED",
+                "decision": "ALLOW",
+                "reconciled": True,
+            },
+        )
+        return 200, copy.deepcopy(op_rec), json_hdr
+
     def _handle_fresh_draft(
         self,
         body: dict[str, Any],
@@ -1906,15 +2344,36 @@ class StubNode:
             "term_cid": term_cid,
             "json_hdr": json_hdr,
         }
+        if self._app_terms_mismatch(body, term_cid):
+            return self._deny_draft(**common, reason="TERM_CID_MISMATCH")
+        if action == "OBSERVE":
+            reason = self._fresh_observe_reason(body, term_cid)
+            if reason is not None:
+                return self._deny_draft(**common, reason=reason)
+        if action == "HOLD_RELEASE":
+            reason = self._fresh_release_reason(body, term_cid)
+            if reason is not None:
+                return self._deny_draft(**common, reason=reason)
         if action == "PAY_HOLD":
             if term_cid not in self._accepted_term_cids:
                 return self._deny_draft(**common, reason="TERMS_NOT_PINNED")
             dropped = self._fresh_drop_ack(**common)
             if dropped is not None:
                 return dropped
-            record = self._confirm_act1_holds(op_id, proposal_id, intent_digest, term_cid or "", reconciled=False)
+            record = self._confirm_act1_holds(
+                op_id,
+                proposal_id,
+                intent_digest,
+                term_cid or "",
+                reconciled=False,
+                emit_followups=False,
+            )
+            if term_cid:
+                self._pay_operation_ids[term_cid] = op_id
+                self._notify_provider_holds_open(term_cid)
             return 200, self._draft_decision_from_op(record), json_hdr
-        if action not in {"PUBLISH", "QUOTE_OFFER", "DISCOVER", "QUOTE_ACCEPT"}:
+        handled = {"PUBLISH", "QUOTE_OFFER", "DISCOVER", "QUOTE_ACCEPT", "OBSERVE", "HOLD_RELEASE"}
+        if action not in handled:
             return None
         dropped = self._fresh_drop_ack(**common)
         if dropped is not None:
@@ -1957,6 +2416,12 @@ class StubNode:
             self._accepted_term_cids.add(term_cid)
             if term_cid in self._terms:
                 self._terms[term_cid]["signed"] = True
+            self._note_parties(term_cid, payer=self._account_id, payee=body["recipient_authority_id"])
+            self._push_notice_acceptance(body, term_cid, op_id)
+        elif action == "OBSERVE" and term_cid is not None:
+            self._fresh_commit_observe(body, term_cid, op_id)
+        elif action == "HOLD_RELEASE" and term_cid is not None:
+            self._fresh_commit_release(body, term_cid)
         record = self._operations[op_id]
         return 200, self._draft_decision_from_op(record), json_hdr
 
@@ -1965,6 +2430,8 @@ class StubNode:
         body: dict[str, Any],
         json_hdr: dict[str, str],
     ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        if self.draft_delay_s > 0:
+            time.sleep(self.draft_delay_s)
         if self._forced_draft_decisions:
             forced = self._forced_draft_decisions.pop(0)
             status = 200 if forced["decision"] == "DENY" else 202
@@ -2522,6 +2989,7 @@ class StubNode:
         term_cid: str,
         *,
         reconciled: bool,
+        emit_followups: bool = True,
     ) -> dict[str, Any]:
         self._watermark = "2"
         if self._budget is not None:
@@ -2564,12 +3032,24 @@ class StubNode:
             "next_poll_ms": None,
         }
         self._operations[op_id] = op_rec
+        # Fresh mode records the dispatch shape. Legacy recordings keep the short payload.
+        if self._fresh:
+            updated_payload: dict[str, Any] = {
+                "operation_id": op_id,
+                "action_kind": "PAY_HOLD",
+                "stage": "CONFIRMED",
+                "decision": "ALLOW",
+                "reconciled": reconciled,
+            }
+        else:
+            updated_payload = {"stage": "CONFIRMED", "reconciled": reconciled}
         self._append_event(
             "operation.updated",
             operation_id=op_id,
             term_cid=term_cid,
             checkpoint_seq="1",
-            payload={"stage": "CONFIRMED", "reconciled": reconciled},
+            sender_authority_id=self._account_id if self._fresh else None,
+            payload=updated_payload,
         )
         self._append_event(
             "hold.updated",
@@ -2582,23 +3062,25 @@ class StubNode:
                 **_act1_hold_amounts(),
             },
         )
-        self._append_event(
-            "sealed.received",
-            operation_id=op_id,
-            term_cid=term_cid,
-            sealed_id=ACT1_SEALED_ID,
-            payload={"sealed_id": ACT1_SEALED_ID},
-        )
-        # The guest's node asks the guest app for the checkout observation once the holds are open.
-        self._append_event(
-            "request.observation",
-            operation_id=op_id,
-            episode_id=ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST,
-            term_cid=term_cid,
-            sender_authority_id=ACT1_ALEX_ACCOUNT,
-            deadline="168",
-            payload={"term_cid": term_cid, "slot": "openstay:checkout_v1"},
-        )
+        # The door code and the checkout ask are not part of PAY_HOLD on the node.
+        # Legacy recordings still emit them here so older app tests keep their feed.
+        if emit_followups:
+            self._append_event(
+                "sealed.received",
+                operation_id=op_id,
+                term_cid=term_cid,
+                sealed_id=ACT1_SEALED_ID,
+                payload={"sealed_id": ACT1_SEALED_ID},
+            )
+            self._append_event(
+                "request.observation",
+                operation_id=op_id,
+                episode_id=ACT1_OBSERVATION_REQUEST_EPISODE_DIGEST,
+                term_cid=term_cid,
+                sender_authority_id=ACT1_ALEX_ACCOUNT,
+                deadline="168",
+                payload={"term_cid": term_cid, "slot": "openstay:checkout_v1"},
+            )
         return op_rec
 
     def _handle_reconcile(
@@ -2615,14 +3097,25 @@ class StubNode:
                 detail=f"unknown operation {operation_id}",
                 instance=raw_path,
             )
-        if op_rec["stage"] == "UNKNOWN":
-            op_rec = self._confirm_act1_holds(
-                operation_id,
-                op_rec["proposal_id"],
-                op_rec["action_intent_digest"],
-                op_rec["term_cid"] or ACT1_TERM_CID,
-                reconciled=True,
-            )
+        if op_rec["stage"] != "UNKNOWN":
+            return 200, copy.deepcopy(op_rec), json_hdr
+        # A lost ack on anything other than PAY_HOLD only flips that operation.
+        # PAY_HOLD still opens the holds, without delivering the door code in fresh mode.
+        if self._fresh and op_rec["action_kind"] != "PAY_HOLD":
+            return self._fresh_reconcile_confirmed(op_rec, json_hdr)
+        op_rec = self._confirm_act1_holds(
+            operation_id,
+            op_rec["proposal_id"],
+            op_rec["action_intent_digest"],
+            op_rec["term_cid"] or ACT1_TERM_CID,
+            reconciled=True,
+            emit_followups=not self._fresh,
+        )
+        if self._fresh:
+            term_cid = op_rec["term_cid"]
+            if term_cid:
+                self._pay_operation_ids[term_cid] = operation_id
+                self._notify_provider_holds_open(term_cid)
         return 200, copy.deepcopy(op_rec), json_hdr
 
     @staticmethod
