@@ -57,7 +57,10 @@ def outcome(rule: int, name: str, status: str, detail: object, options: StackPro
 
 def failures(rule: int, name: str, problems: Sequence[str], clean: str, options: StackProbeOptions) -> Result:
     if problems:
-        return outcome(rule, name, FAIL, "; ".join(problems[:30]), options)
+        shown = list(problems[:30])
+        if len(problems) > 30:
+            shown.append("... (+%d more, %d total)" % (len(problems) - 30, len(problems)))
+        return outcome(rule, name, FAIL, "; ".join(shown), options)
     return outcome(rule, name, PASS, clean, options)
 
 

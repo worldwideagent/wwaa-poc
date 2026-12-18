@@ -1,6 +1,8 @@
 # ruff: noqa: UP006, UP031, UP035, UP045
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from tests.boundary.stack.fixtures import clean_stack, run_probe
@@ -34,6 +36,31 @@ def test_mesh_container_can_connect_to_api_fails():
     result = run_probe(stack, "reachability.matrix")
     assert result.status == "FAIL"
     assert "inspector" in result.detail and "7100" in result.detail
+
+
+def test_matrix_detail_reports_the_hidden_problem_count():
+    stack = clean_stack()
+    source = "wwaaa-client-app"
+    services = stack.manifest["services"]
+    source_networks = {item["network"] for item in services[source]["endpoints"]}
+    prefix = stack.manifest["prefix"]["default"]
+    for name, service in services.items():
+        if name == source:
+            continue
+        for item in service.get("endpoints") or []:
+            if item["network"] in source_networks:
+                continue
+            for listener in item.get("listeners") or []:
+                port = int(listener["port"]) if "port" in listener else int(listener["default"])
+                address = "%s.%d" % (prefix, item["octet"])
+                stack.open_cells.add((source, address, port))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL"
+    match = re.search(r"\(\+(\d+) more, (\d+) total\)$", result.detail)
+    assert match, result.detail
+    more, total = int(match.group(1)), int(match.group(2))
+    assert total > 30
+    assert more == total - 30
 
 
 def test_unexpected_dns_answer_fails():
