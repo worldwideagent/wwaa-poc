@@ -372,6 +372,11 @@ def test_limitations_ruling22_23_and_web_disclosures_required(document_repo: Pat
     assert any("payee alone" in error for error in missing_report.errors)
 
     append(
+        document_repo / "SECURITY.md",
+        "Under `make web`, the demo control page holds a live bearer token visible to `docker inspect` "
+        "that can advance ledger time and drop acknowledgements.\n",
+    )
+    append(
         document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
         "- `make web` passes a random per-run hooks token as container environment, visible to `docker inspect`.\n"
         "- Resetting the demo needs `make down VOLUMES=1` because genesis records the hooks switch.\n"
@@ -392,6 +397,11 @@ def test_readme_requires_stack_targets_and_rejects_stale_standalone_claims(docum
         document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
         "- `make web` passes a per-run token visible to `docker inspect`.\n"
         "- Resetting needs `make down VOLUMES=1` because genesis records it.\n",
+    )
+    append(
+        document_repo / "SECURITY.md",
+        "Under `make web`, the demo control page holds a live bearer token visible to `docker inspect` "
+        "that can advance ledger time and drop acknowledgements.\n",
     )
     append(
         document_repo / "README.md",
@@ -442,6 +452,40 @@ def test_architecture_rejects_stale_missing_service_claims(document_repo: Path) 
         "# Architecture\n\n"
         "The compose services, deterministic gate, signer daemon, owner console, `cold-device` container, "
         "and `sdk/wwaa_app_sdk` exist and run; Act 1 acceptance is still pending.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_security_requires_live_control_threat_and_app_images(document_repo: Path) -> None:
+    (document_repo / "deploy/images").mkdir(parents=True)
+    (document_repo / "deploy/images/Dockerfile.app").write_text("FROM scratch\n", encoding="utf-8")
+    (document_repo / "mk/0D.mk").write_text("web:\n\t@true\ndown:\n\t@true\n", encoding="utf-8")
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- `make web` passes a per-run token visible to `docker inspect`.\n"
+        "- Resetting needs `make down VOLUMES=1` because genesis records it.\n",
+    )
+
+    security = document_repo / "SECURITY.md"
+    security.write_text(
+        "# Security\n\n"
+        "Tested on sample data, not yet against a running node. "
+        "Base image only; no application service image exists.\n",
+        encoding="utf-8",
+    )
+
+    bad_report = docs_check.check_repository(document_repo)
+    assert not bad_report.ok
+    assert any("no application service image exists" in error for error in bad_report.errors)
+    assert any("not yet against a running node" in error for error in bad_report.errors)
+    assert any("hooks bearer token" in error for error in bad_report.errors)
+
+    security.write_text(
+        "# Security\n\n"
+        "Application service images exist in `deploy/images/Dockerfile.app`. Under `make web`, "
+        "the demo control page holds a live bearer token visible to `docker inspect` that can "
+        "advance ledger time and drop acknowledgements on nodes.\n",
         encoding="utf-8",
     )
     assert docs_check.check_repository(document_repo).ok

@@ -502,6 +502,22 @@ def _check_stack_consistency(
                     "ARCHITECTURE.md: stale claim contradicted by defined stack services: %s" % phrase
                 )
 
+    security = " ".join(documents.get("SECURITY.md", "").split()).lower()
+    if (root / "deploy/images/Dockerfile.app").is_file():
+        for phrase in ("no application service image exists", "not yet against a running node"):
+            if phrase in security:
+                errors.append("SECURITY.md: stale claim contradicted by built app images and node tests: %s" % phrase)
+    if "web" in targets:
+        if not (
+            "make web" in security
+            and "bearer token" in security
+            and "docker inspect" in security
+            and ("advance" in security or "drop" in security)
+        ):
+            errors.append(
+                "SECURITY.md: missing threat-model coverage for the live demo control hooks bearer token under `make web`"
+            )
+
 
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""
