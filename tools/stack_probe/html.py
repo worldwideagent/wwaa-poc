@@ -39,6 +39,7 @@ class FormMarker:
     action: str
     method: str
     fields: Dict[str, str] = field(default_factory=dict)
+    displayed_code: str = ""
 
 
 class PageParser(HTMLParser):
@@ -54,10 +55,12 @@ class PageParser(HTMLParser):
         self.metas: List[Dict[str, str]] = []
         self.demo_banner = False
         self.outside_text = ""
+        self.approval_code = ""
         self._amount: Optional[AmountMarker] = None
         self._form: Optional[FormMarker] = None
         self._script: Optional[ScriptMarker] = None
         self._quiet: List[str] = []
+        self._approval_depth = 0
 
     def handle_starttag(self, tag: str, attrs_list: List[Tuple[str, Optional[str]]]) -> None:
         attrs = {key.lower(): value or "" for key, value in attrs_list}
@@ -98,6 +101,8 @@ class PageParser(HTMLParser):
             )
             self.amounts.append(marker)
             self._amount = marker
+        if attrs.get("id") == "approval-code-display" or self._approval_depth:
+            self._approval_depth += 1
         if lower_tag == "form":
             self._form = FormMarker(self.path, attrs.get("action", ""), attrs.get("method", "get").lower())
             self.forms.append(self._form)
@@ -121,6 +126,8 @@ class PageParser(HTMLParser):
             self._script = None
         if self._quiet and self._quiet[-1] == lower_tag:
             self._quiet.pop()
+        if self._approval_depth:
+            self._approval_depth -= 1
         self._amount = None
 
     def handle_data(self, data: str) -> None:
@@ -128,6 +135,8 @@ class PageParser(HTMLParser):
             self._amount.actual_text += data
         if self._script is not None:
             self._script.text += data
+        if self._approval_depth:
+            self.approval_code += data
         if not self._quiet:
             self.outside_text += data
 

@@ -146,9 +146,19 @@ PAGE_PROBES = (
 )
 
 
+def _assert_real_approval_markup(stack):
+    body = stack.access.pages[stack.ports["owner-console"]]["/approve/" + APPROVAL_DIGEST][2]
+    assert 'id="approval-code-display"' in body
+    assert 'name="approval_code"' in body
+    assert 'name="approval_code" value=' not in body
+
+
 @pytest.mark.parametrize("name", PAGE_PROBES)
 def test_clean_pages(name):
-    result = run_probe(clean_stack(), name)
+    stack = clean_stack()
+    if name == "pages.console-write-guards":
+        _assert_real_approval_markup(stack)
+    result = run_probe(stack, name)
     assert result.status == "PASS", result.detail
 
 
@@ -383,10 +393,38 @@ def test_failed_get_during_crawl_fails():
 @pytest.mark.parametrize("case", ["missing-origin", "foreign-origin", "missing-csrf", "missing-approval-code"])
 def test_console_post_accepted_without_guard_fails(case):
     stack = clean_stack()
+    _assert_real_approval_markup(stack)
     stack.console_accept_cases.add(case)
     result = run_probe(stack, "pages.console-write-guards")
     assert result.status == "FAIL"
     assert case in result.detail or "checkpoint" in result.detail
+
+
+def test_origin_guard_removed_is_detected_even_with_code_guard():
+    stack = clean_stack()
+    stack.console_disabled_guards.add("origin")
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "FAIL"
+    assert "missing-origin" in result.detail
+    assert "foreign-origin" in result.detail
+    assert "null-origin" in result.detail
+
+
+def test_csrf_guard_removed_is_detected_even_with_code_guard():
+    stack = clean_stack()
+    stack.console_disabled_guards.add("csrf")
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "FAIL"
+    assert "missing-csrf" in result.detail
+
+
+def test_accepted_case_reports_fail_not_not_run():
+    stack = clean_stack()
+    stack.console_accept_cases.add("missing-origin")
+    stack.console_resolve_on_accept = True
+    result = run_probe(stack, "pages.console-write-guards")
+    assert result.status == "FAIL"
+    assert "missing-origin" in result.detail
 
 
 # Recorded sha384 of VENDORED_HTMX_BODY. The pair is a fixture, not recomputed in the test.
