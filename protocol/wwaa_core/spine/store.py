@@ -11,15 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from wwaa_core.canonical import dumps, loads_strict, parse_index
-from wwaa_core.dst import digest, digest_text, object_digest, parse_digest_text
+from wwaa_core.dst import digest, digest_text, object_digest, parse_digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode
 from wwaa_core.spine._crypto import SignatureRejected, verify_decision, verify_owner_approval
-from wwaa_core.spine._pending_contract import (
-    EVENT_EXPORT_SCHEMA,
-    GENESIS_SEEDED,
-    PAYLOAD_TAG,
-    PROMOTION_REQUESTED,
-)
+from wwaa_core.spine._events import GENESIS_SEEDED
+from wwaa_core.spine._pending_contract import EVENT_EXPORT_SCHEMA
 from wwaa_core.spine.model import (
     ChainHead,
     ChainReport,
@@ -206,7 +202,7 @@ class Store:
         # A separate payload tag is pending in the frozen registry. Keeping the
         # payload digest distinct from the full revision digest avoids conflating
         # opaque content with its governance header.
-        return digest_text(digest(PAYLOAD_TAG, dumps(dict(payload))))
+        return digest_text(digest(tag_for("spine.payload"), dumps(dict(payload))))
 
     @staticmethod
     def _revision_id(header: Mapping[str, Any]) -> str:
@@ -244,12 +240,7 @@ class Store:
             "decision_id": decision_id,
             "prev_digest": self.chain_head(),
         }
-        if event_type != PROMOTION_REQUESTED:
-            body = validate("spine.memory_event", body)
-        else:
-            # PROMOTION_REQUESTED is the one pending event token. The remaining
-            # shape is identical to the frozen memory-event record.
-            validate("spine.memory_event", {**body, "event_type": "EVALUATED"})
+        body = validate("spine.memory_event", body)
         event_digest = self._event_digest(body)
         self._conn.execute(
             "INSERT INTO events(position, event_digest, body_jcs) VALUES (?, ?, ?)",
@@ -258,17 +249,8 @@ class Store:
         return MemoryEvent(body=body, event_digest=event_digest)
 
     @staticmethod
-    def _validate_genesis_event(body: Mapping[str, Any]) -> None:
-        base = {
-            key: value
-            for key, value in body.items()
-            if key not in ("genesis_digest", "seed_index")
-        }
-        if set(body) != set(base) | {"genesis_digest", "seed_index"}:
-            raise ChainError("genesis event requires genesis_digest and seed_index")
-        parse_digest_text(str(body["genesis_digest"]))
-        parse_index(str(body["seed_index"]))
-        validate("spine.memory_event", {**base, "event_type": "IMPORTED"})
+    def _validate_genesis_event(body: Mapping[str, Any]) -> dict[str, Any]:
+        return validate("spine.memory_event", dict(body))
 
     def _append_genesis_event(
         self,
@@ -511,7 +493,7 @@ class Store:
                     position,
                 ),
             )
-            self._append_event(PROMOTION_REQUESTED, source_revision_id, request_id)
+            self._append_event("PROMOTION_REQUESTED", source_revision_id, request_id)
             current = self.head(target_class, source.object_id)
             actual = None if current is None else current.revision_id
             if actual != expected_head:

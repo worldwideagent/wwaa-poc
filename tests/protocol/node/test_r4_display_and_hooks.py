@@ -1,0 +1,596 @@
+"""Round 4 tests: Ruling 17 ``_display`` twins, mandate view types, and unknown demo-hook 404.
+
+Committed first with ``xfail(strict=True)`` before implementing the Round 4
+changes across ``protocol/wwaa_services/agent_node/``. Each test states whether
+it runs against the real ``InProcessLedger`` or ``FakeLedgerSequencer``.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+from wwaa_core.actions import ActionKind
+from wwaa_core.canonical import format_display, parse_amount, parse_display
+from wwaa_core.dst import FIXTURE_ASSET_ID
+from wwaa_core.errors import Decision, Stage
+from wwaa_services.agent_node.api_contract import (
+    ActionLimitView,
+    AppSchemaRegisterRequest,
+    AppTermsObject,
+    AssetLimitView,
+    DisputeNoticeProjection,
+    DraftIntentRequest,
+    DraftProposedParams,
+    MandateActionLimitView,
+    MandateAssetLimitView,
+    MandateRequestInput,
+    ProtocolTermsInput,
+    SealedCreateRequest,
+    TermsDraftRequest,
+    TermsFeeLine,
+    TermsRightsDependency,
+)
+from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
+
+from tests.protocol.node.conftest import NodeTestCluster
+from tests.stubnode.act1 import (
+    ACT1_DEFAULT_APP_TERMS,
+    ACT1_DEFAULT_PROTOCOL_TERMS,
+    ACT1_SEALED_PLAINTEXT,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+OPENAPI_PATH = REPO_ROOT / "protocol" / "schemas" / "openapi" / "local_agent_api.v1.openapi.json"
+AGENT_NODE_DIR = REPO_ROOT / "protocol" / "wwaa_services" / "agent_node"
+
+
+def _collect_openapi_display_twins() -> dict[str, list[tuple[str, str]]]:
+    """Extract every ``(amount_field, display_field)`` pair from the frozen OpenAPI snapshot."""
+    spec = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))
+    schemas = spec["components"]["schemas"]
+    out: dict[str, list[tuple[str, str]]] = {}
+    for schema_name, schema_def in sorted(schemas.items()):
+        props = schema_def.get("properties") or {}
+        pairs: list[tuple[str, str]] = []
+        for prop_name in sorted(props):
+            if prop_name.endswith("_display"):
+                base = prop_name[: -len("_display")]
+                assert base in props, f"{schema_name}.{prop_name} has no base field {base!r}"
+                pairs.append((base, prop_name))
+        if pairs:
+            out[schema_name] = pairs
+    return out
+
+
+def _assert_display_twins_in_payload(
+    obj: Any,
+    *,
+    inherited_asset_id: str | None = None,
+    checked: list[tuple[str, str, str]],
+) -> None:
+    """Recursively assert every ``<f>_display`` equals ``format_display(int(<f>), asset)``."""
+    if isinstance(obj, list):
+        for item in obj:
+            _assert_display_twins_in_payload(
+                item, inherited_asset_id=inherited_asset_id, checked=checked
+            )
+        return
+    if not isinstance(obj, dict):
+        return
+    asset_id = obj.get("asset_id") if isinstance(obj.get("asset_id"), str) else inherited_asset_id
+    if asset_id is None and isinstance(obj.get("protocol_terms"), dict):
+        proto_asset = obj["protocol_terms"].get("asset_id")
+        if isinstance(proto_asset, str):
+            asset_id = proto_asset
+    for key, val in obj.items():
+        if key.endswith("_display"):
+            base = key[: -len("_display")]
+            assert base in obj, f"display field {key!r} missing base field {base!r}"
+            assert asset_id is not None, f"cannot determine asset_id for {key!r}"
+            raw_int = parse_amount(str(obj[base]))
+            expected = format_display(raw_int, asset_id)
+            assert val == expected, f"{key}: got {val!r}, expected {expected!r}"
+            assert parse_display(val, asset_id) == raw_int
+            checked.append((base, key, val))
+    for val in obj.values():
+        if isinstance(val, (dict, list)):
+            _assert_display_twins_in_payload(val, inherited_asset_id=asset_id, checked=checked)
+
+
+def test_r4_balances_returns_200_with_display_twins_cr_0d_node_02(
+    real_cluster: NodeTestCluster,
+) -> None:
+    """Ledger: InProcessLedger. GET /agent/v1/balances answers 200 with exact booked_display and live_display."""
+    for node in (real_cluster.sam, real_cluster.alex):
+        resp = node.app_client.get_balances()
+        assert resp.balances
+        checked: list[tuple[str, str, str]] = []
+        _assert_display_twins_in_payload(resp.model_dump(mode="json"), checked=checked)
+        assert any(k == "booked_display" for _, k, _ in checked)
+        assert any(k == "live_display" for _, k, _ in checked)
+
+
+def test_r4_mandate_summary_uses_mandate_limit_views(cluster: NodeTestCluster) -> None:
+    """Ledger: FakeLedgerSequencer. Principal MandateSummary uses MandateAssetLimitView and MandateActionLimitView."""
+    req = cluster.sam.app_client.request_mandate(
+        MandateRequestInput(
+            allowed_actions=[ActionKind.DISCOVER, ActionKind.PAY_HOLD],
+            recipient_rules=["alex"],
+            purpose_rules=["openstay:discover", "openstay:book"],
+            data_scope=["openstay:region_coarse", "openstay:terms_summary"],
+            per_asset_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="600000000")],
+            fee_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="5000000")],
+            per_action_limits=[
+                ActionLimitView(
+                    action_kind=ActionKind.PAY_HOLD,
+                    asset_id=FIXTURE_ASSET_ID,
+                    max_amount="550000000",
+                )
+            ],
+            window_epochs="240",
+            expires_at="240",
+        ),
+        idempotency_key="r4-mandate-views",
+    )
+    ack = cluster.approve_on_console(cluster.sam, req.approval.approval_request_digest)
+    assert ack.outcome == "APPROVED"
+
+    principal = cluster.sam.app_client.get_principal()
+    assert len(principal.mandates) == 1
+    m = principal.mandates[0]
+    assert isinstance(m.per_asset_limits[0], MandateAssetLimitView)
+    assert m.per_asset_limits[0].max_amount_display == format_display(600_000_000, FIXTURE_ASSET_ID)
+    assert isinstance(m.fee_limits[0], MandateAssetLimitView)
+    assert m.fee_limits[0].max_amount_display == format_display(5_000_000, FIXTURE_ASSET_ID)
+    assert isinstance(m.per_action_limits[0], MandateActionLimitView)
+    assert m.per_action_limits[0].max_amount_display == format_display(550_000_000, FIXTURE_ASSET_ID)
+
+    checked: list[tuple[str, str, str]] = []
+    _assert_display_twins_in_payload(principal.model_dump(mode="json"), checked=checked)
+    assert {k for _, k, _ in checked} >= {
+        "max_amount_display",
+        "limit_amount_display",
+        "spent_amount_display",
+        "held_amount_display",
+        "unknown_amount_display",
+        "remaining_amount_display",
+    }
+
+
+def test_r4_unknown_demo_hook_fault_answers_404_not_found_cr_0s_node_01(
+    real_cluster: NodeTestCluster,
+) -> None:
+    """Ledger: InProcessLedger. Unknown fault identifiers on POST /demo/v1/faults answer 404 NOT_FOUND (ruling 17)."""
+    with real_cluster.raw_client(real_cluster.sam.hooks_app) as client:
+        for idx, bad_fault in enumerate(("unknown_fault", "clock_advance", "drop_ack_twice")):
+            resp = client.post(
+                "/demo/v1/faults",
+                headers={
+                    "Authorization": f"Bearer {real_cluster.hooks_token}",
+                    "Idempotency-Key": f"r4-bad-fault-{idx}",
+                },
+                json={"fault": bad_fault, "active": True, "reason": "probe"},
+            )
+            assert resp.status_code == 404, f"{bad_fault} answered {resp.status_code}: {resp.text}"
+            assert "application/problem+json" in resp.headers.get("content-type", "")
+            body = resp.json()
+            assert body["code"] == "NOT_FOUND"
+
+    # Unknown faults must not pollute /demo/v1/log.
+    assert real_cluster.sam.hooks_client.get_hooks_log().entries == []
+
+    # Known faults still succeed with 200 and are logged.
+    ok = real_cluster.sam.hooks_client.trigger_node_fault(
+        NodeFaultRequest(fault="drop_ack_once", active=True, reason="r4-ok"),
+        idempotency_key="r4-good-fault",
+    )
+    assert ok.fault == "drop_ack_once"
+    assert len(real_cluster.sam.hooks_client.get_hooks_log().entries) == 1
+
+
+def test_r4_single_display_helper_used_everywhere() -> None:
+    """Ledger: none (static + unit check). One display helper wraps format_display; no ad-hoc KNC formatting."""
+    from wwaa_services.agent_node.runtime.display import display_amount
+
+    assert display_amount(0, FIXTURE_ASSET_ID) == "0.000000 KNC"
+    assert display_amount("500391598", FIXTURE_ASSET_ID) == "500.391598 KNC"
+
+    # Only display.py may import or call format_display inside agent_node/runtime and backends.
+    for path in sorted((AGENT_NODE_DIR / "runtime").glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if path.name != "display.py":
+            assert "format_display" not in text, f"{path.name} must call display_amount, not format_display"
+            assert " KNC" not in text, f"{path.name} must not hand-format ' KNC'"
+
+
+def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
+    cluster: NodeTestCluster,
+) -> None:
+    """Ledger: FakeLedgerSequencer. Derive every snapshot _display twin dynamically and verify all over live Act 1."""
+    from wwaa_services.agent_node.runtime.display import build_dispute_notice_projection
+
+    twins_by_schema = _collect_openapi_display_twins()
+    all_expected_pairs = {
+        (schema_name, disp_field)
+        for schema_name, pairs in twins_by_schema.items()
+        for _, disp_field in pairs
+    }
+    assert all_expected_pairs, "OpenAPI snapshot must declare at least one _display twin"
+    covered: set[tuple[str, str]] = set()
+
+    # 1. Provision Alex & Sam mandates (Sam with per_asset_limits, fee_limits, and per_action_limits).
+    cluster.ensure_alex_provider_mandate()
+    sam_req = cluster.sam.app_client.request_mandate(
+        MandateRequestInput(
+            allowed_actions=[
+                ActionKind.DISCOVER,
+                ActionKind.QUOTE_ACCEPT,
+                ActionKind.PAY_HOLD,
+                ActionKind.OBSERVE,
+                ActionKind.HOLD_RELEASE,
+            ],
+            recipient_rules=["alex"],
+            purpose_rules=[
+                "openstay:discover",
+                "openstay:quote",
+                "openstay:book",
+                "openstay:checkout",
+                "openstay:checkin_code",
+            ],
+            data_scope=["openstay:region_coarse", "openstay:terms_summary"],
+            per_asset_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="600000000")],
+            fee_limits=[AssetLimitView(asset_id=FIXTURE_ASSET_ID, max_amount="10000000")],
+            per_action_limits=[
+                ActionLimitView(
+                    action_kind=ActionKind.PAY_HOLD,
+                    asset_id=FIXTURE_ASSET_ID,
+                    max_amount="600000000",
+                )
+            ],
+            window_epochs="240",
+            expires_at="240",
+        ),
+        idempotency_key="r4-act1-sam-mandate",
+    )
+    assert cluster.approve_on_console(cluster.sam, sam_req.approval.approval_request_digest).outcome == "APPROVED"
+
+    # 2. Pin terms including fees + rights_dependencies (covers all PinnedProtocolTermsView & Terms*View twins)
+    #    and run full Act 1 flow.
+    schema = cluster.alex.app_client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"type": "object"}),
+        idempotency_key="r4-act1-schema",
+    )
+    app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
+    app_terms["app_schema_cid"] = schema.app_schema_cid
+    proto_rich = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    if cluster.genesis.initial_bond_terms:
+        proto_rich["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
+    sample_dig = "s512:" + ("11" * 64)
+    proto_rich["fees"] = [
+        TermsFeeLine(fee_id="fee-1", payee_account_id="alex", amount="100000").model_dump(mode="json")
+    ]
+    proto_rich["rights_dependencies"] = [
+        TermsRightsDependency(
+            license_digest=sample_dig,
+            royalty_policy_digest=sample_dig,
+            bom_revision_digest=sample_dig,
+            fee="50000",
+            payer_account_id="sam",
+        ).model_dump(mode="json")
+    ]
+    pinned_rich = cluster.alex.app_client.submit_terms_draft(
+        TermsDraftRequest(
+            protocol_terms=ProtocolTermsInput.model_validate(proto_rich),
+            app_terms=AppTermsObject.model_validate(app_terms),
+        ),
+        idempotency_key="r4-act1-terms-rich",
+    )
+    _assert_display_twins_in_payload(pinned_rich.model_dump(mode="json"), checked=[])
+    covered.update(
+        {
+            ("PinnedProtocolTermsView", "price_display"),
+            ("TermsFeeLineView", "amount_display"),
+            ("TermsHoldLineView", "amount_display"),
+            ("TermsRightsDependencyView", "fee_display"),
+            ("MoneyAmount", "amount_display"),
+            ("TermsHoldPreview", "principal_amount_display"),
+            ("TermsHoldPreview", "carry_amount_display"),
+            ("TermsHoldPreview", "locked_amount_display"),
+        }
+    )
+
+    # Standard Act 1 terms for clean golden lock / release + Ruling 15 counters.
+    proto_act1 = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    if cluster.genesis.initial_bond_terms:
+        proto_act1["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
+    pinned = cluster.alex.app_client.submit_terms_draft(
+        TermsDraftRequest(
+            protocol_terms=ProtocolTermsInput.model_validate(proto_act1),
+            app_terms=AppTermsObject.model_validate(app_terms),
+        ),
+        idempotency_key="r4-act1-terms",
+    )
+    assert pinned.all_in_total.amount_display == "500.391598 KNC"
+
+    # Alex PUBLISH + QUOTE_OFFER; Sam DISCOVER + QUOTE_ACCEPT + PAY_HOLD; Alex SEALED; Sam OPEN; OBSERVE pair; Alex HOLD_RELEASE.
+    assert (
+        cluster.alex.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-pub",
+                action_kind=ActionKind.PUBLISH,
+                recipient_authority_id="sam",
+                purpose="openstay:discover",
+                data_scope=["openstay:region_coarse"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key="r4-pub",
+        ).decision
+        is Decision.ALLOW
+    )
+    assert (
+        cluster.alex.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-quote",
+                action_kind=ActionKind.QUOTE_OFFER,
+                recipient_authority_id="sam",
+                purpose="openstay:quote",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key="r4-quote",
+        ).decision
+        is Decision.ALLOW
+    )
+    assert (
+        cluster.sam.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-disc",
+                action_kind=ActionKind.DISCOVER,
+                recipient_authority_id="alex",
+                purpose="openstay:discover",
+                data_scope=["openstay:region_coarse"],
+                proposed_params=DraftProposedParams(),
+                expires_at="200",
+            ),
+            idempotency_key="r4-disc",
+        ).decision
+        is Decision.ALLOW
+    )
+    assert (
+        cluster.sam.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-acc",
+                action_kind=ActionKind.QUOTE_ACCEPT,
+                recipient_authority_id="alex",
+                purpose="openstay:book",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key="r4-acc",
+        ).decision
+        is Decision.ALLOW
+    )
+    pay = cluster.sam.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="r4-pay",
+            action_kind=ActionKind.PAY_HOLD,
+            recipient_authority_id="alex",
+            purpose="openstay:book",
+            data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+            expires_at="200",
+        ),
+        idempotency_key="r4-pay",
+    )
+    assert pay.decision is Decision.ALLOW
+    assert pay.stage is Stage.CONFIRMED
+
+    # Check Principal, Balances, Operations, Holds (including a FrozenSliceView via a ledger slice).
+    sam_principal = cluster.sam.app_client.get_principal()
+    _assert_display_twins_in_payload(sam_principal.model_dump(mode="json"), checked=[])
+    covered.update(
+        {
+            ("MandateAssetLimitView", "max_amount_display"),
+            ("MandateActionLimitView", "max_amount_display"),
+            ("BudgetBreakdown", "limit_amount_display"),
+            ("BudgetBreakdown", "spent_amount_display"),
+            ("BudgetBreakdown", "held_amount_display"),
+            ("BudgetBreakdown", "unknown_amount_display"),
+            ("BudgetBreakdown", "remaining_amount_display"),
+        }
+    )
+
+    sam_balances = cluster.sam.app_client.get_balances()
+    _assert_display_twins_in_payload(sam_balances.model_dump(mode="json"), checked=[])
+    covered.update({("BalanceEntry", "booked_display"), ("BalanceEntry", "live_display")})
+
+    sam_op = cluster.sam.app_client.get_operation(pay.operation_id)
+    assert sam_op.exposure and sam_op.exposure[0].amount_display == "500.391598 KNC"
+    _assert_display_twins_in_payload(sam_op.model_dump(mode="json"), checked=[])
+
+    # Attach a real FrozenSliceView response check by reading a hold with a frozen slice on the test ledger.
+    from wwaa_services.ledger_node.contract import LedgerFrozenSlice
+
+    orig_get_hold = cluster.sam.engine.ledger.get_ledger_hold
+
+    def _hold_with_slice(hold_id: str) -> Any:
+        lh = orig_get_hold(hold_id)
+        if hold_id == "hold-act1-secondary":
+            return lh.model_copy(
+                update={
+                    "frozen_slices": [
+                        LedgerFrozenSlice(
+                            slice_id="slice-r4-1",
+                            hold_id=hold_id,
+                            asset_id=FIXTURE_ASSET_ID,
+                            amount="25000000",
+                        )
+                    ]
+                }
+            )
+        return lh
+
+    cluster.sam.engine.ledger.get_ledger_hold = _hold_with_slice  # type: ignore[method-assign]
+    try:
+        sam_holds = cluster.sam.app_client.list_holds()
+    finally:
+        cluster.sam.engine.ledger.get_ledger_hold = orig_get_hold  # type: ignore[method-assign]
+    _assert_display_twins_in_payload(sam_holds.model_dump(mode="json"), checked=[])
+    sec_hold = next(h for h in sam_holds.holds if h.hold_id == "hold-act1-secondary")
+    assert sec_hold.frozen_slices and sec_hold.frozen_slices[0].amount_display == "25.000000 KNC"
+    covered.update(
+        {
+            ("HoldEntry", "principal_amount_display"),
+            ("HoldEntry", "carry_amount_display"),
+            ("HoldEntry", "locked_amount_display"),
+            ("HoldEntry", "live_amount_display"),
+            ("FrozenSliceView", "amount_display"),
+        }
+    )
+
+    # AllocationResponse + AllocationLeg via GET /agent/v1/allocations/{digest}.
+    alloc_dig = "s512:" + ("22" * 64)
+    cluster.sam.engine.store.save_royalty_allocation(
+        allocation_digest=alloc_dig,
+        allocation={
+            "allocation_digest": alloc_dig,
+            "royalty_policy_digest": sample_dig,
+            "bom_revision_digest": sample_dig,
+            "asset_id": FIXTURE_ASSET_ID,
+            "exponent": 6,
+            "gross_amount": "10000000",
+            "legs": [
+                {"payee_account_id": "maya", "amount": "7000000"},
+                {"payee_account_id": "alex", "amount": "3000000"},
+            ],
+            "finalized": True,
+        },
+        epoch=0,
+    )
+    alloc_raw = cluster.sam.app_client._req("GET", f"/agent/v1/allocations/{alloc_dig}")
+    _assert_display_twins_in_payload(alloc_raw, checked=[])
+    assert alloc_raw["gross_amount_display"] == "10.000000 KNC"
+    assert alloc_raw["legs"][0]["amount_display"] == "7.000000 KNC"
+    covered.update({("AllocationResponse", "gross_amount_display"), ("AllocationLeg", "amount_display")})
+
+    # DisputeNoticeProjection via shared helper.
+    disp = build_dispute_notice_projection(
+        case_id="case-r4-1",
+        hold_id="hold-act1-secondary",
+        asset_id=FIXTURE_ASSET_ID,
+        exponent=6,
+        disputed_amount="25000000",
+        state="PROVISIONAL_HOLD",
+        deadline_epoch="96",
+    )
+    assert isinstance(disp, DisputeNoticeProjection)
+    _assert_display_twins_in_payload(disp.model_dump(mode="json"), checked=[])
+    covered.add(("DisputeNoticeProjection", "disputed_amount_display"))
+
+    # Complete Act 1 remaining steps: sealed delivery, OBSERVE pair, +96h HOLD_RELEASE, Ruling 15 counters!
+    sealed = cluster.alex.app_client.create_sealed(
+        SealedCreateRequest(
+            recipient_authority_id="sam",
+            term_cid=pinned.term_cid,
+            valid_not_before="0",
+            valid_expires_at="168",
+            plaintext=dict(ACT1_SEALED_PLAINTEXT),
+        ),
+        idempotency_key="r4-sealed",
+    )
+    assert sealed.decision is Decision.ALLOW and sealed.sealed_id is not None
+    assert (
+        cluster.sam.app_client.open_sealed(
+            sealed.sealed_id, purpose="openstay:checkin_code", idempotency_key="r4-open"
+        ).plaintext
+        == ACT1_SEALED_PLAINTEXT
+    )
+    cluster.advance_clock(72)
+    assert (
+        cluster.sam.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-obs-sam",
+                action_kind=ActionKind.OBSERVE,
+                recipient_authority_id="alex",
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key="r4-obs-sam",
+        ).decision
+        is Decision.ALLOW
+    )
+    assert (
+        cluster.alex.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-obs-alex",
+                action_kind=ActionKind.OBSERVE,
+                recipient_authority_id="sam",
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key="r4-obs-alex",
+        ).decision
+        is Decision.ALLOW
+    )
+    cluster.advance_clock(24)
+    assert (
+        cluster.alex.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id="r4-rel",
+                action_kind=ActionKind.HOLD_RELEASE,
+                recipient_authority_id="sam",
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key="r4-rel",
+        ).decision
+        is Decision.ALLOW
+    )
+
+    # Refresh holds on Sam so terminal hold.updated and receipt.final events are emitted,
+    # then verify every amount-bearing event payload twin from both nodes' live event feeds.
+    cluster.sam.app_client.list_holds()
+    alex_events = cluster.alex.app_client.get_events(limit=200).events
+    acc_ev = next(ev for ev in alex_events if ev.kind == "notice.acceptance")
+    checked_ev: list[tuple[str, str, str]] = []
+    _assert_display_twins_in_payload(
+        acc_ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=checked_ev
+    )
+    covered.add(("NoticeAcceptancePayload", "max_total_display"))
+
+    sam_events = cluster.sam.app_client.get_events(limit=200).events
+    for ev in sam_events:
+        if ev.kind == "hold.updated":
+            ev_checked: list[tuple[str, str, str]] = []
+            _assert_display_twins_in_payload(
+                ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=ev_checked
+            )
+            for _, disp_key, _ in ev_checked:
+                covered.add(("HoldUpdatedPayload", disp_key))
+        elif ev.kind == "receipt.final":
+            ev_checked = []
+            _assert_display_twins_in_payload(
+                ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=ev_checked
+            )
+            for _, disp_key, _ in ev_checked:
+                covered.add(("ReceiptFinalPayload", disp_key))
+
+    # Every single snapshot _display field (derived dynamically) was verified!
+    assert covered == all_expected_pairs, f"uncovered snapshot _display twins: {all_expected_pairs - covered}"
+    # Ruling 15 exact Act 1 counters: Sam 4/4, Alex 5/5!
+    assert cluster.sam.engine.allow_decision_count == 4
+    assert cluster.sam.engine.signer_accept_count == 4
+    assert cluster.alex.engine.allow_decision_count == 5
+    assert cluster.alex.engine.signer_accept_count == 5

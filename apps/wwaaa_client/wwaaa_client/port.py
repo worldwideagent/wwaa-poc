@@ -229,6 +229,14 @@ class MandateHandoff:
     approval_url: str
 
 
+class RawDraftRejected(Exception):
+    """Strict parsing refused raw bytes before the gate could create an operation."""
+
+    status_code = 400
+    code = "SCHEMA_INVALID"
+    reason_code = "UNTYPED_PROPOSAL"
+
+
 class PortConflict(Exception):
     """The same idempotency key was sent with a different draft (spec p.87)."""
 

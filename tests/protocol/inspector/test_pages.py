@@ -108,6 +108,19 @@ def test_spine_status_bom_and_captured_text_labels(client: TestClient) -> None:
 
 
 @pytest.mark.unit
+def test_unknown_future_status_is_rendered_as_its_raw_name(
+    client: TestClient,
+    node: FakeNode,
+) -> None:
+    node.spine.revisions[0] = node.spine.revisions[0].model_copy(
+        update={"status": "GENESIS_SEEDED"}
+    )
+    response = client.get("/spine/node-a")
+    assert response.status_code == 200
+    assert "GENESIS_SEEDED" in response.text
+
+
+@pytest.mark.unit
 def test_application_terms_body_is_escaped_truncated_and_inert(client: TestClient) -> None:
     response = client.get("/imports/bundle-1")
     assert response.status_code == 200

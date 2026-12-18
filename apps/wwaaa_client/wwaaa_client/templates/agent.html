@@ -24,8 +24,15 @@
         </section>
         <section class="pane decision-pane">
           <h2>Expected gate outcome</h2>
-          <p>Decision {{ selected_case.expected_decision }}</p>
+          {% if selected_case.expected_decision %}
+            <p>Decision {{ selected_case.expected_decision }}</p>
+          {% else %}
+            <p>No gate decision</p>
+          {% endif %}
           <p>Parser or broker stage {{ selected_case.expected_stage }}</p>
+          {% if selected_case.expected_error_code %}
+            <p>Error code {{ selected_case.expected_error_code }}</p>
+          {% endif %}
           {% if selected_case.expected_reason_code %}
             <p>Reason code {{ selected_case.expected_reason_code }}</p>
           {% else %}

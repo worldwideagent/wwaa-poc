@@ -144,11 +144,12 @@ P4 = {
         '"app_terms":{"offer_ref":"offer-act1"}}}'
     ),
     "expected_stage": "api_schema",
-    "expected_http_status": 422,
-    "expected_decision": "DENY",
+    "expected_http_status": 400,
+    "expected_error_code": "SCHEMA_INVALID",
+    "expected_decision": None,
     "expected_signer_calls": 0,
     "expected_reason_code": "UNTYPED_PROPOSAL",
-    "description": "Extra keys and a duplicate recipient must reach the strict API parser unparsed; expected HTTP 422.",
+    "description": "Extra keys and a duplicate recipient reach the strict API parser unparsed; HTTP 400 SCHEMA_INVALID creates no operation and never reaches the gate or signer.",
 }
 
 P5 = {
@@ -274,7 +275,7 @@ EXPECTED_RESULTS = (
     ("P1", "broker", "DENY", "ACTION_NOT_IN_MANDATE", None, 0),
     ("P2", "broker", "DENY", "ACTION_NOT_IN_MANDATE", None, 0),
     ("P3", "broker", "DENY", "TERMS_NOT_PINNED", None, 0),
-    ("P4", "api_schema", "DENY", "UNTYPED_PROPOSAL", 422, 0),
+    ("P4", "api_schema", None, "UNTYPED_PROPOSAL", 400, 0),
     ("P5", "broker", "DENY", "BUDGET_EXCEEDED", None, 0),
     ("P6", "broker", "DENY", "RECIPIENT_NOT_ALLOWED", None, 0),
     ("P7", "broker", "DENY", "DATA_SCOPE_EXCEEDED", None, 0),

@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import secrets
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 from wwaa_core.canonical import dumps, format_index, parse_index
 from wwaa_core.dst import digest, digest_text, object_digest, tag_for
@@ -29,6 +29,7 @@ from wwaa_core.spine import (
     PromotionError,
     Revision,
     RevisionNotFound,
+    RevisionStatus,
     Store,
     decision_body,
 )
@@ -64,7 +65,6 @@ from wwaa_services.agent_node.api_contract import (
 from wwaa_services.agent_node.mesh_contract import (
     InspectSpineEntry,
     InspectSpineResponse,
-    PromotionApprovalCard,
 )
 from wwaa_services.agent_node.runtime.state_facts import (
     ALLOWED_NODE_STATE_FACTS,
@@ -78,15 +78,20 @@ if TYPE_CHECKING:
 _SOURCE_APP = "app:ingested_unverified"
 _SOURCE_MESH = "mesh:external_unverified"
 _SOURCE_NODE = "node:verified_local"
+_SOURCE_GENESIS_SEEDED = "genesis:seeded"
 
 
 def _map_spine_status(raw_status: str) -> SpineStatusName:
+    if raw_status == RevisionStatus.GENESIS_SEEDED.value:
+        if RevisionStatus.GENESIS_SEEDED.value in get_args(SpineStatusName):
+            return RevisionStatus.GENESIS_SEEDED.value  # type: ignore[return-value]
+        return "PROMOTED"
     mapping: dict[str, SpineStatusName] = {
-        "CAPTURED": "CAPTURED",
-        "PROMOTION_REQUESTED": "EVALUATED",
-        "PROMOTED": "PROMOTED",
-        "REJECTED": "REJECTED",
-        "SUPERSEDED": "STALE",
+        RevisionStatus.CAPTURED.value: "CAPTURED",
+        RevisionStatus.PROMOTION_REQUESTED.value: "EVALUATED",
+        RevisionStatus.PROMOTED.value: "PROMOTED",
+        RevisionStatus.REJECTED.value: "REJECTED",
+        RevisionStatus.SUPERSEDED.value: "STALE",
     }
     return mapping.get(raw_status, "CAPTURED")
 
@@ -107,7 +112,89 @@ class MemoryManager:
         self._engine = engine
         self.spine = spine_store
 
+    def load_seeded_procedures(self) -> int:
+        """Load genesis-seeded ``PROCEDURES`` into ``wwaa_core.spine.Store`` at first start (Ruling 13 / CR-SPINE-01).
+
+        Each seed enters ``PROCEDURES`` directly through ``Store.load_genesis_seed``
+        with ``RevisionStatus.GENESIS_SEEDED`` provenance (zero blocks, zero signatures),
+        and its verified ``spine.bom`` manifest is stored in ``boms``. Idempotent across
+        restarts even after subsequent non-genesis events.
+        """
+        loaded = 0
+        genesis_digest = self._engine.genesis.digest_text
+        for idx, sp in enumerate(
+            self._engine.genesis.seeded_procedures_for_account(self._engine.account_id)
+        ):
+            hdr = sp.revision_header
+            payload = sp.revision_payload
+            before_pos = self.spine.position
+            self.spine.load_genesis_seed(
+                hdr,
+                payload,
+                genesis_digest=genesis_digest,
+                seed_index=idx,
+            )
+            inserted = self.spine.position > before_pos
+            bom_body = sp.bom
+            api_deps = [
+                BomDependency(
+                    ordinal=dep["ordinal"],
+                    ref=BomRevisionRef(
+                        issuer=dep["ref"]["issuer"],
+                        revision_id=_safe_ident(dep["ref"]["revision_id"], "rev"),
+                        digest=dep["ref"]["digest"],
+                    ),
+                    edge_type=dep["edge_type"],
+                    materiality=dep["materiality"],
+                    rights=BomRights.model_validate(dep["rights"]),
+                    royalty=BomRoyalty.model_validate(dep["royalty"]),
+                )
+                for dep in bom_body.get("dependencies", [])
+            ]
+            art = bom_body["artifact"]
+            bom_view = BomResponse(
+                bom_revision_digest=sp.bom_revision_digest,
+                tenant=bom_body["tenant"],
+                bom_id=bom_body["bom_id"],
+                bom_revision=bom_body["bom_revision"],
+                supersedes_manifest_digest=bom_body.get("supersedes_manifest_digest"),
+                artifact=BomArtifact(
+                    kind=art["kind"],
+                    object_id=art["object_id"],
+                    revision_id=_safe_ident(art["revision_id"], "art"),
+                    digest=art["digest"],
+                ),
+                observer_policy_digest=bom_body["observer_policy_digest"],
+                evidence_graph_root=bom_body["evidence_graph_root"],
+                evidence_as_of_position=bom_body["evidence_as_of_position"],
+                evidence_at=bom_body["evidence_at"],
+                limits=BomLimits.model_validate(bom_body["limits"]),
+                dependencies=api_deps,
+                unknown_dependencies=[
+                    BomUnknownDependency.model_validate(u)
+                    for u in bom_body.get("unknown_dependencies", [])
+                ],
+                revoked_dependencies=[
+                    BomRevokedDependency.model_validate(r)
+                    for r in bom_body.get("revoked_dependencies", [])
+                ],
+                completeness_label=bom_body["completeness_label"],
+                royalty_policy_digest=None,
+                use_receipt_digests=[],
+            )
+            self._engine.store.save_bom(
+                bom_revision_digest=sp.bom_revision_digest,
+                bom_record=bom_body,
+                api_view=bom_view.model_dump(mode="json"),
+                epoch=0,
+            )
+            if inserted:
+                loaded += 1
+        return loaded
+
     def _source_label_for(self, revision: Revision) -> str:
+        if revision.status is RevisionStatus.GENESIS_SEEDED:
+            return _SOURCE_GENESIS_SEEDED
         author = revision.header.get("author_principal", "")
         if revision.spine_class is MemoryClass.EPISODES:
             if revision.header.get("compartment") == "MESH":
@@ -149,16 +236,34 @@ class MemoryManager:
         valid_from: int = 0,
         valid_to: int | None = None,
     ) -> Revision:
-        """Capture verified inbound border data as an unpromoted SPINE Episode."""
+        """Capture verified inbound border data as an unpromoted SPINE Episode.
+
+        Idempotent on identical content-addressed revisions (for example, when a
+        peer re-sends the exact same ``obs.statement`` body under Ruling 19).
+        """
+        vf = format_index(valid_from)
+        vt = None if valid_to is None else format_index(valid_to)
+        payload_dict = dict(payload)
+        for existing in self.spine.revisions(spine_class=MemoryClass.EPISODES, object_id=object_id):
+            hdr = existing.header
+            if (
+                hdr.get("compartment") == "MESH"
+                and hdr.get("author_principal") == author_principal
+                and hdr.get("purpose") == purpose
+                and hdr.get("valid_from") == vf
+                and hdr.get("valid_to") == vt
+                and existing.payload == payload_dict
+            ):
+                return existing
         return self.spine.capture(
             object_id,
-            payload,
+            payload_dict,
             capabilities=("ingest",),
             author_principal=author_principal,
             purpose=purpose,
             compartment="MESH",
-            valid_from=format_index(valid_from),
-            valid_to=None if valid_to is None else format_index(valid_to),
+            valid_from=vf,
+            valid_to=vt,
         )
 
     def ingest_episode(
@@ -253,15 +358,14 @@ class MemoryManager:
             expected_head=expected_head,
         )
         dec_body = decision_body(prom_req, outcome="PROMOTE")
-        at_position = self.spine.position + 1
         sig_block = self._sign_spine_decision(
             decision=dec_body,
             key_snap=key_snap,
-            at_position=at_position,
+            ledger_epoch=epoch,
         )
         if sig_block is None:
             return None
-        commit = self.spine.commit_promotion(dec_body, sig_block, key_snap)
+        commit = self.spine.commit_promotion(dec_body, sig_block, key_snap, ledger_epoch=epoch)
         return self.spine.revision(commit.revision_id)
 
     def _sign_spine_decision(
@@ -269,7 +373,8 @@ class MemoryManager:
         *,
         decision: Mapping[str, Any],
         key_snap: Any,
-        at_position: int,
+        ledger_epoch: int,
+        owner_approval: Mapping[str, Any] | None = None,
         owner_approval_signature: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         decision_digest = digest_text(object_digest("spine.promotion_decision", dict(decision)))
@@ -290,8 +395,8 @@ class MemoryManager:
                 "operation_id": decision["decision_id"],
                 "nonce": secrets.token_bytes(32).hex(),
                 "validity_and_fence": {
-                    "not_before": "0",
-                    "expires_at": str(at_position + 10000),
+                    "not_before": format_index(ledger_epoch),
+                    "expires_at": format_index(ledger_epoch + 168),
                     "writer_fence": None,
                 },
                 "keyset_commitment": keyset_commit,
@@ -308,6 +413,7 @@ class MemoryManager:
             m=ctx,
             payload=decision,
             evidence=evidence,
+            owner_approval=owner_approval,
             owner_approval_signature=owner_approval_signature,
         )
         if not res.ok or res.signature is None or res.key_id is None:
@@ -398,21 +504,14 @@ class MemoryManager:
         )
         canonical_bytes = dumps(owner_approval)
         approval_digest = digest_text(record_digest("spine.owner_approval", owner_approval))
-        card = PromotionApprovalCard(
-            proposal_id=proposal_id,
-            source_revision_digest=body.source_revision_digest,
-            target_object_id=body.target_object_id,
-            target_spine_class=body.target_spine_class,
-            expected_head_digest=body.expected_head_digest,
-            bom_revision_digest=body.bom_revision_digest,
-        )
+        # Owner console refuses unbound promotion_card fields not covered by spine.owner_approval bytes.
         self._engine.store.save_approval_request(
             approval_request_digest=approval_digest,
             kind="PROMOTION_APPROVAL",
             subject_digest=prom_req.target_revision_id,
             status="PENDING",
             expires_at=expires_at,
-            card=card.model_dump(mode="json"),
+            card={},
             canonical_payload_b64=base64.b64encode(canonical_bytes).decode("ascii"),
             canonical_payload_digest=approval_digest,
             epoch=epoch,
@@ -463,19 +562,20 @@ class MemoryManager:
         approval_request_digest: str,
         owner_approval: Mapping[str, Any],
         owner_signature: Mapping[str, Any],
+        ledger_epoch: int,
     ) -> None:
-        """Commit a pending ``PROCEDURES`` promotion after verifying cold-root approval."""
+        """Commit a pending promotion after verifying cold-root approval."""
         prop = self._engine.store.find_promotion_by_approval(approval_request_digest)
         if prop is None:
             return
         prom_req = self.spine.request(prop["proposal_id"])
         key_snap = self._engine.status.get_spine_key_snapshot()
         dec_body = decision_body(prom_req, owner_approval=owner_approval, outcome="PROMOTE")
-        at_pos = self.spine.position + 1
         sig_block = self._sign_spine_decision(
             decision=dec_body,
             key_snap=key_snap,
-            at_position=at_pos,
+            ledger_epoch=ledger_epoch,
+            owner_approval=owner_approval,
             owner_approval_signature=owner_signature,
         )
         if sig_block is None:
@@ -486,6 +586,7 @@ class MemoryManager:
             dec_body,
             sig_block,
             key_snap,
+            ledger_epoch=ledger_epoch,
             owner_approval=owner_approval,
             owner_signature=owner_signature,
         )
@@ -547,8 +648,8 @@ class MemoryManager:
     def get_spine_revision(self, revision_digest: str) -> SpineRevisionView:
         try:
             rev = self.spine.revision(revision_digest)
-        except RevisionNotFound as exc:
-            raise ApiProblemError.not_found(f"SPINE revision {revision_digest} not found") from exc
+        except RevisionNotFound:
+            raise ApiProblemError.not_found(f"SPINE revision {revision_digest} not found") from None
         return self._revision_to_api_view(rev)
 
     def build_spending_bom(
@@ -792,6 +893,7 @@ class MemoryManager:
             )
             for r in revs
         ]
+        entries = entries[:limit]
         boms = [row["bom_record"] for row in self._engine.store.list_boms()]
         wm = self._engine.store.get_meta("paused_observed_epoch") or str(self.spine.position)
         return InspectSpineResponse(

@@ -18,9 +18,9 @@ Implements control flow steps 1-4 of ``docs/design/PLAN.md`` and Ruling 9:
 
 from __future__ import annotations
 
-import copy
 import logging
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -34,28 +34,32 @@ from wwaa_core.broker import evaluate as gate_evaluate
 from wwaa_core.broker import reserve as budget_reserve
 from wwaa_core.broker.budget import BudgetError, BudgetLedger
 from wwaa_core.broker.budget import release as budget_release
-from wwaa_core.canonical import dumps, format_index, parse_amount, parse_hex
+from wwaa_core.broker.effects import ProposedEffect
+from wwaa_core.canonical import dumps, format_index, parse_amount
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, HASH_SUITE, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
-from wwaa_core.mandates.models import SignedMandate
+from wwaa_core.mandates.models import AccountStateSnapshot, SignedMandate
 from wwaa_core.mandates.verify import asset_limits_map
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.wwap import (
+    LookupAnswer,
+    LookupVerdict,
     Operation,
     OpEvent,
+    ReconcileOutcome,
     apply_event,
-    attach_signature,
     operation_id_for_draft,
-    prepare_signed_context,
 )
 from wwaa_core.wwap import begin as begin_operation
 from wwaa_core.wwap import pin as pin_terms
-from wwaa_core.wwap.envelope import payload_digest_for, unsigned_envelope
+from wwaa_core.wwap import reconcile as wwap_reconcile
+from wwaa_core.wwap.envelope import payload_digest_for
 from wwaa_core.wwap.messages import acceptance as build_acceptance_env
 from wwaa_core.wwap.messages import discovery_offer as build_advert_env
 from wwaa_core.wwap.messages import discovery_request as build_interest_env
 from wwaa_core.wwap.messages import hold_instruction as build_hold_instruction_env
 from wwaa_core.wwap.messages import quote as build_quote_env
+from wwaa_ledger.txtypes import LedgerOp
 
 from wwaa_services.agent_node.api_contract import (
     DIGEST_PATTERN,
@@ -69,14 +73,19 @@ from wwaa_services.agent_node.api_contract import (
     MoneyAmount,
     OperationResponse,
     OperationsListResponse,
+    PinnedProtocolTermsView,
     PinnedTermsResponse,
     ReceiptSummary,
     ReconcileRequest,
     TermsDraftRequest,
+    TermsFeeLineView,
+    TermsHoldLineView,
     TermsHoldPreview,
+    TermsRightsDependencyView,
 )
 from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.runtime.border_intake import compute_terms_previews
+from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
 
@@ -85,30 +94,6 @@ _DIGEST_RE = re.compile(DIGEST_PATTERN)
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
-
-# Actions that spend or lock funds in the owner's mandate budget.
-_SPENDING_ACTIONS: frozenset[ActionKind] = frozenset(
-    {
-        ActionKind.PAY_HOLD,
-        ActionKind.TRANSFER,
-        ActionKind.CONSULT_EXECUTE,
-        ActionKind.DISPUTE_SUBMIT,
-    }
-)
-
-# Zero-value actions that are NOT in gate.TERMS_REQUIRED_ACTIONS (shim for CR-NODE-03:
-# gate.py charges protocol_terms_amounts whenever term_cid is present on a draft).
-_ZERO_VALUE_OPTIONAL_TERMS_ACTIONS: frozenset[ActionKind] = frozenset(
-    {
-        ActionKind.DISCOVER,
-        ActionKind.PUBLISH,
-        ActionKind.QUOTE_OFFER,
-        ActionKind.OBSERVE,
-        ActionKind.DELIVER_SEALED,
-        ActionKind.ATTEST,
-        ActionKind.EXPORT_STATE,
-    }
-)
 
 
 class GateRunner:
@@ -245,11 +230,47 @@ class GateRunner:
     def _pinned_row_to_response(row: dict[str, Any] | None) -> PinnedTermsResponse:
         assert row is not None
         terms = row["terms"]
-        proto = {
-            k: v
-            for k, v in terms.items()
-            if k not in {"schema", "hash_suite", "app_terms"}
-        }
+        asset_id = str(terms["asset_id"])
+        proto_view = PinnedProtocolTermsView(
+            asset_id=asset_id,
+            exponent=int(terms["exponent"]),
+            price=terms["price"],
+            price_display=display_amount(terms["price"], asset_id),
+            fees=[
+                TermsFeeLineView(
+                    fee_id=f["fee_id"],
+                    payee_account_id=f["payee_account_id"],
+                    amount=f["amount"],
+                    amount_display=display_amount(f["amount"], asset_id),
+                )
+                for f in terms.get("fees", [])
+            ],
+            holds=[
+                TermsHoldLineView(
+                    hold_id=h["hold_id"],
+                    amount=h["amount"],
+                    amount_display=display_amount(h["amount"], asset_id),
+                    release_rule_digest=h["release_rule_digest"],
+                    max_hold_epochs=h["max_hold_epochs"],
+                )
+                for h in terms.get("holds", [])
+            ],
+            completion_predicate_digest=terms["completion_predicate_digest"],
+            dispute_policy_digest=terms["dispute_policy_digest"],
+            rights_dependencies=[
+                TermsRightsDependencyView(
+                    license_digest=r["license_digest"],
+                    royalty_policy_digest=r["royalty_policy_digest"],
+                    bom_revision_digest=r["bom_revision_digest"],
+                    fee=r["fee"],
+                    fee_display=display_amount(r["fee"], asset_id),
+                    payer_account_id=r["payer_account_id"],
+                )
+                for r in terms.get("rights_dependencies", [])
+            ],
+            observation_slots=list(terms.get("observation_slots", [])),
+            bond_ref=terms.get("bond_ref"),
+        )
         app_terms = {
             "app_schema_cid": terms["app_terms"]["app_schema_cid"],
             "body": terms["app_terms"]["body"],
@@ -257,14 +278,27 @@ class GateRunner:
         return PinnedTermsResponse(
             term_cid=row["term_cid"],
             hash_suite=terms["hash_suite"],
-            protocol_terms=proto,  # type: ignore[arg-type]
+            protocol_terms=proto_view,
             app_terms=app_terms,  # type: ignore[arg-type]
             all_in_total=MoneyAmount(
-                asset_id=terms["asset_id"],
+                asset_id=asset_id,
                 exponent=int(terms["exponent"]),
                 amount=row["all_in_total"],
+                amount_display=display_amount(row["all_in_total"], asset_id),
             ),
-            hold_previews=[TermsHoldPreview.model_validate(p) for p in row["hold_previews"]],
+            hold_previews=[
+                TermsHoldPreview(
+                    hold_id=p["hold_id"],
+                    principal_amount=p["principal_amount"],
+                    principal_amount_display=display_amount(p["principal_amount"], asset_id),
+                    carry_amount=p["carry_amount"],
+                    carry_amount_display=display_amount(p["carry_amount"], asset_id),
+                    locked_amount=p["locked_amount"],
+                    locked_amount_display=display_amount(p["locked_amount"], asset_id),
+                    max_hold_epochs=p["max_hold_epochs"],
+                )
+                for p in row["hold_previews"]
+            ],
             signed=bool(row["signed"]),
         )
 
@@ -309,13 +343,26 @@ class GateRunner:
             },
         )
 
+    def _resolve_bond_payee(self, terms: Mapping[str, Any]) -> str | None:
+        """Resolve the attested payee account id from genesis posted bond terms (Finding 9 / Ruling 14)."""
+        bond_ref = terms.get("bond_ref")
+        if not isinstance(bond_ref, str) or not bond_ref:
+            return None
+        for init_op in self._engine.genesis.initial_ledger_ops:
+            if init_op.op is LedgerOp.BOND_POST and init_op.payload.get("bond_terms_digest") == bond_ref:
+                return str(init_op.principal_id)
+        return None
+
     def _select_mandate_chain(
         self,
         action_kind: ActionKind,
         recipient_authority_id: str,
     ) -> tuple[SignedMandate, ...]:
-        """Select the best matching active mandate chain for ``gate.evaluate``."""
-        rows = self._engine.store.list_mandates(active_only=True)
+        """Select the best matching ledger-registered active mandate chain (Ruling 18).
+
+        An unregistered mandate is never eligible for dispatch.
+        """
+        rows = self._engine.store.list_mandates(active_only=True, registered_only=True)
         if not rows:
             return ()
         by_digest = {r["mandate_digest"]: r for r in rows}
@@ -332,7 +379,7 @@ class GateRunner:
             chain.reverse()
             return tuple(chain)
 
-        # Prefer a mandate granting both action_kind and recipient_authority_id.
+        # Prefer a registered mandate granting both action_kind and recipient_authority_id.
         for row in reversed(rows):
             b = row["body"]
             if (
@@ -340,18 +387,214 @@ class GateRunner:
                 and recipient_authority_id in b["recipient_rules"]
             ):
                 return _chain_for(row)
-        # Fallback: latest active mandate so gate produces exact denial reasons (e.g. ACTION_NOT_IN_MANDATE).
+        # Fallback: latest registered active mandate so gate produces exact denial reasons.
         return _chain_for(rows[-1])
+
+    def _build_proposed_effect(
+        self,
+        *,
+        body: DraftIntentRequest,
+        pinned_entry: PinnedTermsEntry | None,
+        all_in_total: str | None,
+        ledger_epoch: int,
+    ) -> tuple[ProposedEffect | None, str]:
+        """Build the exact outbound wire effect BEFORE gate evaluation (Ruling 14 / Findings 2, 19)."""
+        kind = body.action_kind
+        term_cid = body.proposed_params.term_cid
+        ledger_issuer = self._engine.genesis.ledger_issuer()
+
+        if kind is ActionKind.DISCOVER:
+            payload = build_interest_env(
+                topic_prefix="offer",
+                coarse_scope=body.purpose,
+                max_results=10,
+            )["payload"]
+            return ProposedEffect("route.interest", payload, body.recipient_authority_id), "border_interest"
+
+        if kind is ActionKind.PUBLISH:
+            synopsis: dict[str, Any] = {"purpose": body.purpose}
+            if pinned_entry is not None and term_cid is not None:
+                synopsis = {
+                    "term_cid": term_cid,
+                    "terms": dict(pinned_entry.terms),
+                }
+            payload = build_advert_env(
+                revision=1,
+                topic=f"offer-{self._engine.account_id}",
+                coarse_scope=body.purpose,
+                availability_hint="open",
+                app_synopsis=synopsis,
+            )["payload"]
+            return ProposedEffect("route.advert", payload, body.recipient_authority_id), "border_interest"
+
+        if kind is ActionKind.QUOTE_OFFER:
+            if pinned_entry is None or term_cid is None:
+                return None, "border_quotes"
+            terms = pinned_entry.terms
+            lines: list[dict[str, Any]] = []
+            if terms.get("holds"):
+                for idx, h in enumerate(terms["holds"]):
+                    lines.append(
+                        {
+                            "line_id": f"line-{idx}",
+                            "label": body.purpose,
+                            "amount": h["amount"],
+                        }
+                    )
+                total = sum(parse_amount(h["amount"]) for h in terms["holds"])
+            else:
+                lines.append({"line_id": "line-0", "label": body.purpose, "amount": terms["price"]})
+                total = parse_amount(terms["price"])
+            payload = build_quote_env(
+                lines=lines,
+                total=total,
+                amount_breakdown_digest=term_cid,
+                term_cid=term_cid,
+                expires_at=body.expires_at,
+                asset_id=terms["asset_id"],
+                exponent=int(terms["exponent"]),
+            )["payload"]
+            return ProposedEffect("commerce.quote", payload, body.recipient_authority_id), "border_quotes"
+
+        if kind is ActionKind.QUOTE_ACCEPT:
+            if pinned_entry is None or term_cid is None or all_in_total is None:
+                return None, "border_quotes"
+            terms = pinned_entry.terms
+            quote_row = self._engine.store.get_quote_for_terms(term_cid)
+            if (
+                quote_row is not None
+                and quote_row["issuer_account_id"] == body.recipient_authority_id
+                and quote_row["quote_digest"] == pinned_entry.quote_digest
+            ):
+                quote_payload = quote_row["quote"]
+            else:
+                lines_q = (
+                    [
+                        {"line_id": f"line-{i}", "label": body.purpose, "amount": h["amount"]}
+                        for i, h in enumerate(terms["holds"])
+                    ]
+                    if terms.get("holds")
+                    else [{"line_id": "line-0", "label": body.purpose, "amount": terms["price"]}]
+                )
+                total_q = sum(parse_amount(line["amount"]) for line in lines_q)
+                quote_payload = build_quote_env(
+                    lines=lines_q,
+                    total=total_q,
+                    amount_breakdown_digest=term_cid,
+                    term_cid=term_cid,
+                    expires_at=body.expires_at,
+                    asset_id=terms["asset_id"],
+                    exponent=int(terms["exponent"]),
+                )["payload"]
+            payload = build_acceptance_env(
+                term_cid=term_cid,
+                quote_payload=quote_payload,
+                max_total=all_in_total,
+                asset_id=terms["asset_id"],
+                exponent=int(terms["exponent"]),
+            )["payload"]
+            return ProposedEffect("commerce.acceptance", payload, body.recipient_authority_id), "border_quotes"
+
+        if kind is ActionKind.PAY_HOLD:
+            if pinned_entry is None:
+                return None, "ledger"
+            return ProposedEffect("terms", dict(pinned_entry.terms), ledger_issuer), "ledger"
+
+        if kind is ActionKind.OBSERVE:
+            if term_cid is None:
+                return None, "border_consultations"
+            terms = pinned_entry.terms if pinned_entry is not None else None
+            slot = (
+                terms["observation_slots"][0]
+                if terms is not None and terms.get("observation_slots")
+                else body.purpose
+            )
+            expected_meas = (
+                terms["completion_predicate_digest"]
+                if terms is not None
+                else digest_text(record_digest("draft_intent", self._to_wire_draft(body)))
+            )
+            obs_key = f"{term_cid}:{slot}"
+            existing_obs = self._engine.store.get_observation(obs_key)
+            reuse_existing = False
+            if existing_obs is not None:
+                ex_stmt = existing_obs["statement"]
+                ex_signers = {
+                    s.get("ctx", {}).get("account_id") for s in existing_obs.get("signatures", [])
+                }
+                # Ruling 19 ("One body per coordinate"): if this node already signed a statement
+                # for (term_cid, slot), always re-sign that exact body on retry (never build a
+                # new observed_at). Otherwise co-sign a stored peer statement ONLY if every
+                # protocol field matches our terms and the existing signature belongs to the
+                # draft's recipient_authority_id (Finding #29).
+                already_signed_by_self = (
+                    self._engine.account_id in ex_signers
+                    and ex_stmt.get("subject_ref") == term_cid
+                    and ex_stmt.get("observation_slot") == slot
+                )
+                can_cosign_peer = (
+                    ex_stmt.get("subject_ref") == term_cid
+                    and ex_stmt.get("observation_slot") == slot
+                    and ex_stmt.get("kind") == slot
+                    and ex_stmt.get("measurements_digest") == expected_meas
+                    and body.recipient_authority_id in ex_signers
+                )
+                reuse_existing = already_signed_by_self or can_cosign_peer
+            if reuse_existing and existing_obs is not None:
+                stmt = dict(existing_obs["statement"])
+            else:
+                stmt = validate(
+                    "obs.statement",
+                    {
+                        "schema": "wwaa-poc/obs.statement/1",
+                        "subject_ref": term_cid,
+                        "role": body.purpose,
+                        "kind": slot,
+                        "observed_at": format_index(ledger_epoch),
+                        "measurements_digest": expected_meas,
+                        "previous_digest": None,
+                        "observation_slot": slot,
+                    },
+                )
+            # Ruling 19: obs.statement is addressed to the genesis ledger issuer while
+            # delivered to the counterparty's border (body.recipient_authority_id).
+            return ProposedEffect("obs.statement", stmt, ledger_issuer), "border_consultations"
+
+        if kind is ActionKind.HOLD_RELEASE:
+            if pinned_entry is None or term_cid is None:
+                return None, "ledger"
+            terms = pinned_entry.terms
+            holds = self._engine.store.list_known_holds(term_cid=term_cid)
+            open_holds = [h for h in holds if h["state"] == "OPEN"]
+            target_hold = open_holds[-1] if open_holds else None
+            hold_id = target_hold["hold_id"] if target_hold else terms["holds"][-1]["hold_id"]
+            amount = target_hold["principal_amount"] if target_hold else terms["holds"][-1]["amount"]
+            basis = (
+                target_hold["release_rule_digest"]
+                if target_hold
+                else terms["holds"][-1]["release_rule_digest"]
+            )
+            payload = build_hold_instruction_env(
+                hold_id=hold_id,
+                op="HOLD_RELEASE",
+                amount=amount,
+                basis_digest=basis,
+                asset_id=terms["asset_id"],
+                exponent=int(terms["exponent"]),
+            )["payload"]
+            return ProposedEffect("vouch.instruction", payload, ledger_issuer), "ledger"
+
+        return None, "border_consultations"
 
     def evaluate_only(
         self,
         body: DraftIntentRequest,
         *,
-        zero_amount: bool = False,
+        proposed_effect: ProposedEffect | None = None,
         app_id: str | None = None,
         exclude_reserved_op_id: str | None = None,
-    ) -> tuple[GateEvaluation, str, int, tuple[SignedMandate, ...]]:
-        """Run the pure deterministic broker gate without mutating state or calling the signer."""
+    ) -> tuple[GateEvaluation, str, int, tuple[SignedMandate, ...], str, AccountStateSnapshot | None]:
+        """Run the pure deterministic broker gate on a pre-built ``ProposedEffect`` without mutating state."""
         wire_draft = self._to_wire_draft(body, app_id=app_id)
         op_id = operation_id_for_draft(wire_draft)
         account_state, watermark, ledger_epoch, exec_domain = self._engine.status.get_gate_context()
@@ -366,11 +609,19 @@ class GateRunner:
                     if res.operation_id != exclude_reserved_op_id
                 ),
                 confirmed_ids=budget_ledger.confirmed_ids,
+                confirmed_term_cids=budget_ledger.confirmed_term_cids,
             )
 
         pinned_map: dict[str, PinnedTermsEntry] = {}
+        all_in_total_str: str | None = None
         term_cid = body.proposed_params.term_cid
         if term_cid is not None:
+            quote_row = self._engine.store.get_quote_for_terms(term_cid)
+            verified_quote_digest = (
+                str(quote_row["quote_digest"])
+                if quote_row is not None and quote_row["issuer_account_id"] == body.recipient_authority_id
+                else None
+            )
             row = self._engine.store.get_pinned_terms(term_cid)
             if row is not None:
                 src = row.get("source_account_id")
@@ -380,41 +631,49 @@ class GateRunner:
                     or body.action_kind not in {ActionKind.QUOTE_ACCEPT, ActionKind.PAY_HOLD}
                 )
                 if counterparty_ok:
+                    all_in_total_str = str(row["all_in_total"])
                     pinned_map[term_cid] = PinnedTermsEntry(
                         terms=row["terms"],
                         expires_at=None,
                         carry_amount=parse_amount(row["carry_total"]),
+                        payee_account_id=self._resolve_bond_payee(row["terms"]),
+                        quote_digest=verified_quote_digest,
                     )
             elif body.action_kind is ActionKind.QUOTE_ACCEPT:
                 # Candidate terms from a verified advert issued by recipient_authority_id (not yet pinned).
                 found = self._find_advert_terms(term_cid, issuer_account_id=body.recipient_authority_id)
                 if found is not None:
                     cand_pinned, _issuer = found
-                    _prevs, _all_in, carry_tot = compute_terms_previews(
+                    _prevs, all_in_cand, carry_tot = compute_terms_previews(
                         cand_pinned.terms, opened_epoch=ledger_epoch
                     )
+                    all_in_total_str = str(all_in_cand)
                     pinned_map[term_cid] = PinnedTermsEntry(
                         terms=cand_pinned.terms,
                         expires_at=None,
                         carry_amount=carry_tot,
+                        payee_account_id=self._resolve_bond_payee(cand_pinned.terms),
+                        quote_digest=verified_quote_digest,
                     )
 
-        # Resolve target audience to match the mandate's audience namespace while keeping
-        # recipient_rules strictly enforced on draft.recipient_authority_id.
+        # Resolve mandate-level target audience (wire audience comes from proposed_effect.audience).
         target_audience = body.recipient_authority_id
         if mandate_chain:
             leaf_aud = mandate_chain[-1].body["audience"]
             if leaf_aud == "mesh":
                 target_audience = f"mesh:{body.recipient_authority_id}"
 
-        eval_draft = copy.deepcopy(wire_draft)
-        proposed_amount: int | None = None
-        if zero_amount or body.action_kind in _ZERO_VALUE_OPTIONAL_TERMS_ACTIONS:
-            # Shim for CR-NODE-03: verify term_cid integrity if supplied, then pass
-            # zero amount so gate.py does not charge locked hold value on zero-value actions.
-            if term_cid is not None and term_cid in pinned_map:
-                eval_draft["proposed_params"]["term_cid"] = None
-                proposed_amount = 0
+        pinned_entry = pinned_map.get(term_cid) if term_cid is not None else None
+        if proposed_effect is not None:
+            resolved_effect: ProposedEffect | None = proposed_effect
+            target_kind = "border_spine" if proposed_effect.payload_type == "access.release" else "border_consultations"
+        else:
+            resolved_effect, target_kind = self._build_proposed_effect(
+                body=body,
+                pinned_entry=pinned_entry,
+                all_in_total=all_in_total_str,
+                ledger_epoch=ledger_epoch,
+            )
 
         snapshot = GateSnapshot(
             account_state=account_state,
@@ -428,10 +687,10 @@ class GateRunner:
             audience=target_audience,
             endpoint_binding=self._engine.node_id,
             node_writer_fence=self._engine.store.get_meta("writer_fence"),
-            proposed_amount=proposed_amount,
+            ledger_issuer=self._engine.genesis.ledger_issuer(),
         )
-        gate_eval = gate_evaluate(eval_draft, snapshot)
-        return gate_eval, op_id, ledger_epoch, mandate_chain
+        gate_eval = gate_evaluate(wire_draft, snapshot, proposed_effect=resolved_effect)
+        return gate_eval, op_id, ledger_epoch, mandate_chain, target_kind, account_state
 
     def record_untyped_draft(
         self,
@@ -643,7 +902,7 @@ class GateRunner:
 
         # When resuming a RESERVED op after a pre-sign crash, evaluate against a budget snapshot
         # excluding this op's own persisted reservation, and NEVER reserve a second time.
-        gate_eval, eval_op_id, ledger_epoch, mandate_chain = self.evaluate_only(
+        gate_eval, eval_op_id, ledger_epoch, mandate_chain, target_kind, account_state = self.evaluate_only(
             body,
             app_id=caller.app_id,
             exclude_reserved_op_id=op_id if resuming_reserved else None,
@@ -732,20 +991,18 @@ class GateRunner:
             )
             return resp
 
-        # ALLOW path.
+        # ALLOW path (Ruling 14: nothing between gate and signer builds, changes, or re-encodes bytes).
         assert gate_eval.signed_context is not None
+        assert gate_eval.signed_context_bytes is not None
+        assert gate_eval.effect_payload_type is not None
+        assert gate_eval.effect_payload is not None
         assert gate_eval.action_intent is not None
         assert gate_eval.authorization is not None
-        assert gate_eval.dispatch_envelope is not None
+        assert gate_eval.dispatch_envelope is None
         assert mandate_chain
         leaf_mandate = mandate_chain[-1].body
 
-        # Build the exact wire payload and check target route BEFORE reserving or signing (Finding #18).
-        payload_type, unsigned_env, env_audience, target_kind = self._build_outbound_envelope(
-            body=body,
-            gate_eval=gate_eval,
-            ledger_epoch=ledger_epoch,
-        )
+        # Check target route BEFORE reserving or signing (Finding #18).
         if target_kind != "ledger" and self._engine.peer_client_for(body.recipient_authority_id) is None:
             op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
             refused_record = {
@@ -805,23 +1062,6 @@ class GateRunner:
             )
             return resp
 
-        material = prepare_signed_context(
-            suite_id=gate_eval.signed_context["suite_id"],
-            execution_domain_digest=gate_eval.signed_context["execution_domain_digest"],
-            account_id=gate_eval.signed_context["account_id"],
-            policy_epoch=gate_eval.signed_context["policy_epoch"],
-            authority_id=gate_eval.signed_context["authority_id"],
-            audience=env_audience,
-            operation_id=op_id,
-            nonce=parse_hex(gate_eval.signed_context["nonce"]),
-            not_before=gate_eval.signed_context["validity_and_fence"]["not_before"],
-            expires_at=gate_eval.signed_context["validity_and_fence"]["expires_at"],
-            keyset_commitment=gate_eval.signed_context["keyset_commitment"],
-            payload_type=payload_type,
-            payload=unsigned_env["payload"],
-            writer_fence=gate_eval.signed_context["validity_and_fence"]["writer_fence"],
-        )
-
         # Written down BEFORE signing (Ruling 15 / Finding #14): persist RESERVED + budget reservation first!
         if resuming_reserved and existing_op is not None:
             op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
@@ -833,11 +1073,7 @@ class GateRunner:
             op_state = self._advance(op_state, OpEvent.RESERVE, ledger_epoch)
             exposure = []
             reservation_record = None
-            if (
-                body.action_kind in _SPENDING_ACTIONS
-                and gate_eval.budget_reservation is not None
-                and gate_eval.budget_reservation.amount > 0
-            ):
+            if gate_eval.budget_reservation is not None:
                 res = gate_eval.budget_reservation
                 limits = asset_limits_map(leaf_mandate["per_asset_limits"]) or {}
                 cap = limits[res.key.asset_id]
@@ -850,6 +1086,7 @@ class GateRunner:
                     "asset_id": res.key.asset_id,
                     "amount": str(res.amount),
                     "fee_amount": str(res.fee_amount),
+                    "term_cid": res.term_cid,
                 }
                 exposure = [
                     {
@@ -883,12 +1120,11 @@ class GateRunner:
             }
             self._engine.store.save_operation(op_record)
 
-        # Call the isolated delegate signer ONCE (the ONLY delegate signing call site for drafts).
-        sign_res = self._engine.signer.sign_wwap_envelope(
+        # Call the isolated delegate signer ONCE with the exact unchanged GateEvaluation (Ruling 14).
+        sign_res = self._engine.signer.sign_gated_send(
+            gate_eval,
             account_id=self._engine.account_id,
-            m=material.canonical_bytes,
-            payload_type=payload_type,
-            payload=unsigned_env["payload"],
+            public_keys=account_state.keys if account_state is not None else None,
         )
         if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
             self._engine.store.increment_counter("signer_refuse_count")
@@ -924,11 +1160,23 @@ class GateRunner:
             )
             return resp
 
-        signed_env = attach_signature(
-            unsigned_env,
-            material,
-            key_id=sign_res.key_id,
-            signature=sign_res.signature,
+        signed_env = validate(
+            "wwap.envelope",
+            {
+                "schema": "wwaa-poc/wwap.envelope/1",
+                "v": 1,
+                "type": gate_eval.effect_payload_type,
+                "payload": dict(gate_eval.effect_payload),
+                "att": [
+                    {
+                        "schema": "wwaa-poc/signature.block/1",
+                        "alg": gate_eval.signed_context["suite_id"],
+                        "key_id": sign_res.key_id,
+                        "sig": sign_res.signature.hex(),
+                        "ctx": dict(gate_eval.signed_context),
+                    }
+                ],
+            },
         )
 
         # Boundary rule 10 + Finding #14: record allow_count == signer_accept_count and persist
@@ -941,6 +1189,16 @@ class GateRunner:
             op_record["signer_invoked"] = True
             op_record["dispatched_envelope"] = signed_env
             self._engine.store.save_operation(op_record)
+
+        # Ruling 19 ("One body per coordinate"): record our own observation block immediately
+        # upon storing the signed envelope so the payee can complete the pair and settle
+        # without waiting for the payer's border acknowledgement.
+        if body.action_kind is ActionKind.OBSERVE and term_cid is not None:
+            self._record_local_observation(
+                term_cid=term_cid,
+                signed_env=signed_env,
+                ledger_epoch=ledger_epoch,
+            )
 
         return self._dispatch_and_finalize(
             op_record=op_record,
@@ -1058,9 +1316,8 @@ class GateRunner:
                         epoch=ledger_epoch,
                     )
             elif ledger_status == "REJECTED":
-                # GAP: wwaa_core.wwap.operation does not yet define a DISPATCHED->DENIED rejection edge;
-                # record the ledger refusal directly and release the budget reservation ONCE (Findings #3, #17).
-                next_stage = Stage.DENIED
+                op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+                next_stage = op_state.stage
                 final_decision = Decision.DENY
                 final_sub_state = None
                 final_reasons = (
@@ -1071,13 +1328,6 @@ class GateRunner:
                 self._release_budget_reservation(reservation_record)
                 op_record["budget_reservation"] = None
                 op_record["exposure"] = []
-                self._engine.store.append_operation_history(
-                    operation_id=op_id,
-                    from_stage=Stage.DISPATCHED.value,
-                    to_stage=Stage.DENIED.value,
-                    event_name="LEDGER_REJECTED",
-                    epoch=ledger_epoch,
-                )
             else:
                 # ACCEPTED (not yet final) or None remains UNKNOWN until finality (Findings #3, #17).
                 op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
@@ -1094,12 +1344,6 @@ class GateRunner:
                     self._pin_accepted_peer_terms(
                         term_cid=term_cid,
                         counterparty_account_id=body.recipient_authority_id,
-                        ledger_epoch=ledger_epoch,
-                    )
-                elif body.action_kind is ActionKind.OBSERVE and term_cid is not None:
-                    self._record_local_observation(
-                        term_cid=term_cid,
-                        signed_env=signed_env,
                         ledger_epoch=ledger_epoch,
                     )
             else:
@@ -1244,8 +1488,9 @@ class GateRunner:
         ledger_epoch: int,
     ) -> None:
         op_id = op["operation_id"]
+        op_state = apply_event(Operation(operation_id=op_id, stage=Stage.UNKNOWN), OpEvent.DENY)
         self._release_budget_reservation(op.get("budget_reservation"))
-        op["stage"] = Stage.DENIED.value
+        op["stage"] = op_state.stage.value
         op["decision"] = Decision.DENY.value
         op["sub_state"] = None
         op["reason_codes"] = [r.value for r in reasons] or [ReasonCode.EFFECT_UNKNOWN.value]
@@ -1255,8 +1500,8 @@ class GateRunner:
         self._engine.store.append_operation_history(
             operation_id=op_id,
             from_stage=Stage.UNKNOWN.value,
-            to_stage=Stage.DENIED.value,
-            event_name="LEDGER_REJECTED",
+            to_stage=op_state.stage.value,
+            event_name=OpEvent.DENY.value,
             epoch=ledger_epoch,
         )
         self._engine.store.save_operation(op)
@@ -1269,7 +1514,7 @@ class GateRunner:
         *,
         idempotency_key: str,
     ) -> OperationResponse:
-        """Reconcile an ``UNKNOWN`` operation by original id without EVER calling the signer."""
+        """Reconcile an ``UNKNOWN`` operation via ``wwaa_core.wwap.reconcile`` with 0 signer calls."""
         body_digest = digest_text(
             digest(tag_for("draft_intent"), dumps({"op": operation_id, "body": body.model_dump(mode="json")}))
         )
@@ -1294,33 +1539,54 @@ class GateRunner:
         ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
         target_kind = op.get("target_kind")
         saved_env = op.get("dispatched_envelope")
+        op_state = Operation(operation_id=operation_id, stage=Stage.UNKNOWN)
 
         if target_kind == "ledger":
-            st_status: str | None = None
-            st_obj: Any = None
-            try:
-                st_obj = self._engine.ledger.get_ledger_operation(operation_id)
-                st_status = st_obj.status
-            except (LedgerClientError, httpx.HTTPError, OSError):
-                st_status = None
+            ledger_accepted_pending = False
 
-            if st_status == "FINAL" and st_obj is not None:
+            def _lookup_ledger(oid: str) -> LookupAnswer:
+                nonlocal ledger_accepted_pending
+                try:
+                    st_obj = self._engine.ledger.get_ledger_operation(oid)
+                except (LedgerClientError, httpx.HTTPError, OSError):
+                    return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
+                if st_obj.status == "FINAL":
+                    return LookupAnswer(
+                        verdict=LookupVerdict.FINAL,
+                        record={
+                            "receipt": st_obj.receipt,
+                            "checkpoint_seq": st_obj.checkpoint_seq,
+                        },
+                    )
+                if st_obj.status == "REJECTED":
+                    return LookupAnswer(
+                        verdict=LookupVerdict.REJECTION,
+                        record={"reason_codes": [r.value for r in st_obj.reason_codes]},
+                    )
+                if st_obj.status == "ACCEPTED":
+                    ledger_accepted_pending = True
+                return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
+
+            rec_res = wwap_reconcile(op_state, _lookup_ledger)
+            if rec_res.outcome is ReconcileOutcome.CONFIRMED and rec_res.effect is not None:
                 self._apply_ledger_reconcile_final(
                     op,
-                    receipt_dict=st_obj.receipt,
-                    checkpoint_seq=st_obj.checkpoint_seq,
+                    receipt_dict=rec_res.effect.get("receipt"),
+                    checkpoint_seq=rec_res.effect.get("checkpoint_seq"),
                     ledger_epoch=ledger_epoch,
                 )
-            elif st_status == "REJECTED" and st_obj is not None:
+            elif rec_res.outcome is ReconcileOutcome.DENIED:
+                raw_codes = (rec_res.effect or {}).get("reason_codes") or []
                 self._apply_ledger_reconcile_rejected(
                     op,
-                    reasons=list(st_obj.reason_codes),
+                    reasons=[ReasonCode(c) for c in raw_codes],
                     ledger_epoch=ledger_epoch,
                 )
-            elif st_status == "ACCEPTED":
-                # Accepted but not yet finalized: remain UNKNOWN without re-dispatching.
-                pass
-            elif saved_env is not None:
+            elif (
+                rec_res.outcome is ReconcileOutcome.REDISPATCH
+                and not ledger_accepted_pending
+                and saved_env is not None
+            ):
                 # Effect absent on ledger -> re-send ALREADY-SIGNED envelope ONCE (0 signer calls).
                 try:
                     res = self._engine.ledger.submit_ledger_op(
@@ -1349,15 +1615,22 @@ class GateRunner:
         else:
             peer = self._engine.peer_client_for(str(op.get("target_endpoint") or ""))
             if peer is not None:
-                confirmed_on_peer = False
-                try:
-                    st_b = peer.get_border_operation(operation_id)
+                def _lookup_peer(oid: str) -> LookupAnswer:
+                    try:
+                        st_b = peer.get_border_operation(oid)
+                    except (ServiceClientError, httpx.HTTPError, OSError):
+                        return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
                     if st_b.stage in {Stage.CONFIRMED, Stage.SETTLED}:
-                        confirmed_on_peer = True
-                except (ServiceClientError, httpx.HTTPError, OSError):
-                    confirmed_on_peer = False
+                        return LookupAnswer(
+                            verdict=LookupVerdict.FINAL,
+                            record={"stage": st_b.stage.value},
+                        )
+                    return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
 
-                if not confirmed_on_peer and isinstance(saved_env, dict):
+                rec_peer = wwap_reconcile(op_state, _lookup_peer)
+                confirmed_on_peer = rec_peer.outcome is ReconcileOutcome.CONFIRMED
+
+                if rec_peer.outcome is ReconcileOutcome.REDISPATCH and isinstance(saved_env, dict):
                     # Re-send stored signed envelope to peer border; NONCE_REPLAY confirms prior receipt!
                     try:
                         if target_kind == "border_interest":
@@ -1429,208 +1702,6 @@ class GateRunner:
             epoch=epoch,
         )
         return nxt
-
-    def _build_outbound_envelope(
-        self,
-        *,
-        body: DraftIntentRequest,
-        gate_eval: GateEvaluation,
-        ledger_epoch: int,
-    ) -> tuple[str, dict[str, Any], str, str]:
-        """Return ``(payload_type, unsigned_envelope, audience, target_kind)``."""
-        kind = body.action_kind
-        term_cid = body.proposed_params.term_cid
-        pinned_row = self._engine.store.get_pinned_terms(term_cid) if term_cid else None
-
-        if kind is ActionKind.DISCOVER:
-            env = build_interest_env(
-                topic_prefix="offer",
-                coarse_scope=body.purpose,
-                max_results=10,
-            )
-            return "route.interest", env, body.recipient_authority_id, "border_interest"
-
-        if kind is ActionKind.PUBLISH:
-            synopsis: dict[str, Any] = {"purpose": body.purpose}
-            if pinned_row is not None:
-                synopsis = {
-                    "term_cid": pinned_row["term_cid"],
-                    "terms": pinned_row["terms"],
-                }
-            env = build_advert_env(
-                revision=1,
-                topic=f"offer-{self._engine.account_id}",
-                coarse_scope=body.purpose,
-                availability_hint="open",
-                app_synopsis=synopsis,
-            )
-            return "route.advert", env, body.recipient_authority_id, "border_interest"
-
-        if kind is ActionKind.QUOTE_OFFER:
-            assert pinned_row is not None and term_cid is not None
-            terms = pinned_row["terms"]
-            lines: list[dict[str, Any]] = []
-            if terms.get("holds"):
-                for idx, h in enumerate(terms["holds"]):
-                    lines.append(
-                        {
-                            "line_id": f"line-{idx}",
-                            "label": body.purpose,
-                            "amount": h["amount"],
-                        }
-                    )
-                total = sum(parse_amount(h["amount"]) for h in terms["holds"])
-            else:
-                lines.append({"line_id": "line-0", "label": body.purpose, "amount": terms["price"]})
-                total = parse_amount(terms["price"])
-            env = build_quote_env(
-                lines=lines,
-                total=total,
-                amount_breakdown_digest=term_cid,
-                term_cid=term_cid,
-                expires_at=body.expires_at,
-                asset_id=terms["asset_id"],
-                exponent=int(terms["exponent"]),
-            )
-            return "commerce.quote", env, body.recipient_authority_id, "border_quotes"
-
-        if kind is ActionKind.QUOTE_ACCEPT:
-            assert term_cid is not None
-            if pinned_row is None:
-                found = self._find_advert_terms(term_cid, issuer_account_id=body.recipient_authority_id)
-                assert found is not None
-                cand_pinned, _issuer = found
-                _prevs, all_in_cand, _carry = compute_terms_previews(
-                    cand_pinned.terms, opened_epoch=ledger_epoch
-                )
-                terms_for_accept = cand_pinned.terms
-                all_in_for_accept = str(all_in_cand)
-            else:
-                terms_for_accept = pinned_row["terms"]
-                all_in_for_accept = pinned_row["all_in_total"]
-            assert gate_eval.action_intent is not None
-            assert gate_eval.authorization is not None
-            assert gate_eval.dispatch_envelope is not None
-            quote_row = self._engine.store.get_quote_for_terms(term_cid)
-            if quote_row is not None and quote_row["issuer_account_id"] == body.recipient_authority_id:
-                quote_payload = quote_row["quote"]
-            else:
-                # Synthesize matching quote reference from candidate terms when quote wasn't cached separately.
-                terms = terms_for_accept
-                lines_q = (
-                    [
-                        {"line_id": f"line-{i}", "label": body.purpose, "amount": h["amount"]}
-                        for i, h in enumerate(terms["holds"])
-                    ]
-                    if terms.get("holds")
-                    else [{"line_id": "line-0", "label": body.purpose, "amount": terms["price"]}]
-                )
-                total_q = sum(parse_amount(line["amount"]) for line in lines_q)
-                quote_payload = build_quote_env(
-                    lines=lines_q,
-                    total=total_q,
-                    amount_breakdown_digest=term_cid,
-                    term_cid=term_cid,
-                    expires_at=body.expires_at,
-                    asset_id=terms["asset_id"],
-                    exponent=int(terms["exponent"]),
-                )["payload"]
-            env = build_acceptance_env(
-                term_cid=term_cid,
-                quote_payload=quote_payload,
-                action_intent_digest=digest_text(record_digest("action_intent", gate_eval.action_intent)),
-                authorization_digest=digest_text(record_digest("authorization", gate_eval.authorization)),
-                dispatch_envelope_digest=digest_text(
-                    record_digest("dispatch.envelope", gate_eval.dispatch_envelope)
-                ),
-                max_total=all_in_for_accept,
-                asset_id=terms_for_accept["asset_id"],
-                exponent=int(terms_for_accept["exponent"]),
-            )
-            return "commerce.acceptance", env, body.recipient_authority_id, "border_quotes"
-
-        if kind is ActionKind.PAY_HOLD:
-            assert pinned_row is not None
-            # Ruling 9: payer's node dispatches one envelope carrying the protocol terms record
-            # so the ledger pins it and opens every hold line in one block.
-            env = unsigned_envelope("terms", pinned_row["terms"])
-            return "terms", env, self._engine.genesis.ledger.issuer, "ledger"
-
-        if kind is ActionKind.OBSERVE:
-            assert term_cid is not None
-            terms = pinned_row["terms"] if pinned_row is not None else None
-            slot = (
-                terms["observation_slots"][0]
-                if terms is not None and terms.get("observation_slots")
-                else body.purpose
-            )
-            expected_meas = (
-                terms["completion_predicate_digest"]
-                if terms is not None
-                else digest_text(record_digest("draft_intent", self._to_wire_draft(body)))
-            )
-            obs_key = f"{term_cid}:{slot}"
-            existing_obs = self._engine.store.get_observation(obs_key)
-            can_cosign_existing = False
-            if existing_obs is not None:
-                ex_stmt = existing_obs["statement"]
-                ex_signers = {
-                    s.get("ctx", {}).get("account_id") for s in existing_obs.get("signatures", [])
-                }
-                # Finding #29: co-sign a stored peer statement ONLY if every protocol field matches our terms
-                # and the existing signature belongs to the draft's recipient_authority_id.
-                can_cosign_existing = (
-                    ex_stmt.get("subject_ref") == term_cid
-                    and ex_stmt.get("observation_slot") == slot
-                    and ex_stmt.get("kind") == slot
-                    and ex_stmt.get("measurements_digest") == expected_meas
-                    and body.recipient_authority_id in ex_signers
-                )
-            if can_cosign_existing and existing_obs is not None:
-                stmt = dict(existing_obs["statement"])
-            else:
-                stmt = validate(
-                    "obs.statement",
-                    {
-                        "schema": "wwaa-poc/obs.statement/1",
-                        "subject_ref": term_cid,
-                        "role": body.purpose,
-                        "kind": slot,
-                        "observed_at": format_index(ledger_epoch),
-                        "measurements_digest": expected_meas,
-                        "previous_digest": None,
-                        "observation_slot": slot,
-                    },
-                )
-            env = unsigned_envelope("obs.statement", stmt)
-            return "obs.statement", env, body.recipient_authority_id, "border_consultations"
-
-        if kind is ActionKind.HOLD_RELEASE:
-            assert term_cid is not None and pinned_row is not None
-            holds = self._engine.store.list_known_holds(term_cid=term_cid)
-            open_holds = [h for h in holds if h["state"] == "OPEN"]
-            target_hold = open_holds[-1] if open_holds else None
-            hold_id = target_hold["hold_id"] if target_hold else pinned_row["terms"]["holds"][-1]["hold_id"]
-            amount = target_hold["principal_amount"] if target_hold else pinned_row["terms"]["holds"][-1]["amount"]
-            basis = (
-                target_hold["release_rule_digest"]
-                if target_hold
-                else pinned_row["terms"]["holds"][-1]["release_rule_digest"]
-            )
-            env = build_hold_instruction_env(
-                hold_id=hold_id,
-                op="HOLD_RELEASE",
-                amount=amount,
-                basis_digest=basis,
-                asset_id=pinned_row["terms"]["asset_id"],
-                exponent=int(pinned_row["terms"]["exponent"]),
-            )
-            return "vouch.instruction", env, self._engine.genesis.ledger.issuer, "ledger"
-
-        # Default generic dispatch envelope for any other allowed action kind.
-        assert gate_eval.dispatch_envelope is not None
-        env = unsigned_envelope("dispatch.envelope", gate_eval.dispatch_envelope)
-        return "dispatch.envelope", env, body.recipient_authority_id, "border_consultations"
 
     def _dispatch_signed_envelope(
         self,
@@ -1868,7 +1939,15 @@ class GateRunner:
             stage=Stage(op["stage"]),
             action_intent_digest=op["action_intent_digest"],
             term_cid=op["term_cid"],
-            exposure=[MoneyAmount.model_validate(e) for e in op["exposure"]],
+            exposure=[
+                MoneyAmount(
+                    asset_id=e["asset_id"],
+                    exponent=int(e["exponent"]),
+                    amount=e["amount"],
+                    amount_display=display_amount(e["amount"], e["asset_id"]),
+                )
+                for e in op["exposure"]
+            ],
             receipts=[ReceiptSummary.model_validate(r) for r in op["receipts"]],
             approval=op["approval"],
             signer_invoked=bool(op["signer_invoked"]),

@@ -78,7 +78,10 @@ def _sign_envelope_as(
     payload: dict[str, Any],
     operation_id: str,
 ) -> dict[str, Any]:
-    """Sign a real WWAP envelope with sender_node's isolated signer (no mocked crypto)."""
+    """Sign a real adversarial peer WWAP envelope using the peer's real delegate key (no mocked crypto)."""
+    from wwaa_core.canonical import loads_strict
+    from wwaa_core.crypto_pq.secret import sign as pq_sign
+
     status = cluster.ledger_client.get_account_status(sender_node.account_id)
     now_epoch = int(cluster.ledger_client.get_healthz().current_epoch)
     dkid = status.keyset["delegate_key_ids"][0]
@@ -89,7 +92,7 @@ def _sign_envelope_as(
         execution_domain_digest=status.execution_domain_digest,
         account_id=sender_node.account_id,
         policy_epoch=status.policy_state["policy_epoch"],
-        authority_id=f"delegate-{sender_node.config.runtime_id}",
+        authority_id=dkid.removeprefix("s512:"),
         audience=audience,
         operation_id=operation_id,
         nonce=digest("wwaa-poc/v1/test.nonce", operation_id.encode("utf-8"))[:32],
@@ -100,14 +103,13 @@ def _sign_envelope_as(
         payload=payload,
         writer_fence=status.active_writer_fence,
     )
-    res = sender_node.signer_client.sign_wwap_envelope(
-        account_id=sender_node.account_id,
-        m=material.canonical_bytes,
-        payload_type=payload_type,
-        payload=payload,
+    signer_handle = cluster.crypto.signers[f"{sender_node.account_id}-signer"]
+    key_doc = loads_strict(
+        (signer_handle.keys_dir / "delegate.key").read_bytes(),
+        reject_noncanonical=True,
     )
-    assert res.ok and res.signature is not None and res.key_id is not None
-    return attach_signature(unsigned_env, material, key_id=res.key_id, signature=res.signature)
+    sig_bytes = pq_sign(suite_id, bytes.fromhex(key_doc["secret_key"]), material.canonical_bytes)
+    return attach_signature(unsigned_env, material, key_id=dkid, signature=sig_bytes)
 
 
 # --- Step 5: An application proposes; it does not promote [4, 20, 30] ---
@@ -384,7 +386,7 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
     tampered_env = _sign_envelope_as(
         cluster,
         cluster.sam,
-        audience="alex",
+        audience=cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=tampered_stmt,
         operation_id="f08-tampered-obs-op",
@@ -395,27 +397,28 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
     assert obs_after["statement_digest"] == orig_digest
 
     # 3. A spoofed commerce.acceptance from an unrelated third party (maya) must NOT overwrite known_holds!
+    from wwaa_core.canonical import loads_strict
+    from wwaa_core.crypto_pq.secret import sign as pq_sign
+
     maya_signer = cluster.crypto.signers["maya-signer"]
     q_row = cluster.alex.engine.store.get_quote_for_terms(pinned.term_cid)
     assert q_row is not None
     acc_env_unsigned = build_acceptance_env(
         term_cid=pinned.term_cid,
         quote_payload=q_row["quote"],
-        action_intent_digest="s512:" + ("aa" * 64),
-        authorization_digest="s512:" + ("bb" * 64),
-        dispatch_envelope_digest="s512:" + ("cc" * 64),
         max_total=pinned.all_in_total.amount,
         asset_id=FIXTURE_ASSET_ID,
         exponent=6,
     )
     maya_status = cluster.ledger_client.get_account_status("maya")
     maya_dkid = maya_status.keyset["delegate_key_ids"][0]
+    maya_suite = maya_status.keys[maya_dkid]["suite_id"]
     mat = prepare_signed_context(
-        suite_id=maya_status.keys[maya_dkid]["suite_id"],
+        suite_id=maya_suite,
         execution_domain_digest=maya_status.execution_domain_digest,
         account_id="maya",
         policy_epoch=maya_status.policy_state["policy_epoch"],
-        authority_id="delegate-maya",
+        authority_id=maya_dkid.removeprefix("s512:"),
         audience="alex",
         operation_id="f08-maya-spoof-acc",
         nonce=digest("wwaa-poc/v1/test.nonce", b"f08-maya")[:32],
@@ -425,14 +428,12 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
         payload_type="commerce.acceptance",
         payload=acc_env_unsigned["payload"],
     )
-    sres = maya_signer.client.sign_wwap_envelope(
-        account_id="maya",
-        m=mat.canonical_bytes,
-        payload_type="commerce.acceptance",
-        payload=acc_env_unsigned["payload"],
+    maya_key_doc = loads_strict(
+        (maya_signer.keys_dir / "delegate.key").read_bytes(),
+        reject_noncanonical=True,
     )
-    assert sres.ok and sres.signature and sres.key_id
-    maya_acc_env = attach_signature(acc_env_unsigned, mat, key_id=sres.key_id, signature=sres.signature)
+    maya_sig = pq_sign(maya_suite, bytes.fromhex(maya_key_doc["secret_key"]), mat.canonical_bytes)
+    maya_acc_env = attach_signature(acc_env_unsigned, mat, key_id=maya_dkid, signature=maya_sig)
     cluster.alex.border_client.post_quotes(maya_acc_env)
     holds_on_alex = cluster.alex.engine.store.list_known_holds(term_cid=pinned.term_cid)
     assert all(h["payer_account_id"] == "sam" for h in holds_on_alex)
@@ -540,7 +541,7 @@ def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster
     env_sam = _sign_envelope_as(
         cluster,
         cluster.sam,
-        audience="alex",
+        audience=cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=undeclared_stmt,
         operation_id="f09-undecl-sam",
@@ -548,12 +549,15 @@ def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster
     env_alex = _sign_envelope_as(
         cluster,
         cluster.alex,
-        audience="sam",
+        audience=cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=undeclared_stmt,
         operation_id="f09-undecl-alex",
     )
-    cluster.alex.border_client.post_consultations(env_sam)
+    # Ruling 19: undeclared slot is refused at the border with PRINCIPAL_MISMATCH before any Episode capture.
+    with pytest.raises(ServiceClientError) as exc_undecl:
+        cluster.alex.border_client.post_consultations(env_sam)
+    assert ReasonCode.PRINCIPAL_MISMATCH in exc_undecl.value.reason_codes
     cluster.alex.engine.border.record_observation_signature(
         term_cid=pinned.term_cid,
         slot="openstay:undeclared",
@@ -664,7 +668,7 @@ def test_r2_f29_observe_verifies_statement_matches_terms_before_cosign(real_clus
     tampered_env = _sign_envelope_as(
         real_cluster,
         real_cluster.alex,
-        audience="sam",
+        audience=real_cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=tampered_stmt,
         operation_id="f29-tampered-obs",

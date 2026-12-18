@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from wwaa_core.spine._pending_contract import GENESIS_SEEDED
+from wwaa_core.spine._events import GENESIS_SEEDED
 from wwaa_core.spine.model import MemoryClass, RevisionStatus
 
 
