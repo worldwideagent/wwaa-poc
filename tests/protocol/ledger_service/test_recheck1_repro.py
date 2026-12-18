@@ -9,7 +9,6 @@ from __future__ import annotations
 import concurrent.futures
 import secrets
 import sqlite3
-import time
 from pathlib import Path
 from typing import Any
 
@@ -1431,20 +1430,14 @@ def test_r9_cobatched_registration_and_clock_advance_agree_across_replicas(
                 idempotency_key="idem-r9-reg-e0",
             )
             try:
-                for _ in range(400):
-                    if ledger.batch_queue_size() >= 1:
-                        break
-                    time.sleep(0.005)
+                ledger.wait_for_batch_queue(1)
                 assert ledger.batch_queue_size() == 1
                 f_clk = pool.submit(
                     hooks.advance_clock,
                     ClockAdvanceRequest(hours=1, reason="r9 cobatch +1h"),
                     idempotency_key="clk-r9-1",
                 )
-                for _ in range(400):
-                    if ledger.batch_queue_size() >= 2:
-                        break
-                    time.sleep(0.005)
+                ledger.wait_for_batch_queue(2)
                 assert ledger.batch_queue_size() == 2
             finally:
                 ledger.release_batcher()

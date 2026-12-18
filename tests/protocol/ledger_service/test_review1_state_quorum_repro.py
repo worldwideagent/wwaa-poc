@@ -9,7 +9,6 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import secrets
-import time
 from pathlib import Path
 from typing import Any
 
@@ -260,10 +259,7 @@ def test_finding_6_cobatched_duplicate_op_does_not_halt_chain(
             f1 = pool.submit(_send, env1)
             f2 = pool.submit(_send, env2)
             try:
-                for _ in range(400):
-                    if ledger.batch_queue_size() >= 2:
-                        break
-                    time.sleep(0.005)
+                ledger.wait_for_batch_queue(2)
                 assert ledger.batch_queue_size() == 2
             finally:
                 ledger.release_batcher()

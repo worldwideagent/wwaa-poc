@@ -321,6 +321,12 @@ class InProcessLedger:
             raise RuntimeError("InProcessLedger is not started")
         return self._sequencer.batch_queue_size()
 
+    def wait_for_batch_queue(self, count: int) -> None:
+        """Block on the batch condition until at least ``count`` requests are queued."""
+        if self._sequencer is None:
+            raise RuntimeError("InProcessLedger is not started")
+        self._sequencer.wait_for_batch_queue(count)
+
 
 __all__ = [
     "DEFAULT_VALIDATOR_IDS",

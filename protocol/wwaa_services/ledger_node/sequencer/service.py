@@ -26,7 +26,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -199,7 +200,38 @@ class SequencerService:
         self._batch_gate: threading.Event | None = None
         self._stream_cond = threading.Condition()
         self._storage_error: str | None = None
+        self._read_storage_error: str | None = None
         self._closed = False
+
+    @contextmanager
+    def _guard_storage_read(self, label: str, *, hooks: bool = False) -> Iterator[None]:
+        """Catch storage read errors, degrade health until next successful read, and answer 503 (U6)."""
+        try:
+            yield
+        except (sqlite3.Error, OSError) as exc:
+            self._read_storage_error = f"sequencer {label} failed: {exc}"
+            if hooks:
+                raise ServiceProblemError(
+                    code="VERIFICATION_UNAVAILABLE",
+                    status=503,
+                    title="Storage Unavailable",
+                    detail=self._read_storage_error,
+                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                    retryable=True,
+                ) from exc
+            raise LedgerProblemError(
+                code="VERIFICATION_UNAVAILABLE",
+                status=503,
+                title="Storage Unavailable",
+                detail=self._read_storage_error,
+                reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
+                retryable=True,
+            ) from exc
+        except (LedgerProblemError, ServiceProblemError):
+            self._read_storage_error = None
+            raise
+        else:
+            self._read_storage_error = None
 
     @property
     def halted_state(self) -> dict[str, Any] | None:
@@ -225,6 +257,11 @@ class SequencerService:
         """Return the number of tickets currently waiting in the batch queue."""
         with self._batch_cond:
             return len(self._batch_queue)
+
+    def wait_for_batch_queue(self, count: int) -> None:
+        """Wait on the batch condition until at least ``count`` tickets are queued (no wall-clock limit)."""
+        with self._batch_cond:
+            self._batch_cond.wait_for(lambda: self._closed or len(self._batch_queue) >= count)
 
     def _build_validator_clients(self) -> dict[str, ValidatorClient]:
         clients: dict[str, ValidatorClient] = {}
@@ -257,6 +294,10 @@ class SequencerService:
     def close(self) -> None:
         with self._batch_cond:
             self._closed = True
+            gate = self._batch_gate
+            self._batch_gate = None
+            if gate is not None:
+                gate.set()
             self._batch_cond.notify_all()
         with self._stream_cond:
             self._stream_cond.notify_all()
@@ -884,7 +925,7 @@ class SequencerService:
 
     def retry_pending(self, *, wait_ms: int | None = None) -> FinalizedCheckpoint | None:
         """Retry finalising any frozen pending proposal (same height, identical bytes)."""
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("operation status read"):
             pending = self._store.get_pending_proposal()
             if pending is None:
                 return None
@@ -903,14 +944,13 @@ class SequencerService:
             if not self._batch_leader_active:
                 self._batch_leader_active = True
                 is_leader = True
-            elif len(self._batch_queue) >= _MAX_BATCH_ITEMS:
-                self._batch_cond.notify_all()
+            self._batch_cond.notify_all()
 
         if is_leader:
             try:
                 gate = self._batch_gate
                 if gate is not None:
-                    gate.wait(timeout=10.0)
+                    gate.wait()
                 elif self.config.linger_ms > 0:
                     deadline = time.monotonic() + (self.config.linger_ms / 1000.0)
                     with self._batch_cond:
@@ -2051,13 +2091,14 @@ class SequencerService:
 
                 # Check if this operation is already inside a frozen pending proposal.
                 pending = self._store.get_pending_proposal()
+                self._read_storage_error = None
             except (sqlite3.Error, OSError) as exc:
-                self._storage_error = f"sequencer fast-path read failed: {exc}"
+                self._read_storage_error = f"sequencer fast-path read failed: {exc}"
                 raise LedgerProblemError(
                     code="INDETERMINATE",
                     status=503,
                     title="Indeterminate",
-                    detail=self._storage_error,
+                    detail=self._read_storage_error,
                     reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                     operation_id=body.operation_id,
                     retryable=True,
@@ -2068,7 +2109,10 @@ class SequencerService:
                 )
                 for pitem in pending_items:
                     if pitem.get("store_key") == store_key:
-                        if pitem["body_digest"] != req_dig:
+                        is_same_multisig_obs = (
+                            is_multisig_obs and pitem.get("envelope_digest") == env_digest
+                        )
+                        if not is_same_multisig_obs and pitem["body_digest"] != req_dig:
                             raise LedgerProblemError(
                                 code="IDEMPOTENCY_KEY_REUSED",
                                 status=409,
@@ -2101,19 +2145,25 @@ class SequencerService:
                             )
                         try:
                             now_stored = self._store.get_operation_by_store_key(store_key)
+                            self._read_storage_error = None
                         except (sqlite3.Error, OSError) as exc:
-                            self._storage_error = f"sequencer post-final read failed: {exc}"
+                            self._read_storage_error = f"sequencer post-final read failed: {exc}"
                             raise LedgerProblemError(
                                 code="INDETERMINATE",
                                 status=503,
                                 title="Indeterminate",
-                                detail=self._storage_error,
+                                detail=self._read_storage_error,
                                 reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
                                 operation_id=body.operation_id,
                                 retryable=True,
                             ) from exc
                         assert now_stored is not None
-                        return LedgerOpResponse.model_validate(now_stored.response)
+                        resp = LedgerOpResponse.model_validate(now_stored.response)
+                        if is_same_multisig_obs and pitem.get("operation_id") != body.operation_id:
+                            return resp.model_copy(
+                                update={"operation_id": body.operation_id, "replayed": True}
+                            )
+                        return resp
 
         effective_wait = (
             self.config.quorum_timeout_ms
@@ -2154,7 +2204,7 @@ class SequencerService:
                 "new_keys": body.new_keys,
             },
         )
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("policy fast-path read"):
             existing = self._store.get_policy_update(idem_store_key)
             if existing is not None:
                 if existing[0] != req_dig:
@@ -2207,7 +2257,7 @@ class SequencerService:
             "ledger.payload.clock_advance",
             {"hours": body.hours, "reason": body.reason},
         )
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("clock hook fast-path read", hooks=True):
             existing = self._store.get_clock_hook(idempotency_key)
             if existing is not None:
                 if existing[0] != req_dig:
@@ -2229,7 +2279,7 @@ class SequencerService:
         return self._enqueue_and_wait(ticket)
 
     def get_hooks_log(self) -> HooksLogResponse:
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("hooks log read", hooks=True):
             entries = [
                 RecordedHookEntry.model_validate(row) for row in self._store.list_hooks_log()
             ]
@@ -2260,6 +2310,7 @@ class SequencerService:
                 and pending is None
                 and halted is None
                 and self._storage_error is None
+                and self._read_storage_error is None
             )
             status = "ok" if healthy else "degraded"
             halted_seq = None if halted is None else format_index(int(halted["sequence"]))
@@ -2317,7 +2368,7 @@ class SequencerService:
         - Without ``account_id``: returns HTTP 409 if more than one account scope has used
           ``operation_id`` across finalised or pending records.
         """
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("operation status read"):
             pending = self._store.get_pending_proposal()
             pending_items: list[dict[str, Any]] = []
             pending_reasons: list[ReasonCode] = [ReasonCode.VERIFICATION_UNAVAILABLE]
@@ -2382,7 +2433,7 @@ class SequencerService:
         raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("account status read"):
             latest = self._store.latest_checkpoint()
             if latest is None:
                 raise LedgerProblemError(
@@ -2415,7 +2466,7 @@ class SequencerService:
             )
 
     def get_latest_checkpoint(self) -> FinalizedCheckpointView:
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("latest checkpoint read"):
             latest = self._store.latest_checkpoint()
             if latest is None:
                 raise LedgerProblemError(
@@ -2430,14 +2481,14 @@ class SequencerService:
 
     def get_checkpoint(self, seq: str) -> FinalizedCheckpointView:
         seq_int = parse_index(seq)
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("checkpoint read"):
             cp = self._store.get_checkpoint(seq_int)
             if cp is None:
                 raise LedgerProblemError.not_found(f"checkpoint {seq} not found")
             return FinalizedCheckpointView.model_validate(cp)
 
     def get_inclusion_proof(self, leaf_digest: str) -> InclusionProofResponse:
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("inclusion proof read"):
             target = self._store.find_proof_target(leaf_digest)
             if target is None:
                 raise LedgerProblemError.not_found(f"no finalised leaf matches {leaf_digest}")
@@ -2456,7 +2507,7 @@ class SequencerService:
             )
 
     def get_ledger_account(self, account_id: str) -> LedgerAccountResponse:
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("ledger account read"):
             latest = self._store.latest_checkpoint()
             if latest is None:
                 raise LedgerProblemError(
@@ -2525,7 +2576,7 @@ class SequencerService:
             )
 
     def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("ledger hold read"):
             row = self._journal.hold(hold_id)
             if row is None:
                 raise LedgerProblemError.not_found(f"hold {hold_id!r} not found")
@@ -2576,7 +2627,7 @@ class SequencerService:
         op: LedgerOp | None = None,
     ) -> LedgerJournalPageResponse:
         after_int = None if after_seq is None else parse_index(after_seq)
-        with self._cut_lock:
+        with self._cut_lock, self._guard_storage_read("ledger journal read"):
             rows, has_more = self._store.list_journal(
                 after_seq=after_int,
                 limit=limit,
@@ -2625,7 +2676,7 @@ class SequencerService:
 
         deadline = time.monotonic() + (wait_ms / 1000.0)
         while True:
-            with self._cut_lock:
+            with self._cut_lock, self._guard_storage_read("ledger stream read"):
                 rows, has_more = self._store.list_stream(after_seq=after_seq, limit=limit)
             if rows or wait_ms <= 0:
                 break
