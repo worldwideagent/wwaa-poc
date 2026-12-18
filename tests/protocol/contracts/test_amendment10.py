@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import pytest
+import wwaa_core.types.spine as spine_contract
 from wwaa_core.canonical import dumps
 from wwaa_core.dst import digest_text
 from wwaa_core.types import SchemaError, example_for, record_digest, validate
 from wwaa_core.types.examples import D
-from wwaa_core.types.spine import MemoryEvent, genesis_seeded_event_example
+from wwaa_core.types.spine import GENESIS_SEEDED, MemoryEvent, SpineBom, genesis_seeded_event_example
 
 pytestmark = pytest.mark.unit
 
@@ -111,6 +112,17 @@ def test_genesis_fields_refuse_null_and_a_non_string_index() -> None:
     event["genesis_digest"] = "s512:abcd"
     with pytest.raises(SchemaError, match="s512:"):
         validate("spine.memory_event", event)
+
+
+def test_genesis_seeded_constant_matches_the_frozen_enum_and_example() -> None:
+    kinds = next(field.args["values"] for field in MemoryEvent.fields if field.name == "event_type")
+    dependencies = next(field for field in SpineBom.fields if field.name == "dependencies")
+    members = dependencies.args["item"].args["fields"]
+    statuses = next(field.args["values"] for field in members if field.name == "status")
+    assert GENESIS_SEEDED == next(kind for kind in kinds if kind == GENESIS_SEEDED)
+    assert GENESIS_SEEDED == next(kind for kind in statuses if kind == GENESIS_SEEDED)
+    assert genesis_seeded_event_example()["event_type"] == GENESIS_SEEDED
+    assert "GENESIS_SEEDED" in spine_contract.__all__
 
 
 def test_bom_dependency_accepts_genesis_seeded_status() -> None:
