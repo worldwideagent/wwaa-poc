@@ -6,7 +6,7 @@
         <h2>{{ stay.title }}</h2>
         {% if stay.guest %}<p>Guest: {{ stay.guest }}</p>{% endif %}
       </header>
-      {% if stay.access_event_id and not stay.access_sent %}
+      {% if not stay.finished and stay.access_event_id and not stay.access_sent %}
         {% with heading=true %}{% include "_access_form.html" %}{% endwith %}
       {% endif %}
       {% if stay.lines %}
@@ -16,7 +16,7 @@
           {% endfor %}
         </ol>
       {% endif %}
-      {% if stay.access_event_id and stay.access_sent and stay.access_another %}
+      {% if not stay.finished and stay.access_event_id and stay.access_sent and stay.access_another %}
         <details class="secondary-action">
           <summary>Send a new code</summary>
           {% with heading=false %}{% include "_access_form.html" %}{% endwith %}
@@ -25,6 +25,7 @@
       {% for text in stay.untrusted %}
         <p class="untrusted-text"><bdi hx-disable>{{ text }}</bdi></p>
       {% endfor %}
+      {% if not stay.finished %}
       {% for quote in stay.quotes %}
         {% if quote.can_issue %}
           <form class="inline-action" method="post" action="/stays/{{ quote.event.operation_id or quote.event.event_id }}/quote" hx-post="/stays/{{ quote.event.operation_id or quote.event.event_id }}/quote" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
@@ -57,12 +58,46 @@
       {% for panel in stay.unknowns %}
         {% include "_unknown.html" %}
       {% endfor %}
-      {% if stay.figures %}
-        <dl class="amount-list event-amounts">
-          {% for figure in stay.figures %}
-            <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
-          {% endfor %}
-        </dl>
+      {% endif %}
+      {% if stay.hold_rows %}
+        <div class="ledger-scroll">
+          <table class="ledger-table">
+            <caption>Holds</caption>
+            <thead>
+              <tr>
+                <th scope="col">Hold</th>
+                <th scope="col">Principal</th>
+                <th scope="col">Locked total</th>
+                <th scope="col">State</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for hold in stay.hold_rows %}
+                <tr>
+                  <th scope="row">{{ hold.name }}</th>
+                  <td>{% if hold.principal %}{{ amount(hold.principal) }}{% endif %}</td>
+                  <td>{% if hold.locked %}{{ amount(hold.locked) }}{% endif %}</td>
+                  <td>{{ hold.state }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% endif %}
+      {% if stay.settled_rows %}
+        <div class="ledger-scroll">
+          <table class="ledger-table">
+            <caption>Settled amounts</caption>
+            <tbody>
+              {% for row in stay.settled_rows %}
+                <tr>
+                  <th scope="row">{{ row.label }}</th>
+                  <td>{{ amount(row.amount) }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       {% endif %}
       {% with items=stay.activity %}{% include "_activity.html" %}{% endwith %}
     </article>
