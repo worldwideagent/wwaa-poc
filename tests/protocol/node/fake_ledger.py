@@ -1754,6 +1754,9 @@ class FakeLedgerSequencer:
                         live=format_amount(live),
                     )
                 )
+            # Match the sequencer: no rows and not a genesis account is authoritative 404.
+            if not rows and account_id not in self.genesis.accounts:
+                raise LedgerProblemError.not_found(f"ledger account {account_id!r} not found")
             return LedgerAccountResponse(
                 account_id=account_id,
                 current_epoch=format_index(now_epoch),

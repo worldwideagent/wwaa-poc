@@ -168,6 +168,10 @@ class AgentNodeEngine:
         self.node_id = config.node_id
 
         acct_entry = genesis.account_for_runtime(config.runtime_id)
+        # Standby is a genesis fact: this runtime has no owner yet. The manifest
+        # always sets account_id, so a missing config account is not the signal.
+        # A finalized client.rebind clears the flag via bind_runtime.
+        self._standby = acct_entry is None
         if config.account_id is not None:
             self.account_id = config.account_id
         elif acct_entry is not None:
@@ -434,6 +438,16 @@ class AgentNodeEngine:
     def get_health(self, caller: CallerAuth) -> HealthResponse:
         del caller
         degraded = self.status.is_follower_paused
+        if self._empty_standby_read():
+            # No owner account exists yet, so there is no status read to fail.
+            # A governed follower pause is still degraded.
+            return HealthResponse(
+                status="degraded" if degraded else "ok",
+                node_id=self.node_id,
+                account_id=self.account_id,
+                policy_epoch=format_index(self.genesis.ledger.initial_policy_epoch),
+                watermark=str(self.status.current_watermark()),
+            )
         try:
             status = self.status.get_account_status(self.account_id, respect_pause=True)
             policy_epoch = str(status.policy_state["policy_epoch"])
@@ -577,16 +591,33 @@ class AgentNodeEngine:
         return PeersResponse(account_id=self.account_id, peers=peers)
 
     def _empty_standby_read(self) -> bool:
-        """True when this runtime has no genesis owner and its account is not on the ledger.
+        """True when this runtime is still unbound and its account is not on the ledger.
 
-        The manifest always sets ``account_id``, including for a runtime whose
-        ``owner_account_id`` is null. Standby is that null owner, plus the configured
-        account not appearing in genesis. A bound runtime never matches.
+        ``_standby`` is recorded from the genesis runtime owner at startup and cleared
+        by ``bind_runtime`` after a finalized rebind. The configured account must also
+        be absent from genesis, so a real owner is never answered with an empty list.
         """
-        return (
-            self.genesis.account_for_runtime(self.config.runtime_id) is None
-            and self.account_id not in self.genesis.accounts
-        )
+        return self._standby and self.account_id not in self.genesis.accounts
+
+    def bind_runtime(self, account_id: str) -> None:
+        """Leave standby once a finalized rebind binds this runtime to a genesis owner.
+
+        Later balance and health reads follow the ledger for ``account_id``.
+        A runtime that is already bound, or a name that is not in genesis, is unchanged.
+        """
+        if not self._standby or account_id not in self.genesis.accounts:
+            return
+        previous = self.account_id
+        self.account_id = account_id
+        self._standby = False
+        self._app_tokens = {
+            token: (
+                auth.model_copy(update={"account_id": account_id})
+                if auth.account_id == previous
+                else auth
+            )
+            for token, auth in self._app_tokens.items()
+        }
 
     def get_balances(self, caller: CallerAuth) -> BalancesResponse:
         del caller
