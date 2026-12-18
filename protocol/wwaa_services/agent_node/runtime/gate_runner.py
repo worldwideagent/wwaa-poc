@@ -54,6 +54,7 @@ from wwaa_core.wwap import begin as begin_operation
 from wwaa_core.wwap import pin as pin_terms
 from wwaa_core.wwap import reconcile as wwap_reconcile
 from wwaa_core.wwap.envelope import payload_digest_for
+from wwaa_core.wwap.messages import acceptance as build_acceptance_env
 from wwaa_core.wwap.messages import discovery_offer as build_advert_env
 from wwaa_core.wwap.messages import discovery_request as build_interest_env
 from wwaa_core.wwap.messages import hold_instruction as build_hold_instruction_env
@@ -459,8 +460,14 @@ class GateRunner:
             if pinned_entry is None or term_cid is None or all_in_total is None:
                 return None, "border_quotes"
             terms = pinned_entry.terms
-            quote_digest = pinned_entry.quote_digest
-            if quote_digest is None:
+            quote_row = self._engine.store.get_quote_for_terms(term_cid)
+            if (
+                quote_row is not None
+                and quote_row["issuer_account_id"] == body.recipient_authority_id
+                and quote_row["quote_digest"] == pinned_entry.quote_digest
+            ):
+                quote_payload = quote_row["quote"]
+            else:
                 lines_q = (
                     [
                         {"line_id": f"line-{i}", "label": body.purpose, "amount": h["amount"]}
@@ -470,7 +477,7 @@ class GateRunner:
                     else [{"line_id": "line-0", "label": body.purpose, "amount": terms["price"]}]
                 )
                 total_q = sum(parse_amount(line["amount"]) for line in lines_q)
-                synth_quote = build_quote_env(
+                quote_payload = build_quote_env(
                     lines=lines_q,
                     total=total_q,
                     amount_breakdown_digest=term_cid,
@@ -479,20 +486,13 @@ class GateRunner:
                     asset_id=terms["asset_id"],
                     exponent=int(terms["exponent"]),
                 )["payload"]
-                quote_digest = payload_digest_for("commerce.quote", synth_quote)
-            # Contract Amendment 6 / Ruling 16: omit retired action_intent_digest,
-            # authorization_digest, and dispatch_envelope_digest from commerce.acceptance.
-            # (wwaa_core.wwap.messages.acceptance still requires them; see CR-WWAP-02.)
-            payload = validate(
-                "commerce.acceptance",
-                {
-                    "schema": "wwaa-poc/commerce.acceptance/1",
-                    "quote_digest": quote_digest,
-                    "max_total": all_in_total,
-                    "asset_id": terms["asset_id"],
-                    "exponent": int(terms["exponent"]),
-                },
-            )
+            payload = build_acceptance_env(
+                term_cid=term_cid,
+                quote_payload=quote_payload,
+                max_total=all_in_total,
+                asset_id=terms["asset_id"],
+                exponent=int(terms["exponent"]),
+            )["payload"]
             return ProposedEffect("commerce.acceptance", payload, body.recipient_authority_id), "border_quotes"
 
         if kind is ActionKind.PAY_HOLD:

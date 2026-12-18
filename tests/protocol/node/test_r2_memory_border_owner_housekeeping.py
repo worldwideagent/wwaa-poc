@@ -406,9 +406,6 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
     acc_env_unsigned = build_acceptance_env(
         term_cid=pinned.term_cid,
         quote_payload=q_row["quote"],
-        action_intent_digest="s512:" + ("aa" * 64),
-        authorization_digest="s512:" + ("bb" * 64),
-        dispatch_envelope_digest="s512:" + ("cc" * 64),
         max_total=pinned.all_in_total.amount,
         asset_id=FIXTURE_ASSET_ID,
         exponent=6,
