@@ -20,7 +20,7 @@
   <h2>Amounts</h2>
   <div class="figures">
     {% for line in receipt.amounts %}
-      <p data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.label }} {{ line.amount.display }}</p>
+      <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
     {% endfor %}
   </div>
   {% if receipt.fee_lines %}
@@ -35,12 +35,12 @@
     <h2>Held</h2>
     <div class="figures">
       {% for line in receipt.held %}
-        <p data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.label }} {{ line.amount.display }}</p>
+        <p>{{ line.label }} <span data-wwaa-amount="{{ line.amount.display }}" data-wwaa-node-route="{{ line.amount.route }}" data-wwaa-node-pointer="{{ line.amount.pointer }}">{{ line.amount.display }}</span></p>
       {% endfor %}
     </div>
   {% endif %}
   {% if receipt.net_cost and receipt.net_cost.display %}
-    <p class="total" data-wwaa-amount="{{ receipt.net_cost.display }}" data-wwaa-node-route="{{ receipt.net_cost.route }}" data-wwaa-node-pointer="{{ receipt.net_cost.pointer }}">Net cost {{ receipt.net_cost.display }}</p>
+    <p class="total">Net cost <span data-wwaa-amount="{{ receipt.net_cost.display }}" data-wwaa-node-route="{{ receipt.net_cost.route }}" data-wwaa-node-pointer="{{ receipt.net_cost.pointer }}">{{ receipt.net_cost.display }}</span></p>
   {% endif %}
   {% if receipt.booked_block %}
     <p>Booked in ledger block {{ receipt.booked_block }}</p>
