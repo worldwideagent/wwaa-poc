@@ -453,6 +453,18 @@ class SequencerHealthResponse(_StrictLedgerModel):
     latest_checkpoint_digest: DigestStr | None = None
     validator_set_digest: DigestStr
     threshold: int = Field(ge=1, le=64)
+    halted_sequence: IndexStr | None = Field(
+        default=None,
+        description="Checkpoint sequence at which the sequencer halted, when it has halted.",
+    )
+    halted_body_digest: DigestStr | None = Field(
+        default=None,
+        description="Digest of the block body refused at that sequence.",
+    )
+    halted_reason_codes: list[ReasonCode] | None = Field(
+        default=None,
+        description="Registry reason codes for the halt. Absent when the sequencer has not halted.",
+    )
 
 
 class LedgerEvidenceItem(_StrictLedgerModel):

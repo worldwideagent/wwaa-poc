@@ -241,3 +241,37 @@ Display strings are `DisplayAmountStr`, produced by `wwaa_core.canonical.format_
 - `GET /agent/v1/allocations/{ACT1_ALLOCATION_DIGEST}` now returns the allocation named by the Act 1 receipt. Its legs are the existing Act 1 integers and sum to `ACT1_TOTAL_LOCKED`.
 - After hold confirmation the payer stub emits `request.observation` (`term_cid`, `slot=openstay:checkout_v1`). The provider stub already emits `request.quote` and `request.sealed_delivery` at the host's quote and sealed-door steps. Act 1 does not emit `request.evaluation`.
 - `AgentClient.submit_raw_draft(body, *, content_type="application/json", idempotency_key=None)` posts the bytes unparsed. `submit_draft_raw` is unchanged.
+
+---
+
+## 12. Additions in round 7
+
+All round 7 contract updates are strictly **additive**. No field was removed or renamed, and no optional field became required. Each new amount is optional and `dependentRequired` pairs it with its `<f>_display` twin. An amount present without that twin is refused.
+
+### 12a. Memory status `GENESIS_SEEDED` (Amendment 10)
+
+`SpineStatusName` appends `GENESIS_SEEDED` after `STALE`. Inspect spine entries use the same literal, so an inspector stops rejecting a node that reports a genesis-seeded revision. `SubState` is unchanged.
+
+### 12b. Inspect memory chain (ruling 14)
+
+`InspectSpineResponse` gains optional `memory_chain_head` (digest) and `memory_chain_position` (index string). The node fills them from `Store.memory_chain_head()`.
+
+### 12c. Pinned-terms aggregates (ruling 17)
+
+`PinnedTermsResponse` gains three optional amounts the node computes, each with a display twin: `carry_buffer_total` (sum of hold-preview carry buffers), `seller_lien` (total seller carry lien), and `refundable_hold_principal` (principal of the hold line that releases back to the payer).
+
+### 12d. Dispute party amounts
+
+`DisputeNoticeProjection` gains optional `payer_receives_limit`, `payee_receives_limit`, `proposed_payer_amount`, and `proposed_payee_amount`, each with a display twin. The two limits are the most each party can receive under the pinned terms. The proposed amounts are present once a disposition exists. `disputed_amount` and its display twin remain required.
+
+### 12e. Cumulative earnings and per-use royalty shares (Act 2)
+
+`GET /agent/v1/earnings` (`get_earnings`, capability `read`) returns `EarningsResponse`: one `EarningsPayeeTotal` per payee and role (`amount` + `amount_display`) plus optional `commons_demurrage` + `commons_demurrage_display` when that total is not itself a payee leg. `RoyaltySplitWeight` gains optional `per_use_amount` + `per_use_amount_display`, the row's share of the pinned module fee.
+
+### 12f. Sequencer halt details (ruling 20)
+
+`SequencerHealthResponse` gains optional `halted_sequence` (index string), `halted_body_digest` (digest), and `halted_reason_codes` (registry reason codes). All three are absent when the sequencer has not halted.
+
+### 12g. Recorded stub
+
+The Act 1 stub serves the three pinned aggregates, one `GENESIS_SEEDED` procedure revision, party limits on a dispute against an Act 1 hold, `GET /agent/v1/earnings` summed from finalized allocations whose royalty policy is registered, and per-use shares on the Act 2 royalty policy. It does not serve `/inspect` or sequencer `/healthz`.

@@ -308,6 +308,14 @@ class InspectSpineResponse(_StrictServiceModel):
     watermark: IndexStr
     revisions: list[InspectSpineEntry]
     boms: list[WireSpineBom] = Field(default_factory=list)
+    memory_chain_head: DigestStr | None = Field(
+        default=None,
+        description="Digest of the latest hash-chained memory event, when the store has one.",
+    )
+    memory_chain_position: IndexStr | None = Field(
+        default=None,
+        description="Position of that memory event as a canonical index string.",
+    )
 
 
 class InspectEffectsResponse(_StrictServiceModel):

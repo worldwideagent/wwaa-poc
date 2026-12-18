@@ -1385,6 +1385,47 @@
             "title": "Current Epoch",
             "type": "string"
           },
+          "halted_body_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Digest of the block body refused at that sequence.",
+            "title": "Halted Body Digest"
+          },
+          "halted_reason_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReasonCode"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Registry reason codes for the halt. Absent when the sequencer has not halted.",
+            "title": "Halted Reason Codes"
+          },
+          "halted_sequence": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Checkpoint sequence at which the sequencer halted, when it has halted.",
+            "title": "Halted Sequence"
+          },
           "issuer": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Issuer",
