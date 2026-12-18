@@ -1,11 +1,14 @@
-"""Blocking Unix-socket client for the simulated cold device (``cold.sock``).
+"""Blocking Unix-socket client and approval-binding helpers for ``cold.sock``.
 
-This module never imports ``wwaa_core.crypto_pq.secret`` or any daemon secret
-state, so the owner console and other key-free services can import it safely.
+This module holds no key material and never imports ``wwaa_core.crypto_pq``,
+``oqs``, or any ``cold_device.daemon`` module, so the owner console and other
+key-free services can safely import ``ColdDeviceClient``,
+``build_approval_binding``, and ``compute_approval_binding_digest`` directly.
 """
 
 from __future__ import annotations
 
+import re
 import secrets
 import socket
 from collections.abc import Mapping
@@ -13,26 +16,123 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, parse_index
+from wwaa_core.canonical import MAX_FRAME_BODY, CanonicalError, dumps, parse_index
+from wwaa_core.dst import digest, digest_text, parse_digest_text, tag_for
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import SchemaError
+from wwaa_core.types.model import ID_PATTERN
 from wwaa_core.types.signing import SignerOp, SignerResult
 
-from wwaa_services.cold_device.daemon._pending_contract import (
-    APPROVAL_BINDING_DOMAIN_TAG,
-    APPROVAL_CODE_DOMAIN_TAG,
-    APPROVAL_KINDS,
-    build_approval_binding,
-    compute_approval_binding_digest,
-    encode_cold_request_pending,
+from wwaa_services.cold_device.protocol import COLD_SOCKET, decode_response, encode_request
+
+APPROVAL_CODE_DOMAIN_TAG = tag_for("cold.approval_code")
+APPROVAL_BINDING_DOMAIN_TAG = tag_for("cold.approval_binding")
+
+APPROVAL_KINDS: frozenset[str] = frozenset(
+    {
+        "MANDATE_ISSUE",
+        "PROMOTION_APPROVAL",
+        "CLIENT_REBIND",
+        "EPOCH_BUMP",
+        "ACTION_APPROVAL",
+    }
 )
-from wwaa_services.cold_device.protocol import COLD_SOCKET, decode_response
+_ID_RE = re.compile(ID_PATTERN)
+_CODE_RE = re.compile(r"^[A-Za-z0-9._-]{6,64}$")
 
 _DEFAULT_EVIDENCE: dict[str, Any] = {
     "mandate_chain": [],
     "approval_digest": None,
     "policy_head_digest": None,
 }
+
+
+def compute_approval_binding_digest(
+    *,
+    approval_code: str,
+    account_id: str,
+    node_id: str,
+    kind: str,
+    payload_digest: str,
+) -> str:
+    """Compute the SHAKE256-512 digest binding an approval code to an approval card tuple.
+
+    Hashes the canonical JSON of ``{account_id, approval_code, kind, node_id,
+    payload_digest}`` under the frozen domain tag ``cold.approval_binding``
+    (Contract Amendment 9, Finding 22).
+
+    Called by ``build_approval_binding`` (in the owner console after
+    ``SessionSecurityStore.verify_and_consume_code`` succeeds) and recomputed
+    independently by ``ColdDeviceDaemon._verify_approval_binding`` from the
+    incoming request fields alone.
+    """
+    if not isinstance(approval_code, str) or _CODE_RE.fullmatch(approval_code) is None:
+        raise ValueError("invalid approval_code format")
+    if not isinstance(account_id, str) or _ID_RE.fullmatch(account_id) is None:
+        raise ValueError(f"invalid account_id: {account_id!r}")
+    if not isinstance(node_id, str) or _ID_RE.fullmatch(node_id) is None:
+        raise ValueError(f"invalid node_id: {node_id!r}")
+    if kind not in APPROVAL_KINDS:
+        raise ValueError(f"unsupported approval kind: {kind!r}")
+    parse_digest_text(payload_digest)
+    preimage = dumps(
+        {
+            "account_id": account_id,
+            "approval_code": approval_code,
+            "kind": kind,
+            "node_id": node_id,
+            "payload_digest": payload_digest,
+        }
+    )
+    return digest_text(digest(APPROVAL_BINDING_DOMAIN_TAG, preimage))
+
+
+def build_approval_binding(
+    *,
+    approval_code: str,
+    account_id: str,
+    node_id: str,
+    kind: str,
+    payload_digest: str,
+) -> dict[str, str]:
+    """Build the ``approval_binding`` object for a cold-device signing request.
+
+    Who calls this:
+    - The owner console (``wwaa_services.owner_console``), immediately after
+      ``SessionSecurityStore.verify_and_consume_code`` verifies and consumes
+      the single-use per-approval confirmation code against the verified card's
+      ``(account_id, node_id, kind, canonical_payload_digest)`` tuple.
+
+    What the cold-device daemon checks (Finding 22 / Contract Amendment 9):
+    - Frozen ``validate("signer.request")`` validates the object shape, grammar
+      of ``account_id`` / ``node_id``, closed ``kind`` enum, and ``s512:``
+      digests before daemon dispatch.
+    - ``ColdDeviceDaemon`` requires ``approval_binding`` to be present on every
+      ``SIGN_ROOT_MANDATE``, ``SIGN_POLICY_UPDATE``, and ``SIGN_APPROVAL`` call,
+      checks that ``account_id`` matches the request account, ``m.account_id``,
+      ``m.authority_id``, and payload account, checks that ``payload_digest``
+      matches ``m.payload_digest`` and ``record_digest(payload_type, payload)``,
+      checks that ``kind`` selects the operation, purpose, and payload type
+      (plus ``payload.kind``, ``payload.node_id``, and ``m.audience`` on
+      ``SIGN_APPROVAL``), recomputes ``binding_digest`` under
+      ``cold.approval_binding`` in constant time, and records both
+      ``code_digest`` (under ``cold.approval_code``) and ``binding_digest`` as
+      durably single-use.
+    """
+    binding_digest = compute_approval_binding_digest(
+        approval_code=approval_code,
+        account_id=account_id,
+        node_id=node_id,
+        kind=kind,
+        payload_digest=payload_digest,
+    )
+    return {
+        "account_id": account_id,
+        "node_id": node_id,
+        "kind": kind,
+        "payload_digest": payload_digest,
+        "binding_digest": binding_digest,
+    }
 
 
 class ColdDeviceClientError(Exception):
@@ -143,8 +243,8 @@ class ColdDeviceClient:
             ) from exc
 
     def call(self, request: Mapping[str, Any]) -> ColdCallResult:
-        """Validate, frame, and execute one cold-device request."""
-        frame = encode_cold_request_pending(request)
+        """Validate against frozen ``signer.request``, frame, and execute one cold-device request."""
+        frame = encode_request(request)
         return self.call_raw_frame(frame)
 
     def get_public(self, *, account_id: str, req_id: str | None = None) -> ColdCallResult:

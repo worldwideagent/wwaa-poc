@@ -56,10 +56,6 @@ _COLD_PENDING_PATH = (
 _COLD_CLIENT_PATH = _REPO_ROOT / "protocol/wwaa_services/cold_device/client.py"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 6: _pending_contract.py shim files not yet deleted",
-)
 def test_round6_pending_shims_deleted_and_frozen_tag_used() -> None:
     """Both _pending_contract.py shims are deleted and frozen cold.approval_binding tag is used."""
     assert not _SIGNER_PENDING_PATH.exists(), "isolated_signer _pending_contract.py must be deleted"
@@ -73,10 +69,6 @@ def test_round6_pending_shims_deleted_and_frozen_tag_used() -> None:
     assert APPROVAL_BINDING_DOMAIN_TAG == tag_for("cold.approval_binding")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 6: cold_device.client still imports cold_device.daemon._pending_contract",
-)
 def test_round6_cold_device_client_imports_no_daemon_and_no_oqs() -> None:
     """Importing cold_device.client (and isolated_signer.client) loads zero daemon modules and no oqs."""
     # Static AST check on cold_device/client.py
@@ -116,10 +108,6 @@ def test_round6_cold_device_client_imports_no_daemon_and_no_oqs() -> None:
     assert res.returncode == 0, f"subprocess failed: stdout={res.stdout} stderr={res.stderr}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 6: build_approval_binding still defined in cold_device.daemon._pending_contract",
-)
 def test_round6_builder_moved_and_byte_identical_on_existing_fixtures(
     cold_device: ColdDeviceHandle,
 ) -> None:
@@ -187,10 +175,6 @@ def test_round6_builder_moved_and_byte_identical_on_existing_fixtures(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Round 6: oversized mandate_chain (>64) still hits pending shim instead of frozen validator",
-)
 def test_round6_frozen_validator_rejects_malformed_binding_and_oversized_chain(
     cold_device: ColdDeviceHandle,
     isolated_signer: IsolatedSignerHandle,

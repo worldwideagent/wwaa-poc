@@ -24,7 +24,7 @@ from wwaa_core.crypto_pq.secret import generate_sig_keypair
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import make_key_record
-from wwaa_core.types import example_for, record_digest
+from wwaa_core.types import example_for, record_digest, validate
 from wwaa_core.types.signing import SignerOp, SignerResult, SignPurpose
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.bootstrap import (
@@ -35,7 +35,6 @@ from wwaa_services.bootstrap import (
 )
 from wwaa_services.bootstrap import load as load_genesis
 from wwaa_services.cold_device.client import ColdDeviceClient
-from wwaa_services.isolated_signer.daemon import _pending_contract as signer_pending
 from wwaa_services.isolated_signer.daemon import recheck as signer_recheck
 from wwaa_services.isolated_signer.daemon.audit import verify_audit_log
 from wwaa_services.owner_console.security import SessionSecurityStore
@@ -60,19 +59,8 @@ pytestmark = pytest.mark.crypto
 
 
 def test_item1_amendment6_pending_shim_cleaned_and_direct_recheck() -> None:
-    """Amendment 6 shims are removed; only recheck_context on SIGN_WWAP_ENVELOPE remains pending."""
-    from wwaa_services.cold_device.daemon import _pending_contract as cold_pending
-
-    # Isolated signer _pending_contract no longer carries delegate_key_id or owner_approval shims.
-    assert not hasattr(signer_pending, "mandate_has_frozen_delegate_key_id")
-    assert not hasattr(signer_pending, "validate_mandate_body_compat")
-    assert not hasattr(signer_pending, "mandate_digest_compat")
-    assert not hasattr(signer_pending, "_strip_pending_mandate_delegate_key_ids")
-
-    # Cold device _pending_contract no longer carries delegate_key_id compat shim.
-    assert not hasattr(cold_pending, "cold_payload_digest")
-
-    # SIGN_SPINE_DECISION passes owner_approval straight through to frozen validation (not stripped).
+    """Amendment 6/7/9 fields validate directly through frozen signer.request with zero pending shims."""
+    # SIGN_SPINE_DECISION validates owner_approval directly through frozen validate("signer.request").
     approval = example_for("spine.owner_approval")
     promo = example_for("spine.promotion_decision")
     promo["owner_approval_digest"] = digest_text(record_digest("spine.owner_approval", approval))
@@ -101,25 +89,29 @@ def test_item1_amendment6_pending_shim_cleaned_and_direct_recheck() -> None:
         "owner_approval": approval,
         "owner_approval_signature": None,
     }
-    frozen_req, pending = signer_pending.split_pending_request(spine_req)
-    assert "owner_approval" in frozen_req
-    assert "owner_approval" not in pending
+    validated_spine = validate("signer.request", spine_req)
+    assert validated_spine["owner_approval"]["account_id"] == approval["account_id"]
 
-    # Only recheck_context on SIGN_WWAP_ENVELOPE remains in pending shim.
+    # SIGN_WWAP_ENVELOPE recheck_context validates directly through frozen validate("signer.request").
+    env_ctx = make_signed_context(
+        account_id=OWNER_A,
+        purpose=SignPurpose.WWAP_ENVELOPE,
+        payload_digest=promo_digest,
+        suite_id=SUITE_SLH_DSA_128F,
+    )
     env_req = {
         "schema": "wwaa-poc/signer.request/1",
         "v": 1,
         "req_id": "req-a6-env",
         "type": SignerOp.SIGN_WWAP_ENVELOPE.value,
         "account_id": OWNER_A,
-        "m": ctx,
+        "m": env_ctx,
         "kem_ciphertext": None,
         "evidence": {"mandate_chain": [], "approval_digest": None, "policy_head_digest": None},
         "recheck_context": {"mandate_chain": [], "public_keys": {}},
     }
-    frozen_env, pending_env = signer_pending.split_pending_request(env_req)
-    assert "recheck_context" not in frozen_env
-    assert "recheck_context" in pending_env
+    validated_env = validate("signer.request", env_req)
+    assert validated_env["recheck_context"] == {"mandate_chain": [], "public_keys": {}}
 
     # recheck.py has removed its pending delegate_key_id fallback mirror and always calls recheck_gated_send.
     assert not hasattr(signer_recheck, "_recheck_gated_send_pending_delegate_key_id")
