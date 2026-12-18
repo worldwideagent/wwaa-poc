@@ -18,6 +18,7 @@ from typing import Any
 
 from wwaa_core.canonical import parse_amount
 from wwaa_core.demurrage_q64 import Account, decay_at, sweep, value_at
+from wwaa_core.errors import ReasonCode
 from wwaa_core.vouch.bond import LOSS_UNIT, Bond, BondTerms, forfeit, free_cover, freeze, scheduled_loss
 
 from wwaa_ledger.handlers.books import Books, kind_of
@@ -60,9 +61,43 @@ def project_bond(journal: Journal, books: Books, account_ref: str, **overrides: 
     )
 
 
+_COMMONS_BENEFICIARIES = frozenset({"commons:collector", "commons:reserve"})
+
+
 def _require_spendable(account_ref: str, what: str) -> None:
     if kind_of(account_ref) != "spendable":
         raise JournalError(f"{what} must be a spendable account")
+
+
+def _require_claimant(account_ref: str, what: str) -> None:
+    """Amendment 2: a bond beneficiary may be a spendable or commons account."""
+    if kind_of(account_ref) != "spendable" and account_ref not in _COMMONS_BENEFICIARIES:
+        raise JournalError(f"{what} must be a spendable or commons account")
+
+
+def _bond_owner(bond_account: str) -> str:
+    return bond_account.split(":", 1)[1]
+
+
+def _require_ledger_authority(journal: Journal, principal_id: str, bond_account: str, op_name: str) -> None:
+    """Enforce Ruling 12: bond freeze/unfreeze/slash are ledger-produced, never account-submitted."""
+    if journal.ledger_principal is not None:
+        if principal_id != journal.ledger_principal:
+            raise JournalError(
+                f"{op_name} is produced only by the ledger authority",
+                reason=ReasonCode.GRANT_RESTRICTED,
+            )
+        return
+    owner = _bond_owner(bond_account)
+    if (
+        principal_id == owner
+        or journal.account(f"spendable:{principal_id}") is not None
+        or journal.policy(principal_id) is not None
+    ):
+        raise JournalError(
+            f"{op_name} may not be invoked by an account principal",
+            reason=ReasonCode.GRANT_RESTRICTED,
+        )
 
 
 def _as_bond(books: Books, free_ref: str, frozen_ref: str) -> Bond:
@@ -83,7 +118,7 @@ def apply_post(payload: Mapping[str, Any]) -> Effect:
     _require_spendable(str(payload["payer_account"]), "payer")
     supplement = current.supplement
     claimant = str(supplement["claimant_account"])
-    _require_spendable(claimant, "claimant")
+    _require_claimant(claimant, "claimant")
     existing = current.journal.bond(bond_account)
     if existing is None:
         loss_unit = int(supplement.get("loss_unit", LOSS_UNIT))
@@ -135,7 +170,7 @@ def apply_post(payload: Mapping[str, Any]) -> Effect:
 
 
 def apply_release(payload: Mapping[str, Any]) -> Effect:
-    """Return free cover to a spendable account, up to the live free balance."""
+    """Return free cover to the bond owner's own spendable account (Ruling 12)."""
     current = frame()
     books = current.books
     row = current.journal.bond(str(payload["bond_account"]))
@@ -143,8 +178,29 @@ def apply_release(payload: Mapping[str, Any]) -> Effect:
         raise JournalError("bond is not posted")
     if row.terms_digest != payload["bond_terms_digest"]:
         raise JournalError("bond terms digest does not match the posted bond")
+    owner = _bond_owner(row.bond_account)
+    if current.principal_id != owner:
+        raise JournalError(
+            "only the bond owner may release free bond cover",
+            reason=ReasonCode.PRINCIPAL_MISMATCH,
+        )
     payee = str(payload["payee_account"])
     _require_spendable(payee, "payee")
+    if payee != f"spendable:{owner}":
+        raise JournalError(
+            "bond release payee must be the bond owner's spendable account",
+            reason=ReasonCode.PRINCIPAL_MISMATCH,
+        )
+    if row.freeze_decision is not None or row.frozen_booked > 0:
+        raise JournalError(
+            "cannot release bond cover while the bond is frozen",
+            reason=ReasonCode.GRANT_RESTRICTED,
+        )
+    if any(h.status == "open" and h.bond_account == row.bond_account for h in current.journal.holds()):
+        raise JournalError(
+            "cannot release bond cover while an open hold names it",
+            reason=ReasonCode.GRANT_RESTRICTED,
+        )
     amount = parse_amount(payload["amount"])
     if amount <= 0:
         raise JournalError("bond release amount must be positive")
@@ -164,6 +220,7 @@ def apply_freeze(payload: Mapping[str, Any]) -> Effect:
     row = current.journal.bond(str(payload["bond_account"]))
     if row is None:
         raise JournalError("bond is not posted")
+    _require_ledger_authority(current.journal, current.principal_id, row.bond_account, "BOND_FREEZE")
     if payload["frozen_account"] != row.frozen_account:
         raise JournalError("frozen account does not match the posted bond")
     decision = str(payload["decision_digest"])
@@ -206,6 +263,7 @@ def apply_unfreeze(payload: Mapping[str, Any]) -> Effect:
     row = current.journal.bond(str(payload["bond_account"]))
     if row is None or row.frozen_account != payload["frozen_account"]:
         raise JournalError("frozen account does not match the posted bond")
+    _require_ledger_authority(current.journal, current.principal_id, row.bond_account, "BOND_UNFREEZE")
     decision = str(payload["decision_digest"])
     if row.freeze_decision != decision or current.journal.decision(decision) is None:
         raise JournalError("unfreeze must cite the decision that froze the cover")
@@ -247,10 +305,11 @@ def apply_slash(payload: Mapping[str, Any]) -> Effect:
     row = current.journal.bond_by_frozen(str(payload["frozen_account"]))
     if row is None:
         raise JournalError("bond is not posted")
+    _require_ledger_authority(current.journal, current.principal_id, row.bond_account, "BOND_SLASH")
     payee = str(payload["payee_account"])
     if payee != row.claimant_account:
         raise JournalError("slash payee must be the bond claimant")
-    _require_spendable(payee, "claimant")
+    _require_claimant(payee, "claimant")
     decision = str(payload["decision_digest"])
     if row.freeze_decision != decision or row.freeze_epoch is None:
         raise JournalError("slash must cite the decision that froze the cover")

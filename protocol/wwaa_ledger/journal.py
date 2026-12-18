@@ -36,6 +36,36 @@ from wwaa_ledger.sql.effects import (
 _ISSUER = "issuer"
 _COMMONS = frozenset({"commons:collector", "commons:reserve"})
 _ZERO_POSTING = frozenset({"CLOCK_ADVANCE", "DECISION_RECORD", "POLICY_UPDATE"})
+_REQUIRED_TABLES = frozenset(
+    {
+        "ledger_clock",
+        "accounts",
+        "transactions",
+        "postings",
+        "holds",
+        "bonds",
+        "budgets",
+        "policy_state",
+        "decisions",
+        "sweep_keys",
+    }
+)
+_REQUIRED_INDEXES = frozenset({"postings_by_account"})
+_REQUIRED_TRIGGERS = frozenset(
+    {
+        "transactions_no_update",
+        "transactions_no_delete",
+        "postings_no_update",
+        "postings_no_delete",
+    }
+)
+
+
+def budget_authority_key(account_id: str, mandate_digest: str) -> str:
+    """Return the account-scoped journal budget row key (Ruling 18 R4)."""
+    if not account_id or not mandate_digest:
+        raise JournalError("budget account_id and mandate_digest must be non-empty")
+    return f"{account_id}:{mandate_digest}"
 
 
 class JournalError(Exception):
@@ -265,19 +295,79 @@ class StoredOperation(tuple):
 
 
 class Journal:
-    """One replica of the book. Open a fresh database and apply a transaction list to it."""
+    """One replica of the book. Open a fresh or existing database and apply operations to it."""
 
-    def __init__(self, connection: sqlite3.Connection) -> None:
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        ledger_principal: str | None = None,
+    ) -> None:
         self._conn = connection
+        self._ledger_principal = ledger_principal
+
+    @property
+    def ledger_principal(self) -> str | None:
+        """Configured ledger authority principal id, or ``None`` for standalone mode."""
+        return self._ledger_principal
 
     @classmethod
-    def open(cls, path: str | Path = ":memory:") -> Journal:
-        """Create a journal and install the schema. ``:memory:`` is one replica."""
-        connection = sqlite3.connect(str(path), isolation_level=None)
+    def open(
+        cls,
+        path: str | Path = ":memory:",
+        *,
+        check_same_thread: bool = True,
+        ledger_principal: str | None = None,
+    ) -> Journal:
+        """Open a journal, installing the schema atomically on a fresh database.
+
+        On an existing database, every required table, index, append-only
+        trigger, and the ``ledger_clock`` singleton row must be present; an
+        incomplete or corrupted schema raises ``JournalError`` (Ruling 18 R13).
+        """
+        connection = sqlite3.connect(
+            str(path),
+            isolation_level=None,
+            check_same_thread=check_same_thread,
+        )
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.executescript(SCHEMA_SQL)
-        return cls(connection)
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            rows = connection.execute(
+                "SELECT type, name FROM sqlite_master "
+                "WHERE type IN ('table', 'index', 'trigger') AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+            if not rows:
+                try:
+                    connection.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\nCOMMIT;")
+                except Exception:
+                    if connection.in_transaction:
+                        connection.execute("ROLLBACK")
+                    raise
+            else:
+                tables = {str(r["name"]) for r in rows if r["type"] == "table"}
+                indexes = {str(r["name"]) for r in rows if r["type"] == "index"}
+                triggers = {str(r["name"]) for r in rows if r["type"] == "trigger"}
+                missing: list[str] = []
+                for name in sorted(_REQUIRED_TABLES - tables):
+                    missing.append(f"table:{name}")
+                for name in sorted(_REQUIRED_INDEXES - indexes):
+                    missing.append(f"index:{name}")
+                for name in sorted(_REQUIRED_TRIGGERS - triggers):
+                    missing.append(f"trigger:{name}")
+                if missing:
+                    raise JournalError(
+                        "incomplete journal schema: missing " + ", ".join(missing)
+                    )
+                clock_row = connection.execute(
+                    "SELECT epoch FROM ledger_clock WHERE singleton = 1"
+                ).fetchone()
+                if clock_row is None:
+                    raise JournalError("incomplete journal schema: ledger_clock row is missing")
+        except Exception:
+            connection.close()
+            raise
+        return cls(connection, ledger_principal=ledger_principal)
 
     def close(self) -> None:
         """Close the connection. Further calls fail."""
@@ -362,9 +452,34 @@ class Journal:
         return tuple(_bond_draft(row) for row in rows)
 
     def budget(self, authority_id: str) -> BudgetDraft | None:
-        """One budget authority, or ``None`` when no hold has bound it."""
+        """One budget authority row by stored key, or ``None``."""
         row = self._conn.execute("SELECT * FROM budgets WHERE authority_id = ?", (authority_id,)).fetchone()
         return None if row is None else _budget_draft(row)
+
+    def budget_for(self, account_id: str, mandate_digest: str) -> BudgetDraft | None:
+        """One account-scoped budget row by ``(account_id, mandate_digest)`` (Ruling 18 R4)."""
+        return self.budget(budget_authority_key(account_id, mandate_digest))
+
+    def register_budget(
+        self,
+        account_id: str,
+        mandate_digest: str,
+        asset_id: str,
+        cap: int,
+    ) -> BudgetDraft:
+        """Seed or verify an account-scoped budget row before holds bind to it (Ruling 18 R4)."""
+        if type(cap) is not int or cap < 0:
+            raise JournalError("budget cap must be a non-negative integer")
+        scoped_key = budget_authority_key(account_id, mandate_digest)
+        existing = self.budget(scoped_key)
+        if existing is not None:
+            if existing.cap != cap or existing.asset_id != asset_id:
+                raise JournalError("budget cap does not match the stored authority")
+            return existing
+        draft = BudgetDraft(scoped_key, asset_id, cap, 0, 0, 0, 0)
+        with self._write():
+            self._upsert_budget(draft)
+        return draft
 
     def budgets(self) -> tuple[BudgetDraft, ...]:
         """Every budget authority, ordered by id."""

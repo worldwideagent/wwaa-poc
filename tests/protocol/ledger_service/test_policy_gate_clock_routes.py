@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.broker import GateSnapshot, PinnedTermsEntry, evaluate
+from wwaa_core.broker import GateSnapshot, PinnedTermsEntry, ProposedEffect, evaluate
 from wwaa_core.canonical import format_hex, parse_index
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text
@@ -28,6 +28,7 @@ from wwaa_services.agent_node.hooks_contract import (
     ClockAdvanceRequest,
     SequencerHooksClient,
 )
+from wwaa_services.cold_device.client import build_approval_binding
 from wwaa_services.ledger_node.config import (
     SequencerConfig,
     ValidatorConfig,
@@ -167,13 +168,17 @@ def test_policy_update_cas_and_old_epoch_envelope_refused(
         assert cas_err.value.code == "POLICY_EPOCH_CAS_CONFLICT"
         assert ReasonCode.POLICY_EPOCH_CAS_CONFLICT in cas_err.value.reason_codes
 
-        # Envelope signed under OLD policy epoch 1 is REFUSED with POLICY_EPOCH_SUPERSEDED!
+        # Envelope signed under OLD policy epoch 1 is REFUSED with POLICY_EPOCH_SUPERSEDED (S17 full state invariance).
+        from tests.protocol.ledger_service.test_recheck1_repro import _snapshot_state
+
+        snap_before_old_epoch = _snapshot_state(ledger)
         rej = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-old-epoch", envelope=old_epoch_env),
             idempotency_key="idem-old-epoch",
         )
         assert rej.status == "REJECTED"
         assert ReasonCode.POLICY_EPOCH_SUPERSEDED in rej.reason_codes
+        assert _snapshot_state(ledger) == snap_before_old_epoch
 
         # Advance Maya's isolated signer daemon to epoch 2 using the same cold-root policy update.
         ack_mat = prepare_signed_context(
@@ -241,7 +246,8 @@ def test_status_route_builds_real_gate_snapshot_and_evaluates_mandate(
                 "mandate_id": "mandate-sam-gate-1",
                 "principal_id": "sam",
                 "delegate_id": "sam",
-                "audience": "alex",
+                "delegate_key_id": status.keyset["delegate_key_ids"][0],
+                "audience": ledger.genesis.ledger.issuer,
                 "policy_digest": status.policy_state["active_policy_root"],
                 "allowed_actions": [
                     ActionKind.DISCOVER.value,
@@ -275,7 +281,7 @@ def test_status_route_builds_real_gate_snapshot_and_evaluates_mandate(
             account_id="sam",
             policy_epoch=status.policy_state["policy_epoch"],
             authority_id="sam",
-            audience="alex",
+            audience=ledger.genesis.ledger.issuer,
             operation_id="op-issue-mandate-1",
             nonce=secrets.token_bytes(16),
             not_before=0,
@@ -290,6 +296,13 @@ def test_status_route_builds_real_gate_snapshot_and_evaluates_mandate(
             m=m_mat.context,
             payload=mandate_body,
             approval_code="CODE-GATE-MANDATE-001",
+            approval_binding=build_approval_binding(
+                approval_code="CODE-GATE-MANDATE-001",
+                account_id="sam",
+                node_id="node-sam",
+                kind="MANDATE_ISSUE",
+                payload_digest=str(m_mat.context["payload_digest"]),
+            ),
         )
         assert cold_res.ok and cold_res.signature is not None and cold_res.key_id is not None
         mandate_sig = validate(
@@ -332,10 +345,17 @@ def test_status_route_builds_real_gate_snapshot_and_evaluates_mandate(
                 term_cid: PinnedTermsEntry(
                     terms=terms,
                     carry_amount=golden["act1"]["primary"]["carry"] + golden["act1"]["secondary"]["carry"],
+                    payee_account_id="alex",
                 )
             },
             operation_id="op-gate-check-1",
-            audience="alex",
+            audience=ledger.genesis.ledger.issuer,
+            ledger_issuer=ledger.genesis.ledger.issuer,
+            proposed_effect=ProposedEffect(
+                payload_type="terms",
+                payload=terms,
+                audience=ledger.genesis.ledger.issuer,
+            ),
         )
         result = evaluate(draft, gate_snap)
         assert result.decision is Decision.ALLOW, f"gate rejected: {result.reason_codes}"

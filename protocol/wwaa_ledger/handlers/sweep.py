@@ -14,6 +14,7 @@ from typing import Any
 
 from wwaa_core.canonical import parse_amount, parse_index
 from wwaa_core.demurrage_q64 import Account, decay_at, sweep
+from wwaa_core.errors import ReasonCode
 
 from wwaa_ledger.handlers.bond import project_bond
 from wwaa_ledger.handlers.books import kind_of
@@ -31,6 +32,28 @@ def apply_sweep(payload: Mapping[str, Any]) -> Effect:
     kind = kind_of(source)
     if kind not in _SWEEPABLE:
         raise JournalError("a hold or lien is not swept; only a spendable or bond account is")
+    source_owner = source.split(":", 1)[1]
+    ledger_principal = current.journal.ledger_principal
+    if ledger_principal is not None:
+        if kind == "spendable":
+            if current.principal_id not in (source_owner, ledger_principal):
+                raise JournalError(
+                    "an account may sweep only its own spendable balance",
+                    reason=ReasonCode.PRINCIPAL_MISMATCH,
+                )
+        elif current.principal_id != ledger_principal:
+            raise JournalError(
+                "only the ledger authority may sweep a bond account",
+                reason=ReasonCode.GRANT_RESTRICTED,
+            )
+    elif current.principal_id != source_owner and (
+        current.journal.account(f"spendable:{current.principal_id}") is not None
+        or current.journal.policy(current.principal_id) is not None
+    ):
+        raise JournalError(
+            "an account may sweep only its own spendable balance",
+            reason=ReasonCode.PRINCIPAL_MISMATCH,
+        )
     if payload["collector_account"] != "commons:collector":
         raise JournalError("collector must be the commons collector")
     row = current.journal.account(source)
