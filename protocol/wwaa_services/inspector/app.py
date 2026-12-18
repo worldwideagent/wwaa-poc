@@ -14,18 +14,35 @@ from jinja2 import Environment, FileSystemLoader
 from starlette.responses import FileResponse, RedirectResponse, Response
 from wwaa_core.canonical import parse_index
 from wwaa_core.errors import Decision
+from wwaa_ledger.txtypes import LedgerOp
 
 from wwaa_services.agent_node.mesh_contract import InspectClient
 from wwaa_services.ledger_node.contract import SequencerClient
 
 from .anchors import VerificationAnchors
-from .journal import format_amount, matching_transactions, summarize_journal
+from .journal import (
+    JOURNAL_PAGE_SIZE,
+    JOURNAL_SCAN_MAX_PAGES,
+    JournalTxItem,
+    collapse_clock_advances,
+    format_amount,
+    matching_transactions,
+    op_counts_by_checkpoint,
+    scan_journal,
+    summarize_journal,
+)
 from .readers import collect_hooks, unavailable_status
 from .security import install_security
 from .verification import block_sequence, signature_rows, tampered_checkpoint, tampered_vote, verify_block
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
-_JOURNAL_PAGE_SIZE = 100
+_JOURNAL_PAGE_SIZE = JOURNAL_PAGE_SIZE
+_JOURNAL_SCAN_MAX_PAGES = JOURNAL_SCAN_MAX_PAGES
+_JOURNAL_OP_FILTERS: tuple[LedgerOp, ...] = (
+    LedgerOp.HOLD_OPEN,
+    LedgerOp.HOLD_SETTLE,
+    LedgerOp.HOLD_RELEASE,
+)
 
 
 def _templates() -> Jinja2Templates:
@@ -139,9 +156,13 @@ def create_app(
         previous = checkpoint(seq - 1) if seq > 0 else None
         return block, previous
 
-    def journal(after_seq: str | None = None) -> Any:
+    def journal(after_seq: str | None = None, *, op: LedgerOp | None = None) -> Any:
+        if op is None:
+            return upstream(
+                lambda: ledger.get_ledger_journal(after_seq=after_seq, limit=_JOURNAL_PAGE_SIZE)
+            )
         return upstream(
-            lambda: ledger.get_ledger_journal(after_seq=after_seq, limit=_JOURNAL_PAGE_SIZE)
+            lambda: ledger.get_ledger_journal(after_seq=after_seq, limit=_JOURNAL_PAGE_SIZE, op=op)
         )
 
     @app.get("/", include_in_schema=False)
@@ -192,13 +213,58 @@ def create_app(
         )
 
     @app.get("/ledger/journal", include_in_schema=False)
-    def journal_page(request: Request, after_seq: str | None = Query(default=None)) -> Response:
-        page = journal(after_seq)
+    def journal_page(
+        request: Request,
+        after_seq: str | None = Query(default=None),
+        order: Literal["newest", "oldest"] | None = Query(default=None),
+        op: LedgerOp | None = Query(default=None),
+        page: int = Query(default=1, ge=1),
+    ) -> Response:
+        effective_order: Literal["newest", "oldest"] = (
+            order if order is not None else ("oldest" if after_seq is not None else "newest")
+        )
+        selected_op = op.value if op is not None else None
+        if effective_order == "oldest":
+            response_page = journal(after_seq, op=op)
+            items = collapse_clock_advances(response_page.entries, newest_first=False)
+            summary = summarize_journal(response_page.entries)
+            has_more = bool(response_page.has_more and response_page.next_after_seq is not None)
+            next_after_seq = response_page.next_after_seq if has_more else None
+            has_prev = False
+            scan_truncated = False
+        else:
+            scan = scan_journal(
+                lambda cursor: journal(cursor, op=op),
+                max_pages=_JOURNAL_SCAN_MAX_PAGES,
+            )
+            all_items = collapse_clock_advances(scan.entries, newest_first=True)
+            start = (page - 1) * _JOURNAL_PAGE_SIZE
+            end = start + _JOURNAL_PAGE_SIZE
+            items = all_items[start:end]
+            displayed_entries = [item.entry for item in items if isinstance(item, JournalTxItem)]
+            summary = summarize_journal(displayed_entries)
+            has_more = end < len(all_items)
+            next_after_seq = None
+            has_prev = page > 1
+            scan_truncated = scan.truncated
+
         return render(
             request,
             "journal.html",
             "journal",
-            {"page": page, "summary": summarize_journal(page.entries)},
+            {
+                "items": items,
+                "summary": summary,
+                "order": effective_order,
+                "selected_op": selected_op,
+                "op_filters": tuple(item.value for item in _JOURNAL_OP_FILTERS),
+                "page_num": page,
+                "has_more": has_more,
+                "has_prev": has_prev,
+                "next_after_seq": next_after_seq,
+                "scan_truncated": scan_truncated,
+                "scan_max_rows": _JOURNAL_SCAN_MAX_PAGES * _JOURNAL_PAGE_SIZE,
+            },
         )
 
     @app.get("/blocks", include_in_schema=False)
@@ -206,12 +272,44 @@ def create_app(
         health = upstream(ledger.get_healthz)
         latest_seq = parse_index(health.latest_checkpoint_seq)
         rows = [checkpoint(seq) for seq in range(latest_seq + 1)]
-        return render(request, "blocks.html", "blocks", {"blocks": list(reversed(rows))})
+        scan = scan_journal(journal, max_pages=_JOURNAL_SCAN_MAX_PAGES)
+        op_counts = op_counts_by_checkpoint(scan.entries)
+        block_rows = []
+        for block in reversed(rows):
+            seq = block_sequence(block)
+            block_rows.append(
+                {
+                    "block": block,
+                    "seq": seq,
+                    "is_latest": seq == latest_seq,
+                    "epoch": block["body"]["epoch"],
+                    "op_counts": op_counts.get(seq, ()),
+                    "scan_incomplete": scan.truncated
+                    and (scan.max_checkpoint_seq is None or seq >= scan.max_checkpoint_seq),
+                }
+            )
+        return render(
+            request,
+            "blocks.html",
+            "blocks",
+            {
+                "blocks": block_rows,
+                "latest_seq": latest_seq,
+                "scan_truncated": scan.truncated,
+                "scan_max_rows": _JOURNAL_SCAN_MAX_PAGES * _JOURNAL_PAGE_SIZE,
+            },
+        )
 
     @app.get("/blocks/{seq}", include_in_schema=False)
     def block_page(request: Request, seq: int = RoutePath(ge=0)) -> Response:
         block, previous = checkpoint_with_previous(seq)
         report = verify_block(block, previous=previous, anchors=app.state.anchors)
+        scan = scan_journal(
+            journal,
+            max_pages=_JOURNAL_SCAN_MAX_PAGES,
+            target_checkpoint_seq=seq,
+        )
+        block_items = collapse_clock_advances(scan.entries, newest_first=False)
         return render(
             request,
             "block.html",
@@ -221,6 +319,10 @@ def create_app(
                 "report": report,
                 "signatures": signature_rows(block),
                 "validator_set": app.state.anchors.validator_set if app.state.anchors else None,
+                "block_items": block_items,
+                "block_tx_count": len(scan.entries),
+                "scan_truncated": scan.truncated,
+                "scan_max_rows": _JOURNAL_SCAN_MAX_PAGES * _JOURNAL_PAGE_SIZE,
             },
         )
 
@@ -295,19 +397,13 @@ def create_app(
 
     @app.get("/royalty/{utilization_event_id}", include_in_schema=False)
     def royalty(request: Request, utilization_event_id: str) -> Response:
-        after_seq: str | None = None
-        matches: list[dict[str, Any]] = []
-        for _ in range(20):
-            page = journal(after_seq)
-            matches.extend(matching_transactions(page.entries, utilization_event_id))
-            if not page.has_more or page.next_after_seq is None:
-                break
-            after_seq = page.next_after_seq
-        if page.has_more:
+        scan = scan_journal(journal, max_pages=_JOURNAL_SCAN_MAX_PAGES)
+        if scan.truncated:
             raise HTTPException(
                 status_code=503,
                 detail="Journal scan limit reached before the fee split could be established",
             )
+        matches = matching_transactions(scan.entries, utilization_event_id)
         summary = summarize_journal(matches)
         return render(
             request,

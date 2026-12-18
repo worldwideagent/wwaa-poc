@@ -154,6 +154,10 @@ class JournalEntry(BaseModel):
     result: str
     ok: bool = True
     ledger_journal_ref: str
+    # Set only for a clock advance that names a ledger block. The page shows
+    # the block number and keeps this id (``sys:clock:`` on the real ledger)
+    # inside a disclosure. Absent for fixture refs and for other hook kinds.
+    ledger_tx_id: str | None = None
 
 
 class ControlSnapshot(BaseModel):

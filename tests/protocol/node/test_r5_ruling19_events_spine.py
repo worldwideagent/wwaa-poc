@@ -127,6 +127,11 @@ def _setup_open_act1_holds(cluster: NodeTestCluster, *, suffix: str) -> Any:
     proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
+    # Ruling 18 (R11): real ledger settles a hold line by observation only when settle_slot is declared.
+    proto["holds"][0]["default_action"] = "settle"
+    proto["holds"][0]["settle_slot"] = proto["observation_slots"][0]
+    proto["holds"][1]["default_action"] = "release"
+    proto["holds"][1]["claim_window_epochs"] = "24"
     pinned = cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(
             protocol_terms=ProtocolTermsInput.model_validate(proto),
@@ -843,16 +848,13 @@ def test_r5_item4_spine_load_genesis_seed_and_provenance(
         engine2.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CR-LEDGER-02: InProcessLedger sequencer does not yet consume LedgerOpRequest.evidence for unsigned HOLD_SETTLE (Ruling 19)",
-)
 def test_r5_item5_cosigned_evidence_settlement_on_inprocess_ledger(
     fresh_real_cluster: NodeTestCluster,
 ) -> None:
-    """Ledger: InProcessLedger. Tracks real-ledger adoption of unsigned HOLD_SETTLE + LedgerOpRequest.evidence."""
+    """Ledger: InProcessLedger. Real-ledger unsigned HOLD_SETTLE + LedgerOpRequest.evidence settles primary hold."""
     pinned = _setup_open_act1_holds(fresh_real_cluster, suffix="inproc-ev")
     fresh_real_cluster.advance_clock(72)
+    alex_signs_before = fresh_real_cluster.alex.delegate_sign_count()
     for node, pid, recip in (
         (fresh_real_cluster.sam, "r5-inproc-obs-sam", "alex"),
         (fresh_real_cluster.alex, "r5-inproc-obs-alex", "sam"),
@@ -872,3 +874,10 @@ def test_r5_item5_cosigned_evidence_settlement_on_inprocess_ledger(
         assert res.decision is Decision.ALLOW
     holds = {h.hold_id: h.state for h in fresh_real_cluster.sam.app_client.list_holds().holds}
     assert holds["hold-act1-primary"] == "SETTLED"
+    assert holds["hold-act1-secondary"] == "OPEN"
+    settle_op = fresh_real_cluster.alex.app_client.get_operation("settle-hold-act1-primary")
+    assert settle_op.stage is Stage.CONFIRMED
+    assert settle_op.decision is Decision.ALLOW
+    assert settle_op.signer_invoked is False
+    # Alex signed once for its OBSERVE draft and zero times for HOLD_SETTLE.
+    assert fresh_real_cluster.alex.delegate_sign_count() - alex_signs_before == 1
