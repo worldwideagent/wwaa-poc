@@ -115,20 +115,28 @@ def docker_run(root, pk, image_prefix, argv, common):
 def ownership_base(root, pk):
     """The branch a work package's own changes are measured against.
 
-    WP_BASE names it outright. Otherwise, when the checkout already contains an
+    WP_BASE names it outright. Otherwise, when the checkout builds on an
     integration branch (integ/*: fixes that change interfaces between packages are
-    collected there before they reach main), that branch is the base, so the
-    other packages' changes it carries are not counted as this package's. The
-    default is the package's own base or main.
+    collected there before they reach main), that branch is the base, even if it
+    has moved on since the checkout last merged it, so the other packages'
+    changes it carries are not counted as this package's. The default is the
+    package's own base or main.
     """
     explicit = os.environ.get("WP_BASE")
     if explicit:
         return explicit
+    default = pk.get("base", "main")
     listed = git("for-each-ref", "--format=%(refname:short)", "refs/heads/integ/", cwd=root)
     for name in sorted(b for b in listed.split("\n") if b):
-        if subprocess.call(["git", "merge-base", "--is-ancestor", name, "HEAD"], cwd=root) == 0:
+        # The checkout builds on this integration branch when the point where they
+        # meet is not already on the default base, i.e. HEAD carries commits that
+        # exist only on the integration branch. The branch may have moved on since.
+        fork = git("merge-base", "HEAD", name, cwd=root)
+        if fork and subprocess.call(
+            ["git", "merge-base", "--is-ancestor", fork, default], cwd=root
+        ) != 0:
             return name
-    return pk.get("base", "main")
+    return default
 
 
 def main():

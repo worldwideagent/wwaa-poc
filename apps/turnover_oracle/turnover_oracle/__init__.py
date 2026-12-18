@@ -6,8 +6,8 @@ Public surface exported for tests, deployment and SDK wiring:
   `UnsignedPredicateResult`, `MODULE_TITLE`, `MODULE_ADDRESS`, `PREDICATE_VERSION`.
 - Part 2 (publisher UI & handler): `create_app`, `AppSettings`,
   `PublisherDataPort`, `InMemoryPublisherPort`, `SdkPublisherDataPort`,
-  `ConsultationHandlerLoop`, `publish_module_to_node`, `format_micro_knc`,
-  `NodePortError`, `NodeUnreachableError`, `NodeAuthError`.
+  `ConsultationHandlerLoop`, `publish_module_to_node`, `format_scaled_reading`,
+  `parse_scaled_reading`, `NodePortError`, `NodeUnreachableError`, `NodeAuthError`.
 """
 
 from turnover_oracle.app import create_app
@@ -19,8 +19,6 @@ from turnover_oracle.fixtures import (
 )
 from turnover_oracle.formatting import (
     format_bp_percent,
-    format_knc_display,
-    format_micro_knc,
     format_scaled_reading,
     sanitize_untrusted_text,
 )
@@ -123,8 +121,6 @@ __all__ = [
     "create_app",
     "evaluate_turnover_predicate",
     "format_bp_percent",
-    "format_knc_display",
-    "format_micro_knc",
     "format_scaled_reading",
     "parse_scaled_reading",
     "publish_module_to_node",

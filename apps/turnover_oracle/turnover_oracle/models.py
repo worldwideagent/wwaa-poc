@@ -79,22 +79,21 @@ def _as_epoch_str(value: int | str) -> str:
 
 
 class MoneyAmount(BaseModel):
-    """Node-supplied monetary figure in micro-units (string only; no arithmetic)."""
+    """Node-supplied monetary display string and its API provenance (ruling 17, rule 15).
+
+    Carries the verbatim `<field>_display` string written by the owner's node
+    together with the Local Agent API route and RFC 6901 JSON pointer it came
+    from. Never formatted, parsed, compared, or computed by application code.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     asset_id: str = ASSET_ID
     exponent: int = ASSET_EXPONENT
     amount: str
-
-    @field_validator("amount")
-    @classmethod
-    def _validate_integer_string(cls, value: str) -> str:
-        raw = value.strip()
-        check = raw[1:] if raw.startswith(("-", "+")) else raw
-        if not check or not check.isascii() or not check.isdigit():
-            raise ValueError(f"MoneyAmount.amount must be a base-10 integer string, got {value!r}")
-        return raw
+    display: str
+    node_route: str
+    node_pointer: str
 
 
 class PrincipalState(BaseModel):

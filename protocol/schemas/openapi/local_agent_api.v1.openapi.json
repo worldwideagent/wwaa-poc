@@ -183,6 +183,12 @@
             "title": "Amount",
             "type": "string"
           },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
+            "type": "string"
+          },
           "basis_points": {
             "anyOf": [
               {
@@ -215,7 +221,8 @@
         },
         "required": [
           "payee_account_id",
-          "amount"
+          "amount",
+          "amount_display"
         ],
         "title": "AllocationLeg",
         "type": "object"
@@ -266,6 +273,12 @@
           "gross_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Gross Amount",
+            "type": "string"
+          },
+          "gross_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Gross Amount Display",
             "type": "string"
           },
           "legs": {
@@ -325,6 +338,7 @@
           "asset_id",
           "exponent",
           "gross_amount",
+          "gross_amount_display",
           "legs"
         ],
         "title": "AllocationResponse",
@@ -472,7 +486,7 @@
       },
       "BalanceEntry": {
         "additionalProperties": false,
-        "description": "One balance row as reported by the node (rule 15).",
+        "description": "One balance row as reported by the node (rule 15, ruling 17).",
         "properties": {
           "account_ref": {
             "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
@@ -487,6 +501,12 @@
           "booked": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Booked",
+            "type": "string"
+          },
+          "booked_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Booked Display",
             "type": "string"
           },
           "exponent": {
@@ -514,6 +534,12 @@
             "title": "Live",
             "type": "string"
           },
+          "live_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Live Display",
+            "type": "string"
+          },
           "ref_epoch": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Ref Epoch",
@@ -526,8 +552,10 @@
           "asset_id",
           "exponent",
           "booked",
+          "booked_display",
           "ref_epoch",
-          "live"
+          "live",
+          "live_display"
         ],
         "title": "BalanceEntry",
         "type": "object"
@@ -1040,7 +1068,7 @@
       },
       "BudgetBreakdown": {
         "additionalProperties": false,
-        "description": "Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367).",
+        "description": "Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367, ruling 17).",
         "properties": {
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
@@ -1063,9 +1091,21 @@
             "title": "Held Amount",
             "type": "string"
           },
+          "held_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Held Amount Display",
+            "type": "string"
+          },
           "limit_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Limit Amount",
+            "type": "string"
+          },
+          "limit_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Limit Amount Display",
             "type": "string"
           },
           "remaining_amount": {
@@ -1073,14 +1113,32 @@
             "title": "Remaining Amount",
             "type": "string"
           },
+          "remaining_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Remaining Amount Display",
+            "type": "string"
+          },
           "spent_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Spent Amount",
             "type": "string"
           },
+          "spent_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Spent Amount Display",
+            "type": "string"
+          },
           "unknown_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Unknown Amount",
+            "type": "string"
+          },
+          "unknown_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Unknown Amount Display",
             "type": "string"
           }
         },
@@ -1089,10 +1147,15 @@
           "asset_id",
           "exponent",
           "limit_amount",
+          "limit_amount_display",
           "spent_amount",
+          "spent_amount_display",
           "held_amount",
+          "held_amount_display",
           "unknown_amount",
-          "remaining_amount"
+          "unknown_amount_display",
+          "remaining_amount",
+          "remaining_amount_display"
         ],
         "title": "BudgetBreakdown",
         "type": "object"
@@ -1337,6 +1400,12 @@
             "title": "Disputed Amount",
             "type": "string"
           },
+          "disputed_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Disputed Amount Display",
+            "type": "string"
+          },
           "exponent": {
             "maximum": 18.0,
             "minimum": 0.0,
@@ -1367,6 +1436,7 @@
           "asset_id",
           "exponent",
           "disputed_amount",
+          "disputed_amount_display",
           "state",
           "deadline_epoch"
         ],
@@ -1782,6 +1852,12 @@
             "title": "Amount",
             "type": "string"
           },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
+            "type": "string"
+          },
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
             "title": "Asset Id",
@@ -1802,7 +1878,8 @@
           "slice_id",
           "hold_id",
           "asset_id",
-          "amount"
+          "amount",
+          "amount_display"
         ],
         "title": "FrozenSliceView",
         "type": "object"
@@ -1852,7 +1929,7 @@
       },
       "HoldEntry": {
         "additionalProperties": false,
-        "description": "One hold row as seen by the owner's node (rule 15).",
+        "description": "One hold row as seen by the owner's node (rule 15, ruling 17).",
         "properties": {
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
@@ -1862,6 +1939,12 @@
           "carry_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Carry Amount",
+            "type": "string"
+          },
+          "carry_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Carry Amount Display",
             "type": "string"
           },
           "exponent": {
@@ -1887,9 +1970,21 @@
             "title": "Live Amount",
             "type": "string"
           },
+          "live_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Live Amount Display",
+            "type": "string"
+          },
           "locked_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Locked Amount",
+            "type": "string"
+          },
+          "locked_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Locked Amount Display",
             "type": "string"
           },
           "max_hold_epochs": {
@@ -1900,6 +1995,12 @@
           "principal_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Principal Amount",
+            "type": "string"
+          },
+          "principal_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Principal Amount Display",
             "type": "string"
           },
           "state": {
@@ -1924,9 +2025,13 @@
           "asset_id",
           "exponent",
           "principal_amount",
+          "principal_amount_display",
           "carry_amount",
+          "carry_amount_display",
           "locked_amount",
+          "locked_amount_display",
           "live_amount",
+          "live_amount_display",
           "state",
           "max_hold_epochs"
         ],
@@ -1961,6 +2066,68 @@
           "holds"
         ],
         "title": "HoldsResponse",
+        "type": "object"
+      },
+      "MandateActionLimitView": {
+        "additionalProperties": false,
+        "description": "Response view of a mandate per-action spending cap with node-formatted display string.",
+        "properties": {
+          "action_kind": {
+            "$ref": "#/components/schemas/ActionKind"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Amount",
+            "type": "string"
+          },
+          "max_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Max Amount Display",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_kind",
+          "asset_id",
+          "max_amount",
+          "max_amount_display"
+        ],
+        "title": "MandateActionLimitView",
+        "type": "object"
+      },
+      "MandateAssetLimitView": {
+        "additionalProperties": false,
+        "description": "Response view of a mandate per-asset spending or fee cap with node-formatted display string.",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "max_amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Amount",
+            "type": "string"
+          },
+          "max_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Max Amount Display",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "max_amount",
+          "max_amount_display"
+        ],
+        "title": "MandateAssetLimitView",
         "type": "object"
       },
       "MandateRequestInput": {
@@ -2130,7 +2297,7 @@
           },
           "fee_limits": {
             "items": {
-              "$ref": "#/components/schemas/AssetLimitView"
+              "$ref": "#/components/schemas/MandateAssetLimitView"
             },
             "title": "Fee Limits",
             "type": "array"
@@ -2166,14 +2333,14 @@
           },
           "per_action_limits": {
             "items": {
-              "$ref": "#/components/schemas/ActionLimitView"
+              "$ref": "#/components/schemas/MandateActionLimitView"
             },
             "title": "Per Action Limits",
             "type": "array"
           },
           "per_asset_limits": {
             "items": {
-              "$ref": "#/components/schemas/AssetLimitView"
+              "$ref": "#/components/schemas/MandateAssetLimitView"
             },
             "title": "Per Asset Limits",
             "type": "array"
@@ -2269,11 +2436,17 @@
       },
       "MoneyAmount": {
         "additionalProperties": false,
-        "description": "Typed value with base-10 integer amount string (spec p.463, rule 15).",
+        "description": "Typed value with base-10 integer amount string and node display string (spec p.463, rule 15, ruling 17).",
         "properties": {
           "amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Amount",
+            "type": "string"
+          },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
             "type": "string"
           },
           "asset_id": {
@@ -2291,7 +2464,8 @@
         "required": [
           "asset_id",
           "exponent",
-          "amount"
+          "amount",
+          "amount_display"
         ],
         "title": "MoneyAmount",
         "type": "object"
@@ -2455,6 +2629,95 @@
         "title": "OperationsListResponse",
         "type": "object"
       },
+      "PinnedProtocolTermsView": {
+        "additionalProperties": false,
+        "description": "Response view of pinned protocol terms carrying node-formatted display strings (ruling 17).",
+        "properties": {
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "bond_ref": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bond Ref"
+          },
+          "completion_predicate_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Completion Predicate Digest",
+            "type": "string"
+          },
+          "dispute_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Dispute Policy Digest",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "fees": {
+            "items": {
+              "$ref": "#/components/schemas/TermsFeeLineView"
+            },
+            "title": "Fees",
+            "type": "array"
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/TermsHoldLineView"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "observation_slots": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Observation Slots",
+            "type": "array"
+          },
+          "price": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Price",
+            "type": "string"
+          },
+          "price_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Price Display",
+            "type": "string"
+          },
+          "rights_dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/TermsRightsDependencyView"
+            },
+            "title": "Rights Dependencies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "asset_id",
+          "exponent",
+          "price",
+          "price_display",
+          "completion_predicate_digest",
+          "dispute_policy_digest"
+        ],
+        "title": "PinnedProtocolTermsView",
+        "type": "object"
+      },
       "PinnedTermsResponse": {
         "additionalProperties": false,
         "description": "Canonical pinned terms returned by the node with its term_cid and totals.",
@@ -2479,7 +2742,7 @@
             "type": "array"
           },
           "protocol_terms": {
-            "$ref": "#/components/schemas/ProtocolTermsInput"
+            "$ref": "#/components/schemas/PinnedProtocolTermsView"
           },
           "signed": {
             "default": true,
@@ -3552,6 +3815,41 @@
         "title": "TermsFeeLine",
         "type": "object"
       },
+      "TermsFeeLineView": {
+        "additionalProperties": false,
+        "description": "Response view of one protocol-terms fee line with node-formatted display string.",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
+            "type": "string"
+          },
+          "fee_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Fee Id",
+            "type": "string"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payee Account Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fee_id",
+          "payee_account_id",
+          "amount",
+          "amount_display"
+        ],
+        "title": "TermsFeeLineView",
+        "type": "object"
+      },
       "TermsHoldLine": {
         "additionalProperties": false,
         "description": "One typed hold line in protocol terms (flat list per frozen contract).",
@@ -3586,13 +3884,60 @@
         "title": "TermsHoldLine",
         "type": "object"
       },
+      "TermsHoldLineView": {
+        "additionalProperties": false,
+        "description": "Response view of one protocol-terms hold line with node-formatted display string.",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
+            "type": "string"
+          },
+          "hold_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "max_hold_epochs": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Max Hold Epochs",
+            "type": "string"
+          },
+          "release_rule_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Release Rule Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hold_id",
+          "amount",
+          "release_rule_digest",
+          "max_hold_epochs",
+          "amount_display"
+        ],
+        "title": "TermsHoldLineView",
+        "type": "object"
+      },
       "TermsHoldPreview": {
         "additionalProperties": false,
-        "description": "Node-computed hold lock preview including carry buffer (rule 15).",
+        "description": "Node-computed hold lock preview including carry buffer (rule 15, ruling 17).",
         "properties": {
           "carry_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Carry Amount",
+            "type": "string"
+          },
+          "carry_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Carry Amount Display",
             "type": "string"
           },
           "hold_id": {
@@ -3605,6 +3950,12 @@
             "title": "Locked Amount",
             "type": "string"
           },
+          "locked_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Locked Amount Display",
+            "type": "string"
+          },
           "max_hold_epochs": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Max Hold Epochs",
@@ -3614,13 +3965,22 @@
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Principal Amount",
             "type": "string"
+          },
+          "principal_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Principal Amount Display",
+            "type": "string"
           }
         },
         "required": [
           "hold_id",
           "principal_amount",
+          "principal_amount_display",
           "carry_amount",
+          "carry_amount_display",
           "locked_amount",
+          "locked_amount_display",
           "max_hold_epochs"
         ],
         "title": "TermsHoldPreview",
@@ -3664,6 +4024,53 @@
           "payer_account_id"
         ],
         "title": "TermsRightsDependency",
+        "type": "object"
+      },
+      "TermsRightsDependencyView": {
+        "additionalProperties": false,
+        "description": "Response view of one rights/royalty dependency with node-formatted display string.",
+        "properties": {
+          "bom_revision_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Bom Revision Digest",
+            "type": "string"
+          },
+          "fee": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Fee",
+            "type": "string"
+          },
+          "fee_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Fee Display",
+            "type": "string"
+          },
+          "license_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "License Digest",
+            "type": "string"
+          },
+          "payer_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payer Account Id",
+            "type": "string"
+          },
+          "royalty_policy_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Royalty Policy Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "license_digest",
+          "royalty_policy_digest",
+          "bom_revision_digest",
+          "fee",
+          "payer_account_id",
+          "fee_display"
+        ],
+        "title": "TermsRightsDependencyView",
         "type": "object"
       }
     },

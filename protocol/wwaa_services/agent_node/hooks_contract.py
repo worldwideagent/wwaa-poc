@@ -48,6 +48,7 @@ HOOKS_PORT = 7900
 HOOKS_NETWORK = "hooks"
 HOOKS_ENV_VAR = "WWAA_DEMO_HOOKS"
 
+KNOWN_NODE_FAULTS: tuple[str, ...] = ("drop_ack_once", "pause_status_follower")
 NodeFaultName = Literal["drop_ack_once", "pause_status_follower"]
 
 
@@ -58,9 +59,21 @@ def demo_hooks_enabled(env: dict[str, str] | None = None) -> bool:
 
 
 class NodeFaultRequest(_StrictServiceModel):
-    """Request to toggle one closed demo fault on an agent node."""
+    """Request to toggle one demo fault on an agent node (ruling 17).
 
-    fault: NodeFaultName
+    Carries ``fault`` as a plain identifier; the closed list of known node fault
+    names is ``drop_ack_once`` and ``pause_status_follower``. Any unknown fault
+    identifier is refused with HTTP 404 ``application/problem+json``
+    (``code="NOT_FOUND"``).
+    """
+
+    fault: IdentStr = Field(
+        description=(
+            "Demo fault identifier. Known names: 'drop_ack_once', "
+            "'pause_status_follower'. An unknown fault name answers HTTP 404 "
+            "application/problem+json with code='NOT_FOUND' (ruling 17)."
+        ),
+    )
     active: bool = True
     reason: str | None = Field(default=None, max_length=256)
 
@@ -254,7 +267,10 @@ def create_node_hooks_router(backend: NodeHooksBackend) -> APIRouter:
     """Create the ``/demo/v1`` router for node fault hooks (port 7900, ``hooks`` network)."""
     router = APIRouter(prefix="/demo/v1")
     auth = _make_hooks_auth(backend)
-    errors = _hooks_error_responses(400, 401, 409, 501, 503)
+    errors = _hooks_error_responses(400, 401, 404, 409, 501, 503)
+    errors[404]["description"] = (
+        "Unknown demo hook fault name; answered with problem+json code='NOT_FOUND' (ruling 17)."
+    )
 
     @router.post(
         "/faults",
@@ -267,6 +283,10 @@ def create_node_hooks_router(backend: NodeHooksBackend) -> APIRouter:
         body: NodeFaultRequest,
         idempotency_key: str = Depends(_require_idempotency_key),
     ) -> NodeFaultResponse:
+        if body.fault not in KNOWN_NODE_FAULTS:
+            raise ServiceProblemError.not_found(
+                f"unknown demo hook fault {body.fault!r}; known faults: {', '.join(KNOWN_NODE_FAULTS)}"
+            )
         return await _invoke(backend.trigger_node_fault, body, idempotency_key=idempotency_key)
 
     @router.get(
@@ -499,6 +519,7 @@ __all__ = [
     "HOOKS_ENV_VAR",
     "HOOKS_NETWORK",
     "HOOKS_PORT",
+    "KNOWN_NODE_FAULTS",
     "ClockAdvanceRequest",
     "ClockAdvanceResponse",
     "HooksLogResponse",

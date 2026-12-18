@@ -71,7 +71,7 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 
 | Method | Path | Network & Port | Caller | Body | Result | First Milestone |
 |---|---|---|---|---|---|---|
-| `POST` | `/demo/v1/faults` | `hooks:7900` | `scenario-runner` | Header `Idempotency-Key`; `NodeFaultRequest` (`fault` in closed set `drop_ack_once \| pause_status_follower`, `active`, optional `reason`) | `NodeFaultResponse` (`recorded_seq`, `node_id`, `fault`, `active`, `recorded_epoch`) | M1 |
+| `POST` | `/demo/v1/faults` | `hooks:7900` | `scenario-runner` | Header `Idempotency-Key`; `NodeFaultRequest` (`fault: IdentStr`, known names `drop_ack_once \| pause_status_follower`, `active`, optional `reason`) | `NodeFaultResponse` (`recorded_seq`, `node_id`, `fault`, `active`, `recorded_epoch`); unknown fault name answers HTTP `404` `problem+json` (`code="NOT_FOUND"`, ruling 17) | M1 |
 | `GET` | `/demo/v1/log` | `hooks:7900` | `scenario-runner` | — | `HooksLogResponse` (`service_id`, `entries[]`) | M1 |
 
 ### 4b. Sequencer Clock Hook (`hooks_sequencer.v1.openapi.json`)
@@ -92,7 +92,7 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 | Method | Path | Network & Port | Caller | Body / Query | Result | First Milestone |
 |---|---|---|---|---|---|---|
 | `GET` | `/healthz` | `mesh:7200` | Compose probe, mesh services | — | `SequencerHealthResponse` (`current_epoch`, `latest_checkpoint_seq`, `validator_set_digest`, `threshold`) | M1 |
-| `POST` | `/ledger/v1/ops` | `mesh:7200` | Agent nodes, `watchtower` | Header `Idempotency-Key`; `LedgerOpRequest` (`operation_id`, `wwap.envelope`, `await_finality`, `wait_ms`) | `LedgerOpResponse` (`status: ACCEPTED\|FINAL\|REJECTED`, `reason_codes`, `tx_id`, `vouch.receipt`, `checkpoint_seq`, `inclusion_proof`, `replayed`) | M1 |
+| `POST` | `/ledger/v1/ops` | `mesh:7200` | Agent nodes, `watchtower` | Header `Idempotency-Key`; `LedgerOpRequest` (`operation_id`, `wwap.envelope`, optional `evidence: list[LedgerEvidenceItem]`, `await_finality`, `wait_ms`) | `LedgerOpResponse` (`status: ACCEPTED\|FINAL\|REJECTED`, `reason_codes`, `tx_id`, `vouch.receipt`, `checkpoint_seq`, `inclusion_proof`, `replayed`) | M1 |
 | `POST` | `/ledger/v1/policy-updates` | `mesh:7200` | `owner-console` | Header `Idempotency-Key`; `PolicyUpdateRequest` (`auth.policy_update` or `client.rebind`, `signature.block`, optional `new_keyset` & `new_keys`) | `PolicyUpdateResponse` (`status`, `policy_state`, `unresolved_effects_digest`, `checkpoint_seq`; CAS mismatch -> HTTP 409 `POLICY_EPOCH_CAS_CONFLICT`) | M3 (rebind), M4 (epoch bump) |
 | `GET` | `/wwap/v1/operations/{operation_id}` | `mesh:7200` | Agent nodes | — | `LedgerOperationStatusResponse` (`status`, `stage`, `receipt`, `checkpoint_seq`, `inclusion_proof`) | M1 |
 | `GET` | `/ledger/v1/status/{account_id}` | `mesh:7200` | Agent nodes, `owner-console` | — | `AccountStatusResponse` (`account.policy_state`, `keyset`, `keys`, `delegate_bindings`, `active_writer_fence`, `observed_epoch`, `max_status_age`, `checkpoint_seq`, `checkpoint_digest`, `execution_domain_digest`, `validator_set_digest`; `.to_account_state_snapshot()` & `.to_policy_watermark()`) | M1 |
@@ -171,3 +171,50 @@ All round 4 contract updates are strictly **additive** (no existing route, model
 ### 9d. Amendment 1 Validator Vote Enforcement (`tests/protocol/service_contracts/test_ledger_contracts.py`)
 
 - Updated test-profile `validator.signature` fixtures to include `signing_profile="test-128f"` per Ruling 7 / Amendment 1, and added a negative test verifying that an unmarked `slh-dsa-shake-128f` vote is refused by `FinalizedCheckpointView`, `ValidatorProposalResponse`, and `POST /validator/v1/finals`.
+
+---
+
+## 10. Additions in round 5
+
+All round 5 contract updates are strictly **additive** (no existing route, request field, or status disappeared or changed meaning; every OpenAPI/route snapshot and SDK file was regenerated via `tools/gen_sdk.py` and `tools/gen_service_openapi.py`).
+
+### 10a. Node-Supplied Display Amount Twins (`api_contract.py`, Ruling 17)
+
+- **Format:** Every response model carrying a micro-unit amount `<f>` now carries a required sibling `<f>_display: DisplayAmountStr` matching `^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$`: the exact non-negative decimal value with all six decimal places, a single ASCII space, and the asset's display label from the registry (`KNC` for `knc:fixture:wwaa-poc`), with no rounding and no thousands separator (for example `500.391598 KNC` and `0.000000 KNC`).
+- **Authoritative protocol formatter:** Contract models validate the wire shape only and do not format amounts. Real protocol services must produce every `<f>_display` value with `wwaa_core.canonical.format_display(amount: int, asset_id: str) -> str` (change request filed to package `0B` because `wwaa_core.canonical` currently exports `format_amount` only).
+- **Request models stay untouched:** `ProtocolTermsInput`, `TermsFeeLine`, `TermsHoldLine`, `TermsRightsDependency`, `AssetLimitView`, and `ActionLimitView` remain input-only models without `_display` fields so applications never format amounts. Dedicated response view models (`PinnedProtocolTermsView`, `TermsFeeLineView`, `TermsHoldLineView`, `TermsRightsDependencyView`, `MandateAssetLimitView`, `MandateActionLimitView`) carry the required `_display` twins on responses.
+- **Complete list of added `<f>_display` fields (25 fields across 12 response models):**
+  - `MoneyAmount.amount_display`
+  - `TermsFeeLineView.amount_display`
+  - `TermsHoldLineView.amount_display`
+  - `TermsRightsDependencyView.fee_display`
+  - `PinnedProtocolTermsView.price_display`
+  - `TermsHoldPreview.principal_amount_display`, `carry_amount_display`, `locked_amount_display`
+  - `MandateAssetLimitView.max_amount_display`
+  - `MandateActionLimitView.max_amount_display`
+  - `BudgetBreakdown.limit_amount_display`, `spent_amount_display`, `held_amount_display`, `unknown_amount_display`, `remaining_amount_display`
+  - `BalanceEntry.booked_display`, `live_display`
+  - `FrozenSliceView.amount_display`
+  - `HoldEntry.principal_amount_display`, `carry_amount_display`, `locked_amount_display`, `live_amount_display`
+  - `DisputeNoticeProjection.disputed_amount_display`
+  - `AllocationLeg.amount_display`
+  - `AllocationResponse.gross_amount_display`
+
+### 10b. Unknown Demo Hook Name Answers 404 (`hooks_contract.py`, Ruling 17)
+
+- `NodeFaultRequest.fault` is now a plain `IdentStr` (known names remain documented in `KNOWN_NODE_FAULTS = ("drop_ack_once", "pause_status_follower")` and `NodeFaultName`).
+- `POST /demo/v1/faults` documents HTTP `404` `application/problem+json` with `code="NOT_FOUND"` for any unknown fault identifier (malformed non-identifier values still return HTTP `400` `SCHEMA_INVALID`). Regenerated `protocol/schemas/openapi/hooks_node.v1.openapi.json`.
+
+### 10c. Self-Authenticating Evidence on `LedgerOpRequest` (`ledger_node/contract.py`, Ruling 15 & Amendment 4)
+
+- Added `LedgerEvidenceItem(record_type, body)` accepting only frozen core records (`wwap.envelope` of type `obs.cosigned`, co-signed `obs.statement` with `len(att) >= 2`, or `equivocation.evidence`; standalone `obs.cosigned`; standalone Amendment-4 `equivocation.evidence` validated via `wwaa_core.types.validate`).
+- Added optional `LedgerOpRequest.evidence: list[LedgerEvidenceItem] = []` (max 32). Documented that submitting an unsigned `vouch.instruction` (`HOLD_SETTLE`, `att: []`) together with co-signed observation `evidence` and no new delegate signature is how a co-signed observation settles a hold (Ruling 15, "One place asks the delegate signer"). Regenerated `protocol/schemas/openapi/ledger_sequencer.v1.openapi.json`.
+
+### 10d. Amendment 5 Reason Codes & Inspector Published Route Snapshot
+
+- Verified `OPERATION_ID_MISMATCH` and `APPROVAL_CONSUMED` appear across every service OpenAPI snapshot, the Local Agent API snapshot, and `wwaa_app_sdk.ReasonCode`.
+- Extended `tools/gen_service_openapi.py` to export and drift-check `protocol/schemas/openapi/inspector_pages.v1.routes.json` (schema `wwaa-poc/inspector.routes/1`, listing every live inspector `GET` route's `method`, `path`, `name`, and `content_type`, plus `/static` mount and `docs_disabled: true`) directly from `wwaa_services.inspector.app.create_app`.
+
+### 10e. Stub Node Display Twins (`tests/stubnode/`)
+
+- Every recorded response in `tests/stubnode/act1.py` and `tests/stubnode/server.py` (payer and provider personas, budgets, balances, holds, pinned terms, exposures, allocations, and dispute projections) now serves exact `<f>_display` values verified by an exhaustive recursive SDK test.
