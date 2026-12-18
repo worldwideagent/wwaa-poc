@@ -86,6 +86,7 @@ HOOKS_TOKEN_SERVICES = {
 CONTROL_TOKEN_SERVICES = {"scenario-runner"}
 HOOKS_TOKEN_EXPR = "${WWAA_HOOKS_TOKEN:-}"
 DEMO_HOOKS_EXPR = "${WWAA_DEMO_HOOKS:-0}"
+INSPECTOR_ORIGIN_EXPR = "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}"
 _MODULE_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
@@ -249,6 +250,9 @@ def validate_manifest(manifest):
             for req_key in ("WWAA_NODE_URL", "WWAA_APP_TOKEN_FILE", "WWAA_PUBLIC_ORIGIN"):
                 if not str(senv.get(req_key) or "").strip():
                     bad("%s missing required application env %s" % (name, req_key))
+            if name == "wwaaa-client-app":
+                if str(senv.get("WWAA_INSPECTOR_ORIGIN") or "") != INSPECTOR_ORIGIN_EXPR:
+                    bad("%s must set WWAA_INSPECTOR_ORIGIN=%s" % (name, INSPECTOR_ORIGIN_EXPR))
     if services.get("vol-init", {}).get("cap_add") != ["CHOWN", "FOWNER", "FSETID"]:
         bad("vol-init capabilities are not CHOWN, FOWNER and FSETID only")
     if by_milestone != MILESTONES:

@@ -14,12 +14,18 @@ Coordinates:
 - Delivering signed results back to the owner's node (and, when configured,
   policy updates to the ledger sequencer) and recording every outcome in the
   append-only local ``OutcomeAuditLog``.
+
+Signed deliveries (``POST /owner/v1/approvals`` and policy-update submission)
+use ``signed_delivery_timeout``. The node answers only after ledger finality,
+which is longer than the read timeout. A delivery timeout is recorded as
+``UNCONFIRMED``: the cold device has signed, and the node has not confirmed.
 """
 
 from __future__ import annotations
 
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -189,6 +195,15 @@ def build_signed_context(
 
 
 _build_signed_context = build_signed_context
+
+
+class _SignedDeliveryTimeout(ConsoleProblemError):
+    """A signed approval POST exceeded ``signed_delivery_timeout``.
+
+    Decline deliveries keep the ordinary problem response. An approval timeout
+    is not a refusal: the cold device has signed and the node may still be
+    waiting for the ledger.
+    """
 
 
 class OwnerConsoleService:
@@ -803,8 +818,10 @@ class OwnerConsoleService:
         it on every cold-device signing call.
 
         Finding 11: once the cold device signs, every outcome (``APPROVED``,
-        ``SIGNATURE_VERIFY_FAILED``, ``SUBMISSION_FAILED``, ``DELIVERY_FAILED``)
-        is recorded in the append-only outcome log without secrets or signature bytes.
+        ``UNCONFIRMED``, ``SIGNATURE_VERIFY_FAILED``, ``SUBMISSION_FAILED``,
+        ``DELIVERY_FAILED``) is recorded in the append-only outcome log without
+        secrets or signature bytes. ``UNCONFIRMED`` means the signature was
+        made and the node had not answered before the delivery timeout.
         """
         if not isinstance(verified_card, VerifiedApprovalCard):
             raise TypeError("approve_request requires a VerifiedApprovalCard instance")
@@ -914,6 +931,43 @@ class OwnerConsoleService:
         sig_len = len(cold_res.signature)
         owner_sig_count, total_sig_count = self._read_cold_counters(card.account_id)
 
+        def _finish_unconfirmed(ledger_status: str | None) -> ApprovalOutcomeResult:
+            entry = self.audit_log.append(
+                approval_request_digest=card.approval_request_digest,
+                kind=card.kind,
+                account_id=card.account_id,
+                node_id=card.node_id,
+                outcome="UNCONFIRMED",
+                canonical_payload_digest=card.canonical_payload_digest,
+                signed_record_type=card.signed_record_type,
+                cold_root_key_id=cold_res.key_id,
+                signature_len=sig_len,
+                cold_audit_seq=cold_res.audit_seq,
+                cold_owner_sig_count=owner_sig_count,
+                reason_code=ReasonCode.VERIFICATION_UNAVAILABLE.value,
+                logical_epoch=card.current_epoch,
+            )
+            return ApprovalOutcomeResult(
+                approval_request_digest=card.approval_request_digest,
+                kind=card.kind,
+                kind_title=card.kind_title,
+                account_id=card.account_id,
+                node_id=card.node_id,
+                outcome="UNCONFIRMED",
+                canonical_payload_digest=card.canonical_payload_digest,
+                signed_record_type=card.signed_record_type,
+                cold_root_key_id=cold_res.key_id,
+                signature_suite=SUITE_SLH_DSA_128S,
+                signature_len=sig_len,
+                cold_audit_seq=cold_res.audit_seq,
+                cold_owner_sig_count=owner_sig_count,
+                cold_total_sig_count=total_sig_count,
+                console_audit_seq=entry.seq,
+                node_ack_status="UNCONFIRMED",
+                node_verified_cold_key_id=None,
+                ledger_policy_status=ledger_status,
+            )
+
         def _log_post_sign_failure(outcome_label: str, reason_code: str) -> None:
             self.audit_log.append(
                 approval_request_digest=card.approval_request_digest,
@@ -964,14 +1018,15 @@ class OwnerConsoleService:
             and card.signed_record_type in {"auth.policy_update", "client.rebind"}
         ):
             try:
-                pu_resp = self.sequencer_client.submit_policy_update(
-                    PolicyUpdateRequest(
-                        record_type=card.signed_record_type,  # type: ignore[arg-type]
-                        body=card.signed_record,
-                        signature=sig_block,
-                    ),
-                    idempotency_key=f"ledger-{idempotency_key}",
-                )
+                with self._signed_delivery_timeout(self.sequencer_client):
+                    pu_resp = self.sequencer_client.submit_policy_update(
+                        PolicyUpdateRequest(
+                            record_type=card.signed_record_type,  # type: ignore[arg-type]
+                            body=card.signed_record,
+                            signature=sig_block,
+                        ),
+                        idempotency_key=f"ledger-{idempotency_key}",
+                    )
                 ledger_policy_status = pu_resp.status
                 if pu_resp.status == "REJECTED":
                     reason = (
@@ -998,6 +1053,8 @@ class OwnerConsoleService:
                     reason_codes=exc.reason_codes,
                     retryable=exc.retryable,
                 ) from exc
+            except httpx.TimeoutException:
+                return _finish_unconfirmed(None)
             except httpx.HTTPError as exc:
                 _log_post_sign_failure(
                     "SUBMISSION_FAILED",
@@ -1022,6 +1079,8 @@ class OwnerConsoleService:
         )
         try:
             ack = self._deliver_to_node(card.node_id, submission, idempotency_key=idempotency_key)
+        except _SignedDeliveryTimeout:
+            return _finish_unconfirmed(ledger_policy_status)
         except ConsoleProblemError as exc:
             _log_post_sign_failure(
                 "DELIVERY_FAILED",
@@ -1293,7 +1352,8 @@ class OwnerConsoleService:
                 reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
             )
         try:
-            return client.submit_owner_approval(submission, idempotency_key=idempotency_key)
+            with self._signed_delivery_timeout(client):
+                return client.submit_owner_approval(submission, idempotency_key=idempotency_key)
         except ServiceClientError as exc:
             raise ConsoleProblemError(
                 status=exc.status_code if 400 <= exc.status_code < 600 else 503,
@@ -1302,6 +1362,25 @@ class OwnerConsoleService:
                 detail=exc.detail,
                 reason_codes=exc.reason_codes,
                 retryable=exc.retryable,
+            ) from exc
+        except httpx.TimeoutException as exc:
+            detail = f"Timed out waiting for node {node_id} to confirm the signed decision: {exc}"
+            if submission.outcome == "APPROVED":
+                raise _SignedDeliveryTimeout(
+                    status=503,
+                    code="VERIFICATION_UNAVAILABLE",
+                    title="Signed Delivery Unconfirmed",
+                    detail=detail,
+                    reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                    retryable=True,
+                ) from exc
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Owner Node Delivery Failed",
+                detail=f"Failed to deliver approval to node {node_id}: {exc}",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                retryable=True,
             ) from exc
         except httpx.HTTPError as exc:
             raise ConsoleProblemError(
@@ -1312,6 +1391,26 @@ class OwnerConsoleService:
                 reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
                 retryable=True,
             ) from exc
+
+    @contextmanager
+    def _signed_delivery_timeout(self, client: object) -> Iterator[None]:
+        """Apply ``signed_delivery_timeout`` for one delivery, then restore.
+
+        ``OwnerClient`` and ``SequencerClient`` (package 0S) take one timeout
+        for every call. Reads must keep ``http_timeout``. Those clients do not
+        accept a per-call timeout, so the httpx client they hold is adjusted
+        for this call only and put back, including when the call times out.
+        """
+        http = getattr(client, "_http", None)
+        if not isinstance(http, httpx.Client):
+            yield
+            return
+        previous = http.timeout
+        http.timeout = self.config.signed_delivery_timeout
+        try:
+            yield
+        finally:
+            http.timeout = previous
 
     def health_summary(self) -> dict[str, Any]:
         """Return non-secret liveness details for ``GET /healthz``."""

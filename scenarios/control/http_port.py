@@ -7,8 +7,11 @@ Speaks the frozen hooks contract (``hooks_sequencer.v1`` and ``hooks_node.v1``):
   has none. 404 means the listener mounted no routes (controls off). 401
   raises ``ControlPortError('control token rejected')``.
 - ``POST {sequencer}/demo/v1/clock/advance`` with ``Idempotency-Key``
-  ``ctrl-clock-<uuid4 hex>``. The journal reference is the response ``tx_id``
-  and ``checkpoint_seq``. The clock response has no ``ledger_journal_ref``.
+  ``ctrl-clock-<uuid4 hex>``. When the response carries ``checkpoint_seq``,
+  the journal reference is ``Ledger block #<checkpoint_seq>`` and the
+  ``tx_id`` (``sys:clock:`` on the real ledger) is kept beside it for the
+  page to disclose. A null ``checkpoint_seq`` leaves the reference as the
+  ``tx_id`` alone. The clock response has no ``ledger_journal_ref``.
 - ``POST {node}/demo/v1/faults`` with an ``Idempotency-Key`` and body
   ``{"fault": "drop_ack_once", "active": true}``. The recorded fields are
   ``recorded_seq``, ``node_id``, ``fault``, ``active`` and ``recorded_epoch``.
@@ -197,6 +200,7 @@ class HttpControlPort:
         ok: bool,
         recorded_at: str,
         ledger_journal_ref: str,
+        ledger_tx_id: str | None = None,
     ) -> None:
         self._seq += 1
         self._journal.append(
@@ -209,16 +213,23 @@ class HttpControlPort:
                 result=result,
                 ok=ok,
                 ledger_journal_ref=ledger_journal_ref,
+                ledger_tx_id=ledger_tx_id,
             )
         )
 
-    def _clock_journal_ref(self, data: dict[str, Any], tx_id: str) -> str:
-        """Show the frozen tx_id and checkpoint_seq. Do not invent a ledger id."""
+    def _clock_journal_ref(self, data: dict[str, Any], tx_id: str) -> tuple[str, str | None]:
+        """Return ``(visible ref, tx id for the disclosure)``.
+
+        The visible ref is the checkpoint the hook reported, as a ledger block
+        number. The tx id is not invented and is not folded into that label.
+        Without a checkpoint there is no block number, so the tx id is the
+        whole reference.
+        """
         checkpoint = data.get("checkpoint_seq")
         if checkpoint is None:
-            return tx_id
-        _index_int(checkpoint, "checkpoint_seq")
-        return f"{tx_id} checkpoint_seq={checkpoint}"
+            return tx_id, None
+        sequence = _index_int(checkpoint, "checkpoint_seq")
+        return f"Ledger block #{sequence}", tx_id
 
     def get_snapshot(self) -> ControlSnapshot:
         """Read ``GET /demo/v1/log`` on the sequencer hook listener.
@@ -279,7 +290,7 @@ class HttpControlPort:
         tx_id = _ident(_require(data, "tx_id"), "tx_id")
         if new_epoch < previous_epoch:
             raise ControlPortError("Sequencer hook reported a backwards epoch; refusing.")
-        ledger_ref = self._clock_journal_ref(data, tx_id)
+        ledger_ref, ledger_tx_id = self._clock_journal_ref(data, tx_id)
         recorded_at = f"epoch {new_epoch}"
         self._clock = self._clock.model_copy(
             update={"epoch": new_epoch, "last_advanced_at": recorded_at}
@@ -292,6 +303,7 @@ class HttpControlPort:
             ok=True,
             recorded_at=recorded_at,
             ledger_journal_ref=ledger_ref,
+            ledger_tx_id=ledger_tx_id,
         )
         return ClockAdvanceResult(
             previous_epoch=previous_epoch,
