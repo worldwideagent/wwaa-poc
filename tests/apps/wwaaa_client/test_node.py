@@ -473,6 +473,8 @@ def test_guest_act1_through_the_pages() -> None:
         assert receipt.net_cost is not None
         assert receipt.net_cost.route == "GET /agent/v1/events"
         labelled = {line.label: line.amount for line in receipt.amounts + receipt.held}
+        amount_labels = [line.label for line in receipt.amounts]
+        assert len(amount_labels) == len(set(amount_labels))
         primary = "principal_amount " + act1.ACT1_HOLD_PRIMARY_ID
         assert labelled[primary].amount == act1.ACT1_PRIMARY_PRINCIPAL
         assert labelled["carry_amount " + act1.ACT1_HOLD_PRIMARY_ID].amount == act1.ACT1_PRIMARY_CARRY
@@ -538,6 +540,19 @@ def test_guest_act1_through_the_pages() -> None:
                     assert line.amount == event.payload[field]
                     assert line.route == "GET /agent/v1/events"
                     assert line.pointer == f"/events/{index}/payload/{field}_display"
+                # The event repeats principal and locked. Those figures stay on the hold row.
+                for field in ("principal_amount", "locked_amount"):
+                    display = event.payload.get(field + "_display")
+                    assert isinstance(display, str)
+                    event_pointer = f"/events/{index}/payload/{field}_display"
+                    held_line = labelled[f"{field} {hold_id}"]
+                    assert held_line.display == display
+                    assert held_line.route == "GET /agent/v1/holds"
+                    assert held_line.pointer != event_pointer
+                    assert all(
+                        line.amount.pointer != event_pointer
+                        for line in receipt.amounts + receipt.fee_lines + receipt.held
+                    )
             allocation = side.get_allocation(act1.ACT1_ALLOCATION_DIGEST)
             assert [line.amount.display for line in receipt.fee_lines] == [
                 allocation.gross_amount_display,
@@ -558,6 +573,8 @@ def test_guest_act1_through_the_pages() -> None:
             for index, row in enumerate(node_holds):
                 assert labelled["principal_amount " + row.hold_id].display == row.principal_amount_display
                 assert labelled["principal_amount " + row.hold_id].pointer == f"/holds/{index}/principal_amount_display"
+                assert labelled["locked_amount " + row.hold_id].display == row.locked_amount_display
+                assert labelled["locked_amount " + row.hold_id].pointer == f"/holds/{index}/locked_amount_display"
                 assert labelled["live_amount " + row.hold_id].display == row.live_amount_display
             pays = [
                 item

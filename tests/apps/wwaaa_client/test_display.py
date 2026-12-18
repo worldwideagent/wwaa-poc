@@ -19,7 +19,7 @@ from test_node import _LISTING, _bind, _op_id, _settings
 from wwaa_app_sdk import load_openapi_snapshot
 from wwaaa_client.app import create_app
 
-from tests.stubnode import build_act1_stub_node
+from tests.stubnode import act1, build_act1_stub_node
 
 # Digits, a decimal point and six places, optionally followed by KNC.
 _AMOUNT_TEXT = re.compile(r"(?<![0-9])(?:0|[1-9][0-9]{0,19})\.[0-9]{6}(?: KNC)?(?![0-9A-Za-z])")
@@ -225,6 +225,134 @@ def test_amount_templates_mark_the_node_display_string() -> None:
         assert "show_money" not in text
 
 
+def _marked_figures(html: str) -> list[tuple[str, str, str]]:
+    """Each marked amount as (display, route, pointer), in page order."""
+    parser = _PageAmounts()
+    parser.feed(html)
+    parser.close()
+    figures: list[tuple[str, str, str]] = []
+    for attrs, text in parser.markers:
+        display = attrs["data-wwaa-amount"]
+        assert text == display
+        figures.append((display, attrs["data-wwaa-node-route"], attrs["data-wwaa-node-pointer"]))
+    return figures
+
+
+def _shown_amount(payload: dict[str, object], field: str) -> str | None:
+    """A payload display twin, only when the integer string is present too."""
+    digits = payload.get(field)
+    shown = payload.get(field + "_display")
+    if isinstance(digits, str) and isinstance(shown, str) and shown != "":
+        return shown
+    return None
+
+
+def _act1_receipt_figures(stub: object, operation_id: str) -> list[tuple[str, str, str]]:
+    """Receipt figures, each from the route the page read.
+
+    Principal and locked are the hold row from ``GET /agent/v1/holds``. The
+    settlement ``hold.updated`` repeats those same amounts. The page shows
+    each once, from the hold row. Payee, demurrage, rebate and returned exist
+    only on that event.
+    """
+    operation = _fetch(stub, "GET", "/agent/v1/operations/" + operation_id)
+    feed = _fetch(stub, "GET", "/agent/v1/events")
+    holds_doc = _fetch(stub, "GET", "/agent/v1/holds")
+    events = feed["events"]
+    holds = holds_doc["holds"]
+    assert isinstance(events, list)
+    assert isinstance(holds, list)
+    term = operation.get("term_cid")
+    finals = [
+        (index, event)
+        for index, event in enumerate(events)
+        if isinstance(event, dict)
+        and event.get("kind") == "receipt.final"
+        and (
+            event.get("operation_id") == operation_id
+            or (isinstance(term, str) and event.get("term_cid") == term)
+        )
+    ]
+    assert finals
+    named = [item for item in finals if item[1].get("operation_id") == operation_id]
+    final_index, final = named[-1] if named else finals[-1]
+    settlement_id = final.get("operation_id")
+    figures: list[tuple[str, str, str]] = []
+    hold_route = "GET /agent/v1/holds"
+    for index, row in enumerate(holds):
+        assert isinstance(row, dict)
+        if not isinstance(term, str) or row.get("term_cid") != term:
+            continue
+        for name in ("principal_amount", "carry_amount", "locked_amount", "live_amount"):
+            shown = row[name + "_display"]
+            assert isinstance(shown, str) and shown != ""
+            figures.append((shown, hold_route, "/holds/" + str(index) + "/" + name + "_display"))
+    net_cost: tuple[str, str, str] | None = None
+    for index, event in enumerate(events):
+        assert isinstance(event, dict)
+        body = event.get("payload")
+        if not isinstance(body, dict):
+            body = {}
+        kind = event.get("kind")
+        if (
+            kind == "hold.updated"
+            and isinstance(settlement_id, str)
+            and event.get("operation_id") == settlement_id
+        ):
+            for field in ("payee_amount", "demurrage", "rebate", "returned"):
+                shown = _shown_amount(body, field)
+                if shown is None:
+                    continue
+                pointer = "/events/" + str(index) + "/payload/" + field + "_display"
+                figures.append((shown, "GET /agent/v1/events", pointer))
+        elif kind == "receipt.final" and index == final_index:
+            payee = _shown_amount(body, "payee_amount")
+            if payee is not None:
+                pointer = "/events/" + str(index) + "/payload/payee_amount_display"
+                figures.append((payee, "GET /agent/v1/events", pointer))
+            payer = _shown_amount(body, "payer_net_cost")
+            if payer is not None:
+                pointer = "/events/" + str(index) + "/payload/payer_net_cost_display"
+                net_cost = (payer, "GET /agent/v1/events", pointer)
+        elif kind == "notice.acceptance" and isinstance(term, str) and event.get("term_cid") == term:
+            cap = _shown_amount(body, "max_total")
+            if cap is not None:
+                pointer = "/events/" + str(index) + "/payload/max_total_display"
+                figures.append((cap, "GET /agent/v1/events", pointer))
+    assert isinstance(settlement_id, str)
+    settled = _fetch(stub, "GET", "/agent/v1/operations/" + settlement_id)
+    receipts = settled.get("receipts")
+    assert isinstance(receipts, list) and receipts
+    first_receipt = receipts[0]
+    assert isinstance(first_receipt, dict)
+    digest = first_receipt.get("allocation_digest")
+    assert isinstance(digest, str)
+    allocation = _fetch(stub, "GET", "/agent/v1/allocations/" + digest)
+    alloc_route = "GET /agent/v1/allocations/" + digest
+    gross = allocation["gross_amount_display"]
+    assert isinstance(gross, str)
+    figures.append((gross, alloc_route, "/gross_amount_display"))
+    legs = allocation["legs"]
+    assert isinstance(legs, list)
+    for index, leg in enumerate(legs):
+        assert isinstance(leg, dict)
+        shown = leg["amount_display"]
+        assert isinstance(shown, str)
+        figures.append((shown, alloc_route, "/legs/" + str(index) + "/amount_display"))
+    exposure = operation.get("exposure")
+    assert isinstance(exposure, list) and exposure
+    first_exposure = exposure[0]
+    assert isinstance(first_exposure, dict)
+    shown_exposure = first_exposure["amount_display"]
+    assert isinstance(shown_exposure, str)
+    figures.append(
+        (shown_exposure, "GET /agent/v1/operations/" + operation_id, "/exposure/0/amount_display")
+    )
+    assert net_cost is not None
+    figures.append(net_cost)
+    return figures
+
+
 def _settlement_markers(html: str) -> tuple[list[str], list[str]]:
     """Event-payload field names and allocation pointers marked on one page."""
     parser = _PageAmounts()
@@ -291,6 +419,36 @@ def test_act1_pages_show_only_marked_node_display_strings() -> None:
         assert "/legs/0/amount_display" in allocation_pointers
         assert "/legs/4/amount_display" in allocation_pointers
         assert "display string not supplied by node" not in receipt.text.casefold()
+        figures = _marked_figures(receipt.text)
+        event_repeats = [
+            pointer
+            for _shown, _route, pointer in figures
+            if pointer.endswith("/payload/principal_amount_display")
+            or pointer.endswith("/payload/locked_amount_display")
+        ]
+        assert event_repeats == []
+        listed = _fetch(stub, "GET", "/agent/v1/holds")["holds"]
+        assert isinstance(listed, list)
+        primary_at = next(
+            index
+            for index, row in enumerate(listed)
+            if isinstance(row, dict) and row.get("hold_id") == act1.ACT1_HOLD_PRIMARY_ID
+        )
+        secondary_at = next(
+            index
+            for index, row in enumerate(listed)
+            if isinstance(row, dict) and row.get("hold_id") == act1.ACT1_HOLD_SECONDARY_ID
+        )
+        hold_pointers = {
+            pointer
+            for _shown, route, pointer in figures
+            if route == "GET /agent/v1/holds"
+        }
+        assert "/holds/" + str(primary_at) + "/principal_amount_display" in hold_pointers
+        assert "/holds/" + str(primary_at) + "/locked_amount_display" in hold_pointers
+        assert "/holds/" + str(secondary_at) + "/principal_amount_display" in hold_pointers
+        assert "/holds/" + str(secondary_at) + "/locked_amount_display" in hold_pointers
+        assert figures == _act1_receipt_figures(stub, op_id)
         take("wallet-settled", client.get("/wallet").text)
     assert counts["mandate"] == 2
     assert counts["wallet-before"] == 2
@@ -303,5 +461,4 @@ def test_act1_pages_show_only_marked_node_display_strings() -> None:
     assert counts["wallet-open"] == 4
     assert counts["access"] == 0
     assert counts["checkout"] == 0
-    assert counts["receipt"] == 21
     assert counts["wallet-settled"] == 4
