@@ -44,7 +44,11 @@ from wwaa_ledger.state import substate_digests
 
 from wwaa_services.bootstrap.genesis import Genesis, GenesisError
 from wwaa_services.bootstrap.genesis import load as load_genesis
-from wwaa_services.ledger_node.config import ValidatorConfig, install_json_request_logging
+from wwaa_services.ledger_node.config import (
+    ValidatorConfig,
+    async_threadpool_backend,
+    install_json_request_logging,
+)
 from wwaa_services.ledger_node.contract import (
     LedgerProblemError,
     ValidatorFinalRequest,
@@ -97,7 +101,11 @@ class ValidatorService:
         genesis: Genesis | None = None,
     ) -> None:
         self.config = config
+        # Lock ordering is strictly ``_lock`` before ``_state_lock``.
+        # ``_lock`` serialises proposal/final writes; ``_state_lock`` guards SQLite and health
+        # flags and is released across SLH-DSA signing so ``GET /healthz`` never stalls (TMO-07).
         self._lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         self.keystore = ValidatorKeystore(
             validator_id=config.validator_id,
@@ -143,7 +151,7 @@ class ValidatorService:
             cached_journal.close()
 
     def close(self) -> None:
-        with self._lock:
+        with self._lock, self._state_lock:
             self._clear_staged_cache_locked()
             self._journal.close()
             self._vote_store.close()
@@ -166,7 +174,7 @@ class ValidatorService:
 
     def create_app(self) -> FastAPI:
         """Create the validator FastAPI app via the frozen contract factory."""
-        app = create_validator_app(self)
+        app = create_validator_app(async_threadpool_backend(self))
         return install_json_request_logging(app, service_id=self.validator_id)
 
     def _bind_genesis_locked(self, genesis: Genesis, *, raise_on_error: bool) -> None:
@@ -424,7 +432,7 @@ class ValidatorService:
             self._meta = ReplicaMetadata.from_genesis(genesis)
 
     def get_healthz(self) -> ValidatorHealthResponse:
-        with self._lock:
+        with self._state_lock:
             try:
                 head = self._vote_store.head()
                 head_seq = "0" if head is None else format_index(head.sequence)
@@ -490,7 +498,7 @@ class ValidatorService:
         idempotency_key: str,
     ) -> ValidatorProposalResponse:
         del idempotency_key
-        with self._lock:
+        with self._lock, self._state_lock:
             genesis, meta = self._ensure_genesis_locked()
             # Ruling 21 (T3/U3): read errors (_proposal_storage_error, _final_read_error) report
             # degraded health until the next successful operation of the same kind and NEVER lock a
@@ -719,15 +727,23 @@ class ValidatorService:
                         vote=prior_record.vote,
                     )
 
-                # 7. Sign with real SLH-DSA key and store the completed vote.
-                vote = create_validator_vote(
-                    local_proposed.body,
-                    key_record=self.keystore.key_record,
-                    sign_fn=self.keystore.sign_fn,
-                    validator_id=self.validator_id,
-                    execution_domain_digest=genesis.ledger.execution_domain_digest,
-                    signing_profile=self.signing_profile,
-                )
+                # 7. Sign with real SLH-DSA key OUTSIDE _state_lock so /healthz stays responsive (TMO-07).
+                sign_key_record = self.keystore.key_record
+                sign_fn = self.keystore.sign_fn
+                exec_domain = genesis.ledger.execution_domain_digest
+                profile = self.signing_profile
+                self._state_lock.release()
+                try:
+                    vote = create_validator_vote(
+                        local_proposed.body,
+                        key_record=sign_key_record,
+                        sign_fn=sign_fn,
+                        validator_id=self.validator_id,
+                        execution_domain_digest=exec_domain,
+                        signing_profile=profile,
+                    )
+                finally:
+                    self._state_lock.acquire()
                 try:
                     self._vote_store.store_signed_vote(
                         sequence=seq,
@@ -770,7 +786,7 @@ class ValidatorService:
         idempotency_key: str,
     ) -> ValidatorFinalResponse:
         del idempotency_key
-        with self._lock:
+        with self._lock, self._state_lock:
             genesis, meta = self._ensure_genesis_locked()
             if self._replica_error is not None:
                 try:

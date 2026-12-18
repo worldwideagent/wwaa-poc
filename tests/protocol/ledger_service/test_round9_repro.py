@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import concurrent.futures
+import asyncio
 import json
 import threading
 from typing import Any
@@ -549,3 +549,213 @@ def test_tmo06_final_delivery_after_commit_outside_cut_lock_and_nonblocking_catc
         h3 = ledger.validator_clients["validator-3"].get_healthz()
         assert h3.status == "ok"
         assert h3.head_sequence == "2"
+
+
+def test_tmo07_async_event_loop_serves_reads_and_batches_during_inflight_block(
+    crypto_rig: SessionCryptoRig,
+) -> None:
+    """TMO-07: sequencer, hooks, and validator ASGI apps must not block the event loop during quorum/signing."""
+    with crypto_rig.new_ledger(
+        signing_profile=SigningProfile.TEST_128F,
+        quorum_timeout_ms=25000,
+    ) as ledger:
+        seq_svc = ledger._sequencer  # noqa: SLF001
+        assert seq_svc is not None
+
+        # --- Part A: Sequencer + Hooks shared event loop serves reads while block 1 is gated ---
+        prop1_reached = threading.Event()
+        prop1_release = threading.Event()
+        orig_transports: dict[str, httpx.BaseTransport] = {}
+
+        class _Block1GateTransport(httpx.BaseTransport):
+            def __init__(self, inner: httpx.BaseTransport) -> None:
+                self._inner = inner
+
+            def handle_request(self, request: httpx.Request) -> httpx.Response:
+                if request.url.path == "/validator/v1/proposals":
+                    payload = json.loads(request.content.decode("utf-8"))
+                    if parse_index(payload["body"]["sequence"]) == 1:
+                        prop1_reached.set()
+                        prop1_release.wait()
+                return self._inner.handle_request(request)
+
+        for vid, vclient in seq_svc._validators.items():  # noqa: SLF001
+            orig = vclient._http._transport  # noqa: SLF001
+            orig_transports[vid] = orig
+            vclient._http._transport = _Block1GateTransport(orig)  # noqa: SLF001
+
+        reads_done = threading.Event()
+        watchdog_tripped = threading.Event()
+
+        def _watchdog() -> None:
+            if not reads_done.wait(timeout=30.0):
+                watchdog_tripped.set()
+                prop1_release.set()
+
+        wd = threading.Thread(target=_watchdog, daemon=True)
+        wd.start()
+
+        async def _run_sequencer_loop_check() -> None:
+            async with (
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=ledger.sequencer_app),
+                    base_url="http://ledger-sequencer:7200",
+                ) as seq_async,
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=ledger.hooks_app),
+                    base_url="http://ledger-sequencer:7900",
+                    headers={"Authorization": f"Bearer {ledger.hooks_token}"},
+                ) as hooks_async,
+            ):
+                clk_task = asyncio.create_task(
+                    hooks_async.post(
+                        "/demo/v1/clock/advance",
+                        json={"hours": 1, "reason": "tmo07 block 1"},
+                        headers={"Idempotency-Key": "clk-tmo07-1"},
+                    )
+                )
+                # Wait deterministically until clk_task has reached validator proposal gating;
+                # on buggy code clk_task freezes the event loop so to_thread cannot even start.
+                assert await asyncio.to_thread(prop1_reached.wait, 30.0)
+
+                # All reads on the SAME event loop MUST succeed while block 1 is still gated!
+                r_health, r_cp, r_status, r_log = await asyncio.gather(
+                    seq_async.get("/healthz"),
+                    seq_async.get("/ledger/v1/checkpoints/latest"),
+                    seq_async.get("/ledger/v1/status/sam"),
+                    hooks_async.get("/demo/v1/log"),
+                )
+                reads_done.set()
+                assert not watchdog_tripped.is_set(), (
+                    "event loop was blocked by in-flight write until watchdog released validator gate"
+                )
+                assert not clk_task.done(), "reads must complete BEFORE block 1 is released"
+                assert r_health.status_code == 200
+                assert r_cp.status_code == 200
+                assert r_cp.json()["body"]["sequence"] == "0"
+                assert r_status.status_code == 200
+                assert r_log.status_code == 200
+
+                prop1_release.set()
+                clk_resp = await clk_task
+                assert clk_resp.status_code == 200
+                assert clk_resp.json()["checkpoint_seq"] == "1"
+
+        try:
+            asyncio.run(_run_sequencer_loop_check())
+        finally:
+            prop1_release.set()
+            reads_done.set()
+            wd.join(timeout=2.0)
+            for vid, orig in orig_transports.items():
+                seq_svc._validators[vid]._http._transport = orig  # noqa: SLF001
+
+        assert ledger.wait_for_final_delivery(timeout=15.0)
+
+        # --- Part B: Validator event loop serves /healthz while mid-signature ---
+        v1 = ledger._validators["validator-1"]  # noqa: SLF001
+        v1_sign_entered = threading.Event()
+        v1_sign_release = threading.Event()
+        v1_orig_sign = v1.keystore.sign_fn
+        v1_armed = {"active": True}
+
+        def _v1_gated_sign(suite_id: str, canonical_ctx_bytes: bytes) -> bytes:
+            if v1_armed["active"]:
+                v1_armed["active"] = False
+                v1_sign_entered.set()
+                v1_sign_release.wait()
+            return v1_orig_sign(suite_id, canonical_ctx_bytes)
+
+        v1.keystore.sign_fn = _v1_gated_sign  # type: ignore[method-assign]
+        v1_health_done = threading.Event()
+        v1_watchdog_tripped = threading.Event()
+
+        def _v1_watchdog() -> None:
+            if not v1_health_done.wait(timeout=30.0):
+                v1_watchdog_tripped.set()
+                v1_sign_release.set()
+
+        v1_wd = threading.Thread(target=_v1_watchdog, daemon=True)
+        v1_wd.start()
+
+        # Build a valid proposal for height 2 by advancing clock? Better: capture real proposal 1?
+        # Even simpler: submit proposal 2 via sequencer in a background thread? No, test validator's
+        # own ASGI event loop directly by posting a real proposal on the same event loop as /healthz!
+        # We can reuse archived proposal 0? No, proposal 0 already has a cached vote.
+        # Instead, trigger block 2 through the sequencer while validator-1's transport runs on our
+        # event loop, OR check validator-1's /healthz on its own ASGI app while v1 is signing block 2!
+        # Let's submit block 2 in a thread so v1 enters sign_fn, AND verify /healthz via v1's ASGI app
+        # does not block on v1._lock!
+        v1_prop_thread_result: dict[str, Any] = {}
+
+        def _run_block2() -> None:
+            assert ledger.hooks_client is not None
+            v1_prop_thread_result["clk2"] = ledger.hooks_client.advance_clock(
+                ClockAdvanceRequest(hours=1, reason="tmo07 block 2 v1 health"),
+                idempotency_key="clk-tmo07-2",
+            )
+
+        async def _run_validator_health_check() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=ledger.validator_apps["validator-1"]),
+                base_url="http://validator-1:7300",
+            ) as val_async:
+                t2 = threading.Thread(target=_run_block2, daemon=True)
+                t2.start()
+                assert await asyncio.to_thread(v1_sign_entered.wait, 15.0)
+                vh = await val_async.get("/healthz")
+                v1_health_done.set()
+                assert not v1_watchdog_tripped.is_set(), (
+                    "validator /healthz blocked on _lock while validator-1 was signing"
+                )
+                assert vh.status_code == 200
+                assert vh.json()["validator_id"] == "validator-1"
+                v1_sign_release.set()
+                await asyncio.to_thread(t2.join, 15.0)
+
+        try:
+            asyncio.run(_run_validator_health_check())
+        finally:
+            v1_sign_release.set()
+            v1_health_done.set()
+            v1.keystore.sign_fn = v1_orig_sign  # type: ignore[method-assign]
+            v1_wd.join(timeout=2.0)
+
+        assert v1_prop_thread_result["clk2"].checkpoint_seq == "2"
+
+        # --- Part C: Concurrent POSTs on one event loop co-batch cleanly when batcher holds ---
+        ledger.hold_batcher()
+
+        async def _run_cobatch_on_single_loop() -> tuple[httpx.Response, httpx.Response]:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=ledger.hooks_app),
+                base_url="http://ledger-sequencer:7900",
+                headers={"Authorization": f"Bearer {ledger.hooks_token}"},
+            ) as hooks_async:
+                t_a = asyncio.create_task(
+                    hooks_async.post(
+                        "/demo/v1/clock/advance",
+                        json={"hours": 1, "reason": "tmo07 batch a"},
+                        headers={"Idempotency-Key": "clk-tmo07-batch-a"},
+                    )
+                )
+                t_b = asyncio.create_task(
+                    hooks_async.post(
+                        "/demo/v1/clock/advance",
+                        json={"hours": 1, "reason": "tmo07 batch b"},
+                        headers={"Idempotency-Key": "clk-tmo07-batch-b"},
+                    )
+                )
+                # Both requests must enqueue concurrently on the single loop before we release!
+                await asyncio.to_thread(ledger.wait_for_batch_queue, 2)
+                ledger.release_batcher()
+                return await asyncio.gather(t_a, t_b)
+
+        try:
+            resp_a, resp_b = asyncio.run(_run_cobatch_on_single_loop())
+        finally:
+            ledger.release_batcher()
+
+        assert resp_a.status_code == 200
+        assert resp_b.status_code == 200
+        assert resp_a.json()["checkpoint_seq"] == resp_b.json()["checkpoint_seq"]

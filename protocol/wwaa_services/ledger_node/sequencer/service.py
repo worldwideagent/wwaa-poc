@@ -62,7 +62,11 @@ from wwaa_services.agent_node.hooks_contract import (
 )
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.bootstrap.genesis import load as load_genesis
-from wwaa_services.ledger_node.config import SequencerConfig, install_json_request_logging
+from wwaa_services.ledger_node.config import (
+    SequencerConfig,
+    async_threadpool_backend,
+    install_json_request_logging,
+)
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
     CompartmentManifestView,
@@ -431,13 +435,15 @@ class SequencerService:
 
     def create_app(self) -> FastAPI:
         """Create the sequencer FastAPI app via the frozen contract factory."""
-        app = create_sequencer_app(self)
+        app = create_sequencer_app(async_threadpool_backend(self))
         return install_json_request_logging(app, service_id=self.genesis.ledger.issuer)
 
     def create_hooks_app(self, *, enabled: bool | None = None) -> FastAPI:
         """Create the env-gated demo clock-hook FastAPI app (zero routes when off)."""
         flag = self.config.demo_hooks if enabled is None else enabled
-        app = create_sequencer_hooks_app(self if flag else None, enabled=flag)
+        app = create_sequencer_hooks_app(
+            async_threadpool_backend(self) if flag else None, enabled=flag
+        )
         return install_json_request_logging(app, service_id=f"{self.genesis.ledger.issuer}-hooks")
 
     # -- Genesis block (height 0) --------------------------------------------
