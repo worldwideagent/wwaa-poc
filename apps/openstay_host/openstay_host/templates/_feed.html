@@ -1,38 +1,73 @@
+{% from "_amount.html" import display as amount %}
 <section id="stay-feed" class="feed" hx-get="/stays/feed?cursor={{ next_cursor }}" hx-trigger="every 2s" hx-swap="outerHTML" aria-live="polite">
   {% for stay in stays %}
     <article class="card stay-card">
       <header class="stay-heading">
         <h2>{{ stay.title }}</h2>
-        <p>Guest: {{ stay.guest }}</p>
+        {% if stay.guest %}<p>Guest: {{ stay.guest }}</p>{% endif %}
       </header>
-      {% if stay.access_event_id %}
-        <form class="action-panel" method="post" action="/stays/{{ stay.access_event_id }}/access" hx-post="/stays/{{ stay.access_event_id }}/access" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}' hx-history="false">
+      {% if stay.access_event_id and not stay.access_sent %}
+        {% with heading=true %}{% include "_access_form.html" %}{% endwith %}
+      {% endif %}
+      {% if stay.lines %}
+        <ol class="story">
+          {% for line in stay.lines %}
+            <li data-step="{{ line.step }}">{% if line.step == "door" %}Door code sent · sealed to {{ line.guest }}'s key · static, not person-bound{% else %}{%- for part in line.parts -%}{%- if part.amount -%}{{ amount(part.amount) }}{%- else -%}{{ part.text }}{%- endif -%}{%- endfor -%}{% endif %}{% if line.state_word %} {{ line.state_word }}{% endif %}</li>
+          {% endfor %}
+        </ol>
+      {% endif %}
+      {% if stay.access_event_id and stay.access_sent and stay.access_another %}
+        <details class="secondary-action">
+          <summary>Send a new code</summary>
+          {% with heading=false %}{% include "_access_form.html" %}{% endwith %}
+        </details>
+      {% endif %}
+      {% for text in stay.untrusted %}
+        <p class="untrusted-text"><bdi hx-disable>{{ text }}</bdi></p>
+      {% endfor %}
+      {% for quote in stay.quotes %}
+        {% if quote.can_issue %}
+          <form class="inline-action" method="post" action="/stays/{{ quote.event.operation_id or quote.event.event_id }}/quote" hx-post="/stays/{{ quote.event.operation_id or quote.event.event_id }}/quote" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+            <input type="hidden" name="episode_id" value="{{ quote.event.episode_id }}">
+            <input type="hidden" name="recipient_authority_id" value="{{ quote.event.counterparty_authority_id }}">
+            <input type="hidden" name="valid_expires_at" value="{{ quote.event.deadline or '' }}">
+            <button type="submit">Issue quote with pinned terms</button>
+          </form>
+        {% else %}
+          <p class="field-help">Publish the offer before answering this request.</p>
+        {% endif %}
+      {% endfor %}
+      {% for item in stay.observations %}
+        <form class="action-panel" method="post" action="/stays/{{ item.event.operation_id or item.event.event_id }}/observation" hx-post="/stays/{{ item.event.operation_id or item.event.event_id }}/observation" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
-          <input type="hidden" name="episode_id" value="{{ stay.access_episode_id }}">
-          <input type="hidden" name="recipient_authority_id" value="{{ stay.access_recipient }}">
-          <input type="hidden" name="term_cid" value="{{ stay.term_cid }}">
-          <input type="hidden" name="valid_not_before" value="">
-          <input type="hidden" name="valid_expires_at" value="">
-          <h2>Send access code</h2>
-          <p>The app hands plaintext to its own node; the node performs sealed delivery. This code is <strong>static, not person-bound</strong>.</p>
-          <label for="access-code-{{ stay.access_event_id }}">Access code</label>
-          <input id="access-code-{{ stay.access_event_id }}" name="access_code" type="password" required maxlength="80" autocomplete="off">
-          <button type="submit">Send through node sealed delivery</button>
+          <input type="hidden" name="episode_id" value="{{ item.event.episode_id or '' }}">
+          <input type="hidden" name="observation_slot" value="{{ item.slot }}">
+          <input type="hidden" name="recipient_authority_id" value="{{ item.event.counterparty_authority_id }}">
+          <input type="hidden" name="valid_expires_at" value="{{ item.event.deadline or '' }}">
+          <h2>Observation request received</h2>
+          <p>Co-sign end-of-stay observation. This submits an unsigned OBSERVE draft. Your node applies its gate and signer; the app never signs.</p>
+          <label for="observation-{{ item.event.event_id }}">Observation summary</label>
+          <textarea id="observation-{{ item.event.event_id }}" name="observation_summary" required maxlength="1200" rows="4">Stay ended; access code returned and no damage observed.</textarea>
+          <button type="submit">Draft observation co-signature</button>
         </form>
-      {% endif %}
-      {% for item in stay.events %}
-        <div class="stay-event">
-          {% include "_event.html" %}
-        </div>
       {% endfor %}
+      {% for panel in stay.unknowns %}
+        {% include "_unknown.html" %}
+      {% endfor %}
+      {% if stay.figures %}
+        <dl class="amount-list event-amounts">
+          {% for figure in stay.figures %}
+            <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
+          {% endfor %}
+        </dl>
+      {% endif %}
+      {% with items=stay.activity %}{% include "_activity.html" %}{% endwith %}
     </article>
   {% endfor %}
-  {% for item in loose %}
-    <article class="card event-card">
-      {% include "_event.html" %}
-    </article>
-  {% endfor %}
+  {% with items=activity %}{% include "_activity.html" %}{% endwith %}
   {% if release_form %}
     <form class="action-panel" method="post" action="/stays/refundable/release" hx-post="/stays/refundable/release" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -47,7 +82,7 @@
   {% elif release_reason %}
     <p class="field-help">{{ release_reason }}</p>
   {% endif %}
-  {% if not stays and not loose %}
+  {% if not stays and not activity %}
     <section class="card empty-state"><h2>No events</h2><p>The next poll will check this cursor again.</p></section>
   {% endif %}
 </section>

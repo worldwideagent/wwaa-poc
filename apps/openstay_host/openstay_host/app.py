@@ -17,10 +17,10 @@ from starlette.responses import Response
 
 from .fixture import InMemoryHostDataPort
 from .ids import operation_key
+from .inbox import project_inbox
 from .models import (
     AppTerms,
     Decision,
-    DisplayAmount,
     DraftIntent,
     Event,
     HoldView,
@@ -30,7 +30,6 @@ from .models import (
     PageNotice,
     SealedDeliveryRequest,
     TermsDraft,
-    event_label,
 )
 from .ports import HostDataPort
 from .sdk_adapter import NodeAdapterError, OutcomeUnknown, SdkHostDataPort
@@ -54,8 +53,6 @@ _RELEASE_ALREADY = "The refundable hold is already released"
 _RELEASE_NO_GUEST = "No accepted quote names the guest"
 _RELEASE_UNPUBLISHED = "Publish the offer before releasing a hold"
 _RELEASE_NO_LINE = "The pinned terms have no refundable hold."
-
-_LEDGER_ISSUER = "ledger-sequencer"
 
 
 @asynccontextmanager
@@ -156,38 +153,6 @@ def _page_notice(
 
 
 @dataclass(frozen=True, slots=True)
-class EventRow:
-    """One feed event prepared for the stay inbox."""
-
-    event: Event
-    operation: Operation | None
-    label: str
-    provenance: str
-    booking_paid: DisplayAmount | None
-    settlement_payee: DisplayAmount | None
-    settlement_demurrage: DisplayAmount | None
-    state_word: str | None
-    quote_form: bool
-    observation_form: bool
-    sealed_form: bool
-    observation_slot: str
-
-
-@dataclass(frozen=True, slots=True)
-class StayCard:
-    """Events that share one accepted term."""
-
-    term_cid: str
-    title: str
-    guest: str
-    locked: DisplayAmount | None
-    events: tuple[EventRow, ...]
-    access_event_id: str | None
-    access_episode_id: str
-    access_recipient: str
-
-
-@dataclass(frozen=True, slots=True)
 class ReleaseForm:
     """The single payee release draft. It carries no hold id and no app terms."""
 
@@ -196,87 +161,32 @@ class ReleaseForm:
     term_cid: str
 
 
-def _figure(event: Event, label: str) -> DisplayAmount | None:
-    for figure in event.display_amounts:
-        if figure.label == label:
-            return figure.amount
-    return None
-
-
-def _payload_state(event: Event) -> str | None:
-    state = event.payload.get("state")
-    if isinstance(state, str) and state:
-        return state
-    return None
-
-
-def _provenance(event: Event, account_id: str | None) -> str:
-    sender = event.sender_authority_id or event.counterparty_authority_id
-    if sender == _LEDGER_ISSUER:
-        return "from ledger, verified"
-    if sender is None or (account_id is not None and sender == account_id):
-        return "your node"
-    status = "verified" if event.verified else "unverified"
-    return f"from {sender}, {status}"
-
-
-def _observation_slot(event: Event, listing: Listing) -> str:
-    slot = event.payload.get("slot")
-    if isinstance(slot, str) and slot:
-        return slot
-    draft = listing.terms_draft
-    if draft is None or not draft.protocol_terms.observation_slots:
-        return ""
-    return draft.protocol_terms.observation_slots[0]
-
-
-def _event_row(
-    event: Event,
-    operation: Operation | None,
-    listing: Listing,
-    account_id: str | None,
-    *,
-    fixture_mode: bool,
-) -> EventRow:
-    state = _payload_state(event)
-    locked = _figure(event, "Locked total")
-    payee = _figure(event, "Stay settlement to Alex")
-    demurrage = _figure(event, "Demurrage to commons")
-    return EventRow(
-        event=event,
-        operation=operation,
-        label=event_label(event.kind),
-        provenance=_provenance(event, account_id),
-        booking_paid=locked if state == "OPEN" and locked is not None else None,
-        settlement_payee=payee if state == "SETTLED" else None,
-        settlement_demurrage=demurrage if state == "SETTLED" else None,
-        state_word=state,
-        quote_form=event.kind == "request.quote",
-        observation_form=event.kind == "request.observation",
-        sealed_form=fixture_mode and event.kind == "sealed.received" and listing.terms_draft is not None,
-        observation_slot=_observation_slot(event, listing),
-    )
-
-
-def _stay_title(listing: Listing, term_cid: str) -> str:
-    if listing.term_cid == term_cid and listing.title:
-        return listing.title
-    return "Stay"
-
-
-def _locked_total(rows: tuple[EventRow, ...], listing: Listing, term_cid: str) -> DisplayAmount | None:
-    for row in rows:
-        if row.booking_paid is not None:
-            return row.booking_paid
-    if listing.term_cid == term_cid:
-        return listing.all_in_total
-    return None
+def _event_hold_state(events: tuple[Event, ...] | list[Event], term_cid: str, hold_id: str) -> str | None:
+    """Latest hold.updated state for one hold, used when the hold list is behind the feed."""
+    found: str | None = None
+    for event in events:
+        if event.kind != "hold.updated" or event.term_cid != term_cid:
+            continue
+        names: list[str] = []
+        raw = event.payload.get("hold_ids")
+        if isinstance(raw, list):
+            names.extend(item for item in raw if isinstance(item, str) and item)
+        one = event.payload.get("hold_id")
+        if isinstance(one, str) and one:
+            names.append(one)
+        if hold_id not in names:
+            continue
+        state = event.payload.get("state")
+        if isinstance(state, str) and state:
+            found = state
+    return found
 
 
 def _release_panel(
     listing: Listing,
     holds: tuple[HoldView, ...],
     acceptance: Event | None,
+    events: tuple[Event, ...],
 ) -> tuple[ReleaseForm | None, str | None]:
     """Show the payee release only after the stay hold has settled and the refundable line is open."""
     if listing.term_cid is None or listing.terms_draft is None:
@@ -296,9 +206,10 @@ def _release_panel(
     release_row = next((hold for hold in term_holds if hold.hold_id == release.hold_id), None)
     if settle_row is None or settle_row.state != "SETTLED":
         return None, _RELEASE_NOT_SETTLED
+    reported = _event_hold_state(events, listing.term_cid, release.hold_id)
+    if reported == "RELEASED" or (release_row is not None and release_row.state == "RELEASED"):
+        return None, _RELEASE_ALREADY
     if release_row is None or release_row.state != "OPEN":
-        if release_row is not None and release_row.state == "RELEASED":
-            return None, _RELEASE_ALREADY
         return None, _RELEASE_NOT_OPEN
     return (
         ReleaseForm(
@@ -366,53 +277,27 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         feed = port.get_events()
         listing = port.get_listing()
         holds = port.list_holds()
-        account_id = _account_id()
-        prepared: list[EventRow] = []
-        acceptances: dict[str, Event] = {}
-        for event in feed.events:
-            prepared.append(
-                _event_row(
-                    event,
-                    _operation_for(event),
-                    listing,
-                    account_id,
-                    fixture_mode=fixture_mode,
-                )
-            )
-            if event.kind == "notice.acceptance" and event.term_cid and event.term_cid not in acceptances:
-                acceptances[event.term_cid] = event
-        grouped: dict[str, list[EventRow]] = {term_cid: [] for term_cid in acceptances}
-        loose: list[EventRow] = []
-        for row in prepared:
-            term_cid = row.event.term_cid
-            if term_cid and term_cid in grouped:
-                grouped[term_cid].append(row)
-            else:
-                loose.append(row)
-        stays: list[StayCard] = []
-        for term_cid, acceptance in acceptances.items():
-            rows = tuple(grouped.get(term_cid, ()))
-            guest = acceptance.counterparty_authority_id or "unknown"
-            stays.append(
-                StayCard(
-                    term_cid=term_cid,
-                    title=_stay_title(listing, term_cid),
-                    guest=guest,
-                    locked=_locked_total(rows, listing, term_cid),
-                    events=rows,
-                    access_event_id=acceptance.event_id,
-                    access_episode_id=acceptance.episode_id or "",
-                    access_recipient=guest if guest != "unknown" else "",
-                )
-            )
-        release_form, release_reason = _release_panel(
+        operations = {event.event_id: _operation_for(event) for event in feed.events}
+        stays, activity = project_inbox(
+            feed.events,
+            operations,
             listing,
             holds,
-            acceptances.get(listing.term_cid) if listing.term_cid else None,
+            _account_id(),
+            fixture_mode=fixture_mode,
         )
+        acceptance = next(
+            (
+                event
+                for event in feed.events
+                if event.kind == "notice.acceptance" and event.term_cid == listing.term_cid
+            ),
+            None,
+        )
+        release_form, release_reason = _release_panel(listing, holds, acceptance, feed.events)
         return {
             "stays": stays,
-            "loose": loose,
+            "activity": activity,
             "next_cursor": feed.next_cursor,
             "listing": listing,
             "release_form": release_form,

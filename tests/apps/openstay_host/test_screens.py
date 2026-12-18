@@ -73,7 +73,10 @@ def test_confirmed_hold_has_one_calendar_entry_and_access_form(client_factory) -
 def test_observation_release_and_earnings_come_from_later_states(client_factory) -> None:
     observed = client_factory(FixtureState.OBSERVED)
     stays = observed.get("/stays").text
-    assert "Co-sign end-of-stay observation" in stays
+    assert "Draft observation co-signature" not in stays
+    assert "Co-sign end-of-stay observation" not in stays
+    assert "Checkout co-signed" in stays
+    assert "SETTLED" in stays
     assert "Release the refundable hold" in stays
 
     released = client_factory(FixtureState.RELEASED)

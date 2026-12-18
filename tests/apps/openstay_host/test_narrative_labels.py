@@ -9,13 +9,22 @@ from openstay_host import FixtureState
 
 _STEP_PAGES = {
     "host-open-listing": (FixtureState.DRAFT, "/listings"),
+    "alex-request-mandate": (FixtureState.EMPTY, "/listings"),
+    "alex-approve-mandate": (FixtureState.EMPTY, "/listings"),
+    "alex-reopen-listing": (FixtureState.DRAFT, "/listings"),
     "host-publish-offer": (FixtureState.DRAFT, "/listings"),
     "host-check-bond": (FixtureState.DRAFT, "/listings"),
+    "alex-open-stays-for-quote": (FixtureState.PUBLISHED, "/listings"),
+    "alex-issue-quote": (FixtureState.PUBLISHED, "/stays"),
     "alex-open-stays": (FixtureState.HOLD_CONFIRMED, "/listings"),
     "alex-stay-inbox": (FixtureState.HOLD_CONFIRMED, "/listings"),
     "alex-send-access": (FixtureState.HOLD_CONFIRMED, "/stays"),
+    "alex-open-stays-for-checkout": (FixtureState.ACCESS_SENT, "/listings"),
     "alex-submit-observation": (FixtureState.ACCESS_SENT, "/stays"),
     "alex-verify-settlement": (FixtureState.OBSERVED, "/stays"),
+    "alex-await-settlement": (FixtureState.SETTLED, "/earnings"),
+    "alex-open-stays-for-release": (FixtureState.SETTLED, "/listings"),
+    "alex-release-hold": (FixtureState.SETTLED, "/stays"),
 }
 
 

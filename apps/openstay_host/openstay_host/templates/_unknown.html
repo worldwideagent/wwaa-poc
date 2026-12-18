@@ -1,0 +1,25 @@
+{% from "_amount.html" import display as amount %}
+<div class="unknown-help">
+  <h2>Acknowledgement lost · outcome unknown</h2>
+  <p><span class="status status-unknown">{{ panel.operation.stage.value }}</span> · {{ panel.operation.decision.value }}</p>
+  {% if panel.operation.sub_state %}<p>Sub-state {{ panel.operation.sub_state }}</p>{% endif %}
+  <p>Check the original operation. Do not retry the draft or make another booking; the exposure remains reserved.</p>
+  {% if panel.operation.exposure %}
+    <dl class="amount-list">
+      <div><dt>Reserved exposure</dt><dd>{{ amount(panel.operation.exposure) }}</dd></div>
+    </dl>
+  {% endif %}
+  {% for figure in panel.figures %}
+    <dl class="amount-list">
+      <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
+    </dl>
+  {% endfor %}
+  {% for code in panel.operation.reason_codes %}
+    <p>{{ reason_line(code) }} <span>{{ code }}</span></p>
+  {% endfor %}
+  <form method="post" action="/stays/{{ panel.operation.operation_id }}/reconcile" hx-post="/stays/{{ panel.operation.operation_id }}/reconcile" hx-target="#stay-feed" hx-swap="outerHTML">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+    <button type="submit">Reconcile original operation</button>
+  </form>
+</div>
