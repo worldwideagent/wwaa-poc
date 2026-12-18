@@ -43,7 +43,6 @@ def _assert_recorded(events: list) -> None:
         _assert_pair(event.payload, "locked_amount", locked)
 
 
-@pytest.mark.xfail(strict=True, reason="round 8: Act 1 acceptance and hold events omit golden amounts")
 @pytest.mark.unit
 def test_act1_acceptance_and_hold_events_carry_golden_amounts() -> None:
     """Default Act 1 acceptance and hold events serve the golden amounts and display twins."""

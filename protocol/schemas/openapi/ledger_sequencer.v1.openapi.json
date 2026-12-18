@@ -2382,6 +2382,7 @@
     },
     "/wwap/v1/operations/{operation_id}": {
       "get": {
+        "description": "Read one operation for an account.\n\n404 when it is not that account's. 409 when account_id is omitted and the id is ambiguous.",
         "operationId": "get_ledger_operation",
         "parameters": [
           {
@@ -2392,6 +2393,23 @@
               "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
               "title": "Operation Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "account_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Account Id"
             }
           }
         ],
@@ -2424,7 +2442,17 @@
                 }
               }
             },
-            "description": "Not Found"
+            "description": "Operation not found, or not this account's."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Ambiguous without account_id: more than one account has used this operation id."
           },
           "501": {
             "content": {

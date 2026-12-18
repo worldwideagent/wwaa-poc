@@ -17,7 +17,6 @@ def _operation_get() -> dict:
     return export_sequencer_openapi()["paths"]["/wwap/v1/operations/{operation_id}"]["get"]
 
 
-@pytest.mark.xfail(strict=True, reason="round 8: operation status has no account_id query")
 @pytest.mark.unit
 def test_operation_status_documents_optional_account_scope() -> None:
     """The status route takes an optional account and names the 404 and 409 answers."""
@@ -49,7 +48,6 @@ class _RecordingBackend:
         )
 
 
-@pytest.mark.xfail(strict=True, reason="round 8: operation status does not forward account_id")
 @pytest.mark.unit
 def test_operation_status_forwards_account_id_only_when_set() -> None:
     """The client and route pass account_id through, and omit the query when it is unset."""
