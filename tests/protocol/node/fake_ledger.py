@@ -177,13 +177,22 @@ class FakeLedgerSequencer:
         self._registered_cosigned_pairs: dict[tuple[str, frozenset[str]], dict[str, Any]] = {}
         self._settled_by_evidence: dict[tuple[str, str], dict[str, Any]] = {}
 
-        # Configurable fault/refusal controls for Round 2 negative tests.
+        # Configurable fault/refusal controls for Round 2+ negative tests.
         self.inject_next_op_status: str | None = None
         self.inject_next_op_reasons: list[ReasonCode] = []
         self.drop_next_op_after_apply: bool = False
+        self.fail_next_op_before_apply: bool = False
         self.fail_next_policy_update: bool = False
+        self.drop_next_policy_update_after_apply: bool = False
+        self.simulated_quorum_ms: int | None = None
+        self.status_read_override: dict[str, tuple[str, list[ReasonCode]]] = {}
         self.checkpoint_fault: str | None = None
         self.return_200_rejected: bool = True
+
+        # Request observation logs for contract/settings tests (Round 13).
+        self.recorded_op_requests: list[tuple[str, str, int]] = []
+        self.recorded_policy_requests: list[tuple[str, int]] = []
+        self.recorded_get_op_calls: list[tuple[str, str | None]] = []
 
         self._seed_from_genesis()
 
@@ -470,6 +479,19 @@ class FakeLedgerSequencer:
         idempotency_key: str,
     ) -> LedgerOpResponse:
         with self._lock:
+            self.recorded_op_requests.append(
+                (body.operation_id, str(body.envelope["type"]), int(body.wait_ms))
+            )
+            if self.fail_next_op_before_apply:
+                self.fail_next_op_before_apply = False
+                raise LedgerProblemError(
+                    code="INDETERMINATE",
+                    status=503,
+                    title="Simulated Pre-Apply Failure",
+                    detail="validator quorum not reached within wait limit",
+                    operation_id=body.operation_id,
+                    retryable=True,
+                )
             account_scope, _ = extract_envelope_scope(body.envelope)
             req_digest = digest_text(digest(_STATUS_TAG, dumps(body.model_dump(mode="json"))))
             idem_key = (account_scope, idempotency_key)
@@ -626,10 +648,23 @@ class FakeLedgerSequencer:
             if self.drop_next_op_after_apply:
                 self.drop_next_op_after_apply = False
                 raise LedgerProblemError(
-                    code="VERIFICATION_UNAVAILABLE",
+                    code="INDETERMINATE",
                     status=503,
                     title="Simulated Drop After Apply",
-                    detail="ledger applied operation then dropped response",
+                    detail="validator quorum not reached within wait limit",
+                    operation_id=body.operation_id,
+                    retryable=True,
+                )
+            if (
+                self.simulated_quorum_ms is not None
+                and body.await_finality
+                and body.wait_ms < self.simulated_quorum_ms
+            ):
+                raise LedgerProblemError(
+                    code="INDETERMINATE",
+                    status=503,
+                    title="Quorum Wait Limit Exceeded",
+                    detail="validator quorum not reached within wait limit",
                     operation_id=body.operation_id,
                     retryable=True,
                 )
@@ -1440,6 +1475,7 @@ class FakeLedgerSequencer:
         idempotency_key: str,
     ) -> PolicyUpdateResponse:
         with self._lock:
+            self.recorded_policy_requests.append((str(body.record_type), int(body.wait_ms)))
             if self.fail_next_policy_update:
                 self.fail_next_policy_update = False
                 raise LedgerProblemError(
@@ -1512,7 +1548,7 @@ class FakeLedgerSequencer:
                 checkpoint_seq=parse_index(cp.body["sequence"]),
                 payload={"account_id": acct_id, "policy_epoch": format_index(new_epoch)},
             )
-            return PolicyUpdateResponse(
+            resp = PolicyUpdateResponse(
                 account_id=acct_id,
                 policy_epoch=format_index(new_epoch),
                 status="FINAL",
@@ -1522,6 +1558,28 @@ class FakeLedgerSequencer:
                 checkpoint_seq=cp.body["sequence"],
                 checkpoint_digest=cp.body_digest,
             )
+            if self.drop_next_policy_update_after_apply:
+                self.drop_next_policy_update_after_apply = False
+                raise LedgerProblemError(
+                    code="INDETERMINATE",
+                    status=503,
+                    title="Simulated Policy Update Timeout After Apply",
+                    detail="validator quorum not reached within wait limit",
+                    retryable=True,
+                )
+            if (
+                self.simulated_quorum_ms is not None
+                and body.await_finality
+                and body.wait_ms < self.simulated_quorum_ms
+            ):
+                raise LedgerProblemError(
+                    code="INDETERMINATE",
+                    status=503,
+                    title="Quorum Wait Limit Exceeded",
+                    detail="validator quorum not reached within wait limit",
+                    retryable=True,
+                )
+            return resp
 
     @staticmethod
     def _op_row_to_status(operation_id: str, row: dict[str, Any]) -> LedgerOperationStatusResponse:
@@ -1546,6 +1604,21 @@ class FakeLedgerSequencer:
     ) -> LedgerOperationStatusResponse:
         """Mirror ``SequencerService.get_ledger_operation`` per-account scoping (Ruling 21 T2/T9)."""
         with self._lock:
+            self.recorded_get_op_calls.append((operation_id, account_id))
+            if operation_id in self.status_read_override:
+                ov_status, ov_reasons = self.status_read_override[operation_id]
+                ov_stage = (
+                    Stage.CONFIRMED
+                    if ov_status == "FINAL"
+                    else (Stage.DENIED if ov_status == "REJECTED" else Stage.UNKNOWN)
+                )
+                return LedgerOperationStatusResponse(
+                    operation_id=operation_id,
+                    original_operation_id=operation_id,
+                    status=ov_status,  # type: ignore[arg-type]
+                    stage=ov_stage,
+                    reason_codes=list(ov_reasons),
+                )
             if account_id is not None:
                 row = self._operations_by_scope.get((f"acct:{account_id}", operation_id))
                 if row is None:
