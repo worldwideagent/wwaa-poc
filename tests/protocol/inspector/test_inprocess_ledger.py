@@ -33,6 +33,14 @@ def test_ledger_pages_use_real_finalized_journal_and_block(live_ledger: InProces
         assert "2 valid distinct votes; threshold 2" in rejected.text
         assert "1 vote rejected: validator-" in rejected.text
         assert "cryptographic signature verification failed" in rejected.text
+        name = rejected.text.split("1 vote rejected:", 1)[1].split(",", 1)[0].strip()
+        still_final = (
+            "Still final: 2 of 3 valid votes meet the threshold of 2; "
+            f"the corrupted vote from {name} was rejected."
+        )
+        result = rejected.text.split('id="verify-result"', 1)[1].split("</section>", 1)[0]
+        assert still_final in result
+        assert result.index(still_final) < result.index("PASS · checkpoint and chain link verified")
 
         for path in ("/ledger/accounts", "/ledger/journal"):
             response = client.get(path)

@@ -3,6 +3,7 @@
 {% block content %}
 <div class="page-heading"><p class="eyebrow">Server-side cryptographic check</p><h1>{{ 'Verify a tampered copy' if report.tampered else 'Verify block ' ~ block.body.sequence }}</h1><p>{% if report.tamper_kind == 'body' %}One byte of the signed history root was flipped in memory. No upstream write was made.{% elif report.tamper_kind == 'vote' %}The first byte of the first detached signature was flipped in memory. No upstream write was made.{% else %}The original fetched record is checked against public genesis anchors and its predecessor.{% endif %}</p></div>
 <section id="verify-result" class="verification {{ 'pass' if report.valid else 'fail' }}">
+  {% if report.plain_result %}<p class="result-plain">{{ report.plain_result }}</p>{% endif %}
   <h2>{{ 'PASS · checkpoint and chain link verified' if report.valid else 'FAIL · at least one named check failed' }}</h2>
   <p>Declared block profile: <strong>{{ report.profile }}</strong>. Each signature below retains its own parameter-set label.</p>
   <div class="table-wrap"><table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>
