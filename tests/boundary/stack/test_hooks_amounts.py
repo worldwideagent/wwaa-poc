@@ -427,6 +427,40 @@ def test_get_prefixed_node_route_is_accepted():
     assert result.status == "PASS", result.detail
 
 
+def test_plain_node_route_is_fetched_as_get():
+    """A marker may still carry a path with no method.
+
+    Apps emit ``GET /agent/v1/balances``. Older markers carry ``/agent/v1/balances``.
+    Both are read with GET. The method word must not be sent as part of the path.
+    """
+    from tools.stack_probe.amounts import parse_node_route
+
+    parsed, error = parse_node_route("/agent/v1/balances")
+    assert error is None
+    assert parsed == ("GET", "/agent/v1/balances")
+    prefixed, prefixed_error = parse_node_route("GET /agent/v1/balances")
+    assert prefixed_error is None
+    assert prefixed == ("GET", "/agent/v1/balances")
+
+    stack = clean_stack()
+    stack.page(
+        "turnover-oracle-app",
+        "/",
+        '<span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="/agent/v1/balances" '
+        'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span>',
+    )
+    seen = _record_exec(stack)
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "PASS", result.detail
+    fetches = [
+        call["stdin"] for call in seen
+        if str(call["stdin"].get("url") or "").endswith("/agent/v1/balances")
+    ]
+    assert fetches
+    assert all(item.get("method") == "GET" for item in fetches)
+    assert all("GET " not in item["url"] for item in fetches)
+
+
 def test_real_turnover_oracle_rendered_amounts_pass():
     fixture_path = ROOT / "tests" / "boundary" / "stack" / "turnover_oracle_amounts.fixture.json"
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
@@ -441,7 +475,6 @@ def test_real_turnover_oracle_rendered_amounts_pass():
 
 
 @pytest.mark.parametrize("route", [
-    "/agent/v1/balances",
     "get /agent/v1/balances",
     "POST /agent/v1/balances",
     "GET  /agent/v1/balances",
@@ -449,6 +482,8 @@ def test_real_turnover_oracle_rendered_amounts_pass():
     "GET /agent/v1/balances ",
     "GET /agent/v1/balances?account=maya",
     "GET /agent/v1/balances#total",
+    "/agent/v1/balances?account=maya",
+    "/agent/v1/balances#total",
 ])
 def test_invalid_amount_route_syntax_fails(route):
     stack = clean_stack()
