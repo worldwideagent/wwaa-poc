@@ -433,15 +433,6 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
         cluster.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "CR-LEDGER-R11-01: real InProcessLedger has not implemented SERVICE-CONTRACTS.md §10c "
-        "(unsigned vouch.instruction HOLD_SETTLE with att=[] authenticated by "
-        "LedgerOpRequest.evidence[obs.cosigned]); ledger_node/sequencer/translation.py:2202 and :3622 "
-        "reject att=[] with EVIDENCE_SIGNATURE_INVALID."
-    ),
-)
 def test_r11_cosigned_observation_settles_h1_on_real_ledger(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
