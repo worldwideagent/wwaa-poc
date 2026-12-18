@@ -23,13 +23,18 @@ _DEFAULT_ORIGINS = {
     "host": "http://host.localhost:8082",
     "owner": "http://owner.localhost:8088",
     "control": "http://control.localhost:8084",
+    "inspector": "http://inspector.localhost:8080",
 }
 _ENV_NAMES = {
     "guest": "WWAA_GUEST_ORIGIN",
     "host": "WWAA_HOST_ORIGIN",
     "owner": "WWAA_OWNER_ORIGIN",
     "control": "WWAA_CONTROL_ORIGIN",
+    "inspector": "WWAA_INSPECTOR_ORIGIN",
 }
+# Longer than the apps' 30 s ledger write. A cold mandate approval returns after finality.
+_LEDGER_TIMEOUT = 40.0
+_PAGE_TIMEOUT = 30.0
 
 
 @dataclass(frozen=True)
@@ -85,9 +90,30 @@ class NarrativeRunner:
         self.approval = approval or OwnerConsoleApproval()
         self.output = output or sys.stdout
         self.browsers = {
-            "sam": Browser("sam", (self.origins["guest"], self.origins["owner"]), transport=transport),
-            "alex": Browser("alex", (self.origins["host"],), transport=transport),
-            "demo": Browser("demo", (self.origins["control"],), transport=transport),
+            "sam": Browser(
+                "sam",
+                (self.origins["guest"], self.origins["owner"]),
+                transport=transport,
+                timeout=_LEDGER_TIMEOUT,
+            ),
+            "alex": Browser(
+                "alex",
+                (self.origins["host"], self.origins["owner"]),
+                transport=transport,
+                timeout=_LEDGER_TIMEOUT,
+            ),
+            "demo": Browser(
+                "demo",
+                (self.origins["control"],),
+                transport=transport,
+                timeout=_PAGE_TIMEOUT,
+            ),
+            "reviewer": Browser(
+                "reviewer",
+                (self.origins["inspector"],),
+                transport=transport,
+                timeout=_PAGE_TIMEOUT,
+            ),
         }
 
     def run(self) -> RunReport:
@@ -164,7 +190,7 @@ class NarrativeRunner:
                 timeout=step.timeout,
             )
         elif step.action == "approve":
-            page = self.approval.approve(browser, self.origins["owner"])
+            page = self.approval.approve(browser, self.origins["owner"], within=step.within)
         else:
             raise ValueError(f"unknown narrative action {step.action!r}")
         pages[step.persona] = page

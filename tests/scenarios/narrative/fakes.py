@@ -142,10 +142,11 @@ class FakeSite:
 
 @dataclass
 class FakeApprovalSite:
-    """Inbox, code card, and result page for the replaceable approval driver."""
+    """Inbox, code card, and result page using the owner console's visible labels."""
 
     code: str = "739104"
     public_origin: str = "http://owner.test"
+    accounts: tuple[str, ...] = ("sam",)
     submissions: list[dict[str, str]] = field(default_factory=list)
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
@@ -155,37 +156,95 @@ class FakeApprovalSite:
         headers = {key.decode().lower(): value.decode() for key, value in scope["headers"]}
         body = (await _body(receive)).decode("utf-8")
         if method == "GET" and path == "/":
+            cards = []
+            for account in self.accounts:
+                cards.append(
+                    "<article>"
+                    "<h2>Issue Root Mandate</h2>"
+                    f"<p>Owner account {account}</p>"
+                    f"<a href='/approvals/{account}'>Review Verified Card</a>"
+                    "</article>"
+                )
             await _respond(
                 send,
                 200,
-                "<html><body><h1>Pending requests</h1><a href='/approvals/m1'>Review mandate</a></body></html>",
+                "<html><body><h1>Pending requests</h1>" + "".join(cards) + "</body></html>",
             )
             return
-        if method == "GET" and path == "/approvals/m1":
+        account = path.removeprefix("/approvals/").split("/", 1)[0]
+        if not path.startswith("/approvals/") or account not in self.accounts:
+            await _respond(send, 404, "Missing approval page")
+            return
+        if method == "GET" and path == f"/approvals/{account}":
             await _respond(
                 send,
                 200,
-                f"""<html><body><h1>Mandate approval</h1>
-                <p>Type this code: <output id='approval-code'>{self.code}</output></p>
-                <form method='post' action='/approvals/m1'>
-                  <input type='hidden' name='csrf' value='owner-csrf'>
-                  <label>Approval code <input name='approval_code'></label>
-                  <button type='submit'>Approve mandate</button>
+                f"""<html><body><h1>Issue Root Mandate</h1>
+                <p>Owner account {account}</p>
+                <p>Type this code: <code id='approval-code-display'>{self.code}</code></p>
+                <form method='post' action='/approvals/{account}'>
+                  <input type='hidden' name='csrf_token' value='owner-csrf'>
+                  <label for='approval_code'>Type confirmation code to approve</label>
+                  <input id='approval_code' name='approval_code'>
+                  <button type='submit'>Approve &amp; Sign with Cold Root</button>
+                </form>
+                <form method='post' action='/approvals/{account}'>
+                  <input type='hidden' name='csrf_token' value='owner-csrf'>
+                  <button type='submit'>Decline Request</button>
                 </form></body></html>""",
             )
             return
-        if method == "POST" and path == "/approvals/m1":
+        if method == "POST" and path == f"/approvals/{account}":
             values = parse_qs(body)
-            self.submissions.append({"origin": headers.get("origin", ""), "body": body})
+            self.submissions.append({"origin": headers.get("origin", ""), "body": body, "path": path})
             if headers.get("origin") != self.public_origin or values.get("approval_code") != [self.code]:
                 await _respond(send, 403, "Approval refused")
                 return
-            await _respond(send, 303, headers=[(b"location", b"/approvals/m1/result")])
+            location = f"/approvals/{account}/result".encode()
+            await _respond(send, 303, headers=[(b"location", location)])
             return
-        if method == "GET" and path == "/approvals/m1/result":
-            await _respond(send, 200, "<html><body>Mandate approved</body></html>")
+        if method == "GET" and path == f"/approvals/{account}/result":
+            await _respond(send, 200, "<html><body><h1>Issue Root Mandate</h1><p>APPROVED</p></body></html>")
             return
         await _respond(send, 404, "Missing approval page")
+
+
+@dataclass
+class FakeInspectorSite:
+    """Home, one verified block, and a tamper check that fails on an altered copy."""
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        assert scope["type"] == "http"
+        path = scope["path"]
+        method = scope["method"]
+        await _body(receive)
+        query = parse_qs(scope.get("query_string", b"").decode())
+        if method == "GET" and path == "/":
+            await _respond(
+                send,
+                200,
+                "<html><body><h2>Latest finalized checkpoint</h2>"
+                "<a href='/blocks/7'>Inspect block</a></body></html>",
+            )
+            return
+        if method == "GET" and path == "/blocks/7":
+            await _respond(
+                send,
+                200,
+                "<html><body><strong>VERIFIED</strong>"
+                "<span class='badge'>HOLD_RELEASE</span>"
+                "<a href='/blocks/7/verify?tampered=true&amp;mode=body'>Check an altered copy (one byte of the body changed)</a>"
+                "</body></html>",
+            )
+            return
+        if method == "GET" and path == "/blocks/7/verify":
+            if query.get("tampered") == ["true"]:
+                await _respond(send, 200, "<html><body><p>The altered copy does not match what the validators signed, so it is rejected.</p>"
+                    "<h2>FAIL · at least one named check failed</h2></body></html>")
+                return
+            await _respond(send, 200, "<html><body><strong>VERIFIED</strong></body></html>")
+            return
+        await _respond(send, 404, "Missing inspector page")
 
 
 class HostRouter:

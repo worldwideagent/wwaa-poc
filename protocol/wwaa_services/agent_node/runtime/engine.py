@@ -19,7 +19,6 @@ import httpx
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker.budget import BudgetKey, in_flight_for, spent_for
 from wwaa_core.canonical import dumps, format_index, parse_amount, parse_index
-from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
 from wwaa_core.spine import ChainHead, MemoryClass
@@ -134,11 +133,7 @@ from wwaa_services.agent_node.runtime.status import (
 from wwaa_services.agent_node.store import IdempotencyConflictError, NodeStore, SQLiteNonceStore
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
-from wwaa_services.ledger_node.contract import (
-    LedgerClientError,
-    LedgerProblemError,
-    SequencerClient,
-)
+from wwaa_services.ledger_node.contract import SequencerClient
 
 _OPENAPI_DIGEST: str | None = None
 
@@ -602,14 +597,12 @@ class AgentNodeEngine:
     def list_holds(self, caller: CallerAuth) -> HoldsResponse:
         del caller
         self.status.sync_holds_and_clock()
-        ledger_epoch = self.status.current_ledger_epoch(allow_cached=True)
         known = self.store.list_known_holds()
         entries: list[HoldEntry] = []
         for row in known:
-            state = row["state"]
-            live_amount = "0"
             frozen_slices: list[FrozenSliceView] = []
             try:
+                # Ruling 21: a failed read is never a default. Omit the row until the ledger reports it.
                 lh = self.ledger.get_ledger_hold(row["hold_id"])
                 state = lh.state
                 live_amount = lh.live_amount
@@ -623,34 +616,8 @@ class AgentNodeEngine:
                     )
                     for s in lh.frozen_slices
                 ]
-            except LedgerClientError as exc:
-                if exc.status_code == 404 or exc.code == "NOT_FOUND":
-                    continue
-                if state in {"OPEN", "FROZEN"}:
-                    live_amount = str(
-                        value_at(
-                            Account(parse_amount(row["locked_amount"]), int(row["opened_epoch"])),
-                            ledger_epoch,
-                        )
-                    )
-            except LedgerProblemError as exc:
-                if exc.status == 404 or exc.code == "NOT_FOUND":
-                    continue
-                if state in {"OPEN", "FROZEN"}:
-                    live_amount = str(
-                        value_at(
-                            Account(parse_amount(row["locked_amount"]), int(row["opened_epoch"])),
-                            ledger_epoch,
-                        )
-                    )
             except Exception:
-                if state in {"OPEN", "FROZEN"}:
-                    live_amount = str(
-                        value_at(
-                            Account(parse_amount(row["locked_amount"]), int(row["opened_epoch"])),
-                            ledger_epoch,
-                        )
-                    )
+                continue
             asset_id = row["asset_id"]
             entries.append(
                 HoldEntry(

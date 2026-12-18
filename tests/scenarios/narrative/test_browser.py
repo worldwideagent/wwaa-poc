@@ -97,11 +97,23 @@ def test_owner_approval_types_back_visible_code() -> None:
     site = FakeApprovalSite()
     with Browser("sam", ("http://owner.test/",), transport=SyncASGITransport(site)) as browser:
         browser.open_entry("http://owner.test")
-        card = browser.click("Review mandate")
+        card = browser.click("Review Verified Card")
         assert "739104" in card.text
         assert "739104" not in card.excerpt()
         page = OwnerConsoleApproval().approve(browser, "http://owner.test")
-        page.expect("Mandate approved")
+        page.expect("Issue Root Mandate")
+        page.expect("APPROVED")
     assert len(site.submissions) == 1
     assert site.submissions[0]["origin"] == "http://owner.test"
+    assert site.submissions[0]["path"] == "/approvals/sam"
     assert "approval_code=739104" in site.submissions[0]["body"]
+
+
+def test_owner_approval_within_selects_one_of_two_cards() -> None:
+    """Alex's card and Sam's card share a label. The account text picks one."""
+    site = FakeApprovalSite(accounts=("sam", "alex"))
+    with Browser("alex", ("http://owner.test/",), transport=SyncASGITransport(site)) as browser:
+        page = OwnerConsoleApproval().approve(browser, "http://owner.test", within="alex")
+        page.expect("Issue Root Mandate")
+        page.expect("APPROVED")
+    assert site.submissions[-1]["path"] == "/approvals/alex"

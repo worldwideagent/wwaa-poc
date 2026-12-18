@@ -39,6 +39,7 @@ from tests.protocol.node.conftest import NodeTestCluster
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
     ACT1_DEFAULT_PROTOCOL_TERMS,
+    ACT1_PRIMARY_BOND_LIEN_RELEASED,
     ACT1_SEALED_PLAINTEXT,
 )
 
@@ -651,6 +652,24 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
     covered.add(("NoticeAcceptancePayload", "max_total_display"))
 
     sam_events = cluster.sam.app_client.get_events(limit=200).events
+    settled_payloads = [
+        ev.payload
+        for ev in sam_events
+        if ev.kind == "hold.updated" and ev.payload.get("state") == "SETTLED"
+    ]
+    released_payloads = [
+        ev.payload
+        for ev in sam_events
+        if ev.kind == "hold.updated" and ev.payload.get("state") == "RELEASED"
+    ]
+    assert settled_payloads, "Act 1 primary settlement must emit hold.updated SETTLED"
+    assert released_payloads, "Act 1 secondary release must emit hold.updated RELEASED"
+    for payload in settled_payloads:
+        assert payload.get("bond_lien_released") == ACT1_PRIMARY_BOND_LIEN_RELEASED
+        assert payload.get("bond_lien_released_display") == "0.313418 KNC"
+    for payload in released_payloads:
+        assert "bond_lien_released" not in payload
+        assert "bond_lien_released_display" not in payload
     for ev in sam_events:
         if ev.kind == "hold.updated":
             ev_checked: list[tuple[str, str, str]] = []
