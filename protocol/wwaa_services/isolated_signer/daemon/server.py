@@ -1104,6 +1104,7 @@ class IsolatedSignerDaemon:
                 signer_delegate_key_id=key.key_id,
                 signer_policy_epoch=current_epoch,
                 delegate_bindings=dict(self.keystore.state.pinned_delegate_bindings),
+                ledger_issuer=self.keystore.state.pinned_ledger_issuer,
             )
             if hook_result is not SignerResult.SIGNED:
                 return self._refuse(
