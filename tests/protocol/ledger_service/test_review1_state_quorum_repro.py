@@ -648,7 +648,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
             crypto_rig, ledger, operation_id="op-cw-mandate"
         )
 
-        # Payer release after claim window (claim_window_epochs=2, limit=24).
+        # Ruling 23 (NLSEC-01): before limit_epoch only the payee may release, whatever claim_window_epochs.
         t_cw, _ = _single_hold_terms(
             ledger.genesis,
             hold_id="hold-claim-win",
@@ -670,6 +670,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                         operation_id="op-cw-open",
                         mandate_digest=mandate_digest_c,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-cw-open",
             ).status
@@ -700,13 +701,15 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                     payload=early_rel,
                     operation_id="op-cw-early-rel",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-cw-early-rel",
         )
         assert early_res.status == "REJECTED"
-        assert ReasonCode.NOT_YET_VALID in early_res.reason_codes
+        assert ReasonCode.PRINCIPAL_MISMATCH in early_res.reason_codes
         assert _snapshot_state(ledger) == snap_before_early
 
+        # Even after opened_epoch + claim_window_epochs=2, payer (Sam) is STILL refused (Ruling 23).
         hooks.advance_clock(ClockAdvanceRequest(hours=2, reason="claim window passed"), idempotency_key="clk-cw-2")
         rel_payload = validate(
             "vouch.instruction",
@@ -720,7 +723,7 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                 "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"cw-passed")),
             },
         )
-        rel_res = client.submit_ledger_op(
+        payer_rel_res = client.submit_ledger_op(
             LedgerOpRequest(
                 operation_id="op-cw-payer-rel",
                 envelope=sign_wwap_envelope(
@@ -731,8 +734,29 @@ def test_finding_9_13_time_limit_defaults_claim_window_and_dispose(
                     payload=rel_payload,
                     operation_id="op-cw-payer-rel",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-cw-payer-rel",
+        )
+        assert payer_rel_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in payer_rel_res.reason_codes
+        assert client.get_ledger_hold("hold-claim-win").state == "OPEN"
+
+        # Payee (Alex) releases the hold before limit_epoch.
+        rel_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-cw-payee-rel",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="vouch.instruction",
+                    payload=rel_payload,
+                    operation_id="op-cw-payee-rel",
+                ),
+                wait_ms=0,
+            ),
+            idempotency_key="idem-cw-payee-rel",
         )
         assert rel_res.status == "FINAL"
         assert client.get_ledger_hold("hold-claim-win").state == "RELEASED"

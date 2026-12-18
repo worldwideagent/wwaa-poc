@@ -618,8 +618,8 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
         assert client.get_ledger_hold("act1-secondary").state == "OPEN"
         assert _snapshot_state(ledger) == snap_before_steal_b
 
-        # Act 1 regression: advance +24h to +96h, payer (Sam) releases act1-secondary after claim window,
-        # and Act 1 golden numbers remain exact!
+        # Act 1 regression (Ruling 23): advance +24h to +96h, payer (Sam) is refused even after
+        # claim_window_epochs, and payee (Alex) releases act1-secondary with exact Act 1 golden numbers.
         hooks.advance_clock(
             ClockAdvanceRequest(
                 hours=secondary["terminal_epoch"] - primary["terminal_epoch"],
@@ -639,17 +639,35 @@ def test_finding_3_observation_bound_to_hold_slot_and_consumed_once(
                 "basis_digest": digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"act1-cw-96")),
             },
         )
-        rel_sec_res = client.submit_ledger_op(
+        sam_rel_sec_res = client.submit_ledger_op(
             LedgerOpRequest(
-                operation_id="op-f3-rel-sec",
+                operation_id="op-f3-rel-sec-sam",
                 envelope=sign_wwap_envelope(
                     crypto_rig,
                     ledger.genesis,
                     account_id="sam",
                     payload_type="vouch.instruction",
                     payload=rel_sec,
+                    operation_id="op-f3-rel-sec-sam",
+                ),
+                wait_ms=0,
+            ),
+            idempotency_key="idem-f3-rel-sec-sam",
+        )
+        assert sam_rel_sec_res.status == "REJECTED"
+        assert ReasonCode.PRINCIPAL_MISMATCH in sam_rel_sec_res.reason_codes
+        rel_sec_res = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-f3-rel-sec",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="alex",
+                    payload_type="vouch.instruction",
+                    payload=rel_sec,
                     operation_id="op-f3-rel-sec",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-f3-rel-sec",
         )
