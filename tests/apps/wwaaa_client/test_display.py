@@ -1,8 +1,7 @@
 """Ruling 17: pages show the node's display string and nothing they computed.
 
-These tests are expected to fail until the guest app stops formatting
-amounts and marks each shown display string with the Local Agent route
-and the JSON pointer it came from.
+Every amount on a page is the display string from the stub, wrapped with the
+Local Agent route and the JSON pointer it came from.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import httpx
-import pytest
 from fastapi.testclient import TestClient
 from test_forms import _post
 from test_node import _LISTING, _bind, _op_id, _settings
@@ -22,12 +20,6 @@ from wwaa_app_sdk import load_openapi_snapshot
 from wwaaa_client.app import create_app
 
 from tests.stubnode import build_act1_stub_node
-
-_REASON = (
-    "Ruling 17: the guest app still formats amounts and does not mark each "
-    "node display string with data-wwaa-amount, data-wwaa-node-route and "
-    "data-wwaa-node-pointer."
-)
 
 # Digits, a decimal point and six places, optionally followed by KNC.
 _AMOUNT_TEXT = re.compile(r"(?<![0-9])(?:0|[1-9][0-9]{0,19})\.[0-9]{6}(?: KNC)?(?![0-9A-Za-z])")
@@ -186,7 +178,6 @@ def _check_page(html: str, stub: object, snapshot: dict[str, object]) -> int:
     return len(parser.markers)
 
 
-@pytest.mark.xfail(strict=True, reason=_REASON)
 def test_package_does_not_format_or_calculate_amounts() -> None:
     """No formatting helper, and no arithmetic on an amount-like name."""
     import wwaaa_client
@@ -222,7 +213,6 @@ def test_package_does_not_format_or_calculate_amounts() -> None:
     assert problems == []
 
 
-@pytest.mark.xfail(strict=True, reason=_REASON)
 def test_amount_templates_mark_the_node_display_string() -> None:
     import wwaaa_client
 
@@ -235,7 +225,6 @@ def test_amount_templates_mark_the_node_display_string() -> None:
         assert "show_money" not in text
 
 
-@pytest.mark.xfail(strict=True, reason=_REASON)
 def test_act1_pages_show_only_marked_node_display_strings() -> None:
     """Every Act 1 amount on screen is the stub's display string, at its pointer."""
     stub = build_act1_stub_node(simulate_lost_ack=True)

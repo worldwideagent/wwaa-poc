@@ -4,8 +4,10 @@ Shaped after the Local Agent API concepts in appendix A and reference C3 so
 a later SDK adapter stays thin: reads, one draft submission, operation
 lookup, reconcile, sealed open, and the quote the node already pinned.
 
-This package does not import the protocol plane. Amount fields are integer
-strings. Nothing here hashes, signs or adds them.
+This package does not import the protocol plane. ``amount`` stays the
+integer string the node sent, for a draft. A page renders ``display``,
+the node's own display string, and records the route and JSON pointer
+it was copied from. Nothing here hashes, signs, formats, or adds amounts.
 
 The nine draft fields follow reference C3's DraftIntent note (spec p.555 is
 a sketch; the exact schema is still being frozen by package 0S):
@@ -27,11 +29,19 @@ from typing import Any, Protocol
 
 @dataclass(frozen=True)
 class Money:
-    """An amount the node already computed. ``amount`` is an integer string."""
+    """One node amount.
+
+    ``amount`` is the integer string, kept for a draft. ``display`` is the
+    node's display string, rendered verbatim. ``route`` is the Local Agent
+    method and path. ``pointer`` is an RFC 6901 pointer into that response.
+    """
 
     asset_id: str
     exponent: int
     amount: str
+    display: str = ""
+    route: str = ""
+    pointer: str = ""
 
 
 @dataclass(frozen=True)
