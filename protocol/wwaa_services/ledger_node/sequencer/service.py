@@ -124,6 +124,78 @@ def _req_digest(tag_suffix: str, obj: Mapping[str, Any]) -> str:
     return digest_text(digest(tag_for(tag_suffix), dumps(dict(obj))))
 
 
+def _canonical_envelope_digest(
+    envelope: Mapping[str, Any],
+    account_scope: str,
+    evidence: Any = (),
+) -> str:
+    """Order-independent digest for two-sig ``obs.statement`` and evidence ``HOLD_SETTLE`` (Ruling 19)."""
+    if (
+        account_scope.startswith("multi:obs.statement:")
+        and isinstance(envelope.get("att"), list)
+        and len(envelope["att"]) == 2
+    ):
+        sorted_att = sorted(
+            (dict(blk) if isinstance(blk, Mapping) else blk for blk in envelope["att"]),
+            key=lambda b: dumps(b) if isinstance(b, Mapping) else b"",
+        )
+        canonical_env = dict(envelope)
+        canonical_env["att"] = sorted_att
+        return _req_digest("wwap.envelope", canonical_env)
+    if account_scope.startswith("evidence:hold_settle:"):
+        ev_blocks = _evidence_sig_blocks(evidence)
+        sorted_att = sorted(
+            (dict(blk) for blk in ev_blocks),
+            key=lambda b: dumps(b),
+        )
+        payload = envelope.get("payload")
+        if isinstance(payload, Mapping):
+            canonical_ev_req = {
+                "hold_id": payload.get("hold_id"),
+                "op": payload.get("op"),
+                "asset_id": payload.get("asset_id"),
+                "exponent": payload.get("exponent"),
+                "amount": payload.get("amount"),
+                "att": sorted_att,
+            }
+            return _req_digest("wwap.envelope", canonical_ev_req)
+    return _req_digest("wwap.envelope", envelope)
+
+
+def _evidence_sig_blocks(evidence: Any) -> list[Mapping[str, Any]]:
+    """Extract all signature blocks embedded inside ``LedgerOpRequest.evidence`` items."""
+    out: list[Mapping[str, Any]] = []
+    if not isinstance(evidence, list):
+        return out
+    for item in evidence:
+        rec_type = getattr(item, "record_type", None)
+        body = getattr(item, "body", None)
+        if not isinstance(body, Mapping):
+            continue
+        att: Any = None
+        if rec_type == "obs.cosigned":
+            att = body.get("att")
+        elif rec_type == "wwap.envelope":
+            if body.get("type") == "obs.cosigned" and isinstance(body.get("payload"), Mapping):
+                att = body["payload"].get("att")
+            elif body.get("type") == "obs.statement":
+                att = body.get("att")
+        if isinstance(att, list):
+            for blk in att:
+                if isinstance(blk, Mapping):
+                    out.append(blk)
+    return out
+
+
+def _scope_contains_account(account_scope: str, account_id: str) -> bool:
+    """Return True if a multi-party scope (evidence settle, bilateral, multi-sig obs) includes ``account_id``."""
+    for prefix in ("evidence:hold_settle:", "bilateral:", "multi:obs.statement:"):
+        if account_scope.startswith(prefix):
+            parties = account_scope[len(prefix) :].split(",")
+            return account_id in parties
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class _VoteOutcome:
     kind: str  # "vote" | "rejected" | "unavailable"
@@ -1268,6 +1340,7 @@ class SequencerService:
                                 req.envelope,
                                 operation_id=req.operation_id,
                                 idempotency_key=t.idempotency_key,
+                                evidence=req.evidence,
                                 genesis=self.genesis,
                                 journal=snap_j,
                                 meta=snap_m,
@@ -2019,7 +2092,20 @@ class SequencerService:
                                     replayed=False,
                                 )
 
-        account_scope, rec_seed = extract_envelope_scope(body.envelope)
+        for sig_blk in _evidence_sig_blocks(body.evidence):
+            blk_ctx = sig_blk.get("ctx")
+            if isinstance(blk_ctx, Mapping) and "operation_id" in blk_ctx:
+                try:
+                    validate_caller_operation_id(str(blk_ctx["operation_id"]))
+                except TranslationRejected as exc:
+                    return LedgerOpResponse(
+                        operation_id=body.operation_id,
+                        status="REJECTED",
+                        reason_codes=[exc.reason],
+                        replayed=False,
+                    )
+
+        account_scope, rec_seed = extract_envelope_scope(body.envelope, evidence=body.evidence)
         rec_key = derive_op_store_key(account_scope, rec_seed) if rec_seed is not None else None
         # Ruling 21 (T8): two-signature obs.statement registrations are named by their statement
         # digest inside the sorted signer-pair scope; wrapper id & Idempotency-Key are replay keys
@@ -2028,11 +2114,11 @@ class SequencerService:
         store_key = rec_key if is_multisig_obs else derive_op_store_key(account_scope, body.operation_id)
         assert store_key is not None
         idem_store_key = derive_idem_store_key(account_scope, idempotency_key)
-        env_digest = _req_digest("wwap.envelope", body.envelope)
-        req_dig = _req_digest(
-            "wwap.envelope",
-            {"operation_id": body.operation_id, "envelope": body.envelope},
-        )
+        env_digest = _canonical_envelope_digest(body.envelope, account_scope, body.evidence)
+        req_obj: dict[str, Any] = {"operation_id": body.operation_id, "envelope": body.envelope}
+        if body.evidence:
+            req_obj["evidence"] = [ev.model_dump(mode="json") for ev in body.evidence]
+        req_dig = _req_digest("wwap.envelope", req_obj)
         # Fast-path account-scoped idempotency check before batching (replays post nothing! S14/S7/T8).
         with self._cut_lock:
             try:
@@ -2394,6 +2480,28 @@ class SequencerService:
                             stage=Stage.UNKNOWN,
                             reason_codes=pending_reasons,
                         )
+                # Also match multi-party / evidence-settlement rows whose party set includes account_id.
+                party_rows = [
+                    r
+                    for r in self._store.get_operations_by_id(operation_id)
+                    if _scope_contains_account(r.account_scope, account_id)
+                ]
+                if len(party_rows) == 1:
+                    return self._stored_op_to_status(operation_id, party_rows[0].response)
+                party_pending = [
+                    item
+                    for item in pending_items
+                    if item.get("operation_id") == operation_id
+                    and _scope_contains_account(str(item.get("account_scope", "")), account_id)
+                ]
+                if len(party_pending) == 1:
+                    return LedgerOperationStatusResponse(
+                        operation_id=operation_id,
+                        original_operation_id=operation_id,
+                        status="UNKNOWN",
+                        stage=Stage.UNKNOWN,
+                        reason_codes=pending_reasons,
+                    )
                 raise LedgerProblemError.not_found(
                     f"operation {operation_id!r} not found for account {account_id!r}"
                 )

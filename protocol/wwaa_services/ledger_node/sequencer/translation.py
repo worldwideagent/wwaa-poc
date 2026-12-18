@@ -57,6 +57,7 @@ from wwaa_core.wwap import (
     AccountSnapshot,
     MemoryNonceStore,
     NonceStore,
+    unsigned_envelope,
     verify_cosigned,
     verify_envelope,
 )
@@ -174,7 +175,81 @@ def derive_idem_store_key(account_scope: str, idempotency_key: str) -> str:
     return f"idk:{raw[:48]}"
 
 
-def extract_envelope_scope(envelope: Mapping[str, Any]) -> tuple[str, str | None]:
+def _evidence_item_parts(item: Any) -> tuple[str, Any]:
+    """Return ``(record_type, body)`` from a ``LedgerEvidenceItem`` or mapping."""
+    if isinstance(item, Mapping):
+        return str(item.get("record_type", "")), item.get("body")
+    return str(getattr(item, "record_type", "")), getattr(item, "body", None)
+
+
+def _extract_cosigned_from_evidence(evidence: Sequence[Any]) -> dict[str, Any]:
+    """Extract and validate one co-signed observation from ``LedgerOpRequest.evidence`` (CR-LEDGER-02)."""
+    if not evidence:
+        raise TranslationRejected(
+            ReasonCode.COSIGN_MISSING,
+            "unsigned HOLD_SETTLE requires co-signed observation evidence",
+            authenticated=False,
+        )
+    if len(evidence) != 1:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            "unsigned HOLD_SETTLE accepts exactly one co-signed observation evidence item",
+            authenticated=False,
+        )
+    record_type, body = _evidence_item_parts(evidence[0])
+    if not isinstance(body, Mapping):
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            "evidence item body must be a JSON object",
+            authenticated=False,
+        )
+    try:
+        if record_type == "obs.cosigned":
+            return validate("obs.cosigned", dict(body))
+        if record_type == "wwap.envelope":
+            ev_env = validate("wwap.envelope", dict(body))
+            if ev_env["type"] == "obs.cosigned":
+                return validate("obs.cosigned", dict(ev_env["payload"]))
+            if ev_env["type"] == "obs.statement" and len(ev_env["att"]) == 2:
+                return validate(
+                    "obs.cosigned",
+                    {
+                        "schema": "wwaa-poc/obs.cosigned/1",
+                        "statement": ev_env["payload"],
+                        "att": ev_env["att"],
+                    },
+                )
+    except (SchemaError, CanonicalError, ValueError) as exc:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"invalid observation evidence: {exc}",
+            authenticated=False,
+        ) from exc
+    raise TranslationRejected(
+        ReasonCode.COSIGN_MISSING,
+        f"evidence item of type {record_type!r} is not a co-signed observation",
+        authenticated=False,
+    )
+
+
+def _obs_blocks_from_envelope(obs_env: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Extract the two signature blocks from a stored observation carrier envelope."""
+    etype = obs_env.get("type")
+    if etype == "obs.statement":
+        att = obs_env.get("att")
+        return list(att) if isinstance(att, list) else []
+    if etype == "obs.cosigned":
+        payload = obs_env.get("payload")
+        if isinstance(payload, Mapping) and isinstance(payload.get("att"), list):
+            return list(payload["att"])
+    return []
+
+
+def extract_envelope_scope(
+    envelope: Mapping[str, Any],
+    *,
+    evidence: Sequence[Any] = (),
+) -> tuple[str, str | None]:
     """Return ``(account_scope, record_digest_key_seed)`` for an inbound envelope (Ruling 20 S7/S14).
 
     - Single-signer envelopes scope to ``acct:<account_id>``.
@@ -182,16 +257,61 @@ def extract_envelope_scope(envelope: Mapping[str, Any]) -> tuple[str, str | None
       record-digest seed ``mandate:<principal_id>:<mandate_digest>`` so
       re-registration is idempotent by record digest scoped to that account.
     - Multi-signature ``obs.statement`` (2 signatures) scopes to
-      ``multi:obs.statement`` with record-digest seed ``obs.statement:<stmt_digest>``.
+      ``multi:obs.statement:<sorted_pair>`` with record-digest seed ``obs.statement:<stmt_digest>``.
     - Bilateral ``dispute.disposition`` (2 signatures) scopes to the sorted signer pair.
-    - Malformed / unsigned envelopes return ``("unauthenticated", None)``.
+    - Unsigned ``vouch.instruction`` ``HOLD_SETTLE`` with co-signed observation
+      ``evidence`` (Ruling 19 / CR-LEDGER-02) scopes to ``evidence:hold_settle:<sorted_pair>``.
+    - Malformed / unsigned envelopes without valid evidence return ``("unauthenticated", None)``.
     """
     if not isinstance(envelope, Mapping):
         return "unauthenticated", None
     raw_type = envelope.get("type")
     raw_payload = envelope.get("payload")
     raw_att = envelope.get("att")
-    if not isinstance(raw_type, str) or not isinstance(raw_att, list) or not raw_att:
+    if not isinstance(raw_type, str) or not isinstance(raw_att, list):
+        return "unauthenticated", None
+
+    if (
+        raw_type == "vouch.instruction"
+        and not raw_att
+        and isinstance(raw_payload, Mapping)
+        and raw_payload.get("op") == LedgerOp.HOLD_SETTLE.value
+        and len(evidence) == 1
+    ):
+        rec_type, ev_body = _evidence_item_parts(evidence[0])
+        ev_att: Any = None
+        ev_stmt: Any = None
+        if rec_type == "obs.cosigned" and isinstance(ev_body, Mapping):
+            ev_att = ev_body.get("att")
+            ev_stmt = ev_body.get("statement")
+        elif rec_type == "wwap.envelope" and isinstance(ev_body, Mapping):
+            if ev_body.get("type") == "obs.cosigned" and isinstance(ev_body.get("payload"), Mapping):
+                ev_att = ev_body["payload"].get("att")
+                ev_stmt = ev_body["payload"].get("statement")
+            elif ev_body.get("type") == "obs.statement":
+                ev_att = ev_body.get("att")
+                ev_stmt = ev_body.get("payload")
+        if isinstance(ev_att, list) and len(ev_att) == 2:
+            ev_accts: list[str] = []
+            for blk in ev_att:
+                if isinstance(blk, Mapping) and isinstance(blk.get("ctx"), Mapping):
+                    acct = blk["ctx"].get("account_id")
+                    if isinstance(acct, str) and acct:
+                        ev_accts.append(acct)
+            if len(ev_accts) == 2 and ev_accts[0] != ev_accts[1]:
+                ev_scope = f"evidence:hold_settle:{','.join(sorted(ev_accts))}"
+                hold_id_val = raw_payload.get("hold_id")
+                if isinstance(hold_id_val, str) and hold_id_val and isinstance(ev_stmt, Mapping):
+                    try:
+                        s_val = validate("obs.statement", dict(ev_stmt))
+                        s_dig = digest_text(record_digest("obs.statement", s_val))
+                        return ev_scope, f"evidence:hold_settle:{hold_id_val}:{s_dig}"
+                    except (SchemaError, CanonicalError, ValueError):
+                        return ev_scope, None
+                return ev_scope, None
+        return "unauthenticated", None
+
+    if not raw_att:
         return "unauthenticated", None
 
     if raw_type == "auth.mandate" and isinstance(raw_payload, Mapping):
@@ -1370,6 +1490,7 @@ def _verify_inbound_wwap_envelope(
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
+    record_nonce: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Verify one inbound ``wwap.envelope`` against block-attested state (TP8 / R2 / Part A.5)."""
     if operation_id is not None:
@@ -1422,7 +1543,7 @@ def _verify_inbound_wwap_envelope(
         snapshot=snapshot,
         audience=genesis.ledger.issuer,
         ledger_epoch=journal.clock(),
-        nonce_store=meta.nonce_store(),
+        nonce_store=meta.nonce_store() if record_nonce else MemoryNonceStore(),
     )
     if border.decision is Decision.INDETERMINATE:
         raise TranslationIndeterminate(
@@ -1448,7 +1569,15 @@ def _verify_cosigned_observation(
     ledger_epoch: int | None = None,
     check_nonces: bool = False,
 ) -> VerifiedObservationRecord:
-    """Verify both signatures on ``obs.cosigned`` strictly against block-attested keys."""
+    """Verify both signatures on ``obs.cosigned`` strictly against block-attested state (Ruling 19).
+
+    All Ruling 19 preconditions (reserved prefix, pinned terms exist, slot is
+    declared on those terms, audience is the genesis ledger issuer, validity
+    window, policy epoch, per-block writer fence, keyset membership, and exact
+    pinned payer + payee signers) and both SLH-DSA signatures are verified
+    BEFORE any nonce is recorded in ``meta.nonces``. Re-registering an already
+    verified pair for the same statement digest and parties is idempotent.
+    """
     try:
         cosigned = validate("obs.cosigned", dict(payload))
     except (SchemaError, CanonicalError, ValueError) as exc:
@@ -1461,9 +1590,30 @@ def _verify_cosigned_observation(
             "co-signed observation must carry exactly two signature blocks",
         )
 
+    # S1/R2: check reserved prefix on every block first so hostile sys: ids never halt.
+    for block in blocks:
+        validate_caller_operation_id(str(block["ctx"]["operation_id"]))
+
     statement = cosigned["statement"]
+    subject_ref = str(statement["subject_ref"])
     obs_slot = str(statement.get("observation_slot") or statement["kind"])
     kind_slot = str(statement["kind"])
+
+    # Ruling 19 guard (1a): pinned terms must exist BEFORE any nonce is recorded.
+    pinned = meta.pinned_terms.get(subject_ref)
+    if pinned is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"observation subject_ref {subject_ref!r} does not name pinned terms",
+        )
+
+    # Ruling 19 guard (1b): observation slot must be declared on the pinned terms.
+    declared_slots = tuple(str(s) for s in pinned.terms.get("observation_slots", ()))
+    if obs_slot not in declared_slots:
+        raise TranslationRejected(
+            ReasonCode.SLOT_MISMATCH,
+            f"observation slot {obs_slot!r} is not declared on pinned terms {subject_ref!r}",
+        )
 
     signer_accounts: list[str] = []
     signer_keys: list[str] = []
@@ -1471,7 +1621,6 @@ def _verify_cosigned_observation(
 
     for block in blocks:
         ctx = block["ctx"]
-        validate_caller_operation_id(str(ctx["operation_id"]))
         acct_id = str(ctx["account_id"])
         kid = str(block["key_id"])
         if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
@@ -1484,8 +1633,8 @@ def _verify_cosigned_observation(
                 ReasonCode.RECIPIENT_NOT_ALLOWED,
                 "co-signature audience mismatch",
             )
+        win = ctx["validity_and_fence"]
         if ledger_epoch is not None:
-            win = ctx["validity_and_fence"]
             if ledger_epoch < parse_index(win["not_before"]):
                 raise TranslationRejected(ReasonCode.NOT_YET_VALID, "co-signature not yet valid")
             if ledger_epoch > parse_index(win["expires_at"]):
@@ -1498,10 +1647,24 @@ def _verify_cosigned_observation(
                 ReasonCode.PRINCIPAL_MISMATCH,
                 f"co-signer account {acct_id!r} is not enrolled",
             )
-        if parse_index(ctx["policy_epoch"]) != parse_index(ps["policy_epoch"]):
+        ctx_ep = parse_index(ctx["policy_epoch"])
+        snap_ep = parse_index(ps["policy_epoch"])
+        if ctx_ep > snap_ep:
+            raise TranslationIndeterminate(
+                ReasonCode.STATUS_WATERMARK_STALE,
+                f"co-signer {acct_id!r} signed under future policy epoch {ctx_ep} > {snap_ep}",
+            )
+        if ctx_ep < snap_ep:
             raise TranslationRejected(
                 ReasonCode.POLICY_EPOCH_SUPERSEDED,
                 f"co-signer {acct_id!r} signed under stale policy epoch",
+            )
+        # Ruling 19: check writer fence per block, as the disposition path does.
+        active_fence = meta.writer_fences.get(acct_id)
+        if active_fence is not None and win["writer_fence"] != active_fence:
+            raise TranslationRejected(
+                ReasonCode.WRITER_FENCED,
+                f"co-signer {acct_id!r} writer_fence does not match active writer fence",
             )
         if kid not in ks["delegate_key_ids"] or kid not in acct_keys:
             raise TranslationRejected(
@@ -1520,10 +1683,18 @@ def _verify_cosigned_observation(
             "co-signers must be two distinct accounts",
         )
 
-    # Call wwaa_core.wwap.verify_cosigned with the updated WWAP signature.
+    # Ruling 19 guard (1c): the two signers must be exactly the pinned payer and payee.
+    if set(signer_accounts) != {pinned.payer_id, pinned.payee_id}:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH,
+            f"co-signers {sorted(signer_accounts)!r} must be pinned payer and payee "
+            f"{sorted([pinned.payer_id, pinned.payee_id])!r}",
+        )
+
+    # Cryptographically verify BOTH blocks with an ephemeral NonceStore first so no nonce is
+    # ever recorded in meta.nonces on any verification failure.
     effective_verifier = check_audience if check_audience is not None else genesis.ledger.issuer
     effective_epoch = ledger_epoch if ledger_epoch is not None else 0
-    nstore: NonceStore = meta.nonce_store() if check_nonces else MemoryNonceStore()
     report = verify_cosigned(
         cosigned,
         slot=obs_slot,
@@ -1531,7 +1702,8 @@ def _verify_cosigned_observation(
         keys=attested_keys,
         ledger_epoch=effective_epoch,
         verifier_id=effective_verifier,
-        nonce_store=nstore,
+        nonce_store=MemoryNonceStore(),
+        declared_slots=declared_slots,
     )
     if not report.ok:
         raise TranslationRejected(
@@ -1541,10 +1713,47 @@ def _verify_cosigned_observation(
 
     cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned))
     statement_digest = digest_text(record_digest("obs.statement", statement))
+
+    # Ruling 19: record nonces atomically ONLY after every guard and both signatures succeed.
+    # Re-registering or settling with an already-registered pair for the same statement digest
+    # and the same two parties is idempotent (never NONCE_REPLAY).
+    if check_nonces:
+        existing_obs = meta.verified_observations.get(statement_digest)
+        already_registered_same_pair = (
+            existing_obs is not None
+            and set(existing_obs.account_ids) == set(signer_accounts)
+        )
+        incoming_nonces = [
+            (str(blk["key_id"]), str(blk["ctx"]["nonce"])) for blk in blocks
+        ]
+        if already_registered_same_pair and existing_obs is not None:
+            registered_nonces = {
+                (str(b["key_id"]), str(b["ctx"]["nonce"]))
+                for b in _obs_blocks_from_envelope(existing_obs.envelope)
+                if isinstance(b, Mapping) and isinstance(b.get("ctx"), Mapping)
+            }
+            for pair in incoming_nonces:
+                if pair not in registered_nonces and pair in meta.nonces:
+                    raise TranslationRejected(
+                        ReasonCode.NONCE_REPLAY,
+                        "co-signature nonce already used on another operation",
+                    )
+            for pair in incoming_nonces:
+                meta.nonces.add(pair)
+        else:
+            for pair in incoming_nonces:
+                if pair in meta.nonces:
+                    raise TranslationRejected(
+                        ReasonCode.NONCE_REPLAY,
+                        "co-signature nonce replay",
+                    )
+            for pair in incoming_nonces:
+                meta.nonces.add(pair)
+
     return VerifiedObservationRecord(
         cosigned_digest=cosigned_digest,
         statement_digest=statement_digest,
-        subject_ref=str(statement["subject_ref"]),
+        subject_ref=subject_ref,
         slot=obs_slot,
         kind=kind_slot,
         account_ids=(signer_accounts[0], signer_accounts[1]),
@@ -2125,16 +2334,231 @@ class EnvelopePlan:
     hold_ids: tuple[str, ...] = ()
 
 
+def _plan_evidence_hold_settle(
+    payload: Mapping[str, Any],
+    *,
+    cosigned_payload: Mapping[str, Any],
+    genesis: Genesis,
+    journal: Journal,
+    meta: ReplicaMetadata,
+) -> EnvelopePlan:
+    """Settle a hold from an unsigned ``vouch.instruction`` + co-signed observation evidence (Ruling 19 / CR-LEDGER-02).
+
+    Every hold, terms, slot, consumption, amount, timing, rights, audience,
+    party, writer-fence, and signature check runs BEFORE any nonce is recorded
+    in ``meta.nonces``. The settle transaction id is ledger-derived in ``sys:``.
+    """
+    try:
+        inst = validate("vouch.instruction", dict(payload))
+    except (SchemaError, CanonicalError, ValueError) as exc:
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc), authenticated=False) from exc
+
+    if str(inst["op"]) != LedgerOp.HOLD_SETTLE.value:
+        raise TranslationRejected(
+            ReasonCode.GRANT_RESTRICTED,
+            "unsigned vouch.instruction with evidence is admitted only for HOLD_SETTLE",
+            authenticated=False,
+        )
+
+    try:
+        cosigned = validate("obs.cosigned", dict(cosigned_payload))
+    except (SchemaError, CanonicalError, ValueError) as exc:
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc), authenticated=False) from exc
+
+    statement = cosigned["statement"]
+    obs_slot = str(statement.get("observation_slot") or statement["kind"])
+    subject_ref = str(statement["subject_ref"])
+    cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned))
+    statement_digest = digest_text(record_digest("obs.statement", statement))
+    basis_digest = str(inst["basis_digest"])
+    if basis_digest not in (cosigned_digest, statement_digest):
+        raise TranslationRejected(
+            ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+            "HOLD_SETTLE basis_digest does not match submitted observation evidence",
+            authenticated=False,
+        )
+
+    # Check hold, pinned terms, settle_slot, consumption, amount, timing, and rights BEFORE any nonce!
+    hold_id = str(inst["hold_id"])
+    hold_row = journal.hold(hold_id)
+    if hold_row is None or hold_row.status != "open":
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"hold {hold_id!r} is not open",
+            authenticated=False,
+        )
+    pinned = meta.pinned_terms.get(hold_row.term_cid)
+    if pinned is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"pinned terms missing for hold {hold_id!r}",
+            authenticated=False,
+        )
+    hold_line = next(
+        (line for line in pinned.terms.get("holds", []) if str(line["hold_id"]) == hold_id),
+        None,
+    )
+    if hold_line is None:
+        raise TranslationRejected(
+            ReasonCode.TERMS_NOT_PINNED,
+            f"hold {hold_id!r} not found in pinned terms",
+            authenticated=False,
+        )
+    if subject_ref != hold_row.term_cid:
+        if subject_ref not in meta.pinned_terms:
+            raise TranslationRejected(
+                ReasonCode.TERMS_NOT_PINNED,
+                f"observation subject_ref {subject_ref!r} does not name pinned terms",
+                authenticated=False,
+            )
+        raise TranslationRejected(
+            ReasonCode.SLOT_MISMATCH,
+            "co-signed observation subject_ref does not match hold term_cid",
+            authenticated=False,
+        )
+    expected_slot = hold_line.get("settle_slot")
+    declared_slots = set(pinned.terms.get("observation_slots", []))
+    if not isinstance(expected_slot, str) or expected_slot not in declared_slots:
+        raise TranslationRejected(
+            ReasonCode.SLOT_MISMATCH,
+            f"hold {hold_id!r} has no settle_slot and cannot be settled by an observation",
+            authenticated=False,
+        )
+    if obs_slot != expected_slot:
+        raise TranslationRejected(
+            ReasonCode.SLOT_MISMATCH,
+            f"observation slot {obs_slot!r} does not match hold settle_slot {expected_slot!r}",
+            authenticated=False,
+        )
+
+    # Evidence is not a ticket: the same evidence never settles twice (even reversed att order).
+    if (
+        cosigned_digest in meta.consumed_observations
+        or statement_digest in meta.consumed_observations
+    ):
+        raise TranslationRejected(
+            ReasonCode.NONCE_REPLAY,
+            "co-signed observation has already been consumed to settle a hold",
+            authenticated=False,
+        )
+
+    exhausted = hold_row.principal - hold_row.frozen_slice
+    if exhausted <= 0:
+        raise TranslationRejected(
+            ReasonCode.GRANT_RESTRICTED,
+            f"hold {hold_id!r} has no undisputed principal to settle",
+            authenticated=False,
+        )
+    if parse_amount(inst["amount"]) != exhausted:
+        raise TranslationRejected(
+            ReasonCode.UNTYPED_PROPOSAL,
+            f"settle amount {inst['amount']} does not match undisputed principal {exhausted}",
+            authenticated=False,
+        )
+    cur_ep = journal.clock()
+    if cur_ep > hold_row.limit_epoch:
+        raise TranslationRejected(
+            ReasonCode.VALIDITY_EXPIRED,
+            f"hold {hold_id!r} is past its pinned time limit",
+            authenticated=False,
+        )
+    if cur_ep == hold_row.limit_epoch and hold_row.frozen_slice == 0 and hold_row.default_action != "settle":
+        raise TranslationRejected(
+            ReasonCode.GRANT_RESTRICTED,
+            f"at hold {hold_id!r} time limit only its pinned default runs",
+            authenticated=False,
+        )
+
+    # Dry-run rights dependency check BEFORE recording any nonce.
+    if hold_id not in meta.rights_fee_charged_holds:
+        rights_ok, _ = _find_unused_rights_split(pinned, meta, consume=False)
+        if not rights_ok:
+            raise TranslationRejected(
+                ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
+                "rights dependency requires registered royalty_policy and an unused rights.use_receipt",
+                authenticated=False,
+            )
+
+    evidence_env = unsigned_envelope("obs.cosigned", cosigned)
+    obs_rec = _verify_cosigned_observation(
+        cosigned,
+        evidence_env,
+        genesis=genesis,
+        meta=meta,
+        check_audience=genesis.ledger.issuer,
+        ledger_epoch=cur_ep,
+        check_nonces=True,
+    )
+
+    meta.verified_observations.setdefault(obs_rec.statement_digest, obs_rec)
+    meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
+    meta.signed_bodies[obs_rec.statement_digest] = copy.deepcopy(statement)
+    meta.consumed_observations.add(obs_rec.cosigned_digest)
+    meta.consumed_observations.add(obs_rec.statement_digest)
+
+    if hold_id in meta.rights_fee_charged_holds:
+        supplement = None
+    else:
+        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+        if not rights_ok:  # pragma: no cover - verified by dry-run above
+            raise TranslationRejected(
+                ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
+                "rights dependency requires registered royalty_policy and an unused rights.use_receipt",
+                authenticated=False,
+            )
+        if supplement is not None:
+            meta.rights_fee_charged_holds.add(hold_id)
+
+    settle_payload = validate(
+        PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
+        {
+            "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE]}/1",
+            "asset_id": inst["asset_id"],
+            "exponent": inst["exponent"],
+            "hold_id": hold_id,
+            "hold_account": hold_row.hold_account,
+            "payee_account": f"spendable:{pinned.payee_id}",
+            "amount": inst["amount"],
+            "basis_digest": basis_digest,
+        },
+    )
+    p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
+    tx_id = derive_system_tx_id("evidence-settle", hold_id, obs_rec.statement_digest)
+    return EnvelopePlan(
+        transactions=(
+            PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": tx_id,
+                    "op": LedgerOp.HOLD_SETTLE.value,
+                    "idem_key": tx_id,
+                    "principal_id": LEDGER_PRINCIPAL,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=settle_payload,
+                supplement=supplement,
+            ),
+        ),
+        extra_envelopes=(evidence_env,),
+        term_cid=pinned.term_cid,
+        hold_ids=(hold_id,),
+    )
+
+
 def verify_and_plan_envelope(
     envelope: Mapping[str, Any],
     *,
     operation_id: str | None = None,
     idempotency_key: str = "",
+    evidence: Sequence[Any] = (),
     genesis: Genesis,
     journal: Journal,
     meta: ReplicaMetadata,
 ) -> EnvelopePlan:
-    """Verify one signed ``wwap.envelope`` and plan its ledger transactions.
+    """Verify one ``wwap.envelope`` (and optional evidence) and plan its ledger transactions.
 
     Mutates ``meta`` (e.g. nonces, pinned terms, verified observations) on
     success; callers must run this on a cloned ``ReplicaMetadata`` until a
@@ -2146,6 +2570,17 @@ def verify_and_plan_envelope(
         pre_env = validate("wwap.envelope", dict(envelope))
     except (SchemaError, CanonicalError, ValueError) as exc:
         raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, str(exc), authenticated=False) from exc
+
+    # Ruling 19 / CR-LEDGER-02: unsigned vouch.instruction HOLD_SETTLE backed by co-signed evidence.
+    if pre_env["type"] == "vouch.instruction" and not pre_env["att"]:
+        cosigned = _extract_cosigned_from_evidence(evidence)
+        return _plan_evidence_hold_settle(
+            pre_env["payload"],
+            cosigned_payload=cosigned,
+            genesis=genesis,
+            journal=journal,
+            meta=meta,
+        )
 
     # Special multi-signature / cold-root envelope kinds checked before single-delegate border check.
     if pre_env["type"] == "auth.mandate":
@@ -2194,9 +2629,24 @@ def verify_and_plan_envelope(
             ledger_epoch=journal.clock(),
             check_nonces=True,
         )
+        meta.verified_observations.setdefault(obs_rec.statement_digest, obs_rec)
         meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
-        meta.verified_observations[obs_rec.statement_digest] = obs_rec
         meta.signed_bodies[obs_rec.statement_digest] = copy.deepcopy(pre_env["payload"])
+        return EnvelopePlan(transactions=())
+
+    # Ruling 19 guard (2): registering a lone 1-sig obs.statement body (kept for equivocation
+    # evidence) verifies the signature against block-attested state but records NO nonce.
+    if pre_env["type"] == "obs.statement" and len(pre_env["att"]) == 1:
+        validated_env, _ctx, _signer_id = _verify_inbound_wwap_envelope(
+            pre_env,
+            operation_id=operation_id,
+            genesis=genesis,
+            journal=journal,
+            meta=meta,
+            record_nonce=False,
+        )
+        stmt_digest = digest_text(record_digest("obs.statement", validated_env["payload"]))
+        meta.signed_bodies[stmt_digest] = copy.deepcopy(validated_env["payload"])
         return EnvelopePlan(transactions=())
 
     validated_env, ctx, signer_id = _verify_inbound_wwap_envelope(
@@ -2385,8 +2835,8 @@ def _dispatch_authenticated_envelope(
             ledger_epoch=journal.clock(),
             check_nonces=True,
         )
+        meta.verified_observations.setdefault(obs_rec.statement_digest, obs_rec)
         meta.verified_observations[obs_rec.cosigned_digest] = obs_rec
-        meta.verified_observations[obs_rec.statement_digest] = obs_rec
         meta.signed_bodies[obs_rec.statement_digest] = copy.deepcopy(payload["statement"])
         return EnvelopePlan(transactions=())
 
@@ -3477,6 +3927,7 @@ def execute_verified_envelopes(
     applied_wire: list[dict[str, Any]] = []
     pending_aux_keys: dict[str, dict[str, Any]] = {}
     pending_aux_keysets: dict[str, dict[str, Any]] = {}
+    pending_aux_evidence: list[dict[str, Any]] = []
     ledger_id = LEDGER_PRINCIPAL
 
     def _consume_derived_tx(ptx: PlannedTx) -> None:
@@ -3495,13 +3946,76 @@ def execute_verified_envelopes(
 
         # Auxiliary unsigned key/keyset envelopes bind strictly to the next policy update.
         if etype == "key" and not env["att"]:
+            if pending_aux_evidence:
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    "stray unsigned obs.cosigned evidence envelope not followed by unsigned vouch.instruction",
+                )
             kid = digest_text(record_digest("key", env["payload"]))
             pending_aux_keys[kid] = dict(env["payload"])
             continue
         if etype == "keyset" and not env["att"]:
+            if pending_aux_evidence:
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    "stray unsigned obs.cosigned evidence envelope not followed by unsigned vouch.instruction",
+                )
             kcommit = digest_text(record_digest("keyset", env["payload"]))
             pending_aux_keysets[kcommit] = dict(env["payload"])
             continue
+
+        # Auxiliary unsigned obs.cosigned evidence binds strictly to the next unsigned vouch.instruction.
+        if etype == "obs.cosigned" and not env["att"]:
+            if pending_aux_keys or pending_aux_keysets:
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    "stray unsigned key/keyset envelope not followed by a policy update",
+                )
+            if pending_aux_evidence:
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    "multiple consecutive unsigned obs.cosigned evidence envelopes",
+                )
+            pending_aux_evidence.append(dict(env["payload"]))
+            continue
+
+        if etype == "vouch.instruction" and not env["att"]:
+            if pending_aux_keys or pending_aux_keysets:
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    "stray unsigned key/keyset envelope not followed by a policy update",
+                )
+            if len(pending_aux_evidence) != 1:
+                raise TranslationRejected(
+                    ReasonCode.COSIGN_MISSING,
+                    "unsigned vouch.instruction in block proposal requires preceding obs.cosigned evidence",
+                )
+            ev_cosigned = pending_aux_evidence.pop()
+            env_plan = _plan_evidence_hold_settle(
+                env["payload"],
+                cosigned_payload=ev_cosigned,
+                genesis=genesis,
+                journal=journal,
+                meta=meta,
+            )
+            n_tx = len(env_plan.transactions)
+            slice_proposed = proposed_txs[tx_cursor : tx_cursor + n_tx]
+            if len(slice_proposed) != n_tx:
+                raise TranslationRejected(
+                    ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+                    "proposal transaction count does not match evidence settlement expansion",
+                )
+            applied_wire.extend(
+                _apply_and_verify_txs(journal, meta, env_plan.transactions, slice_proposed)
+            )
+            tx_cursor += n_tx
+            continue
+
+        if pending_aux_evidence:
+            raise TranslationRejected(
+                ReasonCode.UNTYPED_PROPOSAL,
+                "stray unsigned obs.cosigned evidence envelope not followed by unsigned vouch.instruction",
+            )
 
         if etype in ("auth.policy_update", "client.rebind"):
             if len(env["att"]) != 1:
@@ -3648,10 +4162,10 @@ def execute_verified_envelopes(
         )
         tx_cursor += n_tx
 
-    if pending_aux_keys or pending_aux_keysets:
+    if pending_aux_keys or pending_aux_keysets or pending_aux_evidence:
         raise TranslationRejected(
             ReasonCode.UNTYPED_PROPOSAL,
-            "trailing unsigned key/keyset envelope without policy update",
+            "trailing unsigned auxiliary envelope without its paired operation",
         )
     if tx_cursor != len(proposed_txs):
         raise TranslationRejected(
