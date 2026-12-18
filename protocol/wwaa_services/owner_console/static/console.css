@@ -230,7 +230,8 @@ main {
   white-space: nowrap;
 }
 
-.status-pending {
+.status-pending,
+.status-unconfirmed {
   background: var(--warn-bg);
   color: var(--warn-ink);
 }
