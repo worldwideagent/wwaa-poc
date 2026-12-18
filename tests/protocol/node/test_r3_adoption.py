@@ -870,7 +870,7 @@ def test_r3_item8_seeded_procedures_loaded_at_first_start_for_maya(
         assert len(q.revisions) == 1
         seeded_rev = q.revisions[0]
         assert seeded_rev.object_id == expected_seeded[0].revision_header["object_id"]
-        assert seeded_rev.status == "PROMOTED"
+        assert seeded_rev.status == "GENESIS_SEEDED"
         assert seeded_rev.source_label == "genesis:seeded"
         bom = engine.memory.get_bom(expected_seeded[0].bom_revision_digest)
         assert bom.bom_revision_digest == expected_seeded[0].bom_revision_digest

@@ -22,6 +22,7 @@ from wwaa_services.agent_node.api_contract import (
     CallerAuth,
     DraftDecisionResponse,
     DraftIntentRequest,
+    EarningsResponse,
     EpisodeIngestRequest,
     EpisodeIngestResponse,
     EventFeedResponse,
@@ -74,6 +75,9 @@ class AgentApiBackend:
 
     def get_balances(self, caller: CallerAuth) -> BalancesResponse:
         return self._engine.get_balances(caller)
+
+    def get_earnings(self, caller: CallerAuth) -> EarningsResponse:
+        return self._engine.get_earnings(caller)
 
     def list_holds(self, caller: CallerAuth) -> HoldsResponse:
         return self._engine.list_holds(caller)

@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import secrets
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any
 
 from wwaa_core.canonical import dumps, format_index, parse_index
 from wwaa_core.dst import digest, digest_text, object_digest, tag_for
@@ -82,11 +82,8 @@ _SOURCE_GENESIS_SEEDED = "genesis:seeded"
 
 
 def _map_spine_status(raw_status: str) -> SpineStatusName:
-    if raw_status == RevisionStatus.GENESIS_SEEDED.value:
-        if RevisionStatus.GENESIS_SEEDED.value in get_args(SpineStatusName):
-            return RevisionStatus.GENESIS_SEEDED.value  # type: ignore[return-value]
-        return "PROMOTED"
     mapping: dict[str, SpineStatusName] = {
+        RevisionStatus.GENESIS_SEEDED.value: "GENESIS_SEEDED",
         RevisionStatus.CAPTURED.value: "CAPTURED",
         RevisionStatus.PROMOTION_REQUESTED.value: "EVALUATED",
         RevisionStatus.PROMOTED.value: "PROMOTED",
@@ -896,12 +893,15 @@ class MemoryManager:
         entries = entries[:limit]
         boms = [row["bom_record"] for row in self._engine.store.list_boms()]
         wm = self._engine.store.get_meta("paused_observed_epoch") or str(self.spine.position)
+        chain_head = self.spine.memory_chain_head()
         return InspectSpineResponse(
             node_id=self._engine.node_id,
             account_id=self._engine.account_id,
             watermark=wm,
             revisions=entries,
             boms=boms,
+            memory_chain_head=chain_head.digest,
+            memory_chain_position=str(chain_head.position),
         )
 
 

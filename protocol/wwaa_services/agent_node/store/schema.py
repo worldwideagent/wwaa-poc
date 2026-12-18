@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS events (
     sealed_id TEXT,
     verification_json TEXT NOT NULL,
     deadline TEXT,
+    dispute_json TEXT,
     payload_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind);
