@@ -158,6 +158,11 @@ def panel_context(
         draft_text = json.dumps(operation.unsigned_draft, ensure_ascii=True, indent=2)
         if operation.action == "PAY_HOLD":
             booking_flag = "1"
+    show_booked_once = (
+        operation is not None
+        and operation.action == "PAY_HOLD"
+        and operation.stage in {"CONFIRMED", "SETTLED"}
+    )
     return {
         "operation": operation,
         "draft_text": draft_text,
@@ -167,6 +172,9 @@ def panel_context(
         "show_trip_link": show_trip_link,
         "booking_flag": booking_flag,
         "sealed_links": sealed_links,
+        "next_line": "",
+        "show_booked_once": show_booked_once,
+        "show_unsigned_draft": True,
     }
 
 

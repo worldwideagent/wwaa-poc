@@ -68,6 +68,13 @@ _STAY_DOOR = "Door code received"
 _STAY_CHECKOUT = "Checked out (waiting for host)"
 _STAY_PAID = "Stay paid to host"
 _STAY_RETURNED = "Refundable hold returned"
+_NEXT_LINE = {
+    1: "Next: your host sends the door code",
+    2: "Next: check out when you leave",
+    3: "Next: your host co-signs the checkout",
+    4: "Next: your host returns the refundable hold (by the 168 h limit)",
+    5: "This stay is complete. See the receipt.",
+}
 
 
 @reads.get("/agent")
@@ -192,6 +199,15 @@ def trip_detail(request: Request, operation_id: str) -> Response:
     holds = ()
     if operation.term_cid and operation.stage in {"CONFIRMED", "SETTLED"}:
         holds = tuple(row for row in port.holds() if row.term_cid == operation.term_cid)
+    context = panel_context(
+        operation,
+        panel_id="trip-panel",
+        live_path=f"/trips/{operation.operation_id}/live?",
+        cursor=page.next_cursor,
+        show_trip_link=False,
+        sealed_links=_sealed_for(page, operation),
+    )
+    context.update(_trip_guidance(operation, page.events))
     return render_page(
         request,
         "trip.html",
@@ -202,14 +218,7 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         rows=[_timeline_row(event, operation.stage) for event in page.events if event.operation_id == operation_id],
         has_receipt=port.receipt(operation_id) is not None,
         ready=booking_ready(operation),
-        **panel_context(
-            operation,
-            panel_id="trip-panel",
-            live_path=f"/trips/{operation.operation_id}/live?",
-            cursor=page.next_cursor,
-            show_trip_link=False,
-            sealed_links=_sealed_for(page, operation),
-        ),
+        **context,
     )
 
 
@@ -225,18 +234,17 @@ def trip_live(request: Request, operation_id: str, cursor: str = "") -> Response
     operation = port.operation(operation_id)
     whole = feed(port)
     sealed = _sealed_for(whole, operation) if operation is not None else ()
-    context = _fragment_context(
-        request,
-        panel_context(
-            operation,
-            panel_id="trip-panel",
-            live_path="/trips/" + operation_id + "/live?",
-            cursor=page.next_cursor,
-            show_trip_link=False,
-            sealed_links=sealed,
-        ),
+    context = panel_context(
+        operation,
+        panel_id="trip-panel",
+        live_path="/trips/" + operation_id + "/live?",
+        cursor=page.next_cursor,
+        show_trip_link=False,
+        sealed_links=sealed,
     )
-    return render_fragment("operation_panel.html", **context)
+    if operation is not None:
+        context.update(_trip_guidance(operation, whole.events))
+    return render_fragment("operation_panel.html", **_fragment_context(request, context))
 
 
 @writes.post("/trips/{operation_id}/reconcile")
@@ -462,12 +470,15 @@ def _shown_amount(display: str, pointer: str) -> tuple[str, str]:
     return "", ""
 
 
-def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> tuple[str, str, str]:
-    """The furthest stay stage in the feed, and the node's amount for that stage.
+def _furthest(
+    operation: OperationView,
+    events: tuple[EventView, ...],
+) -> tuple[int, tuple[str, str], tuple[str, str]]:
+    """How far this stay has gone, and the node's amount for the last two beats.
 
     Booked, then the door code, then the guest's checkout, then the host's
     settle, then the refundable hold coming back. An amount is copied only
-    from the event that reached the stage now shown.
+    from the event that reached that beat.
     """
     best = 1 if operation.stage in {"CONFIRMED", "SETTLED"} else 0
     payee = ("", "")
@@ -475,20 +486,33 @@ def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> t
     for event in events:
         if not _same_stay(event, operation):
             continue
-        if event.kind == "sealed.received":
-            best = max(best, 2)
-        if event.kind == "operation.updated" and event.action == "OBSERVE" and event.stage == "CONFIRMED":
-            best = max(best, 3)
+        if event.kind == "sealed.received" and best < 2:
+            best = 2
+        if (
+            event.kind == "operation.updated"
+            and event.action == "OBSERVE"
+            and event.stage == "CONFIRMED"
+            and best < 3
+        ):
+            best = 3
         if event.kind == "hold.updated" and event.hold_state == "SETTLED":
-            best = max(best, 4)
+            if best < 4:
+                best = 4
             shown = _shown_amount(event.payee_display, event.payee_pointer)
             if shown[0]:
                 payee = shown
         if event.kind == "hold.updated" and event.hold_state == "RELEASED":
-            best = max(best, 5)
+            if best < 5:
+                best = 5
             shown = _shown_amount(event.returned_display, event.returned_pointer)
             if shown[0]:
                 returned = shown
+    return best, payee, returned
+
+
+def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> tuple[str, str, str]:
+    """The furthest stay stage in the feed, and the node's amount for that stage."""
+    best, payee, returned = _furthest(operation, events)
     words = {
         1: _STAY_BOOKED,
         2: _STAY_DOOR,
@@ -502,6 +526,24 @@ def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> t
     elif best == 5:
         display, pointer = returned
     return words, display, pointer
+
+
+def _trip_guidance(operation: OperationView, events: tuple[EventView, ...]) -> dict[str, object]:
+    """What the trip page should say next, for a booking only.
+
+    The unsigned draft stays through the booked stage. A later beat has
+    already been signed, so the UNSIGNED line would be a stale draft.
+    "Booked once" stays while the script still reads it: after booking, and
+    after the door code, until the guest checks out.
+    """
+    if operation.action != "PAY_HOLD":
+        return {}
+    rank, _payee, _returned = _furthest(operation, events)
+    return {
+        "next_line": _NEXT_LINE.get(rank, ""),
+        "show_booked_once": rank in {1, 2},
+        "show_unsigned_draft": rank < 2,
+    }
 
 
 _RELIANCE_KINDS = frozenset({"offer", "quote", "mandate"})
