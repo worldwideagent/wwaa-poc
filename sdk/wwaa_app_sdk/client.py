@@ -41,6 +41,7 @@ from wwaa_app_sdk.models import (
     MetaResponse,
     OperationResponse,
     OperationsListResponse,
+    PeersResponse,
     PinnedTermsResponse,
     PrincipalResponse,
     PromotionProposalRequest,
@@ -133,6 +134,10 @@ class AgentClient:
     def get_principal(self) -> PrincipalResponse:
         """Read account policy epoch, active mandates and budget breakdowns."""
         return self.api.get_principal()
+
+    def list_peers(self) -> PeersResponse:
+        """Read genesis owner accounts that have a node, excluding this account."""
+        return self.api.list_peers()
 
     def get_balances(self) -> BalancesResponse:
         """Read balances as reported by the owner's node (rule 15)."""

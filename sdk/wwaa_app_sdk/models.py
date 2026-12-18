@@ -470,6 +470,13 @@ class NoticeAcceptancePayload(_StrictSdkModel):
         return data
 
 
+class PeerEntry(_StrictSdkModel):
+    'One genesis owner account and the node that serves it.'
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
 class PromotionProposalRequest(_StrictSdkModel):
     'Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).'
 
@@ -622,9 +629,12 @@ class TermsHoldLine(_StrictSdkModel):
     'One typed hold line in protocol terms (flat list per frozen contract).'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    claim_window_epochs: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    default_action: Literal['release', 'settle'] | None = None
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     release_rule_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    settle_slot: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
 class TermsHoldLineView(_StrictSdkModel):
@@ -632,9 +642,12 @@ class TermsHoldLineView(_StrictSdkModel):
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
+    claim_window_epochs: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
+    default_action: Literal['release', 'settle'] | None = None
     hold_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     max_hold_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     release_rule_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    settle_slot: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
 class TermsHoldPreview(_StrictSdkModel):
@@ -836,6 +849,13 @@ class NoticeAcceptanceEvent(_StrictSdkModel):
     seq: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     verification: EventVerification
+
+
+class PeersResponse(_StrictSdkModel):
+    'Owner accounts other than the caller that have a node. Identifiers only.'
+
+    account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    peers: list[PeerEntry]
 
 
 class PinnedProtocolTermsView(_StrictSdkModel):
@@ -1230,6 +1250,7 @@ __all__ = [
     'MetaResponse',
     'MoneyAmount',
     'NoticeAcceptancePayload',
+    'PeerEntry',
     'PromotionProposalRequest',
     'ReceiptFinalPayload',
     'ReceiptSummary',
@@ -1257,6 +1278,7 @@ __all__ = [
     'MandateRequestInput',
     'MandateSummary',
     'NoticeAcceptanceEvent',
+    'PeersResponse',
     'PinnedProtocolTermsView',
     'ProtocolTermsInput',
     'ReceiptFinalEvent',

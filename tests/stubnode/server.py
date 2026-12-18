@@ -24,6 +24,7 @@ from tests.stubnode.act1 import (
     ACT1_ALLOCATION_DIGEST,
     ACT1_APP_SCHEMA_CID,
     ACT1_BOM_DIGEST,
+    ACT1_BOND_REF,
     ACT1_DEFAULT_APP_TERMS,
     ACT1_DEFAULT_PROTOCOL_TERMS,
     ACT1_FINALITY_BASIS,
@@ -67,8 +68,10 @@ from tests.stubnode.act1 import (
     ACT2_ROYALTY_POLICY_DIGEST,
     FIXTURE_ASSET_EXPONENT,
     FIXTURE_ASSET_ID,
+    FRESH_ACCOUNT_BY_PERSONA,
     NAMED_PERSONAS,
     StubPersona,
+    account_directory,
     act1_allocation,
     act1_bom_manifest,
     act1_pinned_aggregates,
@@ -313,16 +316,23 @@ class StubNode:
         account_id: str | None = None,
         node_id: str | None = None,
         mandate_actions: Sequence[str] | None = None,
+        start_mode: str = "legacy",
     ) -> None:
         path = snapshot_path or DEFAULT_SNAPSHOT_PATH
         self.validator = OpenApiValidator.from_file(path)
         self.simulate_lost_ack = simulate_lost_ack
+        if start_mode not in {"legacy", "fresh"}:
+            raise ValueError(f"unknown stub start_mode {start_mode!r}; expected 'legacy' or 'fresh'")
+        self._fresh = start_mode == "fresh"
         self.persona = _resolve_persona(
             persona,
             account_id=account_id,
             node_id=node_id,
             mandate_actions=mandate_actions,
         )
+        if self._fresh:
+            fresh_account, fresh_node = FRESH_ACCOUNT_BY_PERSONA[self.persona.name]
+            self.persona = replace(self.persona, account_id=fresh_account, node_id=fresh_node)
 
         self._account_id = self.persona.account_id
         self._node_id = self.persona.node_id
@@ -364,22 +374,16 @@ class StubNode:
         self._injected_errors: dict[str, InjectedProblem] = {}
         self._forced_draft_decisions: list[dict[str, Any]] = []
 
-        self._mandates: list[dict[str, Any]] = [mandate_summary_for(self.persona)]
-        self._budget: dict[str, Any] = {
-            "budget_authority_id": self.persona.budget_authority_id,
-            "asset_id": FIXTURE_ASSET_ID,
-            "exponent": FIXTURE_ASSET_EXPONENT,
-            "limit_amount": self.persona.budget_limit,
-            "limit_amount_display": format_stub_display(self.persona.budget_limit),
-            "spent_amount": "0",
-            "spent_amount_display": format_stub_display("0"),
-            "held_amount": "0",
-            "held_amount_display": format_stub_display("0"),
-            "unknown_amount": "0",
-            "unknown_amount_display": format_stub_display("0"),
-            "remaining_amount": self.persona.budget_limit,
-            "remaining_amount_display": format_stub_display(self.persona.budget_limit),
-        }
+        if self._fresh:
+            self._mandates = []
+            self._budget = None
+        else:
+            self._mandates = [mandate_summary_for(self.persona)]
+            self._budget = self._budget_row(
+                self.persona.budget_authority_id,
+                FIXTURE_ASSET_ID,
+                self.persona.budget_limit,
+            )
         self._balances: list[dict[str, Any]] = [
             {
                 "account_ref": f"spendable:{self._account_id}",
@@ -409,6 +413,11 @@ class StubNode:
             )
         self._holds: list[dict[str, Any]] = []
         self._terms: dict[str, dict[str, Any]] = {}
+        self._term_sources: dict[str, dict[str, Any]] = {}
+        self._accepted_term_cids: set[str] = set()
+        self._linked: dict[str, StubNode] = {}
+        self._pending_mandates: dict[str, dict[str, Any]] = {}
+        self._lost_ack_armed = False
         self._app_schemas: dict[str, dict[str, Any]] = {
             ACT1_APP_SCHEMA_CID: {"type": "object", "title": "OpenStayAppTerms"},
         }
@@ -433,6 +442,8 @@ class StubNode:
         self._seed_act1_state()
 
     def _seed_act1_state(self) -> None:
+        if self._fresh:
+            return
         self._terms[ACT1_TERM_CID] = {
             "term_cid": ACT1_TERM_CID,
             "hash_suite": "shake256-512",
@@ -530,6 +541,77 @@ class StubNode:
                     "app_terms": copy.deepcopy(ACT1_DEFAULT_APP_TERMS),
                 },
             )
+
+    def link_peer(self, other: StubNode) -> None:
+        """Test-only: deliver border recordings from this node to ``other`` and back."""
+        self._linked[other._account_id] = other
+        other._linked[self._account_id] = self
+
+    def arm_lost_ack(self) -> None:
+        """Test-only: the next dispatched draft of any kind loses its acknowledgement."""
+        self._lost_ack_armed = True
+
+    def approve_mandate_request(self, approval_request_digest: str | None = None) -> str:
+        """Test-only: record an owner-console approval of a PENDING mandate request."""
+        if approval_request_digest is None:
+            pending = [
+                digest for digest, handoff in self._approvals.items() if handoff["status"] == "PENDING"
+            ]
+            if not pending:
+                raise RuntimeError("no PENDING mandate request to approve")
+            approval_request_digest = pending[-1]
+        handoff = self._approvals[approval_request_digest]
+        body = self._pending_mandates[approval_request_digest]
+        handoff["status"] = "APPROVED"
+        limit_row = body["per_asset_limits"][0]
+        limit = limit_row["max_amount"]
+        asset_id = limit_row["asset_id"]
+        authority = body.get("budget_authority_id") or self.persona.budget_authority_id
+        summary = mandate_summary_for(self.persona)
+        summary["allowed_actions"] = list(body["allowed_actions"])
+        summary["recipient_rules"] = list(body["recipient_rules"])
+        summary["purpose_rules"] = list(body["purpose_rules"])
+        summary["data_scope"] = list(body["data_scope"])
+        summary["expires_at"] = body["expires_at"]
+        summary["budget_authority_id"] = authority
+        summary["per_asset_limits"] = [
+            {
+                "asset_id": item["asset_id"],
+                "max_amount": item["max_amount"],
+                "max_amount_display": format_stub_display(item["max_amount"], item["asset_id"]),
+            }
+            for item in body["per_asset_limits"]
+        ]
+        summary["per_action_limits"] = [
+            {
+                **item,
+                "max_amount_display": format_stub_display(item["max_amount"], item["asset_id"]),
+            }
+            for item in body.get("per_action_limits", [])
+        ]
+        self._mandates = [summary]
+        self._budget = self._budget_row(authority, asset_id, limit)
+        return approval_request_digest
+
+    @staticmethod
+    def _budget_row(authority: str, asset_id: str, limit: str) -> dict[str, Any]:
+        zero = format_stub_display("0", asset_id)
+        shown = format_stub_display(limit, asset_id)
+        return {
+            "budget_authority_id": authority,
+            "asset_id": asset_id,
+            "exponent": FIXTURE_ASSET_EXPONENT,
+            "limit_amount": limit,
+            "limit_amount_display": shown,
+            "spent_amount": "0",
+            "spent_amount_display": zero,
+            "held_amount": "0",
+            "held_amount_display": zero,
+            "unknown_amount": "0",
+            "unknown_amount_display": zero,
+            "remaining_amount": limit,
+            "remaining_amount_display": shown,
+        }
 
     def transport(self) -> StubTransport:
         """Return a synchronous ``httpx.BaseTransport`` bound to this stub node."""
@@ -969,14 +1051,23 @@ class StubNode:
             }, json_hdr
 
         if op == "get_principal":
+            budgets = [] if self._budget is None else [copy.deepcopy(self._budget)]
             return 200, {
                 "account_id": self._account_id,
                 "node_id": self._node_id,
                 "policy_epoch": self._policy_epoch,
                 "watermark": self._watermark,
                 "mandates": copy.deepcopy(self._mandates),
-                "budgets": [copy.deepcopy(self._budget)],
+                "budgets": budgets,
             }, json_hdr
+
+        if op == "list_peers":
+            peers = [
+                {"account_id": account_id, "node_id": node_id}
+                for account_id, node_id in account_directory(self._fresh)
+                if account_id != self._account_id
+            ]
+            return 200, {"account_id": self._account_id, "peers": peers}, json_hdr
 
         if op == "get_balances":
             return 200, {
@@ -1007,6 +1098,7 @@ class StubNode:
                 "status": "PENDING",
             }
             self._approvals[digest] = handoff
+            self._pending_mandates[digest] = copy.deepcopy(body)
             return 202, {
                 "decision": "INDETERMINATE",
                 "sub_state": "NEEDS_APPROVAL",
@@ -1029,6 +1121,16 @@ class StubNode:
                     instance=raw_path,
                 )
             pterms = copy.deepcopy(body["protocol_terms"])
+            bond = pterms.get("bond_ref")
+            if bond is None:
+                pterms["bond_ref"] = ACT1_BOND_REF
+            elif bond != ACT1_BOND_REF:
+                return self._problem(
+                    status=422,
+                    code="SCHEMA_INVALID",
+                    detail="bond_ref must equal this account's genesis bond",
+                    instance=raw_path,
+                )
             asset_id = pterms["asset_id"]
             is_act1_default = (
                 pterms["price"] == ACT1_PRIMARY_PRINCIPAL and len(pterms.get("holds", [])) == 2
@@ -1098,6 +1200,7 @@ class StubNode:
                 pinned["carry_buffer_total"] = carry_text
                 pinned["carry_buffer_total_display"] = format_stub_display(carry_text, asset_id)
             self._terms[term_cid] = pinned
+            self._term_sources[term_cid] = copy.deepcopy(pterms)
             return 201, copy.deepcopy(pinned), json_hdr
 
         if op == "get_terms":
@@ -1520,6 +1623,343 @@ class StubNode:
             },
         ]
 
+    def _confirmed_record(
+        self,
+        *,
+        op_id: str,
+        proposal_id: str,
+        action: str,
+        intent_digest: str,
+        term_cid: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "operation_id": op_id,
+            "original_operation_id": op_id,
+            "proposal_id": proposal_id,
+            "action_kind": action,
+            "decision": "ALLOW",
+            "sub_state": None,
+            "reason_codes": [],
+            "stage": "CONFIRMED",
+            "action_intent_digest": intent_digest,
+            "term_cid": term_cid,
+            "exposure": [],
+            "receipts": [],
+            "approval": None,
+            "signer_invoked": True,
+            "reconciled": False,
+            "bom_revision_digest": None,
+            "next_poll_ms": None,
+        }
+
+    def _store_confirmed(
+        self,
+        *,
+        op_id: str,
+        proposal_id: str,
+        action: str,
+        intent_digest: str,
+        term_cid: str | None,
+    ) -> dict[str, Any]:
+        record = self._confirmed_record(
+            op_id=op_id,
+            proposal_id=proposal_id,
+            action=action,
+            intent_digest=intent_digest,
+            term_cid=term_cid,
+        )
+        self._operations[op_id] = record
+        self._append_event(
+            "operation.updated",
+            operation_id=op_id,
+            term_cid=term_cid,
+            payload={"stage": "CONFIRMED", "action_kind": action},
+        )
+        return record
+
+    def _fresh_drop_ack(
+        self,
+        *,
+        op_id: str,
+        proposal_id: str,
+        action: str,
+        intent_digest: str,
+        term_cid: str | None,
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]] | None:
+        if not self._lost_ack_armed:
+            return None
+        self._lost_ack_armed = False
+        record = self._confirmed_record(
+            op_id=op_id,
+            proposal_id=proposal_id,
+            action=action,
+            intent_digest=intent_digest,
+            term_cid=term_cid,
+        )
+        record["decision"] = "INDETERMINATE"
+        record["sub_state"] = "PENDING"
+        record["reason_codes"] = ["EFFECT_UNKNOWN"]
+        record["stage"] = "UNKNOWN"
+        record["next_poll_ms"] = 250
+        self._operations[op_id] = record
+        self._append_event(
+            "operation.updated",
+            operation_id=op_id,
+            term_cid=term_cid,
+            payload={"stage": "UNKNOWN", "reason": "EFFECT_UNKNOWN"},
+        )
+        return 202, self._draft_decision_from_op(record), json_hdr
+
+    def _deny_draft(
+        self,
+        *,
+        op_id: str,
+        proposal_id: str,
+        action: str,
+        intent_digest: str,
+        term_cid: str | None,
+        reason: str,
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        record = self._confirmed_record(
+            op_id=op_id,
+            proposal_id=proposal_id,
+            action=action,
+            intent_digest=intent_digest,
+            term_cid=term_cid,
+        )
+        record["decision"] = "DENY"
+        record["reason_codes"] = [reason]
+        record["stage"] = "DENIED"
+        record["signer_invoked"] = False
+        self._operations[op_id] = record
+        return 200, self._draft_decision_from_op(record), json_hdr
+
+    def _advert_terms(self, term_cid: str) -> dict[str, Any]:
+        source = self._term_sources[term_cid]
+        row = self._terms[term_cid]
+        holds: list[dict[str, Any]] = []
+        for hold in source.get("holds", []):
+            item = {
+                "hold_id": hold["hold_id"],
+                "amount": hold["amount"],
+                "release_rule_digest": hold["release_rule_digest"],
+                "max_hold_epochs": hold["max_hold_epochs"],
+            }
+            for key in ("default_action", "claim_window_epochs", "settle_slot"):
+                if hold.get(key) is not None:
+                    item[key] = hold[key]
+            holds.append(item)
+        return {
+            "schema": "wwaa-poc/terms/1",
+            "hash_suite": "shake256-512",
+            "asset_id": source["asset_id"],
+            "exponent": source["exponent"],
+            "price": source["price"],
+            "fees": list(source.get("fees", [])),
+            "holds": holds,
+            "completion_predicate_digest": source["completion_predicate_digest"],
+            "dispute_policy_digest": source["dispute_policy_digest"],
+            "rights_dependencies": list(source.get("rights_dependencies", [])),
+            "observation_slots": list(source.get("observation_slots", [])),
+            "bond_ref": source.get("bond_ref"),
+            "app_terms": {
+                "schema": "wwaa-poc/app_terms/1",
+                "app_schema_cid": row["app_terms"]["app_schema_cid"],
+                "body": copy.deepcopy(row["app_terms"]["body"]),
+            },
+        }
+
+    def _capture_episode(self, *, object_id: str, purpose: str, author: str, payload: dict[str, Any]) -> str:
+        digest = self._next_digest()
+        self._revisions[digest] = {
+            "revision_digest": digest,
+            "object_id": object_id,
+            "spine_class": "EPISODES",
+            "compartment": "MESH",
+            "purpose": purpose,
+            "author_principal": author,
+            "status": "CAPTURED",
+            "source_label": "mesh:external_unverified",
+            "license_digest": None,
+            "supersedes": None,
+            "valid_from": "0",
+            "valid_to": None,
+            "observed_at": self._watermark,
+            "recorded_at": self._watermark,
+            "payload_digest": self._next_digest(),
+            "payload": payload,
+        }
+        return digest
+
+    def receive_advert(
+        self,
+        *,
+        sender_account_id: str,
+        purpose: str,
+        term_cid: str,
+        pinned_row: dict[str, Any],
+        terms_record: dict[str, Any],
+        operation_id: str,
+    ) -> None:
+        """Record the payer-side capture of a provider route.advert."""
+        preview = copy.deepcopy(pinned_row)
+        preview["signed"] = False
+        self._terms[term_cid] = preview
+        payload = {
+            "schema": "wwaa-poc/route.advert/1",
+            "revision": "1",
+            "topic": f"offer-{sender_account_id}",
+            "coarse_scope": purpose,
+            "availability_hint": "open",
+            "app_synopsis": {"term_cid": term_cid, "terms": terms_record},
+        }
+        episode_id = self._capture_episode(
+            object_id=f"advert-offer-{sender_account_id}",
+            purpose=purpose,
+            author=sender_account_id,
+            payload=payload,
+        )
+        self._append_event(
+            "episode.captured",
+            operation_id=operation_id,
+            episode_id=episode_id,
+            term_cid=term_cid,
+            sender_authority_id=sender_account_id,
+            payload={"envelope_type": "route.advert", "purpose": purpose, "term_cid": term_cid},
+        )
+
+    def receive_quote(
+        self,
+        *,
+        sender_account_id: str,
+        purpose: str,
+        term_cid: str,
+        quote_payload: dict[str, Any],
+        quote_digest: str,
+        operation_id: str,
+    ) -> None:
+        """Record the payer-side capture of a commerce.quote."""
+        episode_id = self._capture_episode(
+            object_id=f"quote-{quote_digest[5:21]}",
+            purpose=purpose,
+            author=sender_account_id,
+            payload=quote_payload,
+        )
+        self._append_event(
+            "episode.captured",
+            operation_id=operation_id,
+            episode_id=episode_id,
+            term_cid=term_cid,
+            sender_authority_id=sender_account_id,
+            payload={
+                "envelope_type": "commerce.quote",
+                "purpose": purpose,
+                "term_cid": term_cid,
+                "quote_digest": quote_digest,
+            },
+        )
+
+    def _quote_payload(self, *, term_cid: str, purpose: str, expires_at: str) -> dict[str, Any]:
+        source = self._term_sources.get(term_cid, {})
+        holds = source.get("holds") or []
+        lines: list[dict[str, str]] = []
+        if holds:
+            total = 0
+            for index, hold in enumerate(holds):
+                lines.append({"line_id": f"line-{index}", "label": purpose, "amount": hold["amount"]})
+                total += int(hold["amount"])
+            total_text = str(total)
+        else:
+            price = str(source.get("price", "0"))
+            lines.append({"line_id": "line-0", "label": purpose, "amount": price})
+            total_text = price
+        return {
+            "schema": "wwaa-poc/commerce.quote/1",
+            "asset_id": source.get("asset_id", FIXTURE_ASSET_ID),
+            "exponent": source.get("exponent", FIXTURE_ASSET_EXPONENT),
+            "lines": lines,
+            "total": total_text,
+            "amount_breakdown_digest": term_cid,
+            "term_cid": term_cid,
+            "reservation_ref": None,
+            "expires_at": expires_at,
+        }
+
+    def _handle_fresh_draft(
+        self,
+        body: dict[str, Any],
+        json_hdr: dict[str, str],
+        *,
+        action: str,
+        proposal_id: str,
+        term_cid: str | None,
+        op_id: str,
+        intent_digest: str,
+    ) -> tuple[int, dict[str, Any], dict[str, str]] | None:
+        common = {
+            "op_id": op_id,
+            "proposal_id": proposal_id,
+            "action": action,
+            "intent_digest": intent_digest,
+            "term_cid": term_cid,
+            "json_hdr": json_hdr,
+        }
+        if action == "PAY_HOLD":
+            if term_cid not in self._accepted_term_cids:
+                return self._deny_draft(**common, reason="TERMS_NOT_PINNED")
+            dropped = self._fresh_drop_ack(**common)
+            if dropped is not None:
+                return dropped
+            record = self._confirm_act1_holds(op_id, proposal_id, intent_digest, term_cid or "", reconciled=False)
+            return 200, self._draft_decision_from_op(record), json_hdr
+        if action not in {"PUBLISH", "QUOTE_OFFER", "DISCOVER", "QUOTE_ACCEPT"}:
+            return None
+        dropped = self._fresh_drop_ack(**common)
+        if dropped is not None:
+            return dropped
+        self._store_confirmed(
+            op_id=op_id,
+            proposal_id=proposal_id,
+            action=action,
+            intent_digest=intent_digest,
+            term_cid=term_cid,
+        )
+        if action == "PUBLISH" and term_cid is not None and term_cid in self._terms:
+            peer = self._linked.get(body["recipient_authority_id"])
+            if peer is not None:
+                peer.receive_advert(
+                    sender_account_id=self._account_id,
+                    purpose=body["purpose"],
+                    term_cid=term_cid,
+                    pinned_row=self._terms[term_cid],
+                    terms_record=self._advert_terms(term_cid),
+                    operation_id=op_id,
+                )
+        elif action == "QUOTE_OFFER" and term_cid is not None:
+            peer = self._linked.get(body["recipient_authority_id"])
+            if peer is not None:
+                quote_digest = self._next_digest()
+                peer.receive_quote(
+                    sender_account_id=self._account_id,
+                    purpose=body["purpose"],
+                    term_cid=term_cid,
+                    quote_payload=self._quote_payload(
+                        term_cid=term_cid,
+                        purpose=body["purpose"],
+                        expires_at=body["expires_at"],
+                    ),
+                    quote_digest=quote_digest,
+                    operation_id=op_id,
+                )
+        elif action == "QUOTE_ACCEPT" and term_cid is not None:
+            self._accepted_term_cids.add(term_cid)
+            if term_cid in self._terms:
+                self._terms[term_cid]["signed"] = True
+        record = self._operations[op_id]
+        return 200, self._draft_decision_from_op(record), json_hdr
+
     def _handle_submit_draft(
         self,
         body: dict[str, Any],
@@ -1536,7 +1976,7 @@ class StubNode:
         op_id = self._next_op_id("op-act1")
         intent_digest = self._next_digest()
 
-        allowed = set(self._mandates[0]["allowed_actions"])
+        allowed = set(self._mandates[0]["allowed_actions"]) if self._mandates else set()
         if action not in allowed:
             reason = "GRANT_RESTRICTED" if action in {"AI_TRAINING", "REDISTRIBUTE"} else "ACTION_NOT_IN_MANDATE"
             op_rec = {
@@ -1560,6 +2000,19 @@ class StubNode:
             }
             self._operations[op_id] = op_rec
             return 200, self._draft_decision_from_op(op_rec), json_hdr
+
+        if self._fresh:
+            fresh = self._handle_fresh_draft(
+                body,
+                json_hdr,
+                action=action,
+                proposal_id=proposal_id,
+                term_cid=term_cid,
+                op_id=op_id,
+                intent_digest=intent_digest,
+            )
+            if fresh is not None:
+                return fresh
 
         if action == "PUBLISH":
             rev_digest = self._next_digest()
@@ -2071,12 +2524,13 @@ class StubNode:
         reconciled: bool,
     ) -> dict[str, Any]:
         self._watermark = "2"
-        self._budget["unknown_amount"] = "0"
-        self._budget["unknown_amount_display"] = format_stub_display("0")
-        self._budget["held_amount"] = ACT1_TOTAL_LOCKED
-        self._budget["held_amount_display"] = format_stub_display(ACT1_TOTAL_LOCKED)
-        self._budget["remaining_amount"] = ACT1_REMAINING_WHILE_LOCKED
-        self._budget["remaining_amount_display"] = format_stub_display(ACT1_REMAINING_WHILE_LOCKED)
+        if self._budget is not None:
+            self._budget["unknown_amount"] = "0"
+            self._budget["unknown_amount_display"] = format_stub_display("0")
+            self._budget["held_amount"] = ACT1_TOTAL_LOCKED
+            self._budget["held_amount_display"] = format_stub_display(ACT1_TOTAL_LOCKED)
+            self._budget["remaining_amount"] = ACT1_REMAINING_WHILE_LOCKED
+            self._budget["remaining_amount_display"] = format_stub_display(ACT1_REMAINING_WHILE_LOCKED)
         self._balances[0]["booked"] = ACT1_SPENDABLE_WHILE_LOCKED
         self._balances[0]["booked_display"] = format_stub_display(ACT1_SPENDABLE_WHILE_LOCKED)
         self._balances[0]["ref_epoch"] = "2"
@@ -2197,20 +2651,22 @@ def build_act1_stub_node(
     account_id: str | None = None,
     node_id: str | None = None,
     mandate_actions: Sequence[str] | None = None,
+    start_mode: str = "legacy",
 ) -> StubNode:
-    """Create a fresh stub node pre-loaded with the Act 1 recorded scenario."""
+    """Create a stub node. ``legacy`` is the pre-loaded recording; ``fresh`` starts empty."""
     return StubNode(
         simulate_lost_ack=simulate_lost_ack,
         persona=persona,
         account_id=account_id,
         node_id=node_id,
         mandate_actions=mandate_actions,
+        start_mode=start_mode,
     )
 
 
-def build_act1_provider_stub_node() -> StubNode:
-    """Create a fresh stub node pre-loaded with Alex's Act 1 provider persona."""
-    return StubNode(simulate_lost_ack=False, persona="provider")
+def build_act1_provider_stub_node(*, start_mode: str = "legacy") -> StubNode:
+    """Create a stub node for the provider persona. ``fresh`` starts with no mandate or terms."""
+    return StubNode(simulate_lost_ack=False, persona="provider", start_mode=start_mode)
 
 
 __all__ = [

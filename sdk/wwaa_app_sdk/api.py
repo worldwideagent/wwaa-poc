@@ -38,6 +38,7 @@ from wwaa_app_sdk.models import (
     MetaResponse,
     OperationResponse,
     OperationsListResponse,
+    PeersResponse,
     PinnedTermsResponse,
     PrincipalResponse,
     PromotionProposalRequest,
@@ -73,6 +74,7 @@ OPERATIONS: dict[str, tuple[str, str, str]] = {
     'list_operations': ('GET', '/agent/v1/operations', 'read'),
     'get_operation': ('GET', '/agent/v1/operations/{operation_id}', 'read'),
     'reconcile_operation': ('POST', '/agent/v1/operations/{operation_id}/reconcile', 'draft'),
+    'list_peers': ('GET', '/agent/v1/peers', 'read'),
     'get_principal': ('GET', '/agent/v1/principal', 'read'),
     'get_royalty_policy': ('GET', '/agent/v1/royalty-policies/{royalty_policy_digest}', 'read'),
     'create_sealed': ('POST', '/agent/v1/sealed', 'draft'),
@@ -491,6 +493,24 @@ class GeneratedApi:
             json_body=payload,
         )
         return OperationResponse.model_validate(response.json())
+
+    def list_peers(
+        self,
+    ) -> PeersResponse:
+        """Call ``GET /agent/v1/peers`` (capability: ``read``)."""
+        path = '/agent/v1/peers'
+        query = None
+        headers = None
+        payload = None
+        response = self._send(
+            'GET',
+            path,
+            expected_statuses=(200,),
+            params=query,
+            headers=headers,
+            json_body=payload,
+        )
+        return PeersResponse.model_validate(response.json())
 
     def get_principal(
         self,

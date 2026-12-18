@@ -231,6 +231,21 @@ def test_publish_to_payer_records_advert_and_quote_shapes() -> None:
             ),
             idempotency_key="adv-terms",
         )
+        host_request = host.request_mandate(
+            MandateRequestInput(
+                allowed_actions=[ActionKind.PUBLISH, ActionKind.QUOTE_OFFER],
+                recipient_rules=["sam", "maya"],
+                purpose_rules=["app:draft"],
+                data_scope=["app:opaque_terms"],
+                per_asset_limits=[
+                    AssetLimitView(asset_id=act1.FIXTURE_ASSET_ID, max_amount="0")
+                ],
+                window_epochs="720",
+                expires_at="720",
+            ),
+            idempotency_key="host-mandate",
+        )
+        provider.approve_mandate_request(host_request.approval.approval_request_digest)
         host.submit_draft(
             _draft(
                 ActionKind.PUBLISH,
