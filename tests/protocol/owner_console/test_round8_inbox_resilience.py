@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import logging
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +27,9 @@ import pytest
 from wwaa_services.agent_node.api_contract import ApprovalStatusName
 from wwaa_services.agent_node.border_contract import SyncASGITransport
 from wwaa_services.agent_node.mesh_contract import (
+    ApprovalRequestCardResponse,
     ApprovalRequestsListResponse,
+    ApprovalRequestSummary,
     OwnerClient,
     create_owner_app,
 )
@@ -42,9 +46,11 @@ from .conftest import (
     NODE_PRIMARY,
     NODE_SECONDARY,
     OWNER_PRIMARY,
+    OWNER_SECONDARY,
     PUBLIC_ORIGIN,
     ConsoleHarness,
     FakeOwnerBackend,
+    make_approval_request_digest,
     make_mandate_card_response,
 )
 
@@ -440,5 +446,201 @@ def test_round8_stalled_node_does_not_block_healthz_on_the_event_loop(
         server.shutdown()
         server.server_close()
         server_thread.join(2)
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def _secondary_pending(console_harness: ConsoleHarness, mandate_id: str) -> Any:
+    policy = console_harness.cold_device.genesis.account(OWNER_SECONDARY).active_policy_root
+    assert policy is not None
+    card, _record = make_mandate_card_response(
+        account_id=OWNER_SECONDARY,
+        node_id=NODE_SECONDARY,
+        cold_key_id=console_harness.cold_device.owner2_key_id,
+        policy_digest=policy,
+        mandate_id=mandate_id,
+    )
+    return card
+
+
+def _summary_json(digest: str, *, kind: str = "MANDATE_ISSUE", account_id: str = OWNER_PRIMARY) -> bytes:
+    if kind == "MANDATE_ISSUE":
+        body: Any = ApprovalRequestsListResponse(
+            requests=[
+                ApprovalRequestSummary(
+                    approval_request_digest=digest,
+                    kind="MANDATE_ISSUE",
+                    account_id=account_id,
+                    status="PENDING",
+                )
+            ]
+        ).model_dump(mode="json")
+    else:
+        body = {
+            "requests": [
+                {
+                    "approval_request_digest": digest,
+                    "kind": kind,
+                    "account_id": account_id,
+                    "status": "PENDING",
+                }
+            ]
+        }
+    return json.dumps(body).encode()
+
+
+def _inbox_with_mock_primary(
+    console_harness: ConsoleHarness,
+    tmp_path: Path,
+    handler: Any,
+    *,
+    healthy_card: Any = None,
+    primary_client: OwnerClient | None = None,
+) -> tuple[Any, OwnerConsoleService, dict[str, OwnerClient], list[OwnerClient]]:
+    healthy = FakeOwnerBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    if healthy_card is not None:
+        healthy.add_card(healthy_card)
+    clients: dict[str, OwnerClient] = {
+        NODE_PRIMARY: primary_client
+        or OwnerClient(
+            console_harness.directory.nodes[NODE_PRIMARY].mesh_url,
+            transport=httpx.MockTransport(handler),
+        ),
+        NODE_SECONDARY: OwnerClient(
+            console_harness.directory.nodes[NODE_SECONDARY].mesh_url,
+            transport=SyncASGITransport(create_owner_app(healthy)),
+        ),
+    }
+    app, service, owned = _build_service(console_harness, tmp_path, clients)
+    return app, service, clients, owned
+
+
+@pytest.mark.parametrize("kind", ["NEW_KIND", "NOT_JSON"])
+def test_round8_malformed_list_does_not_fail_the_inbox(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+    kind: str,
+) -> None:
+    """A 200 list body that is not a pending-request list must not 500 the page."""
+    pending = _secondary_pending(console_harness, "mandate-r8-malformed-list-sibling")
+    digest = make_approval_request_digest("r8-new-kind")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/owner/v1/approval-requests":
+            if kind == "NOT_JSON":
+                return httpx.Response(200, content=b"<html>not json</html>")
+            return httpx.Response(
+                200,
+                content=_summary_json(digest, kind="NEW_KIND", account_id="sam"),
+                headers={"content-type": "application/json"},
+            )
+        return httpx.Response(200, content=b"<html>not json</html>")
+
+    app, _service, clients, owned = _inbox_with_mock_primary(
+        console_harness,
+        tmp_path,
+        handler,
+        healthy_card=pending,
+    )
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            page = http.get("/inbox")
+        assert page.status_code == 200
+        assert "Internal Console Error" not in page.text
+        assert pending.approval_request_digest in page.text
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_malformed_card_does_not_keep_failing_the_inbox(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A listed digest whose card body is not JSON must not 500 this render or the next.
+
+    The list entry is remembered before the card is read. After the node stops
+    advertising it, the inbox still asks for that digest, and a bad card body
+    has to be dropped instead of failing the page.
+    """
+    poison = make_approval_request_digest("r8-poison-card")
+    state = {"listing": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/owner/v1/approval-requests":
+            if state["listing"]:
+                return httpx.Response(
+                    200,
+                    content=_summary_json(poison),
+                    headers={"content-type": "application/json"},
+                )
+            return httpx.Response(
+                200,
+                content=b'{"requests":[]}',
+                headers={"content-type": "application/json"},
+            )
+        return httpx.Response(200, content=b"<html>not json</html>", headers={"content-type": "text/html"})
+
+    app, service, clients, owned = _inbox_with_mock_primary(console_harness, tmp_path, handler)
+    try:
+        with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+            first = http.get("/")
+            assert first.status_code == 200
+            assert "Internal Console Error" not in first.text
+            assert poison not in first.text
+            assert service._known_digests.get(poison) == NODE_PRIMARY
+            state["listing"] = False
+            second = http.get("/")
+        assert second.status_code == 200
+        assert "Internal Console Error" not in second.text
+        assert poison not in second.text
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_unexpected_card_exception_is_logged_and_dropped(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One card fetch that raises outside the client errors must not fail the page."""
+    digest = make_approval_request_digest("r8-runtime-card")
+    pending = _secondary_pending(console_harness, "mandate-r8-runtime-sibling")
+
+    class _BoomGet(OwnerClient):
+        def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
+            raise RuntimeError("schema drift on approval card")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/owner/v1/approval-requests":
+            return httpx.Response(
+                200,
+                content=_summary_json(digest),
+                headers={"content-type": "application/json"},
+            )
+        return httpx.Response(404)
+
+    primary = _BoomGet(
+        console_harness.directory.nodes[NODE_PRIMARY].mesh_url,
+        transport=httpx.MockTransport(handler),
+    )
+    app, _service, clients, owned = _inbox_with_mock_primary(
+        console_harness,
+        tmp_path,
+        handler,
+        healthy_card=pending,
+        primary_client=primary,
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger="wwaa_services.owner_console.service"):
+            with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as http:
+                page = http.get("/inbox")
+        assert page.status_code == 200
+        assert "Internal Console Error" not in page.text
+        assert pending.approval_request_digest in page.text
+        assert digest not in page.text
+        assert any("schema drift on approval card" in record.getMessage() for record in caplog.records)
+    finally:
         for client in (*clients.values(), *owned):
             client.close()

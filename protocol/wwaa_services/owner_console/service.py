@@ -586,6 +586,17 @@ class OwnerConsoleService:
             except httpx.HTTPError:
                 saw_transport_error = True
                 continue
+            except ValueError as exc:
+                # pydantic.ValidationError and json.JSONDecodeError: a 200 body
+                # that is not a card. Same as a transport failure for this node.
+                logger.warning(
+                    "node %s returned an unreadable approval card for %s: %s",
+                    node_id,
+                    approval_request_digest,
+                    exc,
+                )
+                saw_transport_error = True
+                continue
 
             if resp.node_id != node_id or (
                 expected_owner is not None and resp.account_id != expected_owner
@@ -834,7 +845,9 @@ class OwnerConsoleService:
             return
         try:
             listed = self._list_pending_for_discovery(client, poll)
-        except (ServiceClientError, httpx.HTTPError):
+        except (ServiceClientError, httpx.HTTPError, ValueError) as exc:
+            if isinstance(exc, ValueError) and not isinstance(exc, httpx.HTTPError):
+                logger.warning("node %s returned an unreadable approval list: %s", poll.node_id, exc)
             poll.unreached = True
             return
         except Exception as exc:
@@ -944,6 +957,14 @@ class OwnerConsoleService:
             try:
                 card = self.fetch_verified_card(dig, expected_owner=owner_filter)
             except ConsoleProblemError:
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "dropping inbox card %s listed by %s: %s",
+                    dig,
+                    nid,
+                    exc,
+                )
                 continue
             if owner_filter is not None and card.account_id != owner_filter:
                 continue
