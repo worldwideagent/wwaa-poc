@@ -27,6 +27,9 @@ class Settings:
     node_url: str
     app_token: str
     public_origin: str
+    # Copied into a mandate request. Empty env values keep these defaults.
+    mandate_limit: str = "600000000"
+    mandate_duration_epochs: str = "168"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -43,11 +46,15 @@ class Settings:
                 token = Path(token_file).read_text(encoding="utf-8").strip()
             except OSError:
                 token = ""
+        limit = os.environ.get("WWAA_MANDATE_LIMIT", "").strip()
+        window = os.environ.get("WWAA_MANDATE_DURATION_EPOCHS", "").strip()
         return cls(
             ui_bind=os.environ.get("WWAA_UI_BIND", "127.0.0.1:8081"),
             node_url=os.environ.get("WWAA_NODE_URL", "").strip(),
             app_token=token,
             public_origin=os.environ.get("WWAA_PUBLIC_ORIGIN", "http://guest.localhost:8081").strip(),
+            mandate_limit=limit or "600000000",
+            mandate_duration_epochs=window or "168",
         )
 
     def node_label(self) -> str:

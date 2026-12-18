@@ -330,6 +330,36 @@ def test_book_is_offered_only_after_the_quote_is_accepted() -> None:
     port.close()
 
 
+def test_fixture_accept_then_book_and_the_ready_quote_stays_one_tap() -> None:
+    """A ready quote can book immediately. An unaccepted quote accepts first."""
+    from dataclasses import replace
+
+    from wwaaa_client.fixture import OFFER_ID
+
+    demo = Settings("127.0.0.1:8081", "", "", "http://testserver")
+    ready = FixturePort.at("ready")
+    with TestClient(create_app(ready, demo)) as client:
+        page = client.get("/quotes/" + OFFER_ID)
+    assert "Ask my agent to book" in page.text
+    assert "Accept quote" not in page.text
+
+    port = FixturePort.at("ready")
+    current = port.world.quotes[OFFER_ID]
+    port.world.quotes[OFFER_ID] = replace(current, accepted=False)
+    with TestClient(create_app(port, demo)) as client:
+        page = client.get("/quotes/" + OFFER_ID)
+        assert "Accept quote" in page.text
+        assert "Ask my agent to book" not in page.text
+        accepted = _post(client, "/quotes/" + OFFER_ID + "/accept", page.text)
+        assert "Decision ALLOW" in accepted.text
+        assert "Stage CONFIRMED" in accepted.text
+        again = client.get("/quotes/" + OFFER_ID)
+        assert "Ask my agent to book" in again.text
+        booked = _post(client, "/quotes/" + OFFER_ID + "/book", again.text)
+    assert "Decision ALLOW" in booked.text
+    assert "Stage UNKNOWN" in booked.text
+
+
 def test_fixture_unissued_mandate_is_empty_and_search_conflicts() -> None:
     """World.mandate_issued false is the fixture's empty start, not a funded sample."""
     port = FixturePort.at("ready")
