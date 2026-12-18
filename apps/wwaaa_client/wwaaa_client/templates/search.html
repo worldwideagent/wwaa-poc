@@ -8,8 +8,8 @@
 <form class="card stack" method="post" action="/search">
   <input type="hidden" name="csrf" value="{{ csrf_token }}">
   <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
-  <label>Coarse region
-    <input type="text" name="region" value="{{ region }}" autocomplete="off">
+  <label for="coarse-region">Coarse region
+    <input id="coarse-region" type="text" name="region" value="{{ region }}" autocomplete="off">
   </label>
   <button class="btn primary" type="submit">Search this region</button>
 </form>
