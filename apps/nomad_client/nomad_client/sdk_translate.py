@@ -1,7 +1,7 @@
 """Pure translations from frozen Local Agent API models to Nomad view models.
 
-The node owns identifiers, decisions and integer amount strings. These helpers
-only copy, select and type-check those values; they never calculate money.
+Every display amount is copied from its required SDK ``*_display`` twin and
+carries the response route and RFC 6901 pointer from which it was read.
 """
 
 from __future__ import annotations
@@ -24,10 +24,12 @@ from wwaa_app_sdk import (
 from wwaa_app_sdk import ApprovalHandoff as SdkApprovalHandoff
 
 from nomad_client.port import (
+    AmountView,
     ApprovalHandoff,
     BalanceView,
     BudgetBreakdown,
     BundleImportView,
+    DisputeView,
     DraftOutcome,
     EventItem,
     HoldView,
@@ -40,6 +42,17 @@ from nomad_client.port import (
     SealedPlaintext,
     SpineBomView,
 )
+
+PRINCIPAL_ROUTE = "GET /agent/v1/principal"
+BALANCES_ROUTE = "GET /agent/v1/balances"
+HOLDS_ROUTE = "GET /agent/v1/holds"
+TERMS_ROUTE = "GET /agent/v1/terms/{term_cid}"
+EVENTS_ROUTE = "GET /agent/v1/events"
+
+
+def amount_view(amount: str, display: str, route: str, pointer: str) -> AmountView:
+    """Carry an opaque integer and its node-written display with provenance."""
+    return AmountView(amount=amount, display=display, node_route=route, node_pointer=pointer)
 
 
 def approval_view(value: SdkApprovalHandoff | None) -> ApprovalHandoff | None:
@@ -66,10 +79,8 @@ def node_meta_view(meta: MetaResponse, health: HealthResponse) -> NodeMeta:
 
 
 def principal_view(value: PrincipalResponse) -> PrincipalState:
-    """Project principal, active mandates and the first node-reported budget."""
-    if not value.budgets:
-        raise ValueError("node returned no mandate budget")
-    budget = value.budgets[0]
+    """Project principal data, including the valid no-mandate/no-budget state."""
+    budget = value.budgets[0] if value.budgets else None
     mandates = []
     for mandate in value.mandates:
         mandate_budget = next(
@@ -78,8 +89,17 @@ def principal_view(value: PrincipalResponse) -> PrincipalState:
                 for item in value.budgets
                 if item.budget_authority_id == mandate.budget_authority_id
             ),
-            budget,
+            None,
         )
+        max_budget = None
+        if mandate_budget is not None:
+            budget_index = value.budgets.index(mandate_budget)
+            max_budget = amount_view(
+                mandate_budget.limit_amount,
+                mandate_budget.limit_amount_display,
+                PRINCIPAL_ROUTE,
+                f"/budgets/{budget_index}/limit_amount_display",
+            )
         mandates.append(
             MandateView(
                 mandate_id=mandate.mandate_id,
@@ -89,11 +109,49 @@ def principal_view(value: PrincipalResponse) -> PrincipalState:
                 denied_actions=[],
                 allowed_purposes=list(mandate.purpose_rules),
                 allowed_data_scopes=list(mandate.data_scope),
-                max_budget_micro=mandate_budget.limit_amount,
-                asset_id=mandate_budget.asset_id,
-                exponent=mandate_budget.exponent,
+                max_budget_micro=max_budget,
+                asset_id=mandate_budget.asset_id if mandate_budget else "knc:fixture:wwaa-poc",
+                exponent=mandate_budget.exponent if mandate_budget else 6,
                 expires_at=mandate.expires_at,
             )
+        )
+    budget_view = None
+    if budget is not None:
+        budget_view = BudgetBreakdown(
+            asset_id=budget.asset_id,
+            exponent=budget.exponent,
+            cap_micro=amount_view(
+                budget.limit_amount,
+                budget.limit_amount_display,
+                PRINCIPAL_ROUTE,
+                "/budgets/0/limit_amount_display",
+            ),
+            settled_micro=amount_view(
+                budget.spent_amount,
+                budget.spent_amount_display,
+                PRINCIPAL_ROUTE,
+                "/budgets/0/spent_amount_display",
+            ),
+            active_holds_micro=amount_view(
+                budget.held_amount,
+                budget.held_amount_display,
+                PRINCIPAL_ROUTE,
+                "/budgets/0/held_amount_display",
+            ),
+            carry_buffers_micro=None,
+            fees_micro=None,
+            unknown_reserved_micro=amount_view(
+                budget.unknown_amount,
+                budget.unknown_amount_display,
+                PRINCIPAL_ROUTE,
+                "/budgets/0/unknown_amount_display",
+            ),
+            remaining_micro=amount_view(
+                budget.remaining_amount,
+                budget.remaining_amount_display,
+                PRINCIPAL_ROUTE,
+                "/budgets/0/remaining_amount_display",
+            ),
         )
     return PrincipalState(
         account_id=value.account_id,
@@ -105,34 +163,39 @@ def principal_view(value: PrincipalResponse) -> PrincipalState:
         writer_fence_active=None,
         previous_client_fenced=None,
         mandates=mandates,
-        budget=BudgetBreakdown(
-            asset_id=budget.asset_id,
-            exponent=budget.exponent,
-            cap_micro=budget.limit_amount,
-            settled_micro=budget.spent_amount,
-            active_holds_micro=budget.held_amount,
-            carry_buffers_micro=None,
-            fees_micro=None,
-            unknown_reserved_micro=budget.unknown_amount,
-            remaining_micro=budget.remaining_amount,
-        ),
+        budget=budget_view,
         node_id=value.node_id,
     )
 
 
-def balance_view(value: BalanceEntry) -> BalanceView:
-    """Copy one node balance row."""
+def balance_view(value: BalanceEntry, index: int = 0) -> BalanceView:
+    """Copy one node balance row and its display provenance."""
     return BalanceView(
         kind=value.kind,
         asset_id=value.asset_id,
         exponent=value.exponent,
-        booked_micro=value.booked,
+        booked_micro=amount_view(
+            value.booked,
+            value.booked_display,
+            BALANCES_ROUTE,
+            f"/balances/{index}/booked_display",
+        ),
         ref_epoch=int(value.ref_epoch),
-        live_micro=value.live,
+        live_micro=amount_view(
+            value.live,
+            value.live_display,
+            BALANCES_ROUTE,
+            f"/balances/{index}/live_display",
+        ),
     )
 
 
-def hold_view(value: HoldEntry, *, counterparty_id: str | None = None) -> HoldView:
+def hold_view(
+    value: HoldEntry,
+    *,
+    index: int = 0,
+    counterparty_id: str | None = None,
+) -> HoldView:
     """Copy one hold; API-absent dispute and lien fields stay absent."""
     return HoldView(
         hold_id=value.hold_id,
@@ -140,12 +203,48 @@ def hold_view(value: HoldEntry, *, counterparty_id: str | None = None) -> HoldVi
         counterparty_id=counterparty_id,
         asset_id=value.asset_id,
         exponent=value.exponent,
-        principal_micro=value.principal_amount,
-        carry_buffer_micro=value.carry_amount,
-        total_locked_micro=value.locked_amount,
-        live_value_micro=value.live_amount,
-        undisputed_micro=None if value.frozen_slices else value.principal_amount,
-        frozen_slice_micro=value.frozen_slices[0].amount if value.frozen_slices else None,
+        principal_micro=amount_view(
+            value.principal_amount,
+            value.principal_amount_display,
+            HOLDS_ROUTE,
+            f"/holds/{index}/principal_amount_display",
+        ),
+        carry_buffer_micro=amount_view(
+            value.carry_amount,
+            value.carry_amount_display,
+            HOLDS_ROUTE,
+            f"/holds/{index}/carry_amount_display",
+        ),
+        total_locked_micro=amount_view(
+            value.locked_amount,
+            value.locked_amount_display,
+            HOLDS_ROUTE,
+            f"/holds/{index}/locked_amount_display",
+        ),
+        live_value_micro=amount_view(
+            value.live_amount,
+            value.live_amount_display,
+            HOLDS_ROUTE,
+            f"/holds/{index}/live_amount_display",
+        ),
+        undisputed_micro=None
+        if value.frozen_slices
+        else amount_view(
+            value.principal_amount,
+            value.principal_amount_display,
+            HOLDS_ROUTE,
+            f"/holds/{index}/principal_amount_display",
+        ),
+        frozen_slice_micro=(
+            amount_view(
+                value.frozen_slices[0].amount,
+                value.frozen_slices[0].amount_display,
+                HOLDS_ROUTE,
+                f"/holds/{index}/frozen_slices/0/amount_display",
+            )
+            if value.frozen_slices
+            else None
+        ),
         lien_micro=None,
         state=value.state,
         max_hold_epochs=int(value.max_hold_epochs),
@@ -167,8 +266,16 @@ def draft_view(value: DraftDecisionResponse) -> DraftOutcome:
     )
 
 
-def operation_view(value: OperationResponse) -> OperationView:
+def operation_view(value: OperationResponse, *, index: int = 0) -> OperationView:
     """Copy an operation and mark only UNKNOWN operations as reconcilable."""
+    exposure = None
+    if value.exposure:
+        exposure = amount_view(
+            value.exposure[0].amount,
+            value.exposure[0].amount_display,
+            "GET /agent/v1/operations",
+            f"/operations/{index}/exposure/0/amount_display",
+        )
     return OperationView(
         operation_id=value.operation_id,
         original_operation_id=value.original_operation_id,
@@ -179,7 +286,7 @@ def operation_view(value: OperationResponse) -> OperationView:
         reason_codes=[item.value for item in value.reason_codes],
         term_cid=value.term_cid,
         action_intent_digest=value.action_intent_digest,
-        exposure_micro=value.exposure[0].amount if value.exposure else None,
+        exposure_micro=exposure,
         asset_id=value.exposure[0].asset_id if value.exposure else "knc:fixture:wwaa-poc",
         exponent=value.exposure[0].exponent if value.exposure else 6,
         receipt_digests=[item.receipt_digest for item in value.receipts],
@@ -273,7 +380,14 @@ def offer_view(
     term_cid = quote.payload.get("term_cid")
     if term_cid != terms.term_cid:
         raise ValueError("quote and pinned terms refer to different term_cid values")
-    damage_hold = terms.hold_previews[1].principal_amount if len(terms.hold_previews) > 1 else None
+    damage_hold = None
+    if len(terms.hold_previews) > 1:
+        damage_hold = amount_view(
+            terms.hold_previews[1].principal_amount,
+            terms.hold_previews[1].principal_amount_display,
+            TERMS_ROUTE,
+            "/hold_previews/1/principal_amount_display",
+        )
     nights = offer.payload.get("nights")
     return OfferView(
         offer_id=offer.object_id,
@@ -292,13 +406,60 @@ def offer_view(
         nights_label=f"{nights} nights" if isinstance(nights, int) else None,
         asset_id=terms.all_in_total.asset_id,
         exponent=terms.all_in_total.exponent,
-        stay_price_micro=terms.protocol_terms.price,
+        stay_price_micro=amount_view(
+            terms.protocol_terms.price,
+            terms.protocol_terms.price_display,
+            TERMS_ROUTE,
+            "/protocol_terms/price_display",
+        ),
         damage_hold_micro=damage_hold,
         carry_buffer_micro=None,
-        all_in_total_micro=terms.all_in_total.amount,
+        all_in_total_micro=amount_view(
+            terms.all_in_total.amount,
+            terms.all_in_total.amount_display,
+            TERMS_ROUTE,
+            "/all_in_total/amount_display",
+        ),
         lien_micro=None,
         release_rule_summary=None,
         expires_at=quote.valid_to or "",
+    )
+
+
+def dispute_view(event: AgentEvent) -> DisputeView | None:
+    """Map the structured notice.dispute projection without inventing totals."""
+    dispute = event.dispute
+    if dispute is None or not event.term_cid:
+        return None
+    return DisputeView(
+        dispute_id=dispute.case_id,
+        stay_id=None,
+        hold_id=dispute.hold_id,
+        term_cid=event.term_cid,
+        reason=dispute.alleged_rule or dispute.state,
+        asset_id=dispute.asset_id,
+        exponent=dispute.exponent,
+        total_hold_micro=None,
+        undisputed_micro=None,
+        frozen_slice_micro=amount_view(
+            dispute.disputed_amount,
+            dispute.disputed_amount_display,
+            EVENTS_ROUTE,
+            f"/events/{int(event.seq) - 1}/dispute/disputed_amount_display",
+        ),
+        pinned_rule_summary="",
+        pinned_min_refund_micro=None,
+        pinned_max_refund_micro=None,
+        proposed_refund_principal_micro=None,
+        proposed_refund_live_micro=None,
+        proposed_host_award_micro=None,
+        proposed_demurrage_micro=None,
+        within_pinned_limits=None,
+        counterparty_statement_untrusted="",
+        status=dispute.state,
+        resolved_block_seq=(
+            int(event.verification.checkpoint_seq) if event.verification.checkpoint_seq else None
+        ),
     )
 
 

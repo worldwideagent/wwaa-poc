@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/amount.html" import show as amount %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Pinned Quote</h1>
@@ -32,28 +33,28 @@
       {% endif %}
       <div class="nm-kv-row">
         <dt>Stay principal</dt>
-        <dd class="nm-amount">{{ offer.stay_price_micro | knc }}</dd>
+        <dd>{{ amount(offer.stay_price_micro) }}</dd>
       </div>
       {% if offer.damage_hold_micro is not none %}
       <div class="nm-kv-row">
         <dt>Refundable damage hold</dt>
-        <dd class="nm-amount">{{ offer.damage_hold_micro | knc_short }}</dd>
+        <dd>{{ amount(offer.damage_hold_micro) }}</dd>
       </div>
       {% endif %}
       {% if offer.carry_buffer_micro is not none %}
       <div class="nm-kv-row">
         <dt>Carry buffer (node-computed)</dt>
-        <dd class="nm-amount">{{ offer.carry_buffer_micro | knc_short }}</dd>
+        <dd>{{ amount(offer.carry_buffer_micro) }}</dd>
       </div>
       {% endif %}
       <div class="nm-kv-row">
         <dt>All-in lock total</dt>
-        <dd class="nm-amount">{{ offer.all_in_total_micro | knc_short }}</dd>
+        <dd>{{ amount(offer.all_in_total_micro) }}</dd>
       </div>
       {% if offer.lien_micro is not none %}
       <div class="nm-kv-row">
         <dt>Seller carry lien (host bond)</dt>
-        <dd class="nm-amount">{{ offer.lien_micro | knc_short }}</dd>
+        <dd>{{ amount(offer.lien_micro) }}</dd>
       </div>
       {% endif %}
       <div class="nm-kv-row">

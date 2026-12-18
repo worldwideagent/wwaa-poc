@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/amount.html" import show as amount %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Open Partial Dispute</h1>
@@ -10,10 +11,12 @@
       {% else %}
         <span class="nm-badge nm-badge-accent">{{ dispute.status }}</span>
       {% endif %}
-      {% if dispute.within_pinned_limits %}
-        <span class="nm-badge nm-badge-ok">Within pinned terms limits</span>
-      {% else %}
-        <span class="nm-badge nm-badge-danger">Exceeds pinned terms</span>
+      {% if dispute.within_pinned_limits is not none %}
+        {% if dispute.within_pinned_limits %}
+          <span class="nm-badge nm-badge-ok">Within pinned terms limits</span>
+        {% else %}
+          <span class="nm-badge nm-badge-danger">Exceeds pinned terms</span>
+        {% endif %}
       {% endif %}
     </div>
 
@@ -28,59 +31,81 @@
       </div>
       <div class="nm-kv-row">
         <dt>Frozen dispute slice</dt>
-        <dd class="nm-amount">{{ dispute.frozen_slice_micro | knc }}</dd>
+        <dd>{{ amount(dispute.frozen_slice_micro) }}</dd>
       </div>
+      {% if dispute.total_hold_micro %}
       <div class="nm-kv-row">
         <dt>Total hold</dt>
-        <dd class="nm-amount">{{ dispute.total_hold_micro | knc_short }}</dd>
+        <dd>{{ amount(dispute.total_hold_micro) }}</dd>
       </div>
+      {% endif %}
+      {% if dispute.undisputed_micro %}
       <div class="nm-kv-row">
         <dt>Undisputed part (unaffected)</dt>
-        <dd class="nm-amount">{{ dispute.undisputed_micro | knc_short }}</dd>
+        <dd>{{ amount(dispute.undisputed_micro) }}</dd>
       </div>
+      {% endif %}
     </dl>
 
+    {% if dispute.pinned_min_refund_micro or dispute.pinned_max_refund_micro %}
     <div class="nm-card nm-card-subtle" aria-label="Pinned terms limits">
       <h2 class="nm-card-title">Limits Allowed by Pinned Terms</h2>
       <p class="nm-lead">{{ dispute.pinned_rule_summary }}</p>
       <dl class="nm-kv">
+        {% if dispute.pinned_min_refund_micro %}
         <div class="nm-kv-row">
           <dt>Minimum allowed refund</dt>
-          <dd class="nm-amount">{{ dispute.pinned_min_refund_micro | knc_short }}</dd>
+          <dd>{{ amount(dispute.pinned_min_refund_micro) }}</dd>
         </div>
+        {% endif %}
+        {% if dispute.pinned_max_refund_micro %}
         <div class="nm-kv-row">
           <dt>Maximum allowed refund</dt>
-          <dd class="nm-amount">{{ dispute.pinned_max_refund_micro | knc_short }}</dd>
+          <dd>{{ amount(dispute.pinned_max_refund_micro) }}</dd>
         </div>
+        {% endif %}
       </dl>
     </div>
+    {% endif %}
 
+    {% if dispute.proposed_refund_principal_micro or dispute.proposed_refund_live_micro or dispute.proposed_host_award_micro or dispute.proposed_demurrage_micro %}
     <div class="nm-card nm-card-subtle" aria-label="Proposed disposition">
       <h2 class="nm-card-title">Proposed Disposition</h2>
       <dl class="nm-kv">
+        {% if dispute.proposed_refund_principal_micro %}
         <div class="nm-kv-row">
           <dt>Principal slice refunded to guest</dt>
-          <dd class="nm-amount">{{ dispute.proposed_refund_principal_micro | knc_short }}</dd>
+          <dd>{{ amount(dispute.proposed_refund_principal_micro) }}</dd>
         </div>
+        {% endif %}
+        {% if dispute.proposed_refund_live_micro %}
         <div class="nm-kv-row">
           <dt>Live refund (principal + unused carry)</dt>
-          <dd class="nm-amount">{{ dispute.proposed_refund_live_micro | knc_short }}</dd>
+          <dd>{{ amount(dispute.proposed_refund_live_micro) }}</dd>
         </div>
+        {% endif %}
+        {% if dispute.proposed_host_award_micro %}
         <div class="nm-kv-row">
           <dt>Payout to host from disputed slice</dt>
-          <dd class="nm-amount">{{ dispute.proposed_host_award_micro | knc_short }}</dd>
+          <dd>{{ amount(dispute.proposed_host_award_micro) }}</dd>
         </div>
+        {% endif %}
+        {% if dispute.proposed_demurrage_micro %}
         <div class="nm-kv-row">
           <dt>Demurrage on disputed slice</dt>
-          <dd class="nm-amount">{{ dispute.proposed_demurrage_micro | knc_short }}</dd>
+          <dd>{{ amount(dispute.proposed_demurrage_micro) }}</dd>
         </div>
+        {% endif %}
       </dl>
     </div>
+    {% endif %}
 
+    {% if dispute.counterparty_statement_untrusted %}
     <div class="nm-untrusted">
       <span class="nm-untrusted-label">from host, unverified</span>
       <span class="nm-untrusted-body"><bdi hx-disable>{{ dispute.counterparty_statement_untrusted | untrusted_cap }}</bdi></span>
     </div>
+    {% endif %}
 
     {% if dispute.status != 'RESOLVED' %}
       <form class="nm-form" method="post" action="/stay/dispute/accept">
