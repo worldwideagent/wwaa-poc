@@ -1,22 +1,33 @@
-"""HTTP implementation of ControlPort for the live harness/hooks networks.
+"""HTTP ControlPort for the live hooks listeners (port 7900).
 
-STATUS: READY FOR LIVE HOOK LISTENERS (node-side and sequencer-side hook
-listeners on port 7900 are not built yet in this work package; this adapter
-implements the exact client contract from Reference C3 section 8 and PLAN.md
-Rule 14, and is unit-tested offline via ``httpx.MockTransport``).
+Speaks the frozen hooks contract (``hooks_sequencer.v1`` and ``hooks_node.v1``):
 
-Boundary invariants enforced here:
-- Uses ONLY ``WWAA_CONTROL_TOKEN`` (Bearer auth on the ``hooks`` network).
-- Holds NO application token and NEVER contacts any application container or
-  any node's Local Agent API (port 7100).
-- Clock endpoint only sends strictly positive ``hours`` (> 0).
-- A 404 response from a hook listener is treated as ``controls_enabled=False``
-  / ``ControlDisabledError`` (PLAN.md Rule 14: "404 when off").
+- ``GET {sequencer}/demo/v1/log``. 200 means controls are on. The epoch is
+  ``recorded_epoch`` of the last ``clock_advance`` entry, or 0 when the log
+  has none. 404 means the listener mounted no routes (controls off). 401
+  raises ``ControlPortError('control token rejected')``.
+- ``POST {sequencer}/demo/v1/clock/advance`` with ``Idempotency-Key``
+  ``ctrl-clock-<uuid4 hex>``. The journal reference is the response ``tx_id``
+  and ``checkpoint_seq``. The clock response has no ``ledger_journal_ref``.
+- ``POST {node}/demo/v1/faults`` with an ``Idempotency-Key`` and body
+  ``{"fault": "drop_ack_once", "active": true}``. The recorded fields are
+  ``recorded_seq``, ``node_id``, ``fault``, ``active`` and ``recorded_epoch``.
+- ``POST /demo/v1/drills/exit`` is not a node route. A 404 is reported as
+  ``exit drill hook not available``, not as controls being off (ruling 17:
+  an unknown hook name answers 404).
+
+There is no ``GET /demo/v1/status`` route. An enabled listener answers 404.
+
+Pass an ``httpx.Client`` or a transport so a cross-check can mount the real
+hooks apps over ASGI without opening a socket. This adapter holds only
+``WWAA_CONTROL_TOKEN`` and never calls an application or a Local Agent API.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
+from uuid import uuid4
 
 import httpx
 
@@ -38,13 +49,56 @@ from scenarios.control.models import (
     JournalEntry,
 )
 
+# IndexStr and IdentStr from the frozen service models. Epochs and sequences
+# arrive as decimal strings, not JSON numbers.
+_INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]{0,19})$")
+_IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
+
+
+def _index_int(value: object, field: str) -> int:
+    if not isinstance(value, str) or _INDEX_RE.fullmatch(value) is None:
+        raise ControlPortError(f"Demo hook field {field} is not an index string.")
+    return int(value)
+
+
+def _ident(value: object, field: str) -> str:
+    if not isinstance(value, str) or _IDENT_RE.fullmatch(value) is None:
+        raise ControlPortError(f"Demo hook field {field} is not an identifier.")
+    return value
+
+
+def _require(data: dict[str, Any], key: str) -> Any:
+    if key not in data:
+        raise ControlPortError(f"Demo hook response is missing {key}.")
+    return data[key]
+
+
+def _epoch_from_hooks_log(payload: object) -> int:
+    """Epoch is the last clock_advance recorded_epoch, or 0 when there is none.
+
+    The sequencer journals each advance with ``recorded_epoch`` equal to the
+    new epoch. Other hook kinds in the same log do not move the clock.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
+        raise ControlPortError("Demo hook log is missing entries.")
+    epoch = 0
+    for entry in payload["entries"]:
+        if not isinstance(entry, dict):
+            raise ControlPortError("Demo hook log entry is not an object.")
+        if entry.get("hook_kind") != "clock_advance":
+            continue
+        if "recorded_epoch" not in entry:
+            raise ControlPortError("Demo hook log entry is missing recorded_epoch.")
+        epoch = _index_int(entry["recorded_epoch"], "recorded_epoch")
+    return epoch
+
 
 class HttpControlPort:
-    """Real HTTP ``ControlPort`` targeting ``hooks`` (7900) and ``redteam-actor`` (7700).
+    """HTTP ``ControlPort`` for the hooks listeners and ``redteam-actor``.
 
-    When the node-side and sequencer-side control listeners are deployed on the
-    internal ``hooks`` network, ``python -m scenarios.control`` selects this
-    adapter automatically whenever ``WWAA_SEQUENCER_HOOK_URL`` is set.
+    ``python -m scenarios.control`` selects this adapter when a sequencer hook
+    URL and ``WWAA_CONTROL_TOKEN`` are both set. An empty token is the runner's
+    concern: it keeps the off port instead of constructing this class.
     """
 
     def __init__(
@@ -54,15 +108,25 @@ class HttpControlPort:
         control_token: str,
         timeout_seconds: float = 15.0,
         client: httpx.Client | None = None,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
+        if client is not None and transport is not None:
+            raise ValueError("Pass either an httpx client or a transport, not both.")
         if not endpoints.sequencer_hook_url:
             raise ValueError("WWAA_SEQUENCER_HOOK_URL is required for HttpControlPort")
         if not control_token:
             raise ValueError("WWAA_CONTROL_TOKEN is required for HttpControlPort")
         self._endpoints = endpoints
         self._control_token = control_token
-        self._client = client or httpx.Client(timeout=timeout_seconds)
-        self._owns_client = client is None
+        if client is not None:
+            self._client = client
+            self._owns_client = False
+        elif transport is not None:
+            self._client = httpx.Client(transport=transport, timeout=timeout_seconds)
+            self._owns_client = True
+        else:
+            self._client = httpx.Client(timeout=timeout_seconds)
+            self._owns_client = True
         self._clock = ClockState(epoch=0)
         self._faults = FaultState()
         self._exit_drill = ExitDrillState()
@@ -78,7 +142,7 @@ class HttpControlPort:
         self._seq = 0
 
     def close(self) -> None:
-        """Close the underlying httpx client if owned by this adapter."""
+        """Close the underlying httpx client if this adapter created it."""
         if self._owns_client:
             self._client.close()
 
@@ -88,12 +152,31 @@ class HttpControlPort:
             "Accept": "application/json",
         }
 
+    def _mutation_headers(self, scope: str) -> dict[str, str]:
+        # uuid4().hex is 32 lowercase hex characters. With the scope prefix the
+        # key matches ^[A-Za-z0-9._:-]{1,128}$, which every hook POST requires.
+        return {
+            **self._hook_headers(),
+            "Idempotency-Key": f"{scope}-{uuid4().hex}",
+        }
+
     def _require_endpoint(self, url: str | None, name: str) -> str:
         if not url:
             raise ControlPortError(f"Control endpoint {name} is not configured.")
         return url
 
+    def _json_object(self, resp: httpx.Response, action: str) -> dict[str, Any]:
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise ControlPortError(f"Unexpected JSON payload from {action}.") from exc
+        if not isinstance(data, dict):
+            raise ControlPortError(f"Unexpected JSON payload from {action}.")
+        return data
+
     def _handle_response(self, resp: httpx.Response, *, action: str) -> dict[str, Any]:
+        if resp.status_code == 401:
+            raise ControlPortError("control token rejected")
         if resp.status_code == 404:
             raise ControlDisabledError(
                 f"Demo control hook returned 404 for {action}; controls are OFF."
@@ -102,10 +185,7 @@ class HttpControlPort:
             raise ControlPortError(
                 f"Demo control hook failed for {action}: HTTP {resp.status_code}"
             )
-        data = resp.json()
-        if not isinstance(data, dict):
-            raise ControlPortError(f"Unexpected JSON payload from {action} hook.")
-        return data
+        return self._json_object(resp, action)
 
     def _append_journal(
         self,
@@ -132,36 +212,41 @@ class HttpControlPort:
             )
         )
 
+    def _clock_journal_ref(self, data: dict[str, Any], tx_id: str) -> str:
+        """Show the frozen tx_id and checkpoint_seq. Do not invent a ledger id."""
+        checkpoint = data.get("checkpoint_seq")
+        if checkpoint is None:
+            return tx_id
+        _index_int(checkpoint, "checkpoint_seq")
+        return f"{tx_id} checkpoint_seq={checkpoint}"
+
     def get_snapshot(self) -> ControlSnapshot:
-        """Query the sequencer hook listener for live status and current epoch."""
+        """Read ``GET /demo/v1/log`` on the sequencer hook listener.
+
+        200 is controls on, 404 is controls off, and 401 is a rejected token.
+        A rejected token is not reported as controls off.
+        """
         seq_url = self._require_endpoint(
             self._endpoints.sequencer_hook_url, "WWAA_SEQUENCER_HOOK_URL"
         )
-        controls_enabled = False
         try:
-            resp = self._client.get(f"{seq_url}/demo/v1/status", headers=self._hook_headers())
+            resp = self._client.get(f"{seq_url}/demo/v1/log", headers=self._hook_headers())
         except httpx.HTTPError as exc:
             raise ControlPortError(f"Could not reach sequencer demo hook: {exc}") from exc
 
+        if resp.status_code == 401:
+            raise ControlPortError("control token rejected")
         if resp.status_code == 404:
+            # No routes are mounted, so there is no log and no epoch to read.
             controls_enabled = False
-        elif resp.status_code < 400:
-            payload = resp.json()
-            controls_enabled = bool(payload.get("controls_enabled", True))
-            if "epoch" in payload:
-                self._clock = self._clock.model_copy(
-                    update={
-                        "epoch": int(payload["epoch"]),
-                        "checkout_epoch": int(payload.get("checkout_epoch", self._clock.checkout_epoch)),
-                        "hold_limit_epoch": int(
-                            payload.get("hold_limit_epoch", self._clock.hold_limit_epoch)
-                        ),
-                    }
-                )
-        else:
+        elif resp.status_code >= 400:
             raise ControlPortError(
-                f"Sequencer demo hook status failed: HTTP {resp.status_code}"
+                f"Sequencer demo hook log failed: HTTP {resp.status_code}"
             )
+        else:
+            controls_enabled = True
+            epoch = _epoch_from_hooks_log(self._json_object(resp, "demo hook log"))
+            self._clock = self._clock.model_copy(update={"epoch": epoch})
 
         return ControlSnapshot(
             controls_enabled=controls_enabled,
@@ -174,46 +259,50 @@ class HttpControlPort:
         )
 
     def advance_clock(self, hours: int, *, reason: str = "") -> ClockAdvanceResult:
-        """POST ``/demo/v1/clock/advance`` to the sequencer hook listener."""
+        """POST ``/demo/v1/clock/advance`` on the sequencer hook listener."""
         if not isinstance(hours, int) or isinstance(hours, bool) or hours <= 0:
             raise ValueError("hours must be a strictly positive integer; demo clock is forward-only.")
         seq_url = self._require_endpoint(
             self._endpoints.sequencer_hook_url, "WWAA_SEQUENCER_HOOK_URL"
         )
+        body: dict[str, Any] = {"hours": hours}
+        if reason:
+            body["reason"] = reason
         resp = self._client.post(
             f"{seq_url}/demo/v1/clock/advance",
-            headers=self._hook_headers(),
-            json={"hours": hours, "reason": reason},
+            headers=self._mutation_headers("ctrl-clock"),
+            json=body,
         )
         data = self._handle_response(resp, action="clock.advance")
-        previous_epoch = int(data.get("previous_epoch", self._clock.epoch))
-        current_epoch = int(data.get("current_epoch", previous_epoch + hours))
-        if current_epoch < previous_epoch:
-            raise ControlPortError("Sequencer hook reported backwards epoch; refusing.")
-        recorded_at = str(data.get("recorded_at", f"epoch {current_epoch}"))
-        ledger_ref = str(data.get("ledger_journal_ref", "ledger:clock_advance"))
+        previous_epoch = _index_int(_require(data, "previous_epoch"), "previous_epoch")
+        new_epoch = _index_int(_require(data, "new_epoch"), "new_epoch")
+        tx_id = _ident(_require(data, "tx_id"), "tx_id")
+        if new_epoch < previous_epoch:
+            raise ControlPortError("Sequencer hook reported a backwards epoch; refusing.")
+        ledger_ref = self._clock_journal_ref(data, tx_id)
+        recorded_at = f"epoch {new_epoch}"
         self._clock = self._clock.model_copy(
-            update={"epoch": current_epoch, "last_advanced_at": recorded_at}
+            update={"epoch": new_epoch, "last_advanced_at": recorded_at}
         )
         self._append_journal(
             action="CLOCK_ADVANCE",
             target="ledger-sequencer",
-            parameters=f"hours=+{hours} ({previous_epoch} -> {current_epoch})",
-            result=reason or f"Advanced to epoch {current_epoch}",
+            parameters=f"hours=+{hours} ({previous_epoch} -> {new_epoch})",
+            result=reason or f"Advanced to epoch {new_epoch}",
             ok=True,
             recorded_at=recorded_at,
             ledger_journal_ref=ledger_ref,
         )
         return ClockAdvanceResult(
             previous_epoch=previous_epoch,
-            current_epoch=current_epoch,
+            current_epoch=new_epoch,
             advanced_hours=hours,
             ledger_journal_ref=ledger_ref,
             recorded_at=recorded_at,
         )
 
     def inject_drop_ack_once(self, target_node: FaultTarget = "sam-node") -> FaultResult:
-        """POST ``/demo/v1/faults`` with ``drop_ack_once`` to the chosen node's hook listener."""
+        """POST ``/demo/v1/faults`` with ``drop_ack_once`` on the chosen node."""
         if target_node == "sam-node":
             hook_url = self._require_endpoint(self._endpoints.sam_hook_url, "WWAA_SAM_HOOK_URL")
         elif target_node == "alex-node":
@@ -223,28 +312,36 @@ class HttpControlPort:
 
         resp = self._client.post(
             f"{hook_url}/demo/v1/faults",
-            headers=self._hook_headers(),
-            json={"fault": "drop_ack_once"},
+            headers=self._mutation_headers("ctrl-fault"),
+            json={"fault": "drop_ack_once", "active": True},
         )
         data = self._handle_response(resp, action="faults.drop_ack_once")
-        recorded_at = str(data.get("recorded_at", f"epoch {self._clock.epoch}"))
-        ledger_ref = str(data.get("ledger_journal_ref", "ledger:fault_hook"))
-        detail = str(
-            data.get(
-                "detail",
-                f"Armed drop_ack_once on {target_node}.",
-            )
+        recorded_seq = _require(data, "recorded_seq")
+        _index_int(recorded_seq, "recorded_seq")
+        node_id = _ident(_require(data, "node_id"), "node_id")
+        fault = _ident(_require(data, "fault"), "fault")
+        if fault != "drop_ack_once":
+            raise ControlPortError(f"Demo hook recorded fault {fault!r}, not drop_ack_once.")
+        active = _require(data, "active")
+        if not isinstance(active, bool):
+            raise ControlPortError("Demo hook field active is not a boolean.")
+        recorded_epoch = _require(data, "recorded_epoch")
+        _index_int(recorded_epoch, "recorded_epoch")
+        ledger_ref = f"{node_id} recorded_seq={recorded_seq}"
+        recorded_at = f"epoch {recorded_epoch}"
+        detail = (
+            f"{fault} on {node_id} active={str(active).lower()} recorded_epoch={recorded_epoch}"
         )
         self._faults = FaultState(
-            drop_ack_armed=bool(data.get("armed", True)),
-            drop_ack_target=target_node,
-            drop_ack_count=self._faults.drop_ack_count + 1,
+            drop_ack_armed=active,
+            drop_ack_target=node_id,
+            drop_ack_count=self._faults.drop_ack_count + (1 if active else 0),
             last_note=detail,
         )
         self._append_journal(
             action="FAULT_DROP_ACK_ONCE",
-            target=target_node,
-            parameters="fault=drop_ack_once",
+            target=node_id,
+            parameters="fault=drop_ack_once active=true",
             result=detail,
             ok=True,
             recorded_at=recorded_at,
@@ -252,21 +349,27 @@ class HttpControlPort:
         )
         return FaultResult(
             fault="drop_ack_once",
-            target_node=target_node,
-            armed=self._faults.drop_ack_armed,
+            target_node=node_id,
+            armed=active,
             detail=detail,
             ledger_journal_ref=ledger_ref,
             recorded_at=recorded_at,
         )
 
     def start_exit_drill(self) -> ExitDrillResult:
-        """POST ``/demo/v1/drills/exit`` to fence the first client and export its state."""
+        """Ask the sam node to fence and export. That route is not in the hooks contract.
+
+        A 404 is ruling 17 (unknown hook), including when hooks are off and no
+        routes are mounted. It is not "controls OFF".
+        """
         sam_url = self._require_endpoint(self._endpoints.sam_hook_url, "WWAA_SAM_HOOK_URL")
         resp = self._client.post(
             f"{sam_url}/demo/v1/drills/exit",
-            headers=self._hook_headers(),
+            headers=self._mutation_headers("ctrl-exit"),
             json={"action": "fence_and_export"},
         )
+        if resp.status_code == 404:
+            raise ControlPortError("exit drill hook not available")
         data = self._handle_response(resp, action="drills.exit")
         policy_epoch = int(data.get("policy_epoch", self._exit_drill.policy_epoch + 1))
         bundle_digest = str(data.get("bundle_digest", ""))
@@ -313,7 +416,7 @@ class HttpControlPort:
         )
 
     def run_attack(self, attack_id: AttackId) -> AttackResult:
-        """POST ``/v1/redteam/{attack_id}`` to ``redteam-actor`` on the ``harness`` network."""
+        """POST ``/v1/redteam/{attack_id}`` to ``redteam-actor`` on the harness network."""
         if attack_id not in ATTACK_SPECS:
             raise ValueError(f"Unknown attack id: {attack_id!r}")
         rt_url = self._require_endpoint(self._endpoints.redteam_url, "WWAA_REDTEAM_URL")
