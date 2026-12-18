@@ -7,6 +7,9 @@ delegates exclusively to ``wwaa_core.canonical.format_display(amount, asset_id)`
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from wwaa_core.canonical import format_display, parse_amount
 
 from wwaa_services.agent_node.api_contract import (
@@ -25,6 +28,16 @@ def display_amount(amount: int | str, asset_id: str) -> str:
     return format_display(value, asset_id)
 
 
+def _opt_amount_pair(
+    amount: int | str | None,
+    asset_id: str,
+) -> tuple[str | None, str | None]:
+    if amount is None:
+        return None, None
+    raw_str = str(amount) if isinstance(amount, int) else amount
+    return raw_str, display_amount(raw_str, asset_id)
+
+
 def build_dispute_notice_projection(
     *,
     case_id: str,
@@ -36,9 +49,34 @@ def build_dispute_notice_projection(
     deadline_epoch: str,
     alleged_rule: str | None = None,
     disposition_digest: str | None = None,
+    pinned_terms: Mapping[str, Any] | None = None,
+    payer_receives_limit: int | str | None = None,
+    payee_receives_limit: int | str | None = None,
+    proposed_payer_amount: int | str | None = None,
+    proposed_payee_amount: int | str | None = None,
 ) -> DisputeNoticeProjection:
-    """Build a ``DisputeNoticeProjection`` with its node-formatted display twin."""
+    """Build a ``DisputeNoticeProjection`` with node-formatted display twins.
+
+    When ``pinned_terms`` is provided and party receive limits are not supplied
+    explicitly, derives ``payer_receives_limit`` and ``payee_receives_limit``
+    from the matching hold line's pinned principal.
+    """
     amount_str = str(disputed_amount) if isinstance(disputed_amount, int) else disputed_amount
+    if pinned_terms is not None and (payer_receives_limit is None or payee_receives_limit is None):
+        for line in pinned_terms.get("holds") or ():
+            if str(line.get("hold_id")) == hold_id:
+                principal = str(line["amount"])
+                if payer_receives_limit is None:
+                    payer_receives_limit = principal
+                if payee_receives_limit is None:
+                    payee_receives_limit = principal
+                break
+
+    payer_lim, payer_lim_disp = _opt_amount_pair(payer_receives_limit, asset_id)
+    payee_lim, payee_lim_disp = _opt_amount_pair(payee_receives_limit, asset_id)
+    prop_payer, prop_payer_disp = _opt_amount_pair(proposed_payer_amount, asset_id)
+    prop_payee, prop_payee_disp = _opt_amount_pair(proposed_payee_amount, asset_id)
+
     return DisputeNoticeProjection(
         case_id=case_id,
         hold_id=hold_id,
@@ -46,6 +84,14 @@ def build_dispute_notice_projection(
         exponent=exponent,
         disputed_amount=amount_str,
         disputed_amount_display=display_amount(amount_str, asset_id),
+        payer_receives_limit=payer_lim,
+        payer_receives_limit_display=payer_lim_disp,
+        payee_receives_limit=payee_lim,
+        payee_receives_limit_display=payee_lim_disp,
+        proposed_payer_amount=prop_payer,
+        proposed_payer_amount_display=prop_payer_disp,
+        proposed_payee_amount=prop_payee,
+        proposed_payee_amount_display=prop_payee_disp,
         state=state,
         deadline_epoch=deadline_epoch,
         alleged_rule=alleged_rule,

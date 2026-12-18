@@ -11,6 +11,7 @@ surfaced to the owner's application via the pull-based event feed.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.actions import ActionKind
@@ -18,7 +19,7 @@ from wwaa_core.canonical import parse_amount, parse_index
 from wwaa_core.dst import digest_text
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_core.types import SchemaError, record_digest, validate
-from wwaa_core.vouch.holds import carry_buffer
+from wwaa_core.vouch.holds import carry_buffer, carry_lien
 from wwaa_core.wwap import (
     MemoryNonceStore,
     verify_cosigned,
@@ -973,4 +974,41 @@ def compute_terms_previews(
     return previews, all_in_total, carry_total
 
 
-__all__ = ["BorderIntake", "compute_terms_previews"]
+def compute_terms_aggregates(
+    validated_terms: Mapping[str, Any],
+    *,
+    hold_previews: Sequence[Mapping[str, Any]],
+    opened_epoch: int,
+) -> tuple[int, int, int]:
+    """Compute ``(carry_buffer_total, seller_lien, refundable_hold_principal)`` from typed terms.
+
+    Uses ``wwaa_core.vouch.holds.carry_lien`` directly and never reads ``app_terms.body``
+    (boundary rule 6, ruling 17). Hold lines not bound to a settlement observation slot
+    are summed as ``refundable_hold_principal``.
+    """
+    carry_total = sum(parse_amount(str(p["carry_amount"])) for p in hold_previews)
+    holds = list(validated_terms.get("holds") or ())
+    seller_lien_total = 0
+    for line in holds:
+        principal = parse_amount(str(line["amount"]))
+        time_limit = parse_index(str(line["max_hold_epochs"]))
+        if principal > 0 and time_limit > 0:
+            seller_lien_total += carry_lien(principal, opened_epoch, time_limit)
+
+    declared_slots = tuple(validated_terms.get("observation_slots") or ())
+    settling_ids: set[str] = set()
+    for line in holds:
+        if line.get("settle_slot") in declared_slots:
+            settling_ids.add(str(line["hold_id"]))
+    if not settling_ids and declared_slots and holds:
+        settling_ids.add(str(holds[0]["hold_id"]))
+
+    refundable_principal = sum(
+        parse_amount(str(line["amount"]))
+        for line in holds
+        if str(line["hold_id"]) not in settling_ids
+    )
+    return carry_total, seller_lien_total, refundable_principal
+
+
+__all__ = ["BorderIntake", "compute_terms_aggregates", "compute_terms_previews"]

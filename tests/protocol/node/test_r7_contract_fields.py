@@ -12,7 +12,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
 from wwaa_core.canonical import format_display, parse_amount, parse_display
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
 from wwaa_core.vouch.holds import carry_buffer, carry_lien
@@ -45,7 +44,6 @@ def _load_golden() -> dict[str, Any]:
     return json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
 
 
-@pytest.mark.xfail(strict=True, reason="Round 7 Items 1 & 2: InspectSpineResponse memory_chain_head/position not yet filled")
 def test_r7_item1_item2_genesis_seeded_status_and_inspect_memory_chain_head(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
@@ -111,7 +109,6 @@ def test_r7_item1_item2_genesis_seeded_status_and_inspect_memory_chain_head(
         engine.close()
 
 
-@pytest.mark.xfail(strict=True, reason="Round 7 Item 3: PinnedTermsResponse carry_buffer_total/seller_lien/refundable_hold_principal not yet filled")
 def test_r7_item3_pinned_terms_aggregates_match_golden_act1_and_dynamic_terms(
     cluster: NodeTestCluster,
 ) -> None:
@@ -180,7 +177,6 @@ def test_r7_item3_pinned_terms_aggregates_match_golden_act1_and_dynamic_terms(
     assert custom.refundable_hold_principal_display == format_display(75_000_000, FIXTURE_ASSET_ID)
 
 
-@pytest.mark.xfail(strict=True, reason="Round 7 Item 4: DisputeNoticeProjection party limits and proposed amounts not yet implemented")
 def test_r7_item4_dispute_notice_projection_limits_and_proposed_amounts(
     cluster: NodeTestCluster,
 ) -> None:
@@ -266,7 +262,6 @@ def test_r7_item4_dispute_notice_projection_limits_and_proposed_amounts(
     assert ev.dispute.proposed_payee_amount_display == format_display(30_000_000, FIXTURE_ASSET_ID)
 
 
-@pytest.mark.xfail(strict=True, reason="Round 7 Item 5: RoyaltySplitWeight.per_use_amount not yet computed with largest_remainder")
 def test_r7_item5_royalty_policy_per_use_shares_largest_remainder(
     cluster: NodeTestCluster,
 ) -> None:
@@ -404,7 +399,6 @@ def test_r7_item5_royalty_policy_per_use_shares_largest_remainder(
     assert sum(parse_amount(r.per_use_amount or "0") for r in pol_u.pool_split) == expected_top[1]
 
 
-@pytest.mark.xfail(strict=True, reason="Round 7 Item 6: GET /agent/v1/earnings not yet implemented on AgentNodeEngine")
 def test_r7_item6_earnings_route_act2_totals_ledger_final_only_and_demurrage(
     cluster: NodeTestCluster,
 ) -> None:
