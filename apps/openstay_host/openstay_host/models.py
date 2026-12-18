@@ -60,6 +60,9 @@ class HoldTerms:
     amount_display: DisplayAmount
     release_rule_digest: str
     max_hold_epochs: str
+    default_action: str | None = None
+    claim_window_epochs: str | None = None
+    settle_slot: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +115,15 @@ class Listing:
     term_cid: str | None
     all_in_total: DisplayAmount | None
     published: bool
+    has_mandate: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalCard:
+    """Owner-console hand-off returned by the node. The app does not sign it."""
+
+    url: str
+    digest: str
 
 
 @dataclass(frozen=True, slots=True)

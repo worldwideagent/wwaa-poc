@@ -87,6 +87,9 @@ def offer_terms_from_sdk(pinned: PinnedTermsResponse) -> OfferTerms:
                 ),
                 release_rule_digest=hold.release_rule_digest,
                 max_hold_epochs=hold.max_hold_epochs,
+                default_action=hold.default_action,
+                claim_window_epochs=hold.claim_window_epochs,
+                settle_slot=hold.settle_slot,
             )
             for index, hold in enumerate(source.holds)
         ),
@@ -102,6 +105,7 @@ def listing_from_sdk(
     *,
     revision: SpineRevisionView | None,
     published: bool,
+    has_mandate: bool = True,
 ) -> Listing:
     """Project an offer and its node memory metadata for the listing editor."""
     body: dict[str, Any] = dict(pinned.app_terms.body)
@@ -118,6 +122,7 @@ def listing_from_sdk(
         term_cid=pinned.term_cid,
         all_in_total=terms_from_sdk(pinned).all_in_total,
         published=published,
+        has_mandate=has_mandate,
     )
 
 
@@ -128,6 +133,9 @@ def hold_line_to_sdk(hold: HoldTerms) -> TermsHoldLine:
         amount=hold.amount.amount,
         release_rule_digest=hold.release_rule_digest,
         max_hold_epochs=hold.max_hold_epochs,
+        default_action=hold.default_action,
+        claim_window_epochs=hold.claim_window_epochs,
+        settle_slot=hold.settle_slot,
     )
 
 

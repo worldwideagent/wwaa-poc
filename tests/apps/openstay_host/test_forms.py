@@ -24,7 +24,7 @@ def test_publish_builds_terms_then_submits_unsigned_offer(client_factory: Client
     terms_draft, terms_key = port.terms_requests[0]
     assert terms_key == "publish-key:terms"
     assert terms_draft.protocol_terms == before.terms_draft.protocol_terms
-    assert terms_draft.app_terms.body["coarse_region"] == "Historic district · coarse region only"
+    assert terms_draft.app_terms.body["region_coarse"] == "Historic district · coarse region only"
     assert len(port.draft_requests) == 1
     draft, operation_key = port.draft_requests[0]
     assert operation_key == "publish-key"

@@ -1,0 +1,9 @@
+{% extends layout %}
+{% block title %}Request refused{% endblock %}
+{% block content %}
+  <section class="card" aria-labelledby="request-error-title">
+    <h1 id="request-error-title">Request refused</h1>
+    <p>{{ detail }}</p>
+    <a class="button-link" href="{{ back_href }}">Back</a>
+  </section>
+{% endblock %}
