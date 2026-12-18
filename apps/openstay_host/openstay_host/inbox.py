@@ -1,7 +1,7 @@
 """Project a payee node's event feed into one stay story."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .models import (
     Decision,
@@ -13,14 +13,26 @@ from .models import (
     Operation,
     OperationStage,
     event_label,
+    hold_role,
 )
 
 _LEDGER_ISSUER = "ledger-sequencer"
 _CONFIRMED_STAGES = frozenset({OperationStage.CONFIRMED.value, OperationStage.SETTLED.value})
-_FINAL_HOLD_STATES = frozenset({"OPEN", "FROZEN", "SETTLED", "RELEASED"})
+# Hold states are OPEN, FROZEN, SETTLED, RELEASED. A live booking is anything
+# not yet terminal: the brief calls that "still CONFIRMED".
+_TERMINAL_HOLD_STATES = frozenset({"SETTLED", "RELEASED"})
 _ACCEPTED_TOTAL = "Accepted maximum total"
+_PRINCIPAL = "Hold principal"
+_LOCKED = "Locked total"
 _PAYEE = "Stay settlement to Alex"
 _DEMURRAGE = "Demurrage to commons"
+_REBATE = "Carry returned to guest"
+_BOND = "Bond lien released"
+_RETURNED = "Refundable hold returned"
+_PAID_TO_YOU = "Paid to you"
+_NAME_ORDER = {"Stay hold": 0, "Refundable hold": 1, "Hold": 2}
+# Settled-table order. The returned row is named for the guest at render time.
+_SETTLED_FIELDS = (_PAYEE, _DEMURRAGE, _REBATE, _BOND, _RETURNED)
 _STORY_ROLES = frozenset(
     {
         "quote_request",
@@ -96,6 +108,24 @@ class ActivityItem:
 
 
 @dataclass(frozen=True, slots=True)
+class HoldRow:
+    """One hold on the stay card. Amounts are the node's own display strings."""
+
+    name: str
+    state: str
+    principal: DisplayAmount | None
+    locked: DisplayAmount | None
+
+
+@dataclass(frozen=True, slots=True)
+class SettledRow:
+    """One settled figure. The same label may name two holds; the amounts stay apart."""
+
+    label: str
+    amount: DisplayAmount
+
+
+@dataclass(frozen=True, slots=True)
 class StayView:
     """The stay card: story lines, the actions they unlock, and collapsed noise."""
 
@@ -113,7 +143,10 @@ class StayView:
     observations: tuple[ObservationPanel, ...]
     unknowns: tuple[UnknownPanel, ...]
     figures: tuple[EventFigure, ...]
+    hold_rows: tuple[HoldRow, ...]
+    settled_rows: tuple[SettledRow, ...]
     activity: tuple[ActivityItem, ...]
+    finished: bool
 
 
 def _payload_text(event: Event, key: str) -> str | None:
@@ -151,20 +184,67 @@ def _confirmed_action(event: Event, operation: Operation | None, action_kind: st
     return stage in _CONFIRMED_STAGES and decision != Decision.DENY.value
 
 
-def _term_allows_another_delivery(
+def _hold_states(
     term_cid: str,
     holds: Sequence[HoldView],
     events: Sequence[Event],
-) -> bool:
-    """A second sealed delivery is signed only while a hold for the term is finalized."""
-    if any(hold.term_cid == term_cid and hold.state in _FINAL_HOLD_STATES for hold in holds):
-        return True
+) -> dict[str, str]:
+    """Latest state of each hold on this stay. A terminal report from either source wins."""
+    listed: dict[str, str] = {}
+    if term_cid:
+        for hold in holds:
+            if hold.term_cid == term_cid:
+                listed[hold.hold_id] = hold.state
+    reported: dict[str, str] = {}
     for event in events:
-        if event.kind != "hold.updated" or event.term_cid != term_cid:
+        if event.kind != "hold.updated":
             continue
-        if _payload_text(event, "state") in _FINAL_HOLD_STATES:
-            return True
-    return False
+        if term_cid and event.term_cid not in {None, "", term_cid}:
+            continue
+        state = _payload_text(event, "state")
+        if state is None:
+            continue
+        for hold_id in _hold_tokens(event):
+            reported[hold_id] = state
+    states: dict[str, str] = {}
+    hold_ids = set(listed)
+    hold_ids.update(reported)
+    for hold_id in hold_ids:
+        event_state = reported.get(hold_id)
+        list_state = listed.get(hold_id)
+        if event_state in _TERMINAL_HOLD_STATES:
+            states[hold_id] = event_state
+        elif list_state in _TERMINAL_HOLD_STATES:
+            states[hold_id] = list_state
+        else:
+            states[hold_id] = event_state or list_state or ""
+    return states
+
+
+def _live_hold(states: Mapping[str, str]) -> bool:
+    """True while some hold for the term is still open or frozen."""
+    return any(state not in _TERMINAL_HOLD_STATES for state in states.values())
+
+
+def _terminal_pair(states: Mapping[str, str]) -> bool:
+    """True when every hold of the pair is SETTLED or RELEASED."""
+    if len(states) < 2:
+        return False
+    return all(state in _TERMINAL_HOLD_STATES for state in states.values())
+
+
+def _open_quote_requests(requests: Sequence[Event], offers: Sequence[Event]) -> tuple[Event, ...]:
+    """Keep a quote request only until a confirmed quote follows it.
+
+    A ``QUOTE_OFFER`` event names the terms, not the request episode, so the
+    feed pairs them by order: one issued quote answers the requests that
+    preceded it. A request that arrives later still needs its own quote.
+    """
+    if not offers:
+        return tuple(requests)
+    return tuple(
+        request for request in requests if not any(offer.seq > request.seq for offer in offers)
+    )
 
 
 def _visible_text(event: Event) -> str | None:
@@ -298,11 +378,122 @@ def _title(listing: Listing, acceptance: Event | None) -> str:
     return "Stay"
 
 
-def _settlement_event(events: Sequence[Event]) -> Event | None:
-    for event in events:
-        if _figure(event, _PAYEE) is not None and _figure(event, _DEMURRAGE) is not None:
-            return event
-    return events[0] if events else None
+class _HoldAccum:
+    """Latest figures for one hold, or for one legacy event that names several holds."""
+
+    def __init__(self, hold_ids: tuple[str, ...]) -> None:
+        self.hold_ids = hold_ids
+        self.state = ""
+        self.principal: DisplayAmount | None = None
+        self.locked: DisplayAmount | None = None
+        self.fields: dict[str, DisplayAmount] = {}
+
+
+def _role_for(hold_id: str, listing: Listing, state: str, fields: Mapping[str, DisplayAmount]) -> str:
+    draft = listing.terms_draft
+    if draft is not None:
+        for line in draft.protocol_terms.holds:
+            if line.hold_id == hold_id:
+                return hold_role(line.default_action, line.settle_slot)
+    if state == "SETTLED" or _PAYEE in fields:
+        return "Stay hold"
+    if state == "RELEASED" or _RETURNED in fields:
+        return "Refundable hold"
+    return "Hold"
+
+
+def _hold_name(accum: _HoldAccum, listing: Listing) -> str:
+    names: list[str] = []
+    for hold_id in accum.hold_ids:
+        role = _role_for(hold_id, listing, accum.state, accum.fields)
+        if role not in names:
+            names.append(role)
+    if len(names) == 1:
+        return names[0]
+    return " / ".join(sorted(names, key=lambda name: _NAME_ORDER.get(name, 9)))
+
+
+def _listed_locked(holds: Sequence[HoldView], term_cid: str, hold_id: str) -> DisplayAmount | None:
+    for hold in holds:
+        if hold.hold_id != hold_id:
+            continue
+        if term_cid and hold.term_cid != term_cid:
+            continue
+        return hold.amount
+    return None
+
+
+def _ledger(
+    pairs: Sequence[Pair],
+    listing: Listing,
+    holds: Sequence[HoldView],
+    states: Mapping[str, str],
+    term_cid: str,
+    guest: str,
+) -> tuple[tuple[HoldRow, ...], tuple[SettledRow, ...]]:
+    """One row per hold. A later ``hold.updated`` replaces that hold's earlier figures.
+
+    A legacy event that names several holds carries one principal and one locked
+    total, so those amounts stay on a single row instead of being copied per id.
+    """
+    accums: dict[str, _HoldAccum] = {}
+    order: list[str] = []
+    for event, _operation in pairs:
+        if event.kind != "hold.updated":
+            continue
+        hold_ids = _hold_tokens(event)
+        if not hold_ids:
+            continue
+        key = hold_ids[0] if len(hold_ids) == 1 else " ".join(hold_ids)
+        accum = accums.get(key)
+        if accum is None:
+            accum = _HoldAccum(hold_ids)
+            accums[key] = accum
+            order.append(key)
+        state = _payload_text(event, "state")
+        if state:
+            accum.state = state
+        for figure in event.display_amounts:
+            if figure.label == _PRINCIPAL:
+                accum.principal = figure.amount
+            elif figure.label == _LOCKED:
+                accum.locked = figure.amount
+            elif figure.label in _SETTLED_FIELDS:
+                accum.fields[figure.label] = figure.amount
+    named: list[tuple[str, _HoldAccum]] = []
+    for key in order:
+        accum = accums[key]
+        if len(accum.hold_ids) == 1:
+            merged = states.get(accum.hold_ids[0])
+            if merged:
+                accum.state = merged
+            if accum.locked is None:
+                accum.locked = _listed_locked(holds, term_cid, accum.hold_ids[0])
+        named.append((_hold_name(accum, listing), accum))
+    named.sort(key=lambda item: _NAME_ORDER.get(item[0].split(" / ", 1)[0], 9))
+    rows = tuple(
+        HoldRow(name=name, state=accum.state, principal=accum.principal, locked=accum.locked)
+        for name, accum in named
+    )
+    settled: list[SettledRow] = []
+    for field_label in _SETTLED_FIELDS:
+        for _row_name, accum in named:
+            amount = accum.fields.get(field_label)
+            if amount is None:
+                continue
+            if field_label == _PAYEE:
+                label = _PAID_TO_YOU
+            elif field_label == _RETURNED:
+                label = f"Refundable hold returned to {guest}"
+            else:
+                label = field_label
+            settled.append(SettledRow(label=label, amount=amount))
+    return rows, tuple(settled)
+
+
+def _without_shown(figures: tuple[EventFigure, ...], shown: set[str]) -> tuple[EventFigure, ...]:
+    """Drop figures whose display string is already on the card."""
+    return tuple(figure for figure in figures if figure.amount.display not in shown)
 
 
 def _activity_item(event: Event, operation: Operation | None, account_id: str | None) -> ActivityItem:
@@ -337,7 +528,6 @@ def _build(
     observation_events: list[Event] = []
     unknowns: list[UnknownPanel] = []
     activity: list[ActivityItem] = []
-    figure_events: list[Event] = []
     for event, operation in pairs:
         role = _role(event, operation, listing, fixture_mode=fixture_mode)
         if role == "quote_request":
@@ -361,8 +551,6 @@ def _build(
             unknowns.append(UnknownPanel(event=event, operation=operation, figures=event.display_amounts))
         elif role not in _STORY_ROLES:
             activity.append(_activity_item(event, operation, account_id))
-        else:
-            figure_events.append(event)
 
     guest = _guest_name(acceptance, pairs)
     named = guest or "the guest"
@@ -377,17 +565,15 @@ def _build(
         )
     if issued:
         lines.append(StoryLine("quote_issued", (LinePart("Quote issued"),)))
-    consumed: set[tuple[str, str]] = set()
+    accepted_total = _figure(acceptance, _ACCEPTED_TOTAL) if acceptance is not None else None
     if acceptance is not None:
-        total = _figure(acceptance, _ACCEPTED_TOTAL)
-        if total is None:
+        if accepted_total is None:
             lines.append(StoryLine("accepted", (LinePart("Accepted quote"),)))
         else:
-            consumed.add((acceptance.event_id, _ACCEPTED_TOTAL))
             lines.append(
                 StoryLine(
                     "accepted",
-                    (LinePart("Accepted quote ("), LinePart(amount=total), LinePart(")")),
+                    (LinePart("Accepted quote ("), LinePart(amount=accepted_total), LinePart(")")),
                 )
             )
     if booking_events:
@@ -396,23 +582,8 @@ def _build(
         lines.append(StoryLine("door", guest=named))
     if checkout:
         lines.append(StoryLine("checkout", (LinePart("Checkout co-signed"),)))
-    settlement = _settlement_event(settled_events)
-    if settlement is not None:
-        payee = _figure(settlement, _PAYEE)
-        demurrage = _figure(settlement, _DEMURRAGE)
-        if payee is not None and demurrage is not None:
-            consumed.add((settlement.event_id, _PAYEE))
-            consumed.add((settlement.event_id, _DEMURRAGE))
-            parts = (
-                LinePart("Stay hold settled: "),
-                LinePart(amount=payee),
-                LinePart(" to you · demurrage "),
-                LinePart(amount=demurrage),
-                LinePart(" to commons"),
-            )
-        else:
-            parts = (LinePart("Stay hold settled"),)
-        lines.append(StoryLine("settled", parts, state_word="SETTLED"))
+    if settled_events:
+        lines.append(StoryLine("settled", (LinePart("Stay hold settled"),), state_word="SETTLED"))
     if released_events:
         lines.append(
             StoryLine(
@@ -421,17 +592,36 @@ def _build(
                 state_word="RELEASED",
             )
         )
-    figures = tuple(
-        figure
-        for event in figure_events
-        for figure in event.display_amounts
-        if (event.event_id, figure.label) not in consumed
-    )
     term_cid = acceptance.term_cid if acceptance is not None and acceptance.term_cid else ""
+    stay_events = tuple(event for event, _operation in pairs)
+    states = _hold_states(term_cid, holds, stay_events)
+    hold_rows, settled_rows = _ledger(pairs, listing, holds, states, term_cid, named)
+    shown = {
+        amount.display
+        for row in hold_rows
+        for amount in (row.principal, row.locked)
+        if amount is not None
+    }
+    shown.update(row.amount.display for row in settled_rows)
+    if accepted_total is not None:
+        shown.add(accepted_total.display)
+    activity_items = tuple(
+        replace(item, figures=_without_shown(item.figures, shown))
+        if any(figure.amount.display in shown for figure in item.figures)
+        else item
+        for item in activity
+    )
+    finished = _terminal_pair(states)
     sent = door and acceptance is not None
-    hide_observation = checkout or _stay_settled(term_cid or None, holds, pairs)
+    hide_observation = finished or checkout or _stay_settled(term_cid or None, holds, pairs)
     if hide_observation:
         observation_events.clear()
+    offers = [
+        event
+        for event, operation in pairs
+        if _confirmed_action(event, operation, "QUOTE_OFFER") or _confirmed_action(event, operation, "QUOTE")
+    ]
+    open_quotes = () if finished else _open_quote_requests(quote_requests, offers)
     return StayView(
         term_cid=term_cid,
         title=_title(listing, acceptance),
@@ -440,18 +630,30 @@ def _build(
         untrusted=tuple(
             text for event in quote_requests if (text := _visible_text(event)) is not None
         ),
-        quotes=tuple(QuotePanel(event=event, can_issue=listing.term_cid is not None) for event in quote_requests),
+        quotes=tuple(QuotePanel(event=event, can_issue=listing.term_cid is not None) for event in open_quotes),
         access_event_id=acceptance.event_id if acceptance is not None else None,
         access_episode_id=(acceptance.episode_id or "") if acceptance is not None else "",
         access_recipient=guest,
         access_sent=sent,
-        access_another=sent and _term_allows_another_delivery(term_cid, holds, tuple(event for event, _ in pairs)),
+        access_another=sent and _live_hold(states) and not finished,
         observations=tuple(
             ObservationPanel(event=event, slot=_observation_slot(event, listing)) for event in observation_events
         ),
-        unknowns=tuple(unknowns),
-        figures=figures,
-        activity=tuple(activity),
+        unknowns=(
+            ()
+            if finished
+            else tuple(
+                replace(panel, figures=_without_shown(panel.figures, shown))
+                if any(figure.amount.display in shown for figure in panel.figures)
+                else panel
+                for panel in unknowns
+            )
+        ),
+        figures=(),
+        hold_rows=hold_rows,
+        settled_rows=settled_rows,
+        activity=activity_items,
+        finished=finished,
     )
 
 
@@ -464,6 +666,8 @@ def _quiet(stay: StayView) -> bool:
             stay.observations,
             stay.unknowns,
             stay.figures,
+            stay.hold_rows,
+            stay.settled_rows,
             stay.access_event_id,
         )
     )

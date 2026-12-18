@@ -36,6 +36,17 @@ summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
 .secondary-action { margin-top: 0.75rem; }
 .story { list-style: decimal; margin: 0.75rem 0 0; padding-left: 1.25rem; display: grid; gap: 0.55rem; }
 .story li { overflow-wrap: anywhere; }
+.ledger-scroll { overflow-x: auto; margin-top: 0.75rem; }
+.ledger-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; line-height: 1.3; }
+.ledger-table caption { caption-side: top; text-align: left; font-weight: 700; font-size: 0.95rem; padding: 0 0 0.35rem; }
+.ledger-table th, .ledger-table td {
+  padding: 0.28rem 0.25rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+.ledger-table thead th { color: var(--muted); font-weight: 650; }
+.ledger-table td { font-weight: 650; white-space: nowrap; }
 .node-activity { margin-top: 1rem; }
 .activity-item { padding: 0.65rem 0; border-top: 1px solid var(--line); }
 

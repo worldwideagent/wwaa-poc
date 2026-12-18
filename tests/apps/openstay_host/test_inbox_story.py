@@ -62,7 +62,7 @@ _STORY = (
     "Booking paid (both holds, from ledger, verified)",
     _SENT,
     "Checkout co-signed",
-    "Stay hold settled:",
+    "Stay hold settled",
     "Refundable hold returned to sam",
 )
 
