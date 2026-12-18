@@ -167,6 +167,8 @@ ACT1_HOLD_SECONDARY_ID = "hold-act1-secondary"
 # Exact Act 1 golden numbers (micro-units, exponent 6).
 ACT1_MANDATE_LIMIT = "600000000"
 ACT1_PRIMARY_PRINCIPAL = "400000000"
+# Golden primary bond_release / lien_live. Not the opening lien and not the carry.
+ACT1_PRIMARY_BOND_LIEN_RELEASED = "313418"
 ACT1_PRIMARY_CARRY = "313278"
 ACT1_PRIMARY_LOCKED = "400313278"
 ACT1_PRIMARY_DEMURRAGE = "134292"
@@ -665,6 +667,7 @@ __all__ = [
     "ACT1_OWNER_CONSOLE_BASE",
     "ACT1_PAYER_NET_COST",
     "ACT1_POLICY_DIGEST",
+    "ACT1_PRIMARY_BOND_LIEN_RELEASED",
     "ACT1_PRIMARY_CARRY",
     "ACT1_PRIMARY_DEMURRAGE",
     "ACT1_PRIMARY_LOCKED",
