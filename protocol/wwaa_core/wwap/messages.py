@@ -91,9 +91,6 @@ def acceptance(
     *,
     term_cid: str,
     quote_payload: Mapping[str, Any],
-    action_intent_digest: str,
-    authorization_digest: str,
-    dispatch_envelope_digest: str,
     max_total: int | str,
     asset_id: str = FIXTURE_ASSET_ID,
     exponent: int = FIXTURE_ASSET_EXPONENT,
@@ -101,7 +98,8 @@ def acceptance(
     """Unsigned ``commerce.acceptance`` envelope bound to the quote that pins ``term_cid``.
 
     Refuses a quote whose terms id is not ``term_cid``. The quote digest is
-    computed here so the acceptance cannot name a different quote.
+    computed here so the acceptance cannot name a different quote. The record
+    does not name its own authorisation (ruling 16, amendment 6).
     """
     checked = validate("commerce.quote", quote_payload)
     if checked["term_cid"] != term_cid:
@@ -114,9 +112,6 @@ def acceptance(
         "schema": schema("commerce.acceptance"),
         "asset_id": asset_id,
         "exponent": exponent,
-        "action_intent_digest": action_intent_digest,
-        "authorization_digest": authorization_digest,
-        "dispatch_envelope_digest": dispatch_envelope_digest,
         "quote_digest": payload_digest_for("commerce.quote", checked),
         "max_total": as_amount(max_total),
     }

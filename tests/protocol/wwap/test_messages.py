@@ -53,9 +53,6 @@ def test_constructors_return_unsigned_envelopes() -> None:
         acceptance(
             term_cid=D(30),
             quote_payload=quoted["payload"],
-            action_intent_digest=D(35),
-            authorization_digest=D(37),
-            dispatch_envelope_digest=D(62),
             max_total=500_000_000,
         ),
         hold_instruction(hold_id="hold-1", op="HOLD_RELEASE", amount=400_000_000, basis_digest=D(64)),
@@ -115,10 +112,6 @@ def _quoted() -> dict:
     )
 
 
-@pytest.mark.xfail(
-    reason="CR-WWAP-02: acceptance still requires the retired authorisation digests",
-    strict=True,
-)
 def test_acceptance_omits_retired_authorisation_digests() -> None:
     """An acceptance validates with quote_digest and max_total, and names no authorisation."""
     envelope = acceptance(
@@ -132,10 +125,6 @@ def test_acceptance_omits_retired_authorisation_digests() -> None:
         assert name not in payload
 
 
-@pytest.mark.xfail(
-    reason="CR-WWAP-02: acceptance still takes a retired authorisation digest",
-    strict=True,
-)
 def test_acceptance_rejects_a_retired_authorisation_digest() -> None:
     """A caller that still passes one of the retired digests gets TypeError."""
     quoted = _quoted()["payload"]
