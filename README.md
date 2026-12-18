@@ -4,9 +4,9 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 
 ## Status
 
-“Exists” means the named files and tests are on this branch. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
+“Exists” means the named files and tests are on this branch. The Node-connected Act 1 row also records that the scripted and hand walks run; that row does not mean the M1 gate has passed. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
 
-**Status note (18 December 2026).** The compose stack runs on this branch: four node-connected applications (`apps/`), the generated SDK (`sdk/wwaa_app_sdk/`), the demo control page (`scenarios/control/`), four agent nodes with deterministic gate (`protocol/wwaa_services/agent_node/`), isolated signers (`protocol/wwaa_services/isolated_signer/`), the simulated cold device (`protocol/wwaa_services/cold_device/`), owner console (`protocol/wwaa_services/owner_console/`), inspector (`protocol/wwaa_services/inspector/`), and the keyless ledger sequencer with three SLH-DSA-SHAKE-128s validators (`protocol/wwaa_services/ledger_node/`). The stack is being brought to a full Act 1 end-to-end pass; Act 1 acceptance has not yet passed on the stack, later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, and nothing here may hold anything of value.
+**Status note (18 December 2026).** The compose stack runs on this branch: four node-connected applications (`apps/`), the generated SDK (`sdk/wwaa_app_sdk/`), the demo control page (`scenarios/control/`), four agent nodes with deterministic gate (`protocol/wwaa_services/agent_node/`), isolated signers (`protocol/wwaa_services/isolated_signer/`), the simulated cold device (`protocol/wwaa_services/cold_device/`), owner console (`protocol/wwaa_services/owner_console/`), inspector (`protocol/wwaa_services/inspector/`), and the keyless ledger sequencer with three SLH-DSA-SHAKE-128s validators (`protocol/wwaa_services/ledger_node/`). Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. The integrator verified both on 18 December 2026 on a 4-core Mac, including a hand walk at 375 × 812. These M1 gate items are still open: the automated stack audit (the `tests/e2e` services adapter that re-verifies every signature and the zero-sum journal); `make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 × 812 audit of every page. Later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, and nothing here may hold anything of value.
 
 | Milestone | State | Scope |
 |---|---|---|
@@ -20,11 +20,11 @@ wwaa-poc is an independent, unofficial proof of concept of ideas from the public
 | M0 | Exists | Compose topology (`docker-compose.yml`, `deploy/`), per-plane service images (`deploy/images/`), and executable Act 1 acceptance suite (`tests/e2e/test_act1_acceptance.py`) |
 | M1 | Exists | Guest app (`apps/wwaaa_client/`) and OpenStay Host (`apps/openstay_host/`) wired to their owner nodes through `sdk/wwaa_app_sdk/`, with standalone sample-data ports for local/unit use |
 | M1 | Exists | Demo control page (`scenarios/control/`) wired to live node and sequencer hooks under `make web` (fails closed under plain `make up`), with an in-memory port for local/unit tests |
-| M1 | In progress | Node-connected Act 1: agent nodes, owner console, gate, isolated signers, cold device, SPINE memory, sealed delivery, SQLite journal, and 2-of-3 checkpoint blocks run in compose; full Act 1 acceptance has not yet passed on the stack |
+| M1 | Exists | Node-connected Act 1: agent nodes, owner console, gate, isolated signers, cold device, SPINE memory, sealed delivery, SQLite journal, and 2-of-3 checkpoint blocks run in compose. Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. These M1 gate items are still open: the automated stack audit (the `tests/e2e` services adapter that re-verifies every signature and the zero-sum journal); `make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 × 812 audit of every page; the runtime boundary probes (`make boundaries-stack`), where on 18 December 2026 21 probes passed, 7 failed and 4 did not run |
 | M2 | Exists in part | Turnover Oracle (`apps/turnover_oracle/`) screens wired to `sdk/wwaa_app_sdk/`; Act 2 module promotion, SPINE-BOM rights binding, and illustrative fee settlement on the stack remain planned |
 | M3 | Exists in part | Nomad (`apps/nomad_client/`) screens wired to `sdk/wwaa_app_sdk/`; Act 3 active-state export, writer fence, rebind, and dual-verifier import (`nomad-verify2` is stubbed) remain planned |
 | M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery (`watchtower` and `redteam-actor` are stubbed) |
-| M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; whole-story timing, mobile and honesty audits, and optional LAN and Ollama profiles remain planned |
+| M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; four-act timing, a recorded mobile audit of every page, honesty audits, and optional LAN and Ollama profiles remain planned |
 
 ## Run what exists today
 
@@ -48,7 +48,33 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make strings-check` checks the exact scenario strings.
 - `make docs-check` checks the real documents and generated register on the host. This host-side command is separate from the DOCS container tests.
 
-When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above; Act 1 end-to-end acceptance is still in progress and does not pass on the stack yet. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
+When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
+
+## Walk Act 1 yourself
+
+`make down VOLUMES=1 && make web` starts a fresh stack with demo controls on. Then run `make act1`, or follow the five beats below by hand.
+
+`make act1` drives 50 scripted steps through the same pages over HTTP. It measured 39 s on a freshly built stack and 142 s earlier the same day under heavy machine load (18 December 2026, 4-core Mac).
+
+The pages are:
+
+- Inspector: http://inspector.localhost:8080
+- Guest: http://guest.localhost:8081
+- Host: http://host.localhost:8082
+- Demo control: http://control.localhost:8084
+- Owner console: http://owner.localhost:8088
+
+Button and link labels are the ones in `scenarios/narrative/act1.json`. Amounts come from the golden-number fixture (`tests/fixtures/contract/golden_numbers.json`) and from the node. The door code is static, not person-bound.
+
+1. Mandates on the owner console. On the host Listings page, Alex submits "Request provider mandate". The owner console shows the card. The owner types the per-approval code the card displays, and the card shows APPROVED. Alex submits "Publish offer as unsigned draft". Sam opens "Me" and submits "Request mandate". The card shows DISCOVER, QUOTE_ACCEPT, PAY_HOLD, OBSERVE, a 600.000000 limit, expiry epoch 168, and "AI training denied". It is approved the same way and shows under Me as Limit 600.000000.
+
+2. Search, quote and booking in the guest app. Search region "lakes" (field "Coarse region", button "Search this region") finds the listing, labelled "from host, unverified". "See the quote" waits on "Waiting for the host's quote". On the host, open "Stays" and submit "Issue quote with pinned terms". The quote shows Stay 400.000000, Refundable damage hold 100.000000, Carry buffer 0.391598 and Total to be locked 500.391598. "Accept quote" shows Decision ALLOW, Stage CONFIRMED. Then submit "Ask my agent to book": it shows Booked once, Signer calls 1. To see the lost acknowledgement instead, first submit "Drop next acknowledgement once" on demo control with Target node sam-node; "Ask my agent to book" then shows "Status unknown: checking, not retrying", and "Check the operation again" shows Booked once, Signer calls 1, with no second booking.
+
+3. The gate's decision, then the door code. Host "Stays" shows "Booking paid (both holds, from ledger, verified)": 400.313278 and 100.078320 locked. Submit "Send through node sealed delivery". In the guest app, open "Trips", then "Open booking", then "Access code", then "Open sealed delivery". The door code is shown, labelled "static, not person-bound".
+
+4. Checkout and release in the host app. On demo control, submit "To check-out (epoch 72) +72 h to Act check-out". In the guest app, open "Checkout" and submit "Check out". On the host, open "Stays" and submit "Draft observation co-signature". The stay hold settles: 400.000000 to Alex, demurrage 0.134292 to commons, carry 0.178986 returned to Sam, bond lien released 0.313418. On demo control, submit "+24 hours +24 h (24 h after check-out). Next: the host releases the refundable hold. Nothing is returned automatically before the 168 h limit." On the host, submit "Draft refundable-hold release": 100.033558 returned to Sam, demurrage 0.044762. Sam's receipt shows Net cost 400.179054, with the bill of materials naming the offer, quote and mandate.
+
+5. The signed block in the inspector. "Inspect block" shows VERIFIED: three 7,856-byte slh-dsa-shake-128s votes, threshold 2. "Check an altered copy (one byte of the body changed)" shows FAIL, with the sentence "The altered copy does not match what the validators signed, so it is rejected." "Check a copy with one vote corrupted" shows "Still final: 2 of 3 valid votes meet the threshold of 2; ...".
 
 ## Measured primitive numbers
 
@@ -63,7 +89,7 @@ These are one development machine's results: Intel Core i5-8259U, portable C bui
 | 128f verification | about 3.5 ms | — |
 | FrodoKEM-640-SHAKE key generation, encapsulation, decapsulation | about 2 ms each | public key 9,616 bytes; ciphertext 9,752 bytes; shared secret 16 bytes |
 
-On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). No full Act 1 or four-act stack run has passed acceptance or been benchmarked end to end. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup (POC-DEC-27).
+On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). Scripted Act 1 (`make act1`) measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026. A four-act run has not been timed. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup, and that figure is not an accepted gate (POC-DEC-27).
 
 ## Code planes and the one bridge
 

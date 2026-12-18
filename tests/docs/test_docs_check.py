@@ -172,6 +172,29 @@ def test_planned_make_target_is_a_counted_exemption(document_repo: Path) -> None
     assert report.planned_exemptions == 1
 
 
+def test_still_planned_make_targets_are_counted_exemptions(document_repo: Path) -> None:
+    """`(still planned)` is the same exemption as `(planned)`."""
+    append(
+        document_repo / "README.md",
+        "Run `make demo`, `make test-stack` and `make audit` (still planned).\n",
+    )
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 3
+
+
+def test_planned_milestone_note_exempts_a_missing_path(document_repo: Path) -> None:
+    """`(planned; M1)` is the marker BOUNDARIES.md already uses."""
+    append(document_repo / "ARCHITECTURE.md", "Future shim: `scripts/` (planned; M1).\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert report.ok
+    assert report.planned_exemptions == 1
+
+
 def test_prose_containing_make_is_not_a_command(document_repo: Path) -> None:
     append(document_repo / "ARCHITECTURE.md", "Explicit names make object domains clear.\n")
 
@@ -347,8 +370,8 @@ def test_limitations_stale_stack_claims_caught(document_repo: Path) -> None:
 
     limitations.write_text(
         "# Limitations\n\nPOC-DEC-01.\n"
-        "The compose stack connects apps to real nodes with a deterministic gate and isolated signers; "
-        "Act 1 acceptance has not yet passed.\n",
+        "The compose stack connects apps to real nodes with a deterministic gate and isolated signers. "
+        "Act 1 runs end to end on the stack, and the M1 gate remains open. Acts 2-4 remain planned.\n",
         encoding="utf-8",
     )
     assert docs_check.check_repository(document_repo).ok
@@ -451,7 +474,8 @@ def test_architecture_rejects_stale_missing_service_claims(document_repo: Path) 
     arch.write_text(
         "# Architecture\n\n"
         "The compose services, deterministic gate, signer daemon, owner console, `cold-device` container, "
-        "and `sdk/wwaa_app_sdk` exist and run; Act 1 acceptance is still pending.\n",
+        "and `sdk/wwaa_app_sdk` exist and run. Act 1 runs end to end on the stack, and the M1 gate remains open. "
+        "Acts 2-4 remain planned.\n",
         encoding="utf-8",
     )
     assert docs_check.check_repository(document_repo).ok
@@ -488,6 +512,55 @@ def test_security_requires_live_control_threat_and_app_images(document_repo: Pat
         "advance ledger time and drop acknowledgements on nodes.\n",
         encoding="utf-8",
     )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def _act1_script(root: Path) -> None:
+    """Mark a fixture repository as one whose scripted Act 1 exists."""
+    narrative = root / "scenarios/narrative"
+    narrative.mkdir(parents=True)
+    (narrative / "act1.json").write_text("{}\n", encoding="utf-8")
+    (root / "mk/RUNNER.mk").write_text("act1:\n\t@true\n", encoding="utf-8")
+
+
+_HONEST_ACT1 = (
+    "## Walk Act 1 yourself\n\n"
+    "Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. "
+    "These M1 gate items are still open: the automated stack audit (the tests/e2e services adapter); "
+    "`make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 x 812 audit. "
+    "Acts 2-4 remain planned.\n"
+)
+
+
+def test_act1_script_rejects_the_old_not_yet_passed_claim(document_repo: Path) -> None:
+    _act1_script(document_repo)
+    append(document_repo / "README.md", _HONEST_ACT1)
+    append(document_repo / "README.md", "Act 1 acceptance has not yet passed on the stack.\n")
+
+    report = docs_check.check_repository(document_repo)
+
+    assert not report.ok
+    assert any("not yet passed" in error for error in report.errors)
+
+
+def test_act1_script_rejects_m1_gate_later_act_and_boundary_overclaims(document_repo: Path) -> None:
+    _act1_script(document_repo)
+    readme = document_repo / "README.md"
+    base = readme.read_text(encoding="utf-8") + _HONEST_ACT1
+
+    readme.write_text(base + "The M1 gate has passed.\n", encoding="utf-8")
+    gate_report = docs_check.check_repository(document_repo)
+    assert any("M1 gate" in error for error in gate_report.errors)
+
+    readme.write_text(base + "Act 2 runs end to end on the stack.\n", encoding="utf-8")
+    later_report = docs_check.check_repository(document_repo)
+    assert any("Act 2" in error or "later act" in error for error in later_report.errors)
+
+    readme.write_text(base + "The boundaries-stack probe passed.\n", encoding="utf-8")
+    boundary_report = docs_check.check_repository(document_repo)
+    assert any("boundaries-stack" in error for error in boundary_report.errors)
+
+    readme.write_text(base, encoding="utf-8")
     assert docs_check.check_repository(document_repo).ok
 
 
