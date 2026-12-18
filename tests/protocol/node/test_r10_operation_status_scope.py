@@ -89,10 +89,6 @@ def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str) -> str:
     return pinned.term_cid
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R10: FakeLedgerSequencer.get_ledger_operation does not yet support account_id scoping or 409",
-)
 def test_r10_fake_ledger_operation_status_scoping_and_409(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Mirrors SequencerService.get_ledger_operation scoping, 404, and 409."""
     cluster.ensure_alex_provider_mandate()
@@ -155,10 +151,6 @@ def test_r10_fake_ledger_operation_status_scoping_and_409(cluster: NodeTestClust
     assert exc_ambig.value.status_code == 409
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding U1: gate_runner.py calls get_ledger_operation without account_id",
-)
 def test_r10_u1_reconcile_ignores_foreign_account_operation_on_inprocess_ledger(
     fresh_real_cluster: NodeTestCluster,
 ) -> None:
