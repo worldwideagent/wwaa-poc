@@ -1,5 +1,6 @@
 """AgentClient-backed HostDataPort with lifecycle-managed EventPoller ingestion."""
 
+import os
 from collections.abc import Callable
 from threading import Event as ThreadEvent
 from threading import Lock, Thread
@@ -8,20 +9,24 @@ from typing import TypeVar
 import httpx
 from pydantic import ValidationError
 from wwaa_app_sdk import (
+    ActionKind,
     AgentApiError,
     AgentClient,
     AppSchemaRegisterRequest,
-    CapabilityMissingError,
+    AssetLimitView,
     DraftIntentRequest,
     DraftProposedParams,
     EventPoller,
+    MandateRequestInput,
     ProtocolTermsInput,
     SealedCreateRequest,
     TermsDraftRequest,
-    TokenInvalidError,
+    TermsHoldLine,
 )
 
 from .models import (
+    ApprovalCard,
+    AppTerms,
     Calendar,
     CalendarEntry,
     DraftIntent,
@@ -36,6 +41,24 @@ from .models import (
     SealedDeliveryRequest,
     Terms,
     TermsDraft,
+)
+from .offer_terms import (
+    DAMAGE_AMOUNT,
+    DAMAGE_CLAIM_WINDOW_EPOCHS,
+    DAMAGE_DEFAULT_ACTION,
+    DAMAGE_HOLD_ID,
+    DAMAGE_MAX_HOLD_EPOCHS,
+    DEFAULT_PROVIDER_MANDATE_EPOCHS,
+    MANDATE_ASSET_CAP,
+    OBSERVATION_SLOTS,
+    PRICE,
+    PROVIDER_ACTIONS,
+    RULE_SCHEMAS,
+    STAY_AMOUNT,
+    STAY_DEFAULT_ACTION,
+    STAY_HOLD_ID,
+    STAY_MAX_HOLD_EPOCHS,
+    STAY_SLOT,
 )
 from .sdk_translation import (
     app_terms_to_sdk,
@@ -60,11 +83,35 @@ _POSTING_LABELS = {
 
 
 class NodeAdapterError(Exception):
-    """A node failure suitable for a retryable application error page."""
+    """A node failure suitable for an application error page."""
 
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         self.status_code = status_code
         super().__init__(message)
+
+
+def provider_mandate_epochs() -> str:
+    """Read the provider-mandate duration. ``window_epochs`` is this duration, not a watermark sum."""
+    raw = os.environ.get("WWAA_PROVIDER_MANDATE_EPOCHS", DEFAULT_PROVIDER_MANDATE_EPOCHS).strip()
+    if not raw.isdecimal():
+        raise ValueError("WWAA_PROVIDER_MANDATE_EPOCHS must be a decimal epoch count")
+    return raw
+
+
+def _published_offer(operations: list[object], term_cid: str) -> bool:
+    """True when a PUBLISH for this term was allowed or dispatched. Ruling 15 does not promote it."""
+    for item in operations:
+        action = getattr(item, "action_kind", None)
+        if getattr(item, "term_cid", None) != term_cid or getattr(action, "value", action) != "PUBLISH":
+            continue
+        decision = getattr(item, "decision", None)
+        stage = getattr(item, "stage", None)
+        if getattr(decision, "value", decision) == "ALLOW" or getattr(stage, "value", stage) in {
+            "DISPATCHED",
+            "CONFIRMED",
+        }:
+            return True
+    return False
 
 
 class SdkHostDataPort:
@@ -89,6 +136,8 @@ class SdkHostDataPort:
         self._lock = Lock()
         self._stop = ThreadEvent()
         self._thread: Thread | None = None
+        self._approval: ApprovalCard | None = None
+        self._rule_digest_ids: tuple[str, str, str] | None = None
 
     @property
     def node_label(self) -> str:
@@ -119,15 +168,13 @@ class SdkHostDataPort:
     def _call(self, call: Callable[[], _Result]) -> _Result:
         try:
             result = call()
-        except (TokenInvalidError, CapabilityMissingError) as exc:
-            message = (
-                f"Node authentication or capability check failed (HTTP {exc.status_code}). "
-                "Check the app token and capabilities, then retry."
-            )
-            self._record_error(message)
-            raise NodeAdapterError(message, status_code=exc.status_code) from exc
         except AgentApiError as exc:
-            message = f"Node request failed (HTTP {exc.status_code}): {exc.detail} Retry when the node is ready."
+            if 400 <= exc.status_code < 500:
+                self._record_error(exc.detail)
+                raise NodeAdapterError(exc.detail, status_code=exc.status_code) from exc
+            message = (
+                f"Node request failed (HTTP {exc.status_code}): {exc.detail} Retry when the node is ready."
+            )
             self._record_error(message)
             raise NodeAdapterError(message, status_code=exc.status_code) from exc
         except httpx.HTTPError as exc:
@@ -217,6 +264,8 @@ class SdkHostDataPort:
         return EventFeed(events=tuple(event for event in events if event.seq > after), next_cursor=next_cursor)
 
     def _get_listing(self) -> Listing:
+        principal = self._client.get_principal()
+        has_mandate = bool(principal.mandates)
         revisions = self._client.query_spine(spine_class="STATE").revisions
         episodes = self._client.query_spine(spine_class="EPISODES").revisions
         revisions = [*revisions, *episodes]
@@ -240,17 +289,145 @@ class SdkHostDataPort:
                 term_cid=None,
                 all_in_total=None,
                 published=False,
+                has_mandate=has_mandate,
             )
         pinned = self._client.get_terms(term_cid)
-        published = any(
-            item.spine_class == "STATE" and item.status == "PROMOTED" and "title" in item.payload
-            for item in revisions
+        return listing_from_sdk(
+            pinned,
+            revision=offer,
+            published=_published_offer(operations, term_cid),
+            has_mandate=has_mandate,
         )
-        return listing_from_sdk(pinned, revision=offer, published=published)
 
     def get_listing(self) -> Listing:
         """Read the current offer from node terms and memory, with no local defaults."""
         return self._call(self._get_listing)
+
+    def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
+        """Ask the node for a provider mandate and keep the owner-console hand-off."""
+        return self._call(lambda: self._request_provider_mandate(operation_key))
+
+    def _request_provider_mandate(self, operation_key: str) -> ApprovalCard:
+        principal = self._client.get_principal()
+        peers = self._client.list_peers()
+        rows = self._client.get_balances().balances
+        row = next((item for item in rows if item.kind in {"bond_free", "bond_frozen"}), None)
+        if row is None:
+            row = next(iter(rows), None)
+        if row is None:
+            raise NodeAdapterError("Node returned no balance for the provider mandate", status_code=409)
+        epochs = provider_mandate_epochs()
+        watermark = principal.watermark
+        # Epoch-index arithmetic (ruling 22). window_epochs is the duration, not this sum.
+        expires_at = f"{int(watermark) + int(epochs)}"
+        response = self._client.request_mandate(
+            MandateRequestInput(
+                allowed_actions=[ActionKind(name) for name in PROVIDER_ACTIONS],
+                budget_authority_id=None,
+                data_scope=["app:opaque_terms"],
+                expires_at=expires_at,
+                fee_limits=[],
+                per_action_limits=[],
+                per_asset_limits=[AssetLimitView(asset_id=row.asset_id, max_amount=MANDATE_ASSET_CAP)],
+                purpose_rules=["app:draft"],
+                recipient_rules=[peer.account_id for peer in peers.peers],
+                window_epochs=epochs,
+            ),
+            idempotency_key=operation_key,
+        )
+        self._approval = ApprovalCard(
+            url=response.approval.url,
+            digest=response.approval.approval_request_digest,
+        )
+        return self._approval
+
+    def pending_approval(self) -> ApprovalCard | None:
+        """Return the hand-off from the latest mandate request."""
+        return self._approval
+
+    def author_offer(self, app_terms: AppTerms, *, operation_key: str) -> Terms:
+        """Register rule documents and submit an unsigned offer. bond_ref stays null."""
+        return self._call(lambda: self._author_offer(app_terms, operation_key))
+
+    def _registered_rule_digests(self) -> tuple[str, str, str]:
+        if self._rule_digest_ids is None:
+            issued: list[str] = []
+            for key, title in RULE_SCHEMAS:
+                response = self._call(
+                    lambda key=key, title=title: self._client.register_app_schema(
+                        AppSchemaRegisterRequest(
+                            schema_document={
+                                "type": "object",
+                                "title": title,
+                                "additionalProperties": False,
+                            }
+                        ),
+                        idempotency_key=key,
+                    )
+                )
+                issued.append(response.app_schema_cid)
+            self._rule_digest_ids = (issued[0], issued[1], issued[2])
+        return self._rule_digest_ids
+
+    def _author_offer(self, app_terms: AppTerms, operation_key: str) -> Terms:
+        schema_cid = self._ensure_schema()
+        release_cid, predicate_cid, dispute_cid = self._registered_rule_digests()
+        rows = self._client.get_balances().balances
+        row = next((item for item in rows if item.kind in {"bond_free", "bond_frozen"}), None)
+        if row is None:
+            raise NodeAdapterError("Node returned no bond balance for the offer", status_code=409)
+        request = TermsDraftRequest(
+            protocol_terms=ProtocolTermsInput(
+                asset_id=row.asset_id,
+                exponent=row.exponent,
+                price=PRICE,
+                holds=[
+                    TermsHoldLine(
+                        hold_id=STAY_HOLD_ID,
+                        amount=STAY_AMOUNT,
+                        release_rule_digest=release_cid,
+                        max_hold_epochs=STAY_MAX_HOLD_EPOCHS,
+                        default_action=STAY_DEFAULT_ACTION,
+                        settle_slot=STAY_SLOT,
+                    ),
+                    TermsHoldLine(
+                        hold_id=DAMAGE_HOLD_ID,
+                        amount=DAMAGE_AMOUNT,
+                        release_rule_digest=release_cid,
+                        max_hold_epochs=DAMAGE_MAX_HOLD_EPOCHS,
+                        default_action=DAMAGE_DEFAULT_ACTION,
+                        claim_window_epochs=DAMAGE_CLAIM_WINDOW_EPOCHS,
+                    ),
+                ],
+                completion_predicate_digest=predicate_cid,
+                dispute_policy_digest=dispute_cid,
+                observation_slots=list(OBSERVATION_SLOTS),
+                bond_ref=None,
+            ),
+            app_terms=app_terms_to_sdk(app_terms, schema_cid),
+        )
+        return terms_from_sdk(
+            self._client.submit_terms_draft(request, idempotency_key=operation_key)
+        )
+
+    def publish_recipients(self) -> tuple[str, ...]:
+        """Mandate counterparties except this node's own account. Never address self."""
+        return self._call(self._publish_recipients)
+
+    def _publish_recipients(self) -> tuple[str, ...]:
+        principal = self._client.get_principal()
+        if not principal.mandates:
+            raise NodeAdapterError(
+                "Request a provider mandate before publishing an offer",
+                status_code=409,
+            )
+        own_account = self._client.get_health().account_id
+        recipients = tuple(
+            account for account in principal.mandates[0].recipient_rules if account != own_account
+        )
+        if not recipients:
+            raise NodeAdapterError("Node returned no counterparty", status_code=409)
+        return recipients
 
     def create_terms_draft(self, draft: TermsDraft, *, operation_key: str) -> Terms:
         """Register and pin terms using only integer strings and node-issued references."""
@@ -284,9 +461,10 @@ class SdkHostDataPort:
         action_kind = draft.action_kind
         recipient = draft.recipient_authority_id
         if recipient is None:
-            if action_kind != "PUBLISH":
-                raise NodeAdapterError("The node event supplied no counterparty for this draft")
-            recipient = self._client.get_health().account_id
+            raise NodeAdapterError(
+                "The node event supplied no counterparty for this draft",
+                status_code=409,
+            )
         request = DraftIntentRequest(
             action_kind=action_kind,
             proposal_id=operation_key,

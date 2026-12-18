@@ -9,6 +9,7 @@ from dataclasses import replace
 from enum import StrEnum
 
 from .models import (
+    ApprovalCard,
     AppTerms,
     Calendar,
     CalendarEntry,
@@ -32,11 +33,26 @@ from .models import (
     TermsDraft,
     TermsValue,
 )
+from .offer_terms import (
+    DAMAGE_AMOUNT,
+    DAMAGE_CLAIM_WINDOW_EPOCHS,
+    DAMAGE_DEFAULT_ACTION,
+    DAMAGE_HOLD_ID,
+    DAMAGE_MAX_HOLD_EPOCHS,
+    OBSERVATION_SLOTS,
+    PRICE,
+    STAY_AMOUNT,
+    STAY_DEFAULT_ACTION,
+    STAY_HOLD_ID,
+    STAY_MAX_HOLD_EPOCHS,
+    STAY_SLOT,
+)
 
 
 class FixtureState(StrEnum):
     """Ordered Act 1 moments available to tests and standalone demo mode."""
 
+    EMPTY = "empty"
     DRAFT = "draft"
     PUBLISHED = "published"
     QUOTED = "quoted"
@@ -50,6 +66,7 @@ class FixtureState(StrEnum):
 
 
 _ORDER = {
+    FixtureState.EMPTY: -1,
     FixtureState.DRAFT: 0,
     FixtureState.PUBLISHED: 1,
     FixtureState.QUOTED: 2,
@@ -138,6 +155,8 @@ class InMemoryHostDataPort:
         self._description = "Timber and brick character, with a static access code."
         self._coarse_region = "Historic district · coarse region only"
         self._reconciled = self._at_least(FixtureState.HOLD_CONFIRMED)
+        self._has_mandate = self._state is not FixtureState.EMPTY
+        self._approval: ApprovalCard | None = None
         self.terms_requests: list[tuple[TermsDraft, str]] = []
         self.draft_requests: list[tuple[DraftIntent, str]] = []
         self.sealed_requests: list[tuple[SealedDeliveryRequest, str]] = []
@@ -185,7 +204,7 @@ class InMemoryHostDataPort:
                 body={
                     "title": self._title,
                     "description": self._description,
-                    "coarse_region": self._coarse_region,
+                    "region_coarse": self._coarse_region,
                     "access_code_kind": "static, not person-bound",
                 },
             ),
@@ -193,6 +212,19 @@ class InMemoryHostDataPort:
 
     def get_listing(self) -> Listing:
         """Return the fixture listing and values attributed to the node."""
+        if self._state is FixtureState.EMPTY:
+            return Listing(
+                title="",
+                description="",
+                coarse_region="",
+                terms_draft=None,
+                revision="No offer returned by node",
+                memory_status=None,
+                term_cid=None,
+                all_in_total=None,
+                published=False,
+                has_mandate=self._has_mandate,
+            )
         return Listing(
             title=self._title,
             description=self._description,
@@ -203,6 +235,7 @@ class InMemoryHostDataPort:
             term_cid=_TERM_REFERENCE if self._at_least(FixtureState.PUBLISHED) else None,
             all_in_total=_display("500.391598 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
             published=self._at_least(FixtureState.PUBLISHED),
+            has_mandate=self._has_mandate,
         )
 
     def get_calendar(self) -> Calendar:
@@ -451,6 +484,73 @@ class InMemoryHostDataPort:
             self._reconciled = True
         return self.get_operation(operation_id)
 
+    def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
+        """Record an unsigned mandate request and a stand-in owner-console hand-off."""
+        self._approval = ApprovalCard(
+            url="http://owner.localhost:8088/approve/fixture-provider-mandate",
+            digest="fixture:approval:provider-mandate",
+        )
+        return self._approval
+
+    def approve_provider_mandate(self) -> None:
+        """Stand-in for the owner console. RUNNER calls this; the app never does."""
+        self._has_mandate = True
+        self._approval = None
+
+    def pending_approval(self) -> ApprovalCard | None:
+        """Return the hand-off until the fixture mandate is approved."""
+        if self._has_mandate:
+            return None
+        return self._approval
+
+    def author_offer(self, app_terms: AppTerms, *, operation_key: str) -> Terms:
+        """Record an authored offer. Display strings are the recorded story responses."""
+        release = "fixture:release-rule:act1"
+        stay = HoldTerms(
+            hold_id=STAY_HOLD_ID,
+            amount=_terms_value(STAY_AMOUNT),
+            amount_display=_display("400.000000 KNC", _TERMS_ROUTE, "/protocol_terms/holds/0/amount_display"),
+            release_rule_digest=release,
+            max_hold_epochs=STAY_MAX_HOLD_EPOCHS,
+            default_action=STAY_DEFAULT_ACTION,
+            settle_slot=STAY_SLOT,
+        )
+        damage = HoldTerms(
+            hold_id=DAMAGE_HOLD_ID,
+            amount=_terms_value(DAMAGE_AMOUNT),
+            amount_display=_display("100.000000 KNC", _TERMS_ROUTE, "/protocol_terms/holds/1/amount_display"),
+            release_rule_digest=release,
+            max_hold_epochs=DAMAGE_MAX_HOLD_EPOCHS,
+            default_action=DAMAGE_DEFAULT_ACTION,
+            claim_window_epochs=DAMAGE_CLAIM_WINDOW_EPOCHS,
+        )
+        draft = TermsDraft(
+            protocol_terms=OfferTerms(
+                price=_terms_value(PRICE),
+                price_display=_display("400.000000 KNC", _TERMS_ROUTE, "/protocol_terms/price_display"),
+                holds=(stay, damage),
+                observation_slots=OBSERVATION_SLOTS,
+                completion_predicate_digest="fixture:predicate:act1",
+                dispute_policy_digest="fixture:dispute-policy:act1",
+                bond_ref=None,
+            ),
+            app_terms=AppTerms(
+                app_schema_cid="fixture:app-schema:openstay-offer:v1",
+                body=dict(app_terms.body),
+            ),
+        )
+        self.terms_requests.append((draft, operation_key))
+        return Terms(
+            term_cid=_TERM_REFERENCE,
+            all_in_total=_display("500.391598 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
+        )
+
+    def publish_recipients(self) -> tuple[str, ...]:
+        """Empty start publishes to the genesis peers. Later moments keep one story counterparty."""
+        if self._state is FixtureState.EMPTY:
+            return ("sam", "maya")
+        return ("fixture:authority:sam",)
+
     def create_terms_draft(self, draft: TermsDraft, *, operation_key: str) -> Terms:
         """Record terms and return a fixture reference, never a computed digest."""
         self.terms_requests.append((draft, operation_key))
@@ -463,9 +563,12 @@ class InMemoryHostDataPort:
         """Record an unsigned draft and advance its application-only fixture state."""
         self.draft_requests.append((draft, operation_key))
         if draft.action_kind == "PUBLISH":
-            self._title = str(draft.app_terms.body["title"])
-            self._description = str(draft.app_terms.body["description"])
-            self._coarse_region = str(draft.app_terms.body["coarse_region"])
+            body = draft.app_terms.body
+            self._title = str(body["title"])
+            self._description = str(body["description"])
+            region = body.get("region_coarse", body.get("coarse_region"))
+            if isinstance(region, str):
+                self._coarse_region = region
             self._advance(FixtureState.PUBLISHED)
             return _operation("op-offer-publish-1", OperationStage.CONFIRMED)
         if draft.action_kind == "QUOTE_OFFER":

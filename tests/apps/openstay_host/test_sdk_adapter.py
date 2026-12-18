@@ -20,7 +20,14 @@ from wwaa_app_sdk import (
 from tests.stubnode import act1, build_act1_provider_stub_node, build_act1_stub_node
 
 PUBLIC_ORIGIN = "http://testserver"
-_LABEL_FIELDS = {"observation_slots", "purpose", "data_scope", "purpose_rules", "source_label"}
+_LABEL_FIELDS = {
+    "observation_slots",
+    "purpose",
+    "data_scope",
+    "purpose_rules",
+    "source_label",
+    "settle_slot",
+}
 _LABEL_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}\Z")
 
 
@@ -271,9 +278,10 @@ def test_node_unreachable_and_401_show_retry_without_sample_fallback(client_fact
 
     unauthorized = make_rig(client_factory, token="wrong-token")
     response = unauthorized.client.get("/listings")
-    assert response.status_code == 503
-    assert "HTTP 401" in response.text
-    assert "Retry node" in response.text
+    assert response.status_code == 401
+    assert response.headers["content-type"].startswith("text/html")
+    assert "bearer token is not recognised by this stub node" in response.text
+    assert "Node connection needed" not in response.text
     assert "Standalone fixture" not in response.text
     assert "Sunlit Canal Flat" not in response.text
 

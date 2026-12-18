@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
 from .fixture import InMemoryHostDataPort
@@ -50,6 +51,19 @@ def _form_text(form: Any, name: str, *, maximum: int = 500) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
         raise HTTPException(status_code=422, detail=f"Invalid or missing {name}")
     return value.strip()
+
+
+def _back_href(path: str) -> str:
+    for prefix in ("/stays", "/calendar", "/earnings", "/modules", "/listings"):
+        if path == prefix or path.startswith(f"{prefix}/"):
+            return prefix
+    return "/listings"
+
+
+def _detail_text(detail: object) -> str:
+    if isinstance(detail, str):
+        return detail
+    return "Request refused"
 
 
 def _optional_form_text(form: Any, name: str, *, maximum: int = 500) -> str | None:
@@ -96,11 +110,37 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             status_code=status_code,
         )
 
-    def listing_page(request: Request, notice: Operation | None = None) -> Response:
+    def listing_page(
+        request: Request,
+        notice: Operation | None = None,
+        approval: object | None = None,
+    ) -> Response:
+        listing = port.get_listing()
+        if approval is None and not listing.has_mandate:
+            approval = port.pending_approval()
         return render(
             request,
             "listing.html",
-            {"listing": port.get_listing(), "notice": notice, "active_nav": "listings"},
+            {
+                "listing": listing,
+                "notice": notice,
+                "approval": approval,
+                "active_nav": "listings",
+            },
+        )
+
+    def error_page(request: Request, status_code: int, detail: object) -> Response:
+        fragment = request.headers.get("hx-request") == "true"
+        return render(
+            request,
+            "request_error.html",
+            {
+                "layout": "_bare.html" if fragment else "base.html",
+                "detail": _detail_text(detail),
+                "back_href": _back_href(request.url.path),
+                "active_nav": None,
+            },
+            status_code=status_code,
         )
 
     def event_rows(cursor: str | None = None) -> tuple[list[dict[str, Any]], str]:
@@ -154,12 +194,20 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
 
     @app.exception_handler(NodeAdapterError)
     async def node_error(request: Request, exc: NodeAdapterError) -> Response:
-        return render(
-            request,
-            "node_error.html",
-            {"active_nav": None, "error_detail": str(exc)},
-            status_code=503,
-        )
+        if exc.status_code is None or exc.status_code >= 500:
+            return render(
+                request,
+                "node_error.html",
+                {"active_nav": None, "error_detail": str(exc)},
+                status_code=503,
+            )
+        return error_page(request, exc.status_code, str(exc))
+
+    async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        return error_page(request, exc.status_code, exc.detail)
+
+    app.add_exception_handler(StarletteHTTPException, http_error)
+    app.add_exception_handler(HTTPException, http_error)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> JSONResponse:
@@ -177,39 +225,63 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
     async def listings(request: Request) -> Response:
         return listing_page(request)
 
+    @app.post("/listings/mandate", include_in_schema=False)
+    async def request_mandate(request: Request) -> Response:
+        await require_csrf(request)
+        form = await request.form()
+        approval = port.request_provider_mandate(
+            operation_key=_form_text(form, "operation_key", maximum=128),
+        )
+        return listing_page(request, approval=approval)
+
     @app.post("/listings/publish", include_in_schema=False)
     async def publish_listing(request: Request) -> Response:
         await require_csrf(request)
         form = await request.form()
         key = _form_text(form, "operation_key", maximum=128)
         listing = port.get_listing()
+        if not listing.has_mandate:
+            raise HTTPException(
+                status_code=409,
+                detail="Request a provider mandate before publishing an offer",
+            )
+        body = {
+            "title": _form_text(form, "title", maximum=180),
+            "description": _form_text(form, "description", maximum=1200),
+            "region_coarse": _form_text(form, "coarse_region", maximum=180),
+            "access_code_kind": "static, not person-bound",
+        }
         if listing.terms_draft is None:
-            raise HTTPException(status_code=409, detail="Node has not supplied terms for a new offer")
-        app_terms = AppTerms(
-            app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,
-            body={
-                "title": _form_text(form, "title", maximum=180),
-                "description": _form_text(form, "description", maximum=1200),
-                "coarse_region": _form_text(form, "coarse_region", maximum=180),
-                "access_code_kind": "static, not person-bound",
-            },
-        )
-        terms = port.create_terms_draft(
-            TermsDraft(
-                protocol_terms=listing.terms_draft.protocol_terms,
-                app_terms=app_terms,
-            ),
-            operation_key=f"{key}:terms",
-        )
-        operation = port.submit_draft(
-            DraftIntent(
-                action_kind="PUBLISH",
-                term_cid=terms.term_cid,
-                in_reply_to=None,
-                app_terms=app_terms,
-            ),
-            operation_key=key,
-        )
+            app_terms = AppTerms(app_schema_cid="pending-node-schema", body=body)
+            terms = port.author_offer(app_terms, operation_key=f"{key}:terms")
+        else:
+            app_terms = AppTerms(
+                app_schema_cid=listing.terms_draft.app_terms.app_schema_cid,
+                body=body,
+            )
+            terms = port.create_terms_draft(
+                TermsDraft(
+                    protocol_terms=listing.terms_draft.protocol_terms,
+                    app_terms=app_terms,
+                ),
+                operation_key=f"{key}:terms",
+            )
+        recipients = port.publish_recipients()
+        if not recipients:
+            raise HTTPException(status_code=409, detail="Node returned no counterparty")
+        operation: Operation | None = None
+        for index, recipient in enumerate(recipients):
+            draft_key = key if index == 0 else f"{key}:{recipient}"
+            operation = port.submit_draft(
+                DraftIntent(
+                    action_kind="PUBLISH",
+                    term_cid=terms.term_cid,
+                    in_reply_to=None,
+                    app_terms=app_terms,
+                    recipient_authority_id=recipient,
+                ),
+                operation_key=draft_key,
+            )
         return listing_page(request, notice=operation)
 
     @app.get("/calendar", include_in_schema=False)

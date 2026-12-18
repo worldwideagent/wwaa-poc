@@ -78,6 +78,10 @@ def test_htmx_is_byte_exact_local_and_integrity_pinned(client) -> None:
     assert 'src="/static/vendor/htmx.min.js"' in page
     assert "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" in page
     assert '"allowEval":false' in page
+    assert (
+        "<meta name=\"htmx-config\" content="
+        "'{\"allowEval\":false,\"historyEnabled\":false,\"includeIndicatorStyles\":false}'>"
+    ) in page
 
 
 def test_mobile_viewport_touch_targets_and_bottom_navigation(client) -> None:

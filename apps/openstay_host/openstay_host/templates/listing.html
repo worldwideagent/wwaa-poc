@@ -29,6 +29,22 @@
       <p>The node has no offer terms yet. Enter the application details below to begin an unsigned publish draft.</p>
     </section>
   {% endif %}
+  {% if not listing.has_mandate %}
+    <form class="card form-stack" method="post" action="/listings/mandate">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+      <h2>Provider mandate</h2>
+      <p>No mandate yet. The owner approves one on the owner console. This app does not sign it.</p>
+      <button type="submit">Request provider mandate</button>
+    </form>
+  {% endif %}
+  {% if approval %}
+    <section class="card" aria-labelledby="approval-title">
+      <h2 id="approval-title">Approval requested</h2>
+      <p>Open the owner console to approve this request. This app does not contact the console itself.</p>
+      <p><a href="{{ approval.url }}">Owner approval hand-off</a></p>
+    </section>
+  {% endif %}
   <form class="card form-stack" method="post" action="/listings/publish">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
