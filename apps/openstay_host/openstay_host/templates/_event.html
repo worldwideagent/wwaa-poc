@@ -1,0 +1,82 @@
+{% from "_amount.html" import display as amount %}
+<div class="event-heading">
+  <span class="event-kind">{{ item.label }}</span>
+  {% if item.operation %}<span class="status status-{{ item.operation.stage.value|lower }}">{{ item.operation.stage.value }}</span>{% endif %}
+</div>
+<p class="provenance">{{ item.provenance }}</p>
+<p class="untrusted-text"><bdi hx-disable>{{ item.event.counterparty_text }}</bdi></p>
+{% if item.settlement_payee and item.settlement_demurrage %}
+  <p>Stay hold settled: {{ amount(item.settlement_payee) }} to you · demurrage {{ amount(item.settlement_demurrage) }} to commons</p>
+{% endif %}
+{% if item.state_word %}<p>{{ item.state_word }}</p>{% endif %}
+{% if item.operation %}
+  <dl class="operation-details">
+    <div><dt>Decision</dt><dd>{{ item.operation.decision.value }}</dd></div>
+    {% if item.operation.sub_state %}<div><dt>Sub-state</dt><dd>{{ item.operation.sub_state }}</dd></div>{% endif %}
+    {% if item.operation.exposure %}<div><dt>Reserved exposure</dt><dd>{{ amount(item.operation.exposure) }}</dd></div>{% endif %}
+  </dl>
+  {% for code in item.operation.reason_codes %}
+    <p>{{ reason_line(code) }} <span>{{ code }}</span></p>
+  {% endfor %}
+  {% if item.operation.stage.value == "UNKNOWN" %}
+    <div class="unknown-help">
+      <h2>Acknowledgement lost · outcome unknown</h2>
+      <p>Check the original operation. Do not retry the draft or make another booking; the exposure remains reserved.</p>
+      <form method="post" action="/stays/{{ item.operation.operation_id }}/reconcile" hx-post="/stays/{{ item.operation.operation_id }}/reconcile" hx-target="#stay-feed" hx-swap="outerHTML">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+        <button type="submit">Reconcile original operation</button>
+      </form>
+    </div>
+  {% endif %}
+{% else %}
+  <p class="field-help">The node supplied no operation status for this event.</p>
+{% endif %}
+{% if item.event.display_amounts %}
+  <dl class="amount-list event-amounts">
+    {% for figure in item.event.display_amounts %}
+      {% if item.settlement_payee and figure.label == "Stay settlement to Alex" %}
+      {% elif item.settlement_demurrage and figure.label == "Demurrage to commons" %}
+      {% elif item.booking_paid and figure.label == "Locked total" %}
+        <div><dt>Booking paid</dt><dd>Booking paid · {{ amount(figure.amount) }} locked</dd></div>
+      {% else %}
+        <div><dt>{{ figure.label }}</dt><dd>{{ amount(figure.amount) }}</dd></div>
+      {% endif %}
+    {% endfor %}
+  </dl>
+{% endif %}
+{% if item.quote_form %}
+  {% if listing.term_cid %}
+    <form class="inline-action" method="post" action="/stays/{{ item.event.operation_id or item.event.event_id }}/quote" hx-post="/stays/{{ item.event.operation_id or item.event.event_id }}/quote" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+      <input type="hidden" name="episode_id" value="{{ item.event.episode_id }}">
+      <input type="hidden" name="recipient_authority_id" value="{{ item.event.counterparty_authority_id }}">
+      <input type="hidden" name="valid_expires_at" value="{{ item.event.deadline or '' }}">
+      <button type="submit">Issue quote with pinned terms</button>
+    </form>
+  {% else %}
+    <p class="field-help">Publish the offer before answering this request.</p>
+  {% endif %}
+{% endif %}
+{% if item.observation_form or item.sealed_form %}
+  <form class="action-panel" method="post" action="/stays/{{ item.event.operation_id or item.event.event_id }}/observation" hx-post="/stays/{{ item.event.operation_id or item.event.event_id }}/observation" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+    <input type="hidden" name="episode_id" value="{{ item.event.episode_id or '' }}">
+    <input type="hidden" name="observation_slot" value="{{ item.observation_slot }}">
+    <input type="hidden" name="recipient_authority_id" value="{{ item.event.counterparty_authority_id }}">
+    <input type="hidden" name="valid_expires_at" value="{{ item.event.deadline or '' }}">
+    <h2>Observation request received</h2>
+    <p>Co-sign end-of-stay observation. This submits an unsigned OBSERVE draft. Your node applies its gate and signer; the app never signs.</p>
+    <label for="observation-{{ item.event.event_id }}">Observation summary</label>
+    <textarea id="observation-{{ item.event.event_id }}" name="observation_summary" required maxlength="1200" rows="4">Stay ended; access code returned and no damage observed.</textarea>
+    <button type="submit">Draft observation co-signature</button>
+  </form>
+{% endif %}
+<details>
+  <summary>Details</summary>
+  <p>{{ item.event.kind }}</p>
+  {% if item.operation %}<p>Operation <code>{{ item.operation.operation_id }}</code></p>{% elif item.event.operation_id %}<p>Operation <code>{{ item.event.operation_id }}</code></p>{% endif %}
+  <p>Feed verification: {{ item.event.verification }}</p>
+</details>

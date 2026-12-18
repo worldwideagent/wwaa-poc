@@ -9,6 +9,8 @@ from dataclasses import replace
 from enum import StrEnum
 
 from .models import (
+    EVENT_DISPLAY_LABELS,
+    POSTING_FIELDS,
     ApprovalCard,
     AppTerms,
     Calendar,
@@ -32,6 +34,7 @@ from .models import (
     Terms,
     TermsDraft,
     TermsValue,
+    hold_role,
 )
 from .offer_terms import (
     DAMAGE_AMOUNT,
@@ -96,11 +99,12 @@ def _display(display: str, route: str, pointer: str) -> DisplayAmount:
     return DisplayAmount(display=display, route=route, pointer=pointer)
 
 
-_EVENT_DISPLAY_LABELS = {
-    "principal_amount_display": "Hold principal",
-    "locked_amount_display": "Locked total",
-    "max_total_display": "Accepted maximum total",
-}
+def _event(**kwargs: object) -> Event:
+    """Build a fixture event, recording the sender the provenance line uses."""
+    if "sender_authority_id" not in kwargs:
+        kwargs["sender_authority_id"] = kwargs.get("counterparty_authority_id")
+    kwargs.setdefault("verified", False)
+    return Event(**kwargs)  # type: ignore[arg-type]
 
 
 def _with_event_displays(events: list[Event]) -> tuple[Event, ...]:
@@ -115,7 +119,7 @@ def _with_event_displays(events: list[Event]) -> tuple[Event, ...]:
                     f"/events/{index}/payload/{key}",
                 ),
             )
-            for key, label in _EVENT_DISPLAY_LABELS.items()
+            for key, label in EVENT_DISPLAY_LABELS.items()
             if key in event.payload
         )
         displayed.append(replace(event, response_index=index, display_amounts=figures))
@@ -181,6 +185,8 @@ class InMemoryHostDataPort:
             amount_display=_display("400.000000 KNC", _TERMS_ROUTE, "/protocol_terms/holds/0/amount_display"),
             release_rule_digest="fixture:release-rule:co-signed-observation",
             max_hold_epochs="168",
+            default_action="settle",
+            settle_slot="openstay:checkout_v1",
         )
         refundable = HoldTerms(
             hold_id="hold-act1-refundable",
@@ -188,6 +194,8 @@ class InMemoryHostDataPort:
             amount_display=_display("100.000000 KNC", _TERMS_ROUTE, "/protocol_terms/holds/1/amount_display"),
             release_rule_digest="fixture:release-rule:24-hours-after-stay-end",
             max_hold_epochs="168",
+            default_action="release",
+            claim_window_epochs="24",
         )
         return TermsDraft(
             protocol_terms=OfferTerms(
@@ -257,7 +265,7 @@ class InMemoryHostDataPort:
 
     def _events(self) -> tuple[Event, ...]:
         events = [
-            Event(
+            _event(
                 seq=1,
                 event_id="event-discovery-1",
                 kind="request.quote",
@@ -269,7 +277,7 @@ class InMemoryHostDataPort:
                 counterparty_authority_id="fixture:authority:sam",
                 counterparty_text="Discovery request · coarse region only",
             ),
-            Event(
+            _event(
                 seq=2,
                 event_id="event-quote-request-1",
                 kind="request.quote",
@@ -284,7 +292,7 @@ class InMemoryHostDataPort:
         ]
         if self._at_least(FixtureState.QUOTED):
             events.append(
-                Event(
+                _event(
                     seq=3,
                     event_id="event-quote-issued-1",
                     kind="operation.updated",
@@ -299,7 +307,7 @@ class InMemoryHostDataPort:
             )
         if self._at_least(FixtureState.ACCEPTED):
             events.append(
-                Event(
+                _event(
                     seq=4,
                     event_id="event-acceptance-1",
                     kind="notice.acceptance",
@@ -310,12 +318,13 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Accepted quote · waiting for final hold confirmation",
+                    term_cid=_TERM_REFERENCE,
                     payload={"max_total_display": "500.391598 KNC"},
                 )
             )
         if self._at_least(FixtureState.HOLD_UNKNOWN):
             events.append(
-                Event(
+                _event(
                     seq=5,
                     event_id="event-hold-1",
                     kind="hold.updated",
@@ -326,15 +335,20 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Hold update for the accepted quote",
+                    sender_authority_id="ledger-sequencer",
+                    verified=True,
+                    term_cid=_TERM_REFERENCE,
                     payload={
                         "principal_amount_display": "400.000000 KNC",
                         "locked_amount_display": "400.313278 KNC",
+                        "state": "OPEN" if self._at_least(FixtureState.HOLD_CONFIRMED) else "LOCKED",
+                        "hold_id": "hold-act1-payment",
                     },
                 )
             )
         if self._reconciled:
             events.append(
-                Event(
+                _event(
                     seq=6,
                     event_id="event-hold-reconciled-1",
                     kind="operation.updated",
@@ -345,41 +359,55 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Original hold operation reconciled · no new reservation or draft",
+                    term_cid=_TERM_REFERENCE,
                 )
             )
         if self._at_least(FixtureState.ACCESS_SENT):
             events.append(
-                Event(
+                _event(
                     seq=7,
-                    event_id="event-sealed-1",
-                    kind="sealed.received",
+                    event_id="event-observation-request-1",
+                    kind="request.observation",
                     operation_id="op-access-delivery-1",
                     episode_id="episode-sealed-1",
                     verification="FIXTURE_ONLY",
-                app_schema_cid="fixture:app-schema:openstay-act1:v1",
+                    app_schema_cid="fixture:app-schema:openstay-act1:v1",
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
-                    counterparty_text="Sealed delivery acknowledged by the fixture feed",
+                    counterparty_text="Observation request received",
+                    term_cid=_TERM_REFERENCE,
+                    payload={"slot": "openstay:checkout_v1", "term_cid": _TERM_REFERENCE},
                 )
             )
         if self._at_least(FixtureState.OBSERVED):
             events.append(
-                Event(
+                _event(
                     seq=8,
                     event_id="event-observation-1",
-                    kind="receipt.final",
+                    kind="hold.updated",
                     operation_id="op-observation-1",
                     episode_id="episode-observation-1",
                     verification="FIXTURE_ONLY",
-                app_schema_cid="fixture:app-schema:openstay-act1:v1",
+                    app_schema_cid="fixture:app-schema:openstay-act1:v1",
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
-                    counterparty_text="End-of-stay observation co-signature recorded",
+                    counterparty_text="Stay hold settled",
+                    sender_authority_id="ledger-sequencer",
+                    verified=True,
+                    term_cid=_TERM_REFERENCE,
+                    payload={
+                        "hold_id": "hold-act1-payment",
+                        "state": "SETTLED",
+                        "payee_amount_display": "400.000000 KNC",
+                        "demurrage_display": "0.134292 KNC",
+                        "rebate_display": "0.178986 KNC",
+                        "bond_lien_released_display": "0.313418 KNC",
+                    },
                 )
             )
         if self._at_least(FixtureState.SETTLED):
             events.append(
-                Event(
+                _event(
                     seq=9,
                     event_id="event-settled-1",
                     kind="receipt.final",
@@ -390,7 +418,10 @@ class InMemoryHostDataPort:
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Stay amount settled · refundable hold remains until its release rule",
+                    term_cid=_TERM_REFERENCE,
                     payload={
+                        "hold_id": "hold-act1-payment",
+                        "state": "SETTLED",
                         "payee_amount_display": "400.000000 KNC",
                         "demurrage_display": "0.134292 KNC",
                         "rebate_display": "0.178986 KNC",
@@ -399,18 +430,23 @@ class InMemoryHostDataPort:
             )
         if self._at_least(FixtureState.RELEASED):
             events.append(
-                Event(
+                _event(
                     seq=10,
                     event_id="event-released-1",
-                    kind="receipt.final",
+                    kind="hold.updated",
                     operation_id="op-hold-release-1",
                     episode_id="episode-released-1",
                     verification="FIXTURE_ONLY",
-                app_schema_cid="fixture:app-schema:openstay-act1:v1",
+                    app_schema_cid="fixture:app-schema:openstay-act1:v1",
                     deadline="fixture:none",
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Refundable hold released",
+                    sender_authority_id="ledger-sequencer",
+                    verified=True,
+                    term_cid=_TERM_REFERENCE,
                     payload={
+                        "hold_id": "hold-act1-refundable",
+                        "state": "RELEASED",
                         "returned_display": "100.033558 KNC",
                         "payer_net_cost_display": "400.179054 KNC",
                     },
@@ -576,10 +612,10 @@ class InMemoryHostDataPort:
             return _operation("op-quote-issue-1", OperationStage.CONFIRMED)
         if draft.action_kind == "OBSERVE":
             self._advance(FixtureState.OBSERVED)
-            return _operation("op-observation-1", OperationStage.SETTLED)
+            return _operation("op-observation-1", OperationStage.CONFIRMED)
         if draft.action_kind == "HOLD_RELEASE":
             self._advance(FixtureState.RELEASED)
-            return _operation("op-hold-release-1", OperationStage.SETTLED)
+            return _operation("op-hold-release-1", OperationStage.CONFIRMED)
         return _operation(
             "op-unsupported-draft",
             OperationStage.DENIED,
@@ -593,28 +629,83 @@ class InMemoryHostDataPort:
         self._advance(FixtureState.ACCESS_SENT)
         return _operation("op-access-delivery-1", OperationStage.CONFIRMED)
 
+    @property
+    def account_id(self) -> str | None:
+        """The fixture has no node account. Provenance uses each event's sender."""
+        return None
+
+    def _hold_states(self) -> tuple[str, str]:
+        if self._at_least(FixtureState.RELEASED):
+            return "SETTLED", "RELEASED"
+        if self._at_least(FixtureState.OBSERVED):
+            return "SETTLED", "OPEN"
+        if self._at_least(FixtureState.HOLD_CONFIRMED):
+            return "OPEN", "OPEN"
+        return "LOCKED", "LOCKED"
+
+    def list_holds(self) -> tuple[HoldView, ...]:
+        """Return the same hold rows the earnings page shows."""
+        return self._hold_views()
+
+    def _hold_views(self) -> tuple[HoldView, ...]:
+        if not self._at_least(FixtureState.HOLD_UNKNOWN):
+            return ()
+        payment_state, refund_state = self._hold_states()
+        terms = self._terms_draft().protocol_terms.holds
+        return (
+            HoldView(
+                hold_id="hold-act1-payment",
+                term_cid=_TERM_REFERENCE,
+                amount=_display("400.313278 KNC", _HOLDS_ROUTE, "/holds/0/locked_amount_display"),
+                state=payment_state,
+                release_label="Co-signed end-of-stay observation",
+                role_label=hold_role(terms[0].default_action, terms[0].settle_slot),
+            ),
+            HoldView(
+                hold_id="hold-act1-refundable",
+                term_cid=_TERM_REFERENCE,
+                amount=_display("100.078320 KNC", _HOLDS_ROUTE, "/holds/1/locked_amount_display"),
+                state=refund_state,
+                release_label="24 hours after the stay ends",
+                role_label=hold_role(terms[1].default_action, terms[1].settle_slot),
+            ),
+        )
+
+    def _postings(self) -> tuple[PostingView, ...]:
+        seen: set[tuple[str, str]] = set()
+        rows: list[PostingView] = []
+        for event in self._events():
+            raw_hold = event.payload.get("hold_id")
+            hold_id = raw_hold if isinstance(raw_hold, str) else ""
+            for key, label, audience in POSTING_FIELDS:
+                display = event.payload.get(f"{key}_display")
+                if not isinstance(display, str):
+                    continue
+                token = (hold_id, key)
+                if token in seen:
+                    continue
+                if not hold_id and any(seen_key == key for _seen_hold, seen_key in seen):
+                    continue
+                seen.add(token)
+                rows.append(
+                    PostingView(
+                        label=label,
+                        amount=_display(
+                            display,
+                            "GET /agent/v1/events",
+                            f"/events/{event.response_index}/payload/{key}_display",
+                        ),
+                        state=str(event.payload.get("state", event.kind)),
+                        audience=audience,
+                    )
+                )
+        return tuple(rows)
+
     def get_earnings(self) -> Earnings:
         """Return precomputed Act 1 display values, each attributed to the node."""
-        holds: tuple[HoldView, ...] = ()
+        holds = self._hold_views()
         liens: tuple[LienView, ...] = ()
-        postings: tuple[PostingView, ...] = ()
         if self._at_least(FixtureState.HOLD_UNKNOWN):
-            holds = (
-                HoldView(
-                    hold_id="hold-act1-payment",
-                    term_cid=_TERM_REFERENCE,
-                    amount=_display("400.313278 KNC", _HOLDS_ROUTE, "/holds/0/locked_amount_display"),
-                    state="SETTLED" if self._at_least(FixtureState.SETTLED) else "LOCKED",
-                    release_label="Co-signed end-of-stay observation",
-                ),
-                HoldView(
-                    hold_id="hold-act1-refundable",
-                    term_cid=_TERM_REFERENCE,
-                    amount=_display("100.078320 KNC", _HOLDS_ROUTE, "/holds/1/locked_amount_display"),
-                    state="RELEASED" if self._at_least(FixtureState.RELEASED) else "LOCKED",
-                    release_label="24 hours after the stay ends",
-                ),
-            )
             liens = (
                 LienView(
                     lien_id="lien-act1-payment",
@@ -629,48 +720,10 @@ class InMemoryHostDataPort:
                     state="RELEASED" if self._at_least(FixtureState.RELEASED) else "ACTIVE",
                 ),
             )
-        events = {event.event_id: event for event in self._events()}
-
-        def figure(event_id: str, key: str) -> DisplayAmount:
-            event = events[event_id]
-            return _display(
-                str(event.payload[key]),
-                "GET /agent/v1/events",
-                f"/events/{event.response_index}/payload/{key}",
-            )
-
-        if self._at_least(FixtureState.SETTLED):
-            settled = figure("event-settled-1", "payee_amount_display")
-            postings = (
-                PostingView(label="Stay settlement to Alex", amount=settled, state="SETTLED"),
-                PostingView(
-                    label="Demurrage to commons",
-                    amount=figure("event-settled-1", "demurrage_display"),
-                    state="SETTLED",
-                ),
-                PostingView(
-                    label="Carry rebate",
-                    amount=figure("event-settled-1", "rebate_display"),
-                    state="SETTLED",
-                ),
-            )
-        if self._at_least(FixtureState.RELEASED):
-            postings = (
-                *postings,
-                PostingView(
-                    label="Refundable hold returned to Sam",
-                    amount=figure("event-released-1", "returned_display"),
-                    state="SETTLED",
-                ),
-                PostingView(
-                    label="Payer net cost",
-                    amount=figure("event-released-1", "payer_net_cost_display"),
-                    state="SETTLED",
-                ),
-            )
+        postings = self._postings()
+        payee = next((item.amount for item in postings if item.label == "Stay settlement to Alex"), None)
         zero = _display("0.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display")
-        if not self._at_least(FixtureState.SETTLED):
-            settled = zero
+        settled = payee if payee is not None and self._at_least(FixtureState.SETTLED) else zero
         return Earnings(
             spendable=_display("400.000000 KNC", _BALANCES_ROUTE, "/balances/0/live_display")
             if self._at_least(FixtureState.SETTLED)

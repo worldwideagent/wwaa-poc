@@ -534,6 +534,7 @@ class ApprovalManager:
                     operation_id=reg_op_id,
                     envelope=reg_envelope,
                     await_finality=True,
+                    wait_ms=self._engine.config.ledger_wait_ms,
                 ),
                 idempotency_key=f"idem-{reg_op_id}",
             )
@@ -602,10 +603,26 @@ class ApprovalManager:
                         body=policy_body,
                         signature=cold_sig,
                         await_finality=True,
+                        wait_ms=self._engine.config.ledger_wait_ms,
                     ),
                     idempotency_key=f"idem-polupd-{update_digest[:24]}",
                 )
             except LedgerClientError as exc:
+                self._engine.store.save_policy_update_registration(
+                    update_digest=update_digest,
+                    record_type=record_type,
+                    expected_policy_epoch=str(policy_body["expected_policy_epoch"]),
+                    policy_epoch=str(policy_body["policy_epoch"]),
+                    ledger_registration_status="UNKNOWN" if exc.status_code >= 500 else "REJECTED",
+                    ledger_registration_reasons=(
+                        [r.value for r in exc.reason_codes]
+                        or [
+                            ReasonCode.VERIFICATION_UNAVAILABLE.value
+                            if exc.status_code >= 500
+                            else ReasonCode.POLICY_EPOCH_CAS_CONFLICT.value
+                        ]
+                    ),
+                )
                 raise ServiceProblemError(
                     code="VERIFICATION_UNAVAILABLE" if exc.status_code >= 500 else "POLICY_EPOCH_CAS_CONFLICT",
                     status=exc.status_code,
@@ -615,19 +632,49 @@ class ApprovalManager:
                     retryable=exc.status_code >= 500,
                 ) from exc
             except Exception as exc:
+                self._engine.store.save_policy_update_registration(
+                    update_digest=update_digest,
+                    record_type=record_type,
+                    expected_policy_epoch=str(policy_body["expected_policy_epoch"]),
+                    policy_epoch=str(policy_body["policy_epoch"]),
+                    ledger_registration_status="UNKNOWN",
+                    ledger_registration_reasons=[ReasonCode.VERIFICATION_UNAVAILABLE.value],
+                )
                 raise ServiceProblemError.from_reason(
                     ReasonCode.VERIFICATION_UNAVAILABLE,
                     f"ledger unavailable during policy update: {exc}",
                 ) from exc
             if resp.status == "REJECTED":
+                self._engine.store.save_policy_update_registration(
+                    update_digest=update_digest,
+                    record_type=record_type,
+                    expected_policy_epoch=str(policy_body["expected_policy_epoch"]),
+                    policy_epoch=str(policy_body["policy_epoch"]),
+                    ledger_registration_status="REJECTED",
+                    ledger_registration_reasons=[r.value for r in resp.reason_codes],
+                )
                 code = resp.reason_codes[0] if resp.reason_codes else ReasonCode.POLICY_EPOCH_CAS_CONFLICT
                 raise ServiceProblemError.from_reason(code, "ledger rejected policy update")
             if resp.status != "FINAL":
+                self._engine.store.save_policy_update_registration(
+                    update_digest=update_digest,
+                    record_type=record_type,
+                    expected_policy_epoch=str(policy_body["expected_policy_epoch"]),
+                    policy_epoch=str(policy_body["policy_epoch"]),
+                    ledger_registration_status=resp.status,
+                    ledger_registration_reasons=[r.value for r in resp.reason_codes],
+                )
                 raise ServiceProblemError.from_reason(
                     ReasonCode.VERIFICATION_UNAVAILABLE,
                     f"ledger policy update not yet finalized (status={resp.status})",
                 )
             checkpoint_seq = resp.checkpoint_seq
+
+        self._engine.store.update_policy_update_registration(
+            update_digest=update_digest,
+            ledger_registration_status="FINAL",
+            ledger_registration_reasons=(),
+        )
 
         # 2. Only AFTER the ledger is finalized at new_epoch, advance the isolated signer.
         delegate_key_id = status.keyset["delegate_key_ids"][0]

@@ -25,6 +25,8 @@ DEFAULT_SIGNER_SOCK_DIR = Path("/run/wwaa")
 DEFAULT_LEDGER_URL = "http://ledger-sequencer:7200"
 DEFAULT_CONSOLE_ORIGIN = "http://owner.localhost:8088"
 DEFAULT_MAX_STATUS_AGE = 10
+DEFAULT_LEDGER_WAIT_MS = 20000
+MAX_LEDGER_WAIT_MS = 30000
 
 _WILDCARD_ADDRESSES = frozenset({"", "0.0.0.0", "::", "[::]", "*"})
 
@@ -119,6 +121,13 @@ class AgentNodeConfig:
     demo_hooks_enabled: bool = False
     hooks_token: str | None = None
     max_status_age: int = DEFAULT_MAX_STATUS_AGE
+    ledger_wait_ms: int = DEFAULT_LEDGER_WAIT_MS
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.ledger_wait_ms <= MAX_LEDGER_WAIT_MS:
+            raise ConfigError(
+                f"WWAA_LEDGER_WAIT_MS must be in 0..{MAX_LEDGER_WAIT_MS}, got {self.ledger_wait_ms}"
+            )
 
     def __repr__(self) -> str:
         return (
@@ -218,6 +227,20 @@ class AgentNodeConfig:
         if max_status_age < 0:
             raise ConfigError("max_status_age must be non-negative")
 
+        ledger_wait_ms = (
+            ns.ledger_wait_ms
+            if ns.ledger_wait_ms is not None
+            else _parse_int_env(
+                source.get("WWAA_LEDGER_WAIT_MS"),
+                default=DEFAULT_LEDGER_WAIT_MS,
+                field_name="WWAA_LEDGER_WAIT_MS",
+            )
+        )
+        if not 0 <= ledger_wait_ms <= MAX_LEDGER_WAIT_MS:
+            raise ConfigError(
+                f"WWAA_LEDGER_WAIT_MS must be in 0..{MAX_LEDGER_WAIT_MS}, got {ledger_wait_ms}"
+            )
+
         return cls(
             runtime_id=runtime_id,
             node_id=node_id,
@@ -236,6 +259,7 @@ class AgentNodeConfig:
             demo_hooks_enabled=hooks_enabled,
             hooks_token=hooks_token,
             max_status_age=max_status_age,
+            ledger_wait_ms=ledger_wait_ms,
         )
 
 
@@ -315,6 +339,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Maximum watermark age in ledger epochs (WWAA_MAX_STATUS_AGE).",
     )
+    parser.add_argument(
+        "--ledger-wait-ms",
+        type=int,
+        default=None,
+        help=(
+            "Wait limit in milliseconds for ledger finality "
+            f"(WWAA_LEDGER_WAIT_MS; default {DEFAULT_LEDGER_WAIT_MS}, max {MAX_LEDGER_WAIT_MS})."
+        ),
+    )
     return parser
 
 
@@ -323,8 +356,10 @@ __all__ = [
     "DEFAULT_DATA_DIR",
     "DEFAULT_GENESIS_PATH",
     "DEFAULT_LEDGER_URL",
+    "DEFAULT_LEDGER_WAIT_MS",
     "DEFAULT_MAX_STATUS_AGE",
     "DEFAULT_SIGNER_SOCK_DIR",
+    "MAX_LEDGER_WAIT_MS",
     "AgentNodeConfig",
     "BindEndpoint",
     "ConfigError",

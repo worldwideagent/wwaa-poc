@@ -202,8 +202,10 @@ class AgentNodeEngine:
 
         self.signer = signer_client or IsolatedSignerClient(config.signer_sock_dir)
         self._owns_ledger = ledger_client is None
+        ledger_http_timeout = max(30.0, (config.ledger_wait_ms / 1000.0) + 10.0)
         self.ledger = ledger_client or SequencerClient(
             config.ledger_url,
+            timeout=ledger_http_timeout,
             transport=ledger_transport,
         )
 

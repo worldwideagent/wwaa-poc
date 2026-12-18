@@ -23,10 +23,13 @@ which is longer than the read timeout. A delivery timeout is recorded as
 
 from __future__ import annotations
 
+import logging
 import secrets
+import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -39,9 +42,11 @@ from wwaa_core.mandates import build_mandate_signed_context, key_id_for_record, 
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignerOp
 
-from wwaa_services.agent_node.border_contract import ServiceClientError
+from wwaa_services.agent_node.api_contract import PROBLEM_MEDIA_TYPE
+from wwaa_services.agent_node.border_contract import ServiceClientError, service_error_from_response
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
+    ApprovalRequestsListResponse,
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     OwnerClient,
@@ -70,6 +75,18 @@ from wwaa_services.owner_console.directory import GenesisDirectory
 from wwaa_services.owner_console.security import ConsoleProblemError
 
 DEFAULT_EXECUTION_DOMAIN_DIGEST = "s512:" + ("00" * 64)
+
+# Inbox discovery budget. Fetching the pending-approval list is a read, not a
+# ledger finality wait. One node that accepts and then stalls, or that trickles a
+# body slower than ``http_timeout``, must not hold the sweep: httpx resets its
+# read timeout on every chunk, so a call still reading at the deadline is closed.
+DISCOVERY_SWEEP_DEADLINE_SECONDS = 3.0
+DISCOVERY_CALL_TIMEOUT_SECONDS = 2.0
+# One node's pending list is an untrusted hint. Taking every summary would
+# turn one inbox render into that many card fetches, here and on the nodes.
+MAX_DISCOVERY_SUMMARIES_PER_NODE = 32
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +140,65 @@ class InboxItemView:
     expires_at_epoch: str
     remaining_hours: int | None
     is_expired: bool
+
+
+@dataclass(frozen=True, slots=True)
+class InboxState:
+    """One inbox render: verified rows, and the nodes that did not answer.
+
+    ``unavailable`` is true when the page must not claim the empty state.
+    Ruling 22 reserves that sentence for a node that answered with an empty list.
+    """
+
+    items: list[InboxItemView]
+    recent: list[OutcomeEntry]
+    unreached_nodes: tuple[str, ...]
+    unavailable: bool
+    status_notice: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _DiscoverySweep:
+    """Digests found in one inbox poll, and the nodes that did not answer in time."""
+
+    digests: tuple[tuple[str, str], ...]
+    unreached_nodes: tuple[str, ...]
+
+
+@dataclass
+class _InflightPoll:
+    """One node's list call, running until it returns or the sweep closes it."""
+
+    node_id: str
+    abandoned: threading.Event = field(default_factory=threading.Event)
+    summaries: tuple[Any, ...] | None = None
+    unreached: bool = False
+    error: BaseException | None = None
+    thread: threading.Thread | None = None
+    _mu: threading.Lock = field(default_factory=threading.Lock)
+    _closer: Callable[[], None] | None = None
+
+    def set_closer(self, closer: Callable[[], None]) -> None:
+        with self._mu:
+            self._closer = closer
+            already_abandoned = self.abandoned.is_set()
+        if already_abandoned:
+            self._invoke_closer()
+
+    def abort(self) -> None:
+        """Stop waiting. Close a dedicated HTTP client if this call opened one."""
+        self.abandoned.set()
+        self._invoke_closer()
+
+    def _invoke_closer(self) -> None:
+        with self._mu:
+            closer = self._closer
+        if closer is None:
+            return
+        try:
+            closer()
+        except Exception:
+            logger.debug("closing a discovery call after the sweep deadline failed", exc_info=True)
 
 
 def build_signed_context(
@@ -253,7 +329,13 @@ class OwnerConsoleService:
         self._logical_clock_provider = logical_clock_provider
         self._pending_digests_provider = pending_digests_provider
         # Local index: approval_request_digest -> node_id for inbox & fast routing.
+        # Routes run in the server threadpool, so this dict is guarded.
         self._known_digests: dict[str, str] = {}
+        self._state_lock = threading.Lock()
+        # Fetch-path refusals already written: (digest, answering node, reason).
+        # Discovery repeats the same fetch on later renders; owner actions do not
+        # use this set and are logged on every attempt.
+        self._logged_fetch_refusals: set[tuple[str, str, str]] = set()
 
     def close(self) -> None:
         """Close any HTTP clients created by this service."""
@@ -264,7 +346,55 @@ class OwnerConsoleService:
 
     def register_pending_digest(self, approval_request_digest: str, node_id: str) -> None:
         """Track a pending approval request digest for inbox display and routing."""
-        self._known_digests[approval_request_digest] = node_id
+        self._remember_digest(approval_request_digest, node_id)
+
+    def _remember_digest(self, approval_request_digest: str, node_id: str) -> None:
+        with self._state_lock:
+            self._known_digests[approval_request_digest] = node_id
+
+    def _forget_digest(self, approval_request_digest: str) -> None:
+        with self._state_lock:
+            self._known_digests.pop(approval_request_digest, None)
+
+    def _node_audit_account(self, node_id: str) -> str:
+        """Account a node's own refusals are filed under.
+
+        A node that is not allowed to speak for the account named on a card
+        must not write that account's outcome history. The row is filed under
+        the node's directory account, or under the node id when it has none.
+        """
+        entry = self.directory.node_for(node_id)
+        if entry is not None and entry.account_id:
+            return entry.account_id
+        return node_id
+
+    def _record_fetch_refusal(
+        self,
+        *,
+        approval_request_digest: str,
+        kind: str,
+        account_id: str,
+        node_id: str,
+        canonical_payload_digest: str | None,
+        reason_code: str,
+        logical_epoch: str | None = None,
+    ) -> None:
+        """Log one fetch-path refusal per digest, answering node, and reason."""
+        key = (approval_request_digest, node_id, reason_code)
+        with self._state_lock:
+            if key in self._logged_fetch_refusals:
+                return
+            self._logged_fetch_refusals.add(key)
+        self.audit_log.append(
+            approval_request_digest=approval_request_digest,
+            kind=kind,
+            account_id=account_id,
+            node_id=node_id,
+            outcome="REFUSED",
+            canonical_payload_digest=canonical_payload_digest,
+            reason_code=reason_code,
+            logical_epoch=logical_epoch,
+        )
 
     def current_logical_epoch(self) -> int | None:
         """Read the current logical clock epoch (hours) from the ledger or provider."""
@@ -449,8 +579,13 @@ class OwnerConsoleService:
         approval_request_digest: str,
         *,
         expected_owner: str | None = None,
+        only_node: str | None = None,
     ) -> tuple[str, ApprovalRequestCardResponse, AccountStatusResponse | None]:
-        """Fetch an approval request only from an authorized owner node (Finding 5)."""
+        """Fetch an approval request only from an authorized owner node (Finding 5).
+
+        ``only_node`` asks that one configured node. Inbox discovery sets it so a
+        digest listed by one node is not fetched from every other node.
+        """
         if not self._owner_clients:
             raise ConsoleProblemError(
                 status=503,
@@ -485,16 +620,23 @@ class OwnerConsoleService:
                 expected_owner,
                 account_status=expected_status,
             )
-            ordered_nodes: list[str] = []
-            hinted = self._known_digests.get(approval_request_digest)
-            if hinted and hinted in candidate_nodes:
-                ordered_nodes.append(hinted)
-            for nid in candidate_nodes:
-                if nid not in ordered_nodes:
-                    ordered_nodes.append(nid)
+            if only_node is not None:
+                ordered_nodes = [only_node] if only_node in candidate_nodes else []
+            else:
+                ordered_nodes = []
+                with self._state_lock:
+                    hinted = self._known_digests.get(approval_request_digest)
+                if hinted and hinted in candidate_nodes:
+                    ordered_nodes.append(hinted)
+                for nid in candidate_nodes:
+                    if nid not in ordered_nodes:
+                        ordered_nodes.append(nid)
+        elif only_node is not None:
+            ordered_nodes = [only_node] if only_node in self._owner_clients else []
         else:
             ordered_nodes = []
-            hinted = self._known_digests.get(approval_request_digest)
+            with self._state_lock:
+                hinted = self._known_digests.get(approval_request_digest)
             if hinted and hinted in self._owner_clients:
                 ordered_nodes.append(hinted)
             for nid in sorted(self._owner_clients):
@@ -523,16 +665,26 @@ class OwnerConsoleService:
             except httpx.HTTPError:
                 saw_transport_error = True
                 continue
+            except ValueError as exc:
+                # pydantic.ValidationError and json.JSONDecodeError: a 200 body
+                # that is not a card. Same as a transport failure for this node.
+                logger.warning(
+                    "node %s returned an unreadable approval card for %s: %s",
+                    node_id,
+                    approval_request_digest,
+                    exc,
+                )
+                saw_transport_error = True
+                continue
 
             if resp.node_id != node_id or (
                 expected_owner is not None and resp.account_id != expected_owner
             ):
-                self.audit_log.append(
+                self._record_fetch_refusal(
                     approval_request_digest=approval_request_digest,
                     kind=resp.kind,
-                    account_id=resp.account_id,
+                    account_id=self._node_audit_account(node_id),
                     node_id=node_id,
-                    outcome="REFUSED",
                     canonical_payload_digest=resp.canonical_payload_digest,
                     reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
                 )
@@ -546,12 +698,11 @@ class OwnerConsoleService:
             )
             if self.sequencer_client is not None and status is None:
                 if self.directory.owner_for(resp.account_id) is None:
-                    self.audit_log.append(
+                    self._record_fetch_refusal(
                         approval_request_digest=approval_request_digest,
                         kind=resp.kind,
-                        account_id=resp.account_id,
+                        account_id=self._node_audit_account(node_id),
                         node_id=node_id,
-                        outcome="REFUSED",
                         canonical_payload_digest=resp.canonical_payload_digest,
                         reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
                     )
@@ -565,19 +716,18 @@ class OwnerConsoleService:
                 resp.account_id,
                 account_status=status,
             ):
-                self.audit_log.append(
+                self._record_fetch_refusal(
                     approval_request_digest=approval_request_digest,
                     kind=resp.kind,
-                    account_id=resp.account_id,
+                    account_id=self._node_audit_account(node_id),
                     node_id=node_id,
-                    outcome="REFUSED",
                     canonical_payload_digest=resp.canonical_payload_digest,
                     reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
                 )
                 saw_unauthorized = True
                 continue
 
-            self._known_digests[approval_request_digest] = node_id
+            self._remember_digest(approval_request_digest, node_id)
             return node_id, resp, status
 
         if saw_unauthorized:
@@ -621,6 +771,7 @@ class OwnerConsoleService:
         approval_request_digest: str,
         *,
         expected_owner: str | None = None,
+        only_node: str | None = None,
     ) -> VerifiedApprovalCard:
         """Fetch an approval request from its authorized owner node and verify all canonical bytes.
 
@@ -640,10 +791,14 @@ class OwnerConsoleService:
         3. Any unauthorized response is logged as ``REFUSED`` (``PRINCIPAL_MISMATCH``)
            and skipped rather than shadowing a later authorized node; if no
            authorized node answers, the request fails closed with HTTP 403.
+
+        ``only_node`` limits the fetch to that one node. Inbox discovery passes the
+        node that listed the digest. Deep links leave it unset and still search.
         """
         node_id, resp, status = self._fetch_from_nodes(
             approval_request_digest,
             expected_owner=expected_owner,
+            only_node=only_node,
         )
         current_epoch = self.current_logical_epoch()
         cold_kid = (
@@ -680,12 +835,11 @@ class OwnerConsoleService:
                 resolved_status=resolved_status,
             )
         except CardVerificationError as exc:
-            self.audit_log.append(
+            self._record_fetch_refusal(
                 approval_request_digest=approval_request_digest,
                 kind=resp.kind,
                 account_id=resp.account_id,
                 node_id=node_id,
-                outcome="REFUSED",
                 canonical_payload_digest=resp.canonical_payload_digest,
                 reason_code=exc.reason_code.value,
                 logical_epoch=str(current_epoch) if current_epoch is not None else None,
@@ -704,30 +858,159 @@ class OwnerConsoleService:
         *,
         owner_filter: str | None,
         poll_nodes: list[str],
-    ) -> list[tuple[str, str]]:
+    ) -> _DiscoverySweep:
         """Poll nodes via ``GET /owner/v1/approval-requests?status=PENDING`` (Ruling 22).
 
         Summaries are discovery hints only; every returned digest still passes
         through ``fetch_verified_card`` for authorization and canonical-bytes
-        verification (Ruling 14). Unreachable or erroring nodes are skipped so
-        the inbox renders HTTP 200 with reachable nodes' items.
+        verification (Ruling 14). Nodes are polled together. A node that errors,
+        or that is still reading when ``DISCOVERY_SWEEP_DEADLINE_SECONDS``
+        passes, is unreached and skipped. At most
+        ``MAX_DISCOVERY_SUMMARIES_PER_NODE`` summaries from one node are accepted.
+        Each digest is kept against one node that returned it: the node whose
+        directory account matches the summary, or else the first such node.
         """
-        discovered: list[tuple[str, str]] = []
-        for node_id in poll_nodes:
-            client = self._owner_clients.get(node_id)
-            if client is None:
+        missing = [node_id for node_id in poll_nodes if self._owner_clients.get(node_id) is None]
+        nodes = [node_id for node_id in poll_nodes if node_id not in missing]
+        if not nodes:
+            return _DiscoverySweep(digests=(), unreached_nodes=tuple(missing))
+
+        polls = [_InflightPoll(node_id=node_id) for node_id in nodes]
+        for poll in polls:
+            poll.thread = threading.Thread(
+                target=self._poll_node_pending,
+                args=(poll,),
+                name=f"console-discover-{poll.node_id}",
+                daemon=True,
+            )
+            poll.thread.start()
+
+        deadline = time.monotonic() + DISCOVERY_SWEEP_DEADLINE_SECONDS
+        for poll in polls:
+            thread = poll.thread
+            if thread is None:
                 continue
-            try:
-                pending_resp = client.list_approval_requests(status="PENDING")
-            except (ServiceClientError, httpx.HTTPError):
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                thread.join(remaining)
+
+        listed: list[tuple[str, str, str]] = []
+        unreached: list[str] = list(missing)
+        errors: list[BaseException] = []
+        for poll in polls:
+            thread = poll.thread
+            if thread is not None and thread.is_alive():
+                poll.abort()
+                unreached.append(poll.node_id)
                 continue
-            for summary in pending_resp.requests:
+            if poll.error is not None:
+                errors.append(poll.error)
+                continue
+            if poll.unreached or poll.summaries is None:
+                unreached.append(poll.node_id)
+                continue
+            capped = poll.summaries[:MAX_DISCOVERY_SUMMARIES_PER_NODE]
+            for summary in capped:
                 if owner_filter is not None and summary.account_id != owner_filter:
                     continue
                 if summary.status != "PENDING":
                     continue
-                discovered.append((summary.approval_request_digest, node_id))
-        return discovered
+                listed.append((summary.approval_request_digest, poll.node_id, summary.account_id))
+        if errors:
+            raise errors[0]
+        return _DiscoverySweep(
+            digests=tuple(self._prefer_bound_lister(listed)),
+            unreached_nodes=tuple(unreached),
+        )
+
+    def _prefer_bound_lister(
+        self,
+        found: list[tuple[str, str, str]],
+    ) -> list[tuple[str, str]]:
+        """Keep one node per digest.
+
+        A node whose directory account matches the summary replaces an earlier
+        node that is not bound to that account. The first bound node is kept.
+        """
+        chosen: dict[str, str] = {}
+        bound: dict[str, bool] = {}
+        order: list[str] = []
+        for digest, node_id, account_id in found:
+            entry = self.directory.node_for(node_id)
+            is_bound = entry is not None and entry.account_id == account_id
+            if digest not in chosen:
+                chosen[digest] = node_id
+                bound[digest] = is_bound
+                order.append(digest)
+            elif is_bound and not bound[digest]:
+                chosen[digest] = node_id
+                bound[digest] = True
+        return [(digest, chosen[digest]) for digest in order]
+
+    def _poll_node_pending(self, poll: _InflightPoll) -> None:
+        client = self._owner_clients.get(poll.node_id)
+        if client is None:
+            poll.unreached = True
+            return
+        try:
+            listed = self._list_pending_for_discovery(client, poll)
+        except (ServiceClientError, httpx.HTTPError, ValueError) as exc:
+            if isinstance(exc, ValueError) and not isinstance(exc, httpx.HTTPError):
+                logger.warning("node %s returned an unreadable approval list: %s", poll.node_id, exc)
+            poll.unreached = True
+            return
+        except Exception as exc:
+            poll.error = exc
+            return
+        poll.summaries = tuple(listed.requests)
+
+    def _list_pending_for_discovery(
+        self,
+        client: OwnerClient,
+        poll: _InflightPoll,
+    ) -> ApprovalRequestsListResponse:
+        """GET the pending list with a short socket timeout, on a closable client when possible.
+
+        ``OwnerClient`` has one timeout for every call (the 15 s read budget).
+        Discovery uses its own. A real mesh socket gets a dedicated client so
+        the sweep can close it when the deadline passes; a trickle keeps each
+        read inside the socket timeout and would otherwise never return.
+        Injected transports (in-process tests) remain on the caller's client.
+        """
+        if poll.abandoned.is_set():
+            raise httpx.TimeoutException("discovery sweep deadline passed")
+        http = getattr(client, "_http", None)
+        transport = getattr(http, "_transport", None) if http is not None else None
+        timeout = httpx.Timeout(DISCOVERY_CALL_TIMEOUT_SECONDS)
+        if isinstance(http, httpx.Client) and isinstance(transport, httpx.HTTPTransport):
+            base_url = getattr(client, "_base_url", None) or str(http.base_url)
+            dedicated = httpx.Client(
+                base_url=str(base_url),
+                headers={"Accept": f"application/json, {PROBLEM_MEDIA_TYPE}"},
+                timeout=timeout,
+            )
+            poll.set_closer(dedicated.close)
+            try:
+                if poll.abandoned.is_set():
+                    raise httpx.TimeoutException("discovery sweep deadline passed")
+                response = dedicated.get(
+                    "/owner/v1/approval-requests",
+                    params={"status": "PENDING"},
+                    timeout=timeout,
+                )
+            finally:
+                dedicated.close()
+        elif isinstance(http, httpx.Client):
+            response = http.get(
+                "/owner/v1/approval-requests",
+                params={"status": "PENDING"},
+                timeout=timeout,
+            )
+        else:
+            return client.list_approval_requests(status="PENDING")
+        if response.status_code != 200:
+            raise service_error_from_response(response)
+        return ApprovalRequestsListResponse.model_validate(response.json())
 
     def list_inbox(
         self,
@@ -735,8 +1018,43 @@ class OwnerConsoleService:
         owner_filter: str | None = None,
     ) -> tuple[list[InboxItemView], list[OutcomeEntry]]:
         """Return verified inbox items and recent audit entries, optionally filtered by owner."""
+        state = self.inbox_state(owner_filter=owner_filter)
+        return state.items, state.recent
+
+    def inbox_state(
+        self,
+        *,
+        owner_filter: str | None = None,
+    ) -> InboxState:
+        """Return inbox rows plus which nodes, if any, did not answer.
+
+        An explicit ``pending_digests_provider`` replaces the node sweep. A node
+        that answers 200 with an empty list is a real empty inbox. A filtered
+        owner whose ledger status cannot be read, or a sweep where every asked
+        node failed, is unavailable: the page must not use the empty-state sentence.
+        """
+        recent = self.audit_log.recent_entries(account_id=owner_filter, limit=20)
+        provider = self._pending_digests_provider is not None
+        account_status: AccountStatusResponse | None = None
+        if (
+            not provider
+            and owner_filter is not None
+            and self.sequencer_client is not None
+        ):
+            account_status = self._fetch_account_status(owner_filter)
+            if account_status is None and self.directory.owner_for(owner_filter) is not None:
+                return InboxState(
+                    items=[],
+                    recent=recent,
+                    unreached_nodes=(),
+                    unavailable=True,
+                    status_notice=(
+                        f"Could not reach the ledger for account status of {owner_filter}."
+                    ),
+                )
+
         candidate_nodes_for_owner = (
-            self._candidate_nodes_for_owner(owner_filter)
+            self._candidate_nodes_for_owner(owner_filter, account_status=account_status)
             if owner_filter is not None
             else None
         )
@@ -746,57 +1064,112 @@ class OwnerConsoleService:
             else None
         )
 
-        if self._pending_digests_provider is not None:
-            discovered = self._pending_digests_provider(owner_filter)
+        unreached: set[str] = set()
+        polled: list[str] = []
+        if provider:
+            discovered = list(self._pending_digests_provider(owner_filter))
         else:
-            poll_nodes = (
-                candidate_nodes_for_owner
+            polled = (
+                list(candidate_nodes_for_owner)
                 if candidate_nodes_for_owner is not None
                 else sorted(self._owner_clients)
             )
-            discovered = self._discover_pending_digests(
+            sweep = self._discover_pending_digests(
                 owner_filter=owner_filter,
-                poll_nodes=poll_nodes,
+                poll_nodes=polled,
             )
+            discovered = list(sweep.digests)
+            unreached.update(sweep.unreached_nodes)
 
         candidates: list[tuple[str, str]] = []
         seen: set[str] = set()
+        listed_nodes: set[str] = set()
         for dig, nid in discovered:
+            listed_nodes.add(nid)
             if dig not in seen:
                 seen.add(dig)
-                self._known_digests[dig] = nid
                 candidates.append((dig, nid))
-        for dig, nid in list(self._known_digests.items()):
+        with self._state_lock:
+            known_items = list(self._known_digests.items())
+        for dig, nid in known_items:
             if dig not in seen:
                 seen.add(dig)
                 candidates.append((dig, nid))
 
         items: list[InboxItemView] = []
+        items_from: set[str] = set()
+        card_unavailable: set[str] = set()
         for dig, nid in candidates:
             if allowed_nodes is not None and nid not in allowed_nodes:
                 continue
             try:
-                card = self.fetch_verified_card(dig, expected_owner=owner_filter)
-            except ConsoleProblemError:
+                card = self.fetch_verified_card(
+                    dig,
+                    expected_owner=owner_filter,
+                    only_node=nid,
+                )
+            except ConsoleProblemError as exc:
+                # A miss, a refusal, or a bad card is not fetched again. A node
+                # that could not be reached is kept, so a later render can retry.
+                if exc.status == 503:
+                    card_unavailable.add(nid)
+                else:
+                    self._forget_digest(dig)
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "dropping inbox card %s listed by %s: %s",
+                    dig,
+                    nid,
+                    exc,
+                )
+                self._forget_digest(dig)
                 continue
             if owner_filter is not None and card.account_id != owner_filter:
+                self._forget_digest(dig)
                 continue
-            if card.status == "PENDING":
-                items.append(
-                    InboxItemView(
-                        approval_request_digest=card.approval_request_digest,
-                        kind=card.kind,
-                        kind_title=card.kind_title,
-                        account_id=card.account_id,
-                        node_id=card.node_id,
-                        status=card.status,
-                        expires_at_epoch=card.expires_at_epoch,
-                        remaining_hours=card.remaining_hours,
-                        is_expired=card.is_expired,
-                    )
+            if card.status != "PENDING":
+                self._forget_digest(dig)
+                continue
+            self._remember_digest(dig, card.node_id)
+            items_from.add(card.node_id)
+            items.append(
+                InboxItemView(
+                    approval_request_digest=card.approval_request_digest,
+                    kind=card.kind,
+                    kind_title=card.kind_title,
+                    account_id=card.account_id,
+                    node_id=card.node_id,
+                    status=card.status,
+                    expires_at_epoch=card.expires_at_epoch,
+                    remaining_hours=card.remaining_hours,
+                    is_expired=card.is_expired,
                 )
-        recent = self.audit_log.recent_entries(account_id=owner_filter, limit=20)
-        return items, recent
+            )
+
+        notice = tuple(sorted(unreached | card_unavailable))
+        if provider:
+            unavailable = False
+        else:
+            answered = [node_id for node_id in polled if node_id not in unreached]
+            truthful_empty = any(node_id not in listed_nodes for node_id in answered)
+            delivery_failed = {
+                node_id
+                for node_id in listed_nodes
+                if node_id not in items_from and node_id in card_unavailable
+            }
+            unavailable = (
+                not items
+                and not truthful_empty
+                and bool(polled)
+                and (not answered or set(answered) <= delivery_failed)
+            )
+        return InboxState(
+            items=items,
+            recent=recent,
+            unreached_nodes=notice,
+            unavailable=unavailable,
+        )
 
     def approve_request(
         self,

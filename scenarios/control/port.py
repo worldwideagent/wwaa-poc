@@ -38,8 +38,20 @@ class ControlPort(Protocol):
         """Return the current demo control state, clock, faults, drill, attacks and journal."""
         ...
 
-    def advance_clock(self, hours: int, *, reason: str = "") -> ClockAdvanceResult:
-        """Advance the demo ledger clock strictly forward by ``hours`` (> 0)."""
+    def advance_clock(
+        self,
+        hours: int,
+        *,
+        reason: str = "",
+        step: str = "",
+        basis_epoch: int | None = None,
+    ) -> ClockAdvanceResult:
+        """Advance the demo ledger clock strictly forward by ``hours`` (> 0).
+
+        ``step`` and ``basis_epoch`` name the button that was clicked and the
+        epoch that button was rendered against. The HTTP adapter derives its
+        hook Idempotency-Key from that pair so a retried click is a replay.
+        """
         ...
 
     def inject_drop_ack_once(self, target_node: FaultTarget = "sam-node") -> FaultResult:
