@@ -154,7 +154,7 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
         client = ledger.client
 
         # 1. Node-shaped auth.mandate registration must return FINAL (so ApprovalManager marks it registered).
-        mandate_env, _ = _build_signed_mandate_env(
+        mandate_env, m_t1_dig = _build_signed_mandate_env(
             crypto_rig,
             ledger,
             account_id="sam",
@@ -191,8 +191,41 @@ def test_t1_finalized_registrations_return_final_with_checkpoint(
         assert r_res.status == "FINAL"
         assert r_res.checkpoint_seq is not None
 
-        # 3. Two-signature obs.statement registration must also return FINAL.
-        subj = digest_text(digest("wwaa-poc/v1/terms", b"t1-obs"))
+        # 3. Two-signature obs.statement registration (against pinned terms per Ruling 19) must also return FINAL.
+        rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
+        t_t1, subj = _make_terms(
+            ledger.genesis,
+            holds=[
+                {
+                    "hold_id": "hold-t1-obs",
+                    "amount": "10000000",
+                    "release_rule_digest": rule_set,
+                    "max_hold_epochs": "24",
+                    "default_action": "settle",
+                    "settle_slot": "poc:completion",
+                }
+            ],
+            observation_slots=["poc:completion"],
+            tag="t1-obs",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t1-open",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_t1,
+                        operation_id="op-t1-open",
+                        mandate_digest=m_t1_dig,
+                    ),
+                ),
+                idempotency_key="idem-t1-open",
+            ).status
+            == "FINAL"
+        )
         obs_env, _ = _sign_two_party_obs_statement(
             crypto_rig,
             ledger.genesis,
@@ -647,27 +680,241 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
     """T8: Two-sig obs.statement registrations are scoped to the sorted signer pair and named by statement digest."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
+        hooks = ledger.hooks_client
+        assert hooks is not None
 
-        # Pair 1: (maya, sam) co-sign statement S1 with wrapper id "obs-h1" and Idempotency-Key "idem-obs-h1".
-        subj1 = digest_text(digest("wwaa-poc/v1/terms", b"t8-pair1"))
-        env_ms, _ = _sign_two_party_obs_statement(
+        # Pin real terms for two distinct payer/payee pairs: (maya, alex) and (sam, alex) per Ruling 19.
+        m_sam = register_account_mandate(
+            crypto_rig,
+            ledger,
+            account_id="sam",
+            max_amount=500_000_000,
+            mandate_id="m-t8-sam",
+            operation_id="op-t8-m-sam",
+        )
+        rpol = _sample_royalty(b"t8-fund-maya")
+        rpol_dig = digest_text(record_digest("royalty_policy", rpol))
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t8-rpol",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="alex",
+                        payload_type="royalty_policy",
+                        payload=rpol,
+                        operation_id="op-t8-rpol",
+                    ),
+                ),
+                idempotency_key="idem-t8-rpol",
+            ).status
+            == "FINAL"
+        )
+        use_rec = validate(
+            "rights.use_receipt",
+            {
+                "schema": "wwaa-poc/rights.use_receipt/1",
+                "utilization_event_digest": digest_text(digest("wwaa-poc/v1/rights.use_receipt", b"util-t8-maya")),
+                "usage_policy_digest": rpol["license_digest"],
+                "result_digest": digest_text(digest("wwaa-poc/v1/rights.use_receipt", b"res-t8-maya")),
+                "bom_revision_digest": rpol["bom_revision_digest"],
+                "royalty_policy_digest": rpol_dig,
+                "quantity": "1",
+            },
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t8-use",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="alex",
+                        payload_type="rights.use_receipt",
+                        payload=use_rec,
+                        operation_id="op-t8-use",
+                    ),
+                ),
+                idempotency_key="idem-t8-use",
+            ).status
+            == "FINAL"
+        )
+        rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
+        t_fund, _ = _make_terms(
+            ledger.genesis,
+            holds=[
+                {
+                    "hold_id": "hold-t8-fund-maya",
+                    "amount": "20000000",
+                    "release_rule_digest": rule_set,
+                    "max_hold_epochs": "1",
+                    "default_action": "settle",
+                    "settle_slot": "poc:completion",
+                }
+            ],
+            rights_dependencies=[
+                {
+                    "license_digest": rpol["license_digest"],
+                    "royalty_policy_digest": rpol_dig,
+                    "bom_revision_digest": rpol["bom_revision_digest"],
+                    "fee": "10000000",
+                    "payer_account_id": "sam",
+                }
+            ],
+            observation_slots=["poc:completion"],
+            tag="t8-fund",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t8-fund",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_fund,
+                        operation_id="op-t8-fund",
+                        mandate_digest=m_sam,
+                    ),
+                ),
+                idempotency_key="idem-t8-fund",
+            ).status
+            == "FINAL"
+        )
+        hooks.advance_clock(ClockAdvanceRequest(hours=1, reason="fund maya"), idempotency_key="clk-t8-1")
+
+        # Now Maya has spendable funds and pins terms with Alex -> Pair 1 = (maya, alex).
+        m_maya = register_account_mandate(
+            crypto_rig,
+            ledger,
+            account_id="maya",
+            payee_id="alex",
+            max_amount=500_000_000,
+            mandate_id="m-t8-maya",
+            operation_id="op-t8-m-maya",
+        )
+        t_ma, subj1 = _make_terms(
+            ledger.genesis,
+            holds=[
+                {
+                    "hold_id": "hold-t8-ma",
+                    "amount": "5000000",
+                    "release_rule_digest": rule_set,
+                    "max_hold_epochs": "24",
+                    "default_action": "settle",
+                    "settle_slot": "poc:completion",
+                }
+            ],
+            observation_slots=["poc:completion"],
+            tag="t8-pair1",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t8-open-ma",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="maya",
+                        payload_type="terms",
+                        payload=t_ma,
+                        operation_id="op-t8-open-ma",
+                        mandate_digest=m_maya,
+                    ),
+                ),
+                idempotency_key="idem-t8-open-ma",
+            ).status
+            == "FINAL"
+        )
+        # Sam pins terms with Alex -> Pair 2 = (sam, alex).
+        t_sa, subj2 = _make_terms(
+            ledger.genesis,
+            holds=[
+                {
+                    "hold_id": "hold-t8-sa",
+                    "amount": "5000000",
+                    "release_rule_digest": rule_set,
+                    "max_hold_epochs": "24",
+                    "default_action": "settle",
+                    "settle_slot": "poc:completion",
+                }
+            ],
+            observation_slots=["poc:completion"],
+            tag="t8-pair2",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t8-open-sa",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_sa,
+                        operation_id="op-t8-open-sa",
+                        mandate_digest=m_sam,
+                    ),
+                ),
+                idempotency_key="idem-t8-open-sa",
+            ).status
+            == "FINAL"
+        )
+        t_sa3, subj3 = _make_terms(
+            ledger.genesis,
+            holds=[
+                {
+                    "hold_id": "hold-t8-sa3",
+                    "amount": "5000000",
+                    "release_rule_digest": rule_set,
+                    "max_hold_epochs": "24",
+                    "default_action": "settle",
+                    "settle_slot": "poc:completion",
+                }
+            ],
+            observation_slots=["poc:completion"],
+            tag="t8-pair2-s3",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-t8-open-sa3",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_sa3,
+                        operation_id="op-t8-open-sa3",
+                        mandate_digest=m_sam,
+                    ),
+                ),
+                idempotency_key="idem-t8-open-sa3",
+            ).status
+            == "FINAL"
+        )
+
+        # Pair 1: (maya, alex) co-sign statement S1 with wrapper id "obs-h1" and Idempotency-Key "idem-obs-h1".
+        env_ma, _ = _sign_two_party_obs_statement(
             crypto_rig,
             ledger.genesis,
             signer_a="maya",
-            signer_b="sam",
+            signer_b="alex",
             subject_ref=subj1,
             slot="poc:completion",
             op_id_a="op-t8-m1",
-            op_id_b="op-t8-s1",
+            op_id_b="op-t8-a1",
+            observed_at=1,
         )
         r1 = client.submit_ledger_op(
-            LedgerOpRequest(operation_id="obs-h1", envelope=env_ms),
+            LedgerOpRequest(operation_id="obs-h1", envelope=env_ma),
             idempotency_key="idem-obs-h1",
         )
         assert r1.status == "FINAL"
 
         # Pair 2: (alex, sam) co-sign DIFFERENT statement S2 with the EXACT SAME wrapper id AND Idempotency-Key!
-        subj2 = digest_text(digest("wwaa-poc/v1/terms", b"t8-pair2"))
         env_as, _ = _sign_two_party_obs_statement(
             crypto_rig,
             ledger.genesis,
@@ -677,6 +924,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
             slot="poc:completion",
             op_id_a="op-t8-a2",
             op_id_b="op-t8-s2",
+            observed_at=1,
         )
         r2 = client.submit_ledger_op(
             LedgerOpRequest(operation_id="obs-h1", envelope=env_as),
@@ -686,17 +934,16 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
         assert r2.replayed is False
 
         # Replaying S2 under a different wrapper id and Idempotency-Key returns replayed=True, state unchanged.
-        snap_after = _snapshot_state(ledger)
+        snap_after = _snapshot_state(ledger, holds=("hold-t8-ma", "hold-t8-sa", "hold-t8-sa3"))
         r2_rep = client.submit_ledger_op(
             LedgerOpRequest(operation_id="obs-h1-replay", envelope=env_as),
             idempotency_key="idem-obs-h1-replay",
         )
         assert r2_rep.status == "FINAL"
         assert r2_rep.replayed is True
-        assert _snapshot_state(ledger) == snap_after
+        assert _snapshot_state(ledger, holds=("hold-t8-ma", "hold-t8-sa", "hold-t8-sa3")) == snap_after
 
         # Same pair (alex, sam) reusing "idem-obs-h1" for a third DIFFERENT statement S3 -> 409 conflict!
-        subj3 = digest_text(digest("wwaa-poc/v1/terms", b"t8-pair2-s3"))
         env_as3, _ = _sign_two_party_obs_statement(
             crypto_rig,
             ledger.genesis,
@@ -706,6 +953,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
             slot="poc:completion",
             op_id_a="op-t8-a3",
             op_id_b="op-t8-s3",
+            observed_at=1,
         )
         with pytest.raises(LedgerClientError) as conf:
             client.submit_ledger_op(
@@ -713,7 +961,7 @@ def test_t8_two_sig_obs_scoped_to_signer_pair_and_named_by_digest(
                 idempotency_key="idem-obs-h1",
             )
         assert conf.value.status_code == 409
-        assert _snapshot_state(ledger) == snap_after
+        assert _snapshot_state(ledger, holds=("hold-t8-ma", "hold-t8-sa", "hold-t8-sa3")) == snap_after
 
 
 def test_t10_mandate_registration_refuses_ledger_issuer_audience(

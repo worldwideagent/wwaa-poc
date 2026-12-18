@@ -1716,6 +1716,7 @@ def test_r15_unauthorised_ops_leave_full_state_unchanged_and_exercise_dedupe_and
         )
         t2, _cid2 = _make_terms(
             ledger.genesis,
+            observation_slots=["poc:completion", "poc:wrong_slot"],
             holds=[
                 {
                     "hold_id": "hold-r15-t2",

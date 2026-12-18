@@ -220,7 +220,6 @@ def _open_single_settle_hold(
     return term_cid
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: CR-LEDGER-02 evidence settlement not yet implemented")
 def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -349,6 +348,24 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
         retry_res = client.submit_ledger_op(settle_req, idempotency_key="idem-settle-hold-r19-stay")
         assert retry_res.status == "FINAL"
         assert retry_res.replayed is True
+        assert retry_res.tx_id == settle_res.tx_id
+        assert _snapshot_state(ledger, holds=("hold-r19-stay", "hold-r19-stay2", "hold-r19-deposit")) == snap_after_settle
+
+        # 3b. Re-submitting the SAME evidence for the SAME hold under a NEW caller op id & idem key
+        #     is idempotent by (hold_id, statement_digest, parties), returning the same ledger-derived tx_id.
+        retry_new_id = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="settle-hold-r19-stay-retry2",
+                envelope=_unsigned_hold_settle_env(
+                    hold_id="hold-r19-stay", amount=50_000_000, basis_digest=cosigned_dig
+                ),
+                evidence=[LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned)],
+            ),
+            idempotency_key="idem-settle-hold-r19-stay-retry2",
+        )
+        assert retry_new_id.status == "FINAL"
+        assert retry_new_id.replayed is True
+        assert retry_new_id.tx_id == settle_res.tx_id
         assert _snapshot_state(ledger, holds=("hold-r19-stay", "hold-r19-stay2", "hold-r19-deposit")) == snap_after_settle
 
         # 4. Evidence is NOT a ticket: reusing the SAME evidence (even with REVERSED att order!) to settle
@@ -372,7 +389,6 @@ def test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle(
         assert _snapshot_state(ledger, holds=("hold-r19-stay", "hold-r19-stay2", "hold-r19-deposit")) == snap_after_settle
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: Ruling 19 pinned-terms guard not yet enforced")
 def test_r19_guard_pinned_terms_exist_before_nonce(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -413,7 +429,6 @@ def test_r19_guard_pinned_terms_exist_before_nonce(
         assert set(seq._meta.nonces) == nonces_start  # noqa: SLF001
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: Ruling 19 declared-slot guard not yet enforced")
 def test_r19_guard_slot_declared_on_terms_before_nonce(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -451,7 +466,6 @@ def test_r19_guard_slot_declared_on_terms_before_nonce(
         assert set(seq._meta.nonces) == nonces_start  # noqa: SLF001
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: Ruling 19 exact payer/payee guard not yet enforced")
 def test_r19_guard_exact_payer_and_payee_before_nonce(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -522,7 +536,6 @@ def test_r19_guard_exact_payer_and_payee_before_nonce(
         _assert_replicas_conserve(ledger)
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: Ruling 19 audience guard on evidence settlement not yet implemented")
 def test_r19_guard_ledger_audience_before_nonce(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -619,7 +632,6 @@ def test_r19_guard_ledger_audience_before_nonce(
         _assert_replicas_conserve(ledger)
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: Ruling 19 lone obs.statement still records nonce")
 def test_r19_guard_lone_statement_records_no_nonce(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -683,7 +695,6 @@ def test_r19_guard_lone_statement_records_no_nonce(
         _assert_replicas_conserve(ledger)
 
 
-@pytest.mark.xfail(strict=True, reason="Part C TDD: Ruling 19 per-block writer_fence and idempotent pair reg not yet implemented")
 def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
     crypto_rig: SessionCryptoRig,
 ) -> None:
@@ -699,18 +710,15 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
         # Rebind Sam so Sam has an active writer_fence!
         st_sam = client.get_account_status("sam")
         new_kp = generate_sig_keypair(SUITE_SLH_DSA_128F)
-        new_kid = digest_text(digest("wwaa-poc/v1/key", new_kp.public_key))
         new_key_rec = validate(
             "key",
             {
                 "schema": "wwaa-poc/key/1",
-                "key_id": new_kid,
                 "suite_id": SUITE_SLH_DSA_128F,
                 "public_key": format_hex(new_kp.public_key),
-                "purpose": "delegate",
-                "owner_account_id": "sam",
             },
         )
+        new_kid = digest_text(record_digest("key", new_key_rec))
         fence_val = digest_text(digest("wwaa-poc/v1/client.rebind", b"r19-sam-fence-1"))
         rebind_body = validate(
             "client.rebind",
@@ -719,7 +727,6 @@ def test_r19_idempotent_pair_registration_and_per_block_writer_fence(
                 "account_id": "sam",
                 "expected_policy_epoch": "1",
                 "policy_epoch": "2",
-                "new_runtime_id": "nomad",
                 "new_delegate_key_id": new_kid,
                 "writer_fence": fence_val,
                 "predecessor_update_digest": None,

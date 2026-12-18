@@ -1144,7 +1144,48 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
         assert _snapshot_state(ledger) == snap_before_conflict
 
         # 4. Multi-sig obs.statement registration is idempotent by record digest across different op ids / idem keys.
-        subj = digest_text(digest("wwaa-poc/v1/terms", b"s14-obs"))
+        m_s14 = register_account_mandate(
+            crypto_rig,
+            ledger,
+            account_id="sam",
+            max_amount=500_000_000,
+            mandate_id="m-s14-obs",
+            operation_id="op-s14-m-obs",
+        )
+        rule_set = digest_text(digest("wwaa-poc/v1/terms", b"default:settle"))
+        t_s14, subj = _make_terms(
+            ledger.genesis,
+            holds=[
+                {
+                    "hold_id": "hold-s14-obs",
+                    "amount": "10000000",
+                    "release_rule_digest": rule_set,
+                    "max_hold_epochs": "24",
+                    "default_action": "settle",
+                    "settle_slot": "poc:completion",
+                }
+            ],
+            observation_slots=["poc:completion"],
+            tag="s14-obs",
+        )
+        assert (
+            client.submit_ledger_op(
+                LedgerOpRequest(
+                    operation_id="op-s14-open-obs",
+                    envelope=sign_wwap_envelope(
+                        crypto_rig,
+                        ledger.genesis,
+                        account_id="sam",
+                        payload_type="terms",
+                        payload=t_s14,
+                        operation_id="op-s14-open-obs",
+                        mandate_digest=m_s14,
+                    ),
+                ),
+                idempotency_key="idem-s14-open-obs",
+            ).status
+            == "FINAL"
+        )
         obs_env, _ = _sign_two_party_obs_statement(
             crypto_rig,
             ledger.genesis,
@@ -1160,14 +1201,14 @@ def test_s14_operation_ids_and_idempotency_keys_scoped_per_account_and_multisig_
             idempotency_key="idem-s14-obs-1",
         )
         assert o1.status in ("ACCEPTED", "FINAL")
-        snap_obs = _snapshot_state(ledger)
+        snap_obs = _snapshot_state(ledger, holds=("hold-s14-obs",))
         o2 = client.submit_ledger_op(
             LedgerOpRequest(operation_id="op-s14-obs-wrap-2", envelope=obs_env),
             idempotency_key="idem-s14-obs-2",
         )
         assert o2.status in ("ACCEPTED", "FINAL")
         assert o2.replayed is True
-        assert _snapshot_state(ledger) == snap_obs
+        assert _snapshot_state(ledger, holds=("hold-s14-obs",)) == snap_obs
 
 
 def test_s15_validator_refuses_proposal_with_altered_caller_tx_id_or_idem_key(
