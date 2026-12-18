@@ -241,6 +241,19 @@ def test_amount_pointer_must_name_display_string():
     assert "<field>_display" in result.detail and "/balances/0/live" in result.detail
 
 
+@pytest.mark.xfail(strict=True, reason="method-and-path markers are not parsed yet")
+def test_get_prefixed_node_route_is_accepted():
+    stack = clean_stack()
+    stack.page(
+        "turnover-oracle-app",
+        "/",
+        '<span data-wwaa-amount="400.000000 KNC" data-wwaa-node-route="GET /agent/v1/balances" '
+        'data-wwaa-node-pointer="/balances/0/live_display">400.000000 KNC</span>',
+    )
+    result = run_probe(stack, "amounts.node-values")
+    assert result.status == "PASS", result.detail
+
+
 def test_unmarked_current_style_page_is_not_run():
     stack = clean_stack()
     stack.page("turnover-oracle-app", "/", "<html><dd class='amount-value'>7.000000</dd></html>")
