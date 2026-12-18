@@ -33,21 +33,21 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-04 — A SQL journal and signed checkpoint blocks replace a native chain
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Build a post-quantum blockchain with three validators and two-of-three finalisation.
 - **Specification:** P0/P1 need no native chain (v5.3 p.71), the reference clearing design uses an ordinary SQL ledger (p.155), and a checkpoint sketch appears on p.464; common administrative control is discussed on p.241.
-- **Proof of concept:** A SQLite double-entry journal is planned as the book of record, with hash-linked checkpoint blocks signed by three local validator processes and issuer finality at two signatures.
+- **Proof of concept:** A SQLite double-entry journal is the book of record, with hash-linked checkpoint blocks signed by three local SLH-DSA-SHAKE-128s validator processes and issuer finality at two signatures; Act 1 stack acceptance is still in progress.
 - **Why:** The blocks demonstrate batching and checkpoint verification without claiming a public or Byzantine-fault-tolerant network.
-- **Evidence:** protocol/wwaa_ledger/ and tests/protocol/ledger/ (planned; M1)
+- **Evidence:** protocol/wwaa_ledger/, protocol/wwaa_services/ledger_node/, tests/protocol/journal/, and tests/protocol/ledger_service/
 
 ## POC-DEC-05 — History and OmniRoot commitments have distinct PoC roles
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Make OmniRoot the Merkle root of exchange and clearing events.
 - **Specification:** OmniRoot commits to visibility compartments (v5.3 p.242), while the checkpoint sketch separately names history root and size (p.464).
-- **Proof of concept:** The planned cumulative history_root covers events; omniroot borrows the p.242 encoding over ledger sub-state roots selected by the PoC, not actual visibility compartments.
+- **Proof of concept:** The cumulative history_root covers events; omniroot borrows the p.242 encoding over ledger sub-state roots selected by the PoC, not actual visibility compartments.
 - **Why:** Keeping two roots preserves the event history commitment while acknowledging that the draft's OmniRoot term has a different meaning.
-- **Evidence:** protocol/wwaa_ledger/ and tests/protocol/ledger/ (planned; M1); independent Merkle primitives exist in protocol/wwaa_verify2/merkle.py
+- **Evidence:** protocol/wwaa_ledger/checkpoint.py, tests/protocol/chain/, and protocol/wwaa_verify2/merkle.py
 
 ## POC-DEC-06 — Demurrage and hold names are labelled PoC extensions
 
@@ -123,21 +123,21 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-14 — The deterministic gate has three outcomes
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Verify drafts against a mandate and active epoch, returning ALLOW, DENY, or INDETERMINATE.
 - **Specification:** The three-state result is borrowed from RGT-012 (v5.3 pp.110-111); process separation is a proposed qualification in CLI-001 and CLI-003 (p.366), not a completed profile here.
-- **Proof of concept:** The gate and signer daemon are planned so only ALLOW reaches the signer and uncertainty stops execution.
+- **Proof of concept:** The deterministic gate and isolated signer daemon exist and run in the compose stack so only ALLOW reaches the signer and uncertainty stops execution; Act 1 stack acceptance is still in progress.
 - **Why:** An explicit unknown state avoids turning missing policy or watermark evidence into permission.
-- **Evidence:** gate and signer-call tests (planned; M1)
+- **Evidence:** protocol/wwaa_core/broker/, protocol/wwaa_services/agent_node/runtime/gate_runner.py, protocol/wwaa_services/isolated_signer/, tests/protocol/gate/, and tests/protocol/signer/
 
 ## POC-DEC-15 — Five memory classes use derived status and governed promotion
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Use State, Procedures, Invariants, Notes, and Episodes, marking inbound records believed=false.
 - **Specification:** The five classes and adjudicator-only promotion appear on v5.3 pp.85-87; Private, Mesh, and Public-advisory compartments are distinct (p.329), and the draft has no believed flag (p.47).
-- **Proof of concept:** Immutable revisions, event-derived status, Episode-only ingress, and adjudicator promotion are planned; Procedures promotion additionally needs cold-root approval.
+- **Proof of concept:** Immutable revisions, event-derived status, Episode-only ingress, and adjudicator promotion exist in the SPINE store; Procedures promotion additionally needs cold-root approval, and Act 2 stack workflows remain planned.
 - **Why:** Derived status and separate visibility terms avoid inventing a boolean the draft does not define.
-- **Evidence:** memory and promotion tests (planned; M1 and M2)
+- **Evidence:** protocol/wwaa_core/spine/ and tests/protocol/spine/; Act 2 promotion workflows (planned; M2)
 
 ## POC-DEC-16 — Mandates bound prompt-injection effects but do not solve injection
 
@@ -150,12 +150,12 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-17 — Key holders are isolated processes on one shared host
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Keep proposers and signing keys in separate processes, with signers reachable only over Unix sockets.
 - **Specification:** CLI-001 proposes process, credential, and IPC separation (v5.3 p.366); browser trust boundaries are discussed on p.330.
-- **Proof of concept:** Separate node, signer, and cold-device containers are planned; they still share one Docker daemon, kernel, and operator, with no hardware key store or qualified isolation boundary.
+- **Proof of concept:** Separate node, signer, and cold-device containers exist and run in compose; they still share one Docker daemon, kernel, and operator, with no hardware key store or qualified isolation boundary.
 - **Why:** Process and filesystem separation is inspectable in a local demo, but it does not remove common administrative control.
-- **Evidence:** image, socket, and reachability boundary tests (planned; M1); make smoke currently checks absence of protocol material from the app base image
+- **Evidence:** deploy/compose.protocol.yml, deploy/images/, make smoke, and make images-check; runtime stack acceptance pending
 
 ## POC-DEC-18 — The rival app demonstrates portability, not runtime independence
 
@@ -189,7 +189,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Call the guest app wwaaa-client, describe a conformance suite, and invite Mozilla review.
 - **Specification:** WWAAA names the draft's own edge application (v5.3 pp.326 and 366), and vendor examples carry no commitment (p.30); KNC naming is discussed on p.586.
-- **Proof of concept:** The brief's package name is retained for a planned untrusted UI only; no WWAAA profile, review relationship, or affiliation is claimed, and the README carries the no-affiliation statement.
+- **Proof of concept:** The brief's package name is retained for the untrusted guest UI (`apps/wwaaa_client/`) only; no WWAAA profile, review relationship, or affiliation is claimed, and the README carries the no-affiliation statement.
 - **Why:** Retaining a work-package name must not imply that the application implements the draft's named profile or has outside support.
 - **Evidence:** README.md and tools/docs_check.py
 
@@ -222,12 +222,12 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-25 — Three typed signer sockets replace one brief socket
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Expose one signer socket at a relative path with mode 0600.
 - **Specification:** CLI-001 proposes process, credential, and IPC separation without fixing this layout (v5.3 p.366).
-- **Proof of concept:** Delegate, adjudicator, and KEM sockets are planned on a named volume with mode 0660, distinct user IDs, and peer-user checks.
+- **Proof of concept:** Delegate, adjudicator, and KEM sockets run on a named volume with mode 0660, distinct user IDs, and peer-user checks.
 - **Why:** Typed sockets and peer checks separate key purposes while allowing the node and signer to run under different identities.
-- **Evidence:** socket topology and peer-identity tests (planned; M0 and M1)
+- **Evidence:** protocol/wwaa_services/isolated_signer/, deploy/compose.protocol.yml, and tests/protocol/signer/
 
 ## POC-DEC-26 — liboqs is mandatory and there is no fallback implementation
 
@@ -249,21 +249,21 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-28 — A read-only inspector and separate control page replace one dashboard
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Put the story and attack controls on one Tailwind or React dashboard at port 8080.
 - **Specification:** No specific frontend framework or port is required; approval and rendering trust boundaries are discussed on v5.3 pp.330 and 368.
-- **Proof of concept:** A GET-only inspector on 8080, demo controls on 8084, and server-rendered htmx pages are planned.
+- **Proof of concept:** A GET-only inspector on 8080, demo controls on 8084, and server-rendered htmx pages exist and run in compose; mobile and full-story audits remain planned for M5.
 - **Why:** Separating reads from mutations narrows the inspector's authority, and the vendored htmx approach avoids a Node toolchain and external browser requests.
-- **Evidence:** inspector, control-page, and mobile-layout tests (planned; M1 and M5)
+- **Evidence:** protocol/wwaa_services/inspector/, scenarios/control/, tests/protocol/inspector/, and tests/scenarios/control/
 
 ## POC-DEC-29 — Per-plane distributions replace the flat layout and host test run
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Use a flat repository, one root Dockerfile and compose file, and bare host pytest.
 - **Specification:** The draft leaves deployment process separation to implementations (v5.3 p.366); no repository layout is prescribed.
-- **Proof of concept:** The protocol, application, and harness trees follow the approved plan; three standalone applications and demo control exist on sample data, while the SDK, guest app, node services, and compose services are planned.
+- **Proof of concept:** The protocol, bridge, application, and harness trees follow the approved plan; four applications, the SDK, the protocol services, per-plane images, and compose files exist, while Act 1 stack acceptance and later milestones remain in progress.
 - **Why:** Separate distributions make imports and installed capabilities inspectable and keep application tests away from protocol code.
-- **Evidence:** Makefile, deploy/base/Dockerfile, tools/wp_check.py, apps/, and scenarios/ exist; sdk/, the guest app, and compose services (planned; M0 and M1)
+- **Evidence:** Makefile, deploy/base/Dockerfile, deploy/images/, docker-compose.yml, sdk/wwaa_app_sdk/, apps/, protocol/, scenarios/, and tools/wp_check.py
 
 ## POC-DEC-30 — A static access code is not person-bound access
 
@@ -276,12 +276,12 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-31 — PoC operation stages do not reproduce the draft's payment states
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Use SETTLED and REFUNDED_BREACH as the visible clearing outcomes.
 - **Specification:** The draft distinguishes states including CAPTURE_PENDING, CAPTURED, and UNKNOWN (v5.3 p.275); the PoC also uses its frozen generic operation-stage registry.
-- **Proof of concept:** The planned operation registry retains the brief's outcome labels for the demo and maps reconciliation explicitly rather than claiming the draft's complete state machine.
+- **Proof of concept:** The operation-stage registry retains the brief's outcome labels for the demo and maps reconciliation explicitly rather than claiming the draft's complete state machine.
 - **Why:** The scenario needs a small closed vocabulary, but its labels must not be mistaken for full v5.3 payment semantics.
-- **Evidence:** operation-stage and lost-acknowledgement tests (planned; M1)
+- **Evidence:** protocol/wwaa_core/errors.py and tests/protocol/contracts/
 
 ## POC-DEC-32 — An iterated index and anchored integers replace closed-form shares
 

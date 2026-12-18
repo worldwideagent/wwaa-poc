@@ -40,6 +40,9 @@ else:
     print(json.dumps({"default_routes": rows}))
 '''
 
+# Container HTTP reads. A caller waiting on a ledger block passes "timeout".
+READ_TIMEOUT_SECONDS = 3.0
+
 HTTP = r'''# probe: http
 import json, os, sys, urllib.error, urllib.request
 request = json.load(sys.stdin)
@@ -54,9 +57,18 @@ data = body.encode("utf-8") if isinstance(body, str) else None
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, response_headers, newurl):
         return None
+# Ordinary reads stay at 3 s. Clock advance passes a longer timeout because
+# the POST is a ledger block, not a read.
+raw_timeout = request.get("timeout", %(read_timeout)s)
+try:
+    timeout = float(raw_timeout)
+except (TypeError, ValueError):
+    timeout = %(read_timeout)s
+if isinstance(raw_timeout, bool) or timeout != timeout or timeout <= 0.0 or timeout == float("inf"):
+    timeout = %(read_timeout)s
 req = urllib.request.Request(request["url"], data=data, headers=headers, method=request.get("method", "GET"))
 try:
-    with urllib.request.build_opener(NoRedirect()).open(req, timeout=3.0) as response:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as response:
         raw = response.read(4194305)
         answer = {"status": response.status, "headers": {k.lower(): v for k, v in response.headers.items()},
                   "body": raw.decode("utf-8", "replace"), "too_large": len(raw) > 4194304}
@@ -67,7 +79,7 @@ except urllib.error.HTTPError as exc:
 except (OSError, urllib.error.URLError) as exc:
     answer = {"status": 0, "error": type(exc).__name__, "headers": {}, "body": ""}
 print(json.dumps(answer, sort_keys=True))
-'''
+''' % {"read_timeout": READ_TIMEOUT_SECONDS}
 
 TOKEN_READ = r'''# probe: token-read
 import json, os
