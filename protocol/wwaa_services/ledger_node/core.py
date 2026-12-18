@@ -292,10 +292,14 @@ class InProcessLedger:
 
     def stop_validator(self, validator_id: str) -> None:
         """Simulate stopping ``validator_id`` (its transport refuses connections)."""
+        if self._sequencer is not None:
+            self._sequencer.wait_for_final_delivery(timeout=15.0)
         self._validator_transports[validator_id].online = False
 
     def start_validator(self, validator_id: str) -> None:
         """Restore reachability for ``validator_id``."""
+        if self._sequencer is not None:
+            self._sequencer.wait_for_final_delivery(timeout=15.0)
         self._validator_transports[validator_id].online = True
 
     def retry_pending(self, *, wait_ms: int | None = None) -> FinalizedCheckpoint | None:
