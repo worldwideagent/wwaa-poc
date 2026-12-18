@@ -151,13 +151,22 @@ def recheck_gated_send(
     signer_delegate_key_id: str | None,
     signer_policy_epoch: int,
     delegate_bindings: Mapping[str, str | frozenset[str]] | None = None,
+    ledger_issuer: str | None = None,
 ) -> list[ReasonCode]:
-    """Stateless pre-signing re-check for a gated outbound WWAP send (Ruling 14).
+    """Stateless pre-signing re-check for a gated outbound WWAP send (Ruling 14, 16, 19).
 
-    Takes no caller-asserted amount, action kind, or ledger clock. Returns a
-    list of ``ReasonCode`` failures; an empty list means every check passed and
-    the signer may sign ``signed_context``. Fails closed on any unexpected
-    exception.
+    Takes no caller-asserted amount, action kind, or ledger clock. When
+    ``ledger_issuer`` is supplied (the genesis ledger issuer pinned by the
+    signer), every ``AudienceRule.LEDGER`` record must have
+    ``signed_context["audience"] == ledger_issuer`` (otherwise refused with
+    ``RECIPIENT_NOT_ALLOWED``, or ``VERIFICATION_UNAVAILABLE`` if empty). When
+    ``ledger_issuer`` is ``None`` (caller did not pass a genesis issuer), this
+    function requires a non-empty audience while ``evaluate()`` and the signer's
+    genesis pin enforce exact equality with the genesis ledger issuer.
+
+    Returns a list of ``ReasonCode`` failures; an empty list means every check
+    passed and the signer may sign ``signed_context``. Fails closed on any
+    unexpected exception.
     """
     try:
         return _recheck_gated_send_inner(
@@ -172,6 +181,7 @@ def recheck_gated_send(
             signer_delegate_key_id=signer_delegate_key_id,
             signer_policy_epoch=signer_policy_epoch,
             delegate_bindings=delegate_bindings,
+            ledger_issuer=ledger_issuer,
         )
     except Exception:
         return [ReasonCode.VERIFICATION_UNAVAILABLE]
@@ -190,6 +200,7 @@ def _recheck_gated_send_inner(
     signer_delegate_key_id: str | None,
     signer_policy_epoch: int,
     delegate_bindings: Mapping[str, str | frozenset[str]] | None,
+    ledger_issuer: str | None,
 ) -> list[ReasonCode]:
     reasons: list[ReasonCode] = []
 
@@ -319,7 +330,12 @@ def _recheck_gated_send_inner(
                     if validated_ctx["audience"] != validated_intent["recipient_authority_id"]:
                         _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
                 elif aud_rule is AudienceRule.LEDGER:
-                    if not validated_ctx["audience"]:
+                    if ledger_issuer is not None:
+                        if not isinstance(ledger_issuer, str) or not ledger_issuer:
+                            _append_unique(reasons, ReasonCode.VERIFICATION_UNAVAILABLE)
+                        elif validated_ctx["audience"] != ledger_issuer:
+                            _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
+                    elif not validated_ctx["audience"]:
                         _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
 
     # 8. Verify signer_delegate_key_id exists in public_keys and matches hot-delegate suite.
@@ -1015,6 +1031,11 @@ def _check_unsigned_child_mandate(
     if leaf_mandate is None:
         return validated_child
 
+    if signer_key_id is not None:
+        leaf_dkid = leaf_mandate.get("delegate_key_id")
+        if isinstance(leaf_dkid, str) and leaf_dkid and leaf_dkid != signer_key_id:
+            _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
+
     child_digest = mandate_digest(validated_child)
     caps_by_digest = per_action_limits or {}
     parent_caps = caps_by_digest.get(leaf_digest) if leaf_digest is not None else None
@@ -1103,6 +1124,9 @@ def _check_stateless_mandate_chain(
                 _append_unique(reasons, code)
             if sig_block["ctx"]["authority_id"] != parent_body["delegate_id"]:
                 _append_unique(reasons, ReasonCode.PRINCIPAL_MISMATCH)
+            parent_dkid = parent_body.get("delegate_key_id")
+            if isinstance(parent_dkid, str) and parent_dkid and parent_dkid != sig_key_id:
+                _append_unique(reasons, ReasonCode.KEY_NOT_IN_KEYSET)
             key_rec = public_keys.get(sig_key_id)
             if key_rec is None:
                 _append_unique(reasons, ReasonCode.VERIFICATION_UNAVAILABLE)
