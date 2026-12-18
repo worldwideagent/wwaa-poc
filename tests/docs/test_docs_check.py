@@ -324,3 +324,58 @@ def test_ruling22_unissued_content_ids_limitation_required(document_repo: Path) 
         "or `dispute_policy_digest` values that are not node-issued through `POST /app-schemas` (ruling 22).\n",
     )
     assert docs_check.check_repository(document_repo).ok
+
+
+def test_limitations_stale_stack_claims_caught(document_repo: Path) -> None:
+    (document_repo / "protocol/wwaa_services/agent_node/runtime").mkdir(parents=True)
+    (document_repo / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").write_text("", encoding="utf-8")
+    (document_repo / "protocol/wwaa_services/isolated_signer").mkdir(parents=True)
+    (document_repo / "deploy").mkdir(parents=True)
+    (document_repo / "deploy/compose.apps.yml").write_text("{}", encoding="utf-8")
+
+    limitations = document_repo / "LIMITATIONS_AND_RECONCILIATION.md"
+    limitations.write_text(
+        "# Limitations\n\nPOC-DEC-01.\n"
+        "The applications are not connected to a node; no gate or signer daemon exists.\n",
+        encoding="utf-8",
+    )
+
+    report = docs_check.check_repository(document_repo)
+    assert not report.ok
+    assert any("not connected to a node" in error for error in report.errors)
+    assert any("no gate or signer daemon exists" in error for error in report.errors)
+
+    limitations.write_text(
+        "# Limitations\n\nPOC-DEC-01.\n"
+        "The compose stack connects apps to real nodes with a deterministic gate and isolated signers; "
+        "Act 1 acceptance has not yet passed.\n",
+        encoding="utf-8",
+    )
+    assert docs_check.check_repository(document_repo).ok
+
+
+def test_limitations_ruling22_23_and_web_disclosures_required(document_repo: Path) -> None:
+    (document_repo / "mk/0D.mk").write_text("web:\n\t@true\ndown:\n\t@true\n", encoding="utf-8")
+    rulings = document_repo / "docs/design/RULINGS.md"
+    rulings.parent.mkdir(parents=True, exist_ok=True)
+    rulings.write_text(
+        "22. The story's budget of nine blocks is a target, not an acceptance gate.\n"
+        "23. Who releases the refundable hold: the payee only.\n",
+        encoding="utf-8",
+    )
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any("docker inspect" in error for error in missing_report.errors)
+    assert any("make down VOLUMES=1" in error for error in missing_report.errors)
+    assert any("nine-block" in error for error in missing_report.errors)
+    assert any("payee alone" in error for error in missing_report.errors)
+
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- `make web` passes a random per-run hooks token as container environment, visible to `docker inspect`.\n"
+        "- Resetting the demo needs `make down VOLUMES=1` because genesis records the hooks switch.\n"
+        "- The nine-block budget is a target, not an acceptance gate; blocks are counted (ruling 22).\n"
+        "- Before the refundable hold's time limit, the payee alone releases it via `HOLD_RELEASE` (ruling 23).\n",
+    )
+    assert docs_check.check_repository(document_repo).ok

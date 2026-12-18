@@ -378,11 +378,43 @@ def _check_addresses_and_paths(documents: Mapping[str, str], errors: List[str]) 
 def _check_ruling_disclosures(
     documents: Mapping[str, str], root: Path, errors: List[str]
 ) -> None:
+    limitations = " ".join(documents.get("LIMITATIONS_AND_RECONCILIATION.md", "").split()).lower()
+    targets = _make_targets(root)
+    if "web" in targets:
+        if not ("make web" in limitations and "docker inspect" in limitations and "token" in limitations):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing disclosure that `make web` passes a per-run "
+                "hooks token as container environment visible to `docker inspect`"
+            )
+        if not ("make down volumes=1" in limitations and "genesis" in limitations):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing disclosure that resetting the demo or "
+                "changing the hooks switch needs `make down VOLUMES=1` because genesis records it"
+            )
+
+    has_live_stack = (
+        (root / "protocol/wwaa_services/agent_node/runtime/gate_runner.py").is_file()
+        and (root / "protocol/wwaa_services/isolated_signer").is_dir()
+        and (root / "deploy/compose.apps.yml").is_file()
+    )
+    if has_live_stack:
+        stale_limitations = (
+            "not connected to a node",
+            "no gate or signer daemon exists",
+            "sql journal plus local two-of-three signed checkpoint blocks and issuer finality are planned",
+            "discovery, quote, gate, durable recovery, applications, and ledger integration are planned",
+        )
+        for phrase in stale_limitations:
+            if phrase in limitations:
+                errors.append(
+                    "LIMITATIONS_AND_RECONCILIATION.md: stale claim contradicted by the compose stack: %s"
+                    % phrase
+                )
+
     rulings_path = root / "docs/design/RULINGS.md"
     if not rulings_path.is_file():
         return
     rulings = " ".join(rulings_path.read_text(encoding="utf-8").split()).lower()
-    limitations = " ".join(documents.get("LIMITATIONS_AND_RECONCILIATION.md", "").split()).lower()
     if "per-deal recipient" in rulings:
         has_recipients = "per-deal" in limitations and (
             "every genesis peer" in limitations or "all genesis peers" in limitations
@@ -408,6 +440,26 @@ def _check_ruling_disclosures(
             errors.append(
                 "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that rule, predicate, "
                 "and dispute digests are not yet checked as node-issued"
+            )
+    if "nine blocks is a target" in rulings:
+        if not (
+            ("nine-block" in limitations or "nine blocks" in limitations)
+            and "target" in limitations
+            and ("counted" in limitations or "not an acceptance gate" in limitations or "not a gate" in limitations)
+        ):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that the nine-block "
+                "budget is a target, not a gate (blocks are counted)"
+            )
+    if "who releases the refundable hold" in rulings:
+        if not (
+            "payee" in limitations
+            and "hold_release" in limitations
+            and ("time limit" in limitations or "hold's time limit" in limitations)
+        ):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 23 disclosure that the payee alone "
+                "releases the refundable hold before its time limit"
             )
 
 
