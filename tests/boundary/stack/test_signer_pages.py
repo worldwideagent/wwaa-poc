@@ -288,6 +288,49 @@ def test_same_origin_root_redirect_is_not_an_http_error():
     assert "returned HTTP 303" not in result.detail
 
 
+def test_same_origin_redirect_target_is_crawled():
+    stack = clean_stack()
+    port = stack.ports["wwaaa-client-app"]
+    stack.access.pages[port]["/"] = (303, {"location": "/search", "content-type": "text/html"}, "")
+    stack.page(
+        "wwaaa-client-app",
+        "/search",
+        "<html><link rel='stylesheet' href='https://evil.invalid/x.css'></html>",
+    )
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "/search" in result.detail
+
+
+def test_same_origin_redirect_to_clean_page_passes():
+    stack = clean_stack()
+    port = stack.ports["wwaaa-client-app"]
+    stack.access.pages[port]["/"] = (303, {"location": "/search", "content-type": "text/html"}, "")
+    stack.page("wwaaa-client-app", "/search", "<html><main>ok</main></html>")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "PASS", result.detail
+
+
+def test_cross_origin_redirect_names_the_other_origin():
+    stack = clean_stack()
+    port = stack.ports["wwaaa-client-app"]
+    stack.access.pages[port]["/"] = (
+        303, {"location": "http://foreign.invalid/", "content-type": "text/html"}, ""
+    )
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "FAIL"
+    assert "redirects to other origin" in result.detail
+
+
+def test_redirect_loop_ends_within_the_page_limit():
+    stack = clean_stack()
+    port = stack.ports["wwaaa-client-app"]
+    stack.access.pages[port]["/"] = (303, {"location": "/a", "content-type": "text/html"}, "")
+    stack.access.pages[port]["/a"] = (303, {"location": "/", "content-type": "text/html"}, "")
+    result = run_probe(stack, "pages.same-origin")
+    assert result.status == "PASS", result.detail
+
+
 def test_cross_origin_redirect_is_other_origin():
     stack = clean_stack()
     port = stack.ports["wwaaa-client-app"]

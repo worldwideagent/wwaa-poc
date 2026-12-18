@@ -214,7 +214,9 @@ def crawl(
                 result.problems.append("%s redirect without Location" % path)
             else:
                 destination = local_path(location, path, origin, aliases)
-                if destination is not None and destination not in seen and destination not in queue:
+                if destination is None:
+                    result.problems.append("%s redirects to other origin %s" % (path, location))
+                elif destination not in seen and destination not in queue:
                     queue.append(destination)
             continue
         if response.status != 200:
