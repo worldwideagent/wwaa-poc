@@ -42,7 +42,7 @@
         {% for posting in earnings.postings %}
           <div>
             <dt>{{ posting.label }} · {{ posting.state }}</dt>
-            <dd>{% if posting.amount %}{{ amount(posting.amount) }}{% else %}Display string not supplied by node{% endif %}</dd>
+            <dd>{{ amount(posting.amount) }}</dd>
           </div>
         {% endfor %}
       </dl>

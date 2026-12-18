@@ -46,6 +46,7 @@ from wwaa_core.types.model import (
 
 _CLASSES = ("STATE", "PROCEDURES", "INVARIANTS", "NOTES", "EPISODES")
 _COMPARTMENTS = ("PRIVATE", "MESH", "PUBLIC_ADVISORY")
+GENESIS_SEEDED = "GENESIS_SEEDED"
 _EVENTS = (
     "REVISION_APPENDED",
     "EVALUATED",
@@ -59,7 +60,7 @@ _EVENTS = (
     "BOM_DECLARED",
     "CHECKPOINT_ISSUED",
     "IMPORTED",
-    "GENESIS_SEEDED",
+    GENESIS_SEEDED,
 )
 _REVISION_STATUS = (
     "CAPTURED",
@@ -67,7 +68,7 @@ _REVISION_STATUS = (
     "PROMOTED",
     "REJECTED",
     "SUPERSEDED",
-    "GENESIS_SEEDED",
+    GENESIS_SEEDED,
 )
 _REV_ID_PATTERN = r"^(?:[a-z0-9][a-z0-9._:-]{0,127}|s512:[0-9a-f]{128})$"
 _APPROVALS = (
@@ -208,7 +209,7 @@ class MemoryEvent(Record):
         if (obj["prev_digest"] is None) != (position == 1):
             raise SchemaError("spine.memory_event.prev_digest", "only position 1 has a null predecessor")
         present = [name for name in ("genesis_digest", "seed_index") if name in obj]
-        if obj["event_type"] == "GENESIS_SEEDED":
+        if obj["event_type"] == GENESIS_SEEDED:
             if len(present) != 2:
                 raise SchemaError(
                     "spine.memory_event",
@@ -227,7 +228,7 @@ def genesis_seeded_event_example() -> dict[str, Any]:
     return ex(
         "spine.memory_event",
         position="1",
-        event_type="GENESIS_SEEDED",
+        event_type=GENESIS_SEEDED,
         subject_rev=D(90),
         decision_id=None,
         prev_digest=None,
@@ -427,3 +428,15 @@ class ModuleProcedure(Record):
     def check(obj: dict[str, Any]) -> None:
         if parse_index(obj["revision"]) < 1:
             raise SchemaError("module.procedure.revision", "revision counts from 1")
+
+
+__all__ = [
+    "GENESIS_SEEDED",
+    "MemoryEvent",
+    "ModuleProcedure",
+    "OwnerApproval",
+    "PromotionDecision",
+    "SpineBom",
+    "SpineRevision",
+    "genesis_seeded_event_example",
+]
