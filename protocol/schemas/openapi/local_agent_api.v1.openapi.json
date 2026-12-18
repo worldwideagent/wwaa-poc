@@ -1269,6 +1269,20 @@
       },
       "DisputeNoticeProjection": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "payee_receives_limit": [
+            "payee_receives_limit_display"
+          ],
+          "payer_receives_limit": [
+            "payer_receives_limit_display"
+          ],
+          "proposed_payee_amount": [
+            "proposed_payee_amount_display"
+          ],
+          "proposed_payer_amount": [
+            "proposed_payer_amount_display"
+          ]
+        },
         "description": "Structured dispute projection carried on ``notice.dispute`` events.",
         "properties": {
           "alleged_rule": {
@@ -1331,6 +1345,110 @@
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Hold Id",
             "type": "string"
+          },
+          "payee_receives_limit": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most the payee can receive from this hold under the pinned terms.",
+            "title": "Payee Receives Limit"
+          },
+          "payee_receives_limit_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Payee Receives Limit Display"
+          },
+          "payer_receives_limit": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most the payer can receive from this hold under the pinned terms.",
+            "title": "Payer Receives Limit"
+          },
+          "payer_receives_limit_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Payer Receives Limit Display"
+          },
+          "proposed_payee_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Amount the proposed disposition gives the payee.",
+            "title": "Proposed Payee Amount"
+          },
+          "proposed_payee_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Proposed Payee Amount Display"
+          },
+          "proposed_payer_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Amount the proposed disposition gives the payer.",
+            "title": "Proposed Payer Amount"
+          },
+          "proposed_payer_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Proposed Payer Amount Display"
           },
           "state": {
             "enum": [
@@ -1579,6 +1697,120 @@
           }
         },
         "title": "DraftProposedParams",
+        "type": "object"
+      },
+      "EarningsPayeeTotal": {
+        "additionalProperties": false,
+        "description": "Cumulative settled-allocation credit for one payee and role.",
+        "properties": {
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
+            "type": "string"
+          },
+          "payee_account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Payee Account Id",
+            "type": "string"
+          },
+          "role_label": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Label"
+          }
+        },
+        "required": [
+          "payee_account_id",
+          "amount",
+          "amount_display"
+        ],
+        "title": "EarningsPayeeTotal",
+        "type": "object"
+      },
+      "EarningsResponse": {
+        "additionalProperties": false,
+        "dependentRequired": {
+          "commons_demurrage": [
+            "commons_demurrage_display"
+          ]
+        },
+        "description": "Cumulative per-payee credits across settled allocations at this watermark.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "commons_demurrage": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Commons demurrage total across those settlements, when it is not a payee leg.",
+            "title": "Commons Demurrage"
+          },
+          "commons_demurrage_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Commons Demurrage Display"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "payees": {
+            "items": {
+              "$ref": "#/components/schemas/EarningsPayeeTotal"
+            },
+            "title": "Payees",
+            "type": "array"
+          },
+          "watermark": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Watermark",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "watermark",
+          "asset_id",
+          "exponent"
+        ],
+        "title": "EarningsResponse",
         "type": "object"
       },
       "EpisodeIngestRequest": {
@@ -3168,6 +3400,17 @@
       },
       "PinnedTermsResponse": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "carry_buffer_total": [
+            "carry_buffer_total_display"
+          ],
+          "refundable_hold_principal": [
+            "refundable_hold_principal_display"
+          ],
+          "seller_lien": [
+            "seller_lien_display"
+          ]
+        },
         "description": "Canonical pinned terms returned by the node with its term_cid and totals.",
         "properties": {
           "all_in_total": {
@@ -3175,6 +3418,32 @@
           },
           "app_terms": {
             "$ref": "#/components/schemas/AppTermsObject"
+          },
+          "carry_buffer_total": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sum of hold-preview carry buffers for these pinned terms.",
+            "title": "Carry Buffer Total"
+          },
+          "carry_buffer_total_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Carry Buffer Total Display"
           },
           "hash_suite": {
             "const": "shake256-512",
@@ -3191,6 +3460,58 @@
           },
           "protocol_terms": {
             "$ref": "#/components/schemas/PinnedProtocolTermsView"
+          },
+          "refundable_hold_principal": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Principal of the hold line that releases back to the payer.",
+            "title": "Refundable Hold Principal"
+          },
+          "refundable_hold_principal_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Refundable Hold Principal Display"
+          },
+          "seller_lien": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Total seller carry lien for these pinned terms, when the node has computed one.",
+            "title": "Seller Lien"
+          },
+          "seller_lien_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Seller Lien Display"
           },
           "signed": {
             "default": true,
@@ -4069,6 +4390,11 @@
       },
       "RoyaltySplitWeight": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "per_use_amount": [
+            "per_use_amount_display"
+          ]
+        },
         "description": "One beneficiary split weight in basis points as an integer string.",
         "properties": {
           "basis_points": {
@@ -4080,6 +4406,32 @@
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Payee Account Id",
             "type": "string"
+          },
+          "per_use_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This row's per-use share of the pinned module fee.",
+            "title": "Per Use Amount"
+          },
+          "per_use_amount_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.391598 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Per Use Amount Display"
           },
           "role_label": {
             "anyOf": [
@@ -4392,7 +4744,8 @@
               "PROMOTED",
               "REJECTED",
               "WITHDRAWN",
-              "STALE"
+              "STALE",
+              "GENESIS_SEEDED"
             ],
             "title": "Status",
             "type": "string"
@@ -5936,6 +6289,86 @@
         },
         "summary": "Submit Draft",
         "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/earnings": {
+      "get": {
+        "description": "Cumulative per-payee credits across settled allocations.",
+        "operationId": "get_earnings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EarningsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Earnings",
+        "x-wwaa-capability": "read"
       }
     },
     "/agent/v1/events": {
@@ -7973,7 +8406,8 @@
                     "PROMOTED",
                     "REJECTED",
                     "WITHDRAWN",
-                    "STALE"
+                    "STALE",
+                    "GENESIS_SEEDED"
                   ],
                   "type": "string"
                 },

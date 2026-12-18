@@ -27,6 +27,7 @@ from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
     ACT1_DEFAULT_PROTOCOL_TERMS,
     ACT1_FINALITY_BASIS,
+    ACT1_GENESIS_REVISION_DIGEST,
     ACT1_HOLD_PREVIEWS,
     ACT1_HOLD_PRIMARY_ID,
     ACT1_HOLD_SECONDARY_ID,
@@ -62,6 +63,7 @@ from tests.stubnode.act1 import (
     ACT1_TERM_CID,
     ACT1_TOTAL_LOCKED,
     ACT2_ALLOCATION_DIGEST,
+    ACT2_COMMONS_DEMURRAGE,
     ACT2_ROYALTY_POLICY_DIGEST,
     FIXTURE_ASSET_EXPONENT,
     FIXTURE_ASSET_ID,
@@ -69,6 +71,7 @@ from tests.stubnode.act1 import (
     StubPersona,
     act1_allocation,
     act1_bom_manifest,
+    act1_pinned_aggregates,
     act2_allocation,
     act2_royalty_policy,
     fixture_digest,
@@ -434,6 +437,25 @@ class StubNode:
             },
             "hold_previews": copy.deepcopy(ACT1_HOLD_PREVIEWS),
             "signed": True,
+            **act1_pinned_aggregates(),
+        }
+        self._revisions[ACT1_GENESIS_REVISION_DIGEST] = {
+            "revision_digest": ACT1_GENESIS_REVISION_DIGEST,
+            "object_id": "proc-genesis-seed",
+            "spine_class": "PROCEDURES",
+            "compartment": "PRIVATE",
+            "purpose": "poc:genesis",
+            "author_principal": self._account_id,
+            "status": "GENESIS_SEEDED",
+            "source_label": "node:verified_local",
+            "license_digest": None,
+            "supersedes": None,
+            "valid_from": "0",
+            "valid_to": None,
+            "observed_at": "0",
+            "recorded_at": "0",
+            "payload_digest": fixture_digest(0x67),
+            "payload": {},
         }
         self._approvals[ACT1_MANDATE_APPROVAL_DIGEST] = {
             "approval_request_digest": ACT1_MANDATE_APPROVAL_DIGEST,
@@ -542,11 +564,30 @@ class StubNode:
         dispute_copy: dict[str, Any] | None = None
         if dispute is not None:
             dispute_copy = copy.deepcopy(dispute)
+            asset_id = dispute_copy.get("asset_id", FIXTURE_ASSET_ID)
             if "disputed_amount" in dispute_copy and "disputed_amount_display" not in dispute_copy:
                 dispute_copy["disputed_amount_display"] = format_stub_display(
                     dispute_copy["disputed_amount"],
-                    dispute_copy.get("asset_id", FIXTURE_ASSET_ID),
+                    asset_id,
                 )
+            principal = {
+                ACT1_HOLD_PRIMARY_ID: ACT1_PRIMARY_PRINCIPAL,
+                ACT1_HOLD_SECONDARY_ID: ACT1_SECONDARY_PRINCIPAL,
+            }.get(dispute_copy.get("hold_id"))
+            if principal is not None:
+                dispute_copy.setdefault("payer_receives_limit", principal)
+                dispute_copy.setdefault("payee_receives_limit", principal)
+            for amount_key in (
+                "payer_receives_limit",
+                "payee_receives_limit",
+                "proposed_payer_amount",
+                "proposed_payee_amount",
+            ):
+                if dispute_copy.get(amount_key) is not None and f"{amount_key}_display" not in dispute_copy:
+                    dispute_copy[f"{amount_key}_display"] = format_stub_display(
+                        dispute_copy[amount_key],
+                        asset_id,
+                    )
         event: dict[str, Any] = {
             "seq": str(self._seq),
             "event_id": f"evt-{self._seq}",
@@ -846,6 +887,47 @@ class StubNode:
             )
         return caller, None
 
+    def _earnings_body(self) -> dict[str, Any]:
+        """Sum finalized allocations whose royalty policy this node has registered."""
+        totals: dict[tuple[str, str | None], int] = {}
+        order: list[tuple[str, str | None]] = []
+        include_demurrage = False
+        for allocation in self._allocations.values():
+            if allocation.get("finalized") is not True:
+                continue
+            if allocation.get("royalty_policy_digest") not in self._royalty_policies:
+                continue
+            if allocation.get("allocation_digest") == ACT2_ALLOCATION_DIGEST:
+                include_demurrage = True
+            for leg in allocation.get("legs", []):
+                key = (leg["payee_account_id"], leg.get("role_label"))
+                if key not in totals:
+                    order.append(key)
+                    totals[key] = 0
+                totals[key] += int(leg["amount"])
+        payees: list[dict[str, Any]] = []
+        for payee_account_id, role_label in order:
+            amount = str(totals[(payee_account_id, role_label)])
+            row: dict[str, Any] = {
+                "payee_account_id": payee_account_id,
+                "amount": amount,
+                "amount_display": format_stub_display(amount),
+            }
+            if role_label is not None:
+                row["role_label"] = role_label
+            payees.append(row)
+        body: dict[str, Any] = {
+            "account_id": self._account_id,
+            "watermark": self._watermark,
+            "asset_id": FIXTURE_ASSET_ID,
+            "exponent": FIXTURE_ASSET_EXPONENT,
+            "payees": payees,
+        }
+        if include_demurrage:
+            body["commons_demurrage"] = ACT2_COMMONS_DEMURRAGE
+            body["commons_demurrage_display"] = format_stub_display(ACT2_COMMONS_DEMURRAGE)
+        return body
+
     def _dispatch(
         self,
         matched: MatchedOperation,
@@ -893,6 +975,9 @@ class StubNode:
                 "watermark": self._watermark,
                 "balances": copy.deepcopy(self._balances),
             }, json_hdr
+
+        if op == "get_earnings":
+            return 200, self._earnings_body(), json_hdr
 
         if op == "list_holds":
             return 200, {
@@ -994,6 +1079,15 @@ class StubNode:
                 "hold_previews": previews,
                 "signed": True,
             }
+            if is_act1_default:
+                pinned.update(act1_pinned_aggregates(asset_id))
+            else:
+                carry_total = 0
+                for preview in previews:
+                    carry_total += int(preview["carry_amount"])
+                carry_text = str(carry_total)
+                pinned["carry_buffer_total"] = carry_text
+                pinned["carry_buffer_total_display"] = format_stub_display(carry_text, asset_id)
             self._terms[term_cid] = pinned
             return 201, copy.deepcopy(pinned), json_hdr
 

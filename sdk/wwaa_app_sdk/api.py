@@ -27,6 +27,7 @@ from wwaa_app_sdk.models import (
     BundleResponse,
     DraftDecisionResponse,
     DraftIntentRequest,
+    EarningsResponse,
     EpisodeIngestRequest,
     EpisodeIngestResponse,
     EventFeedResponse,
@@ -63,6 +64,7 @@ OPERATIONS: dict[str, tuple[str, str, str]] = {
     'list_bundle_imports': ('GET', '/agent/v1/bundles/imports', 'read'),
     'get_bundle': ('GET', '/agent/v1/bundles/{bundle_id}', 'read'),
     'submit_draft': ('POST', '/agent/v1/drafts', 'draft'),
+    'get_earnings': ('GET', '/agent/v1/earnings', 'read'),
     'get_events': ('GET', '/agent/v1/events', 'read'),
     'get_health': ('GET', '/agent/v1/health', 'read'),
     'list_holds': ('GET', '/agent/v1/holds', 'read'),
@@ -299,6 +301,24 @@ class GeneratedApi:
             json_body=payload,
         )
         return DraftDecisionResponse.model_validate(response.json())
+
+    def get_earnings(
+        self,
+    ) -> EarningsResponse:
+        """Call ``GET /agent/v1/earnings`` (capability: ``read``)."""
+        path = '/agent/v1/earnings'
+        query = None
+        headers = None
+        payload = None
+        response = self._send(
+            'GET',
+            path,
+            expected_statuses=(200,),
+            params=query,
+            headers=headers,
+            json_body=payload,
+        )
+        return EarningsResponse.model_validate(response.json())
 
     def get_events(
         self,
@@ -658,7 +678,7 @@ class GeneratedApi:
         *,
         spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES', 'EPISODES'] | None = None,
         object_id: str | None = None,
-        status: Literal['CAPTURED', 'EVALUATED', 'PROMOTED', 'REJECTED', 'WITHDRAWN', 'STALE'] | None = None,
+        status: Literal['CAPTURED', 'EVALUATED', 'PROMOTED', 'REJECTED', 'WITHDRAWN', 'STALE', 'GENESIS_SEEDED'] | None = None,
         as_of_valid: str | None = None,
         as_of_observed: str | None = None,
         as_of_recorded: str | None = None,

@@ -425,7 +425,8 @@
               "PROMOTED",
               "REJECTED",
               "WITHDRAWN",
-              "STALE"
+              "STALE",
+              "GENESIS_SEEDED"
             ],
             "title": "Status",
             "type": "string"
@@ -482,6 +483,32 @@
             },
             "title": "Boms",
             "type": "array"
+          },
+          "memory_chain_head": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Digest of the latest hash-chained memory event, when the store has one.",
+            "title": "Memory Chain Head"
+          },
+          "memory_chain_position": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Position of that memory event as a canonical index string.",
+            "title": "Memory Chain Position"
           },
           "node_id": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",

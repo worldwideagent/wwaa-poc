@@ -30,6 +30,7 @@ from wwaa_app_sdk.models import (
     BundleResponse,
     DraftDecisionResponse,
     DraftIntentRequest,
+    EarningsResponse,
     EpisodeIngestRequest,
     EpisodeIngestResponse,
     EventFeedResponse,
@@ -136,6 +137,10 @@ class AgentClient:
     def get_balances(self) -> BalancesResponse:
         """Read balances as reported by the owner's node (rule 15)."""
         return self.api.get_balances()
+
+    def get_earnings(self) -> EarningsResponse:
+        """Read cumulative per-payee credits across settled allocations."""
+        return self.api.get_earnings()
 
     def list_holds(self) -> HoldsResponse:
         """Read holds as reported by the owner's node (rule 15)."""
@@ -304,7 +309,16 @@ class AgentClient:
         *,
         spine_class: Literal["STATE", "PROCEDURES", "INVARIANTS", "NOTES", "EPISODES"] | None = None,
         object_id: str | None = None,
-        status: Literal["CAPTURED", "EVALUATED", "PROMOTED", "REJECTED", "WITHDRAWN", "STALE"] | None = None,
+        status: Literal[
+            "CAPTURED",
+            "EVALUATED",
+            "PROMOTED",
+            "REJECTED",
+            "WITHDRAWN",
+            "STALE",
+            "GENESIS_SEEDED",
+        ]
+        | None = None,
         as_of_valid: str | None = None,
         as_of_observed: str | None = None,
         as_of_recorded: str | None = None,
