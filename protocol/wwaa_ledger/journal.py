@@ -188,6 +188,9 @@ def _hold_draft(row: sqlite3.Row) -> HoldDraft:
         term_cid=row["term_cid"],
         dispatch_digest=row["dispatch_digest"],
         budget_authority_id=row["budget_authority_id"],
+        bond_lien_released=(
+            None if row["bond_lien_released"] is None else int(row["bond_lien_released"])
+        ),
     )
 
 
@@ -364,6 +367,13 @@ class Journal:
                 ).fetchone()
                 if clock_row is None:
                     raise JournalError("incomplete journal schema: ledger_clock row is missing")
+                # Additive migration for pre-CR-LEDGER-R12-01 databases.
+                hold_cols = {
+                    str(c["name"])
+                    for c in connection.execute("PRAGMA table_info(holds)").fetchall()
+                }
+                if "bond_lien_released" not in hold_cols:
+                    connection.execute("ALTER TABLE holds ADD COLUMN bond_lien_released INTEGER")
         except Exception:
             connection.close()
             raise
@@ -829,8 +839,9 @@ class Journal:
                 hold_id, asset_id, payer_account, payee_account, hold_account, lien_account,
                 bond_account, principal, carry, booked, ref_epoch, lien_booked, lien_ref,
                 opened_epoch, limit_epoch, default_action, frozen_slice, slice_id,
-                frozen_account, status, term_cid, dispatch_digest, budget_authority_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                frozen_account, status, term_cid, dispatch_digest, budget_authority_id,
+                bond_lien_released
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(hold_id) DO UPDATE SET
                 payee_account = excluded.payee_account,
                 principal = excluded.principal,
@@ -844,7 +855,8 @@ class Journal:
                 slice_id = excluded.slice_id,
                 frozen_account = excluded.frozen_account,
                 status = excluded.status,
-                budget_authority_id = excluded.budget_authority_id
+                budget_authority_id = excluded.budget_authority_id,
+                bond_lien_released = excluded.bond_lien_released
             """,
             (
                 hold.hold_id,
@@ -870,6 +882,7 @@ class Journal:
                 hold.term_cid,
                 hold.dispatch_digest,
                 hold.budget_authority_id,
+                hold.bond_lien_released,
             ),
         )
 

@@ -60,6 +60,7 @@ class HoldDraft:
     term_cid: str
     dispatch_digest: str
     budget_authority_id: str | None
+    bond_lien_released: int | None = None
 
 
 @dataclass(frozen=True)

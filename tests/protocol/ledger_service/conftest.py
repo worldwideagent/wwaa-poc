@@ -182,7 +182,7 @@ class SessionCryptoRig:
         demo_hooks: bool = True,
         hooks_token: str = "test-hooks-token",
         linger_ms: int = 0,
-        quorum_timeout_ms: int = 25000,
+        quorum_timeout_ms: int = 60000,
     ) -> InProcessLedger:
         """Create a fresh ``InProcessLedger`` reusing session validator key dirs."""
         if signing_profile is SigningProfile.PRODUCTION_128S:

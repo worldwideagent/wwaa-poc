@@ -79,7 +79,11 @@ CREATE TABLE holds (
     status TEXT NOT NULL,
     term_cid TEXT NOT NULL,
     dispatch_digest TEXT NOT NULL,
-    budget_authority_id TEXT
+    budget_authority_id TEXT,
+    bond_lien_released INTEGER CHECK (
+        bond_lien_released IS NULL
+        OR (typeof(bond_lien_released) = 'integer' AND bond_lien_released >= 0)
+    )
 );
 
 CREATE TABLE bonds (

@@ -52,6 +52,7 @@ def _assert_all_blocks_conserve_and_agree(ledger: Any) -> None:
                 totals[asset] += amt if posting["direction"] == "CREDIT" else -amt
             for asset, net in totals.items():
                 assert net == 0, f"block {h} tx {tx['tx_id']} unbalanced for {asset}: {net}"
+    assert ledger.wait_for_final_delivery(timeout=15.0)
     for vid, vsvc in ledger._validators.items():  # noqa: SLF001
         assert vsvc._meta is not None  # noqa: SLF001
         assert replica_substates(vsvc._journal, vsvc._meta) == seq_substates, f"{vid} substates diverged"
@@ -94,6 +95,7 @@ def _register_royalty_and_receipt(
                 payload=rpol,
                 operation_id=f"op-rpol-{tag}",
             ),
+            wait_ms=0,
         ),
         idempotency_key=f"idem-rpol-{tag}",
     )
@@ -126,6 +128,7 @@ def _register_royalty_and_receipt(
                     payload=rec,
                     operation_id=f"op-rec-{tag}-{i}",
                 ),
+                wait_ms=0,
             ),
             idempotency_key=f"idem-rec-{tag}-{i}",
         )
@@ -209,6 +212,7 @@ def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt
                     operation_id="op-s3-open",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s3-open",
         )
@@ -243,6 +247,7 @@ def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt
                     payload=frz_body,
                     operation_id="op-s3-frz",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s3-frz",
         )
@@ -331,6 +336,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
                     operation_id="op-s4-open1",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s4-open1",
         )
@@ -365,6 +371,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
                     payload=bad_frz,
                     operation_id="op-s4-bad-frz",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s4-bad-frz",
         )
@@ -417,6 +424,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
                     operation_id="op-s4-open2",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s4-open2",
         )
@@ -449,6 +457,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
                     payload=full_frz,
                     operation_id="op-s4-frz2",
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s4-frz2",
         )
@@ -543,6 +552,7 @@ def test_s13_terms_with_more_than_one_rights_dependency_refused(
                     operation_id="op-s13-multi",
                     mandate_digest=m_dig,
                 ),
+                wait_ms=0,
             ),
             idempotency_key="idem-s13-multi",
         )
@@ -621,6 +631,7 @@ def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_
                         operation_id="op-s12-open1",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-s12-open1",
             ).status
@@ -655,6 +666,7 @@ def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_
                         operation_id="op-s18-open2",
                         mandate_digest=m_dig,
                     ),
+                    wait_ms=0,
                 ),
                 idempotency_key="idem-s18-open2",
             ).status
@@ -695,6 +707,7 @@ def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_
                             payload=frz,
                             operation_id=op_f,
                         ),
+                        wait_ms=0,
                     ),
                     idempotency_key=f"idem-{op_f}",
                 ).status
