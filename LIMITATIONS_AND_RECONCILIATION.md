@@ -62,6 +62,7 @@ These entries cover design details that do not fit the plan's original departure
 - Bond recovery covers a mechanical contradictory-signature predicate and finite pledged cover. It does not establish what happened in the physical world; an appeal field has no process behind it (SYS-020, p.163).
 - The sham-buyer scenario is one parameterised arithmetic case. It does not establish universal Sybil resistance, cross-organisation atomicity, or solvency beyond the fixture.
 - Large signatures and plaintext application payloads have no deployed border, body-limit, backpressure, or denial-of-service evaluation on this branch.
+- Mandate recipient scoping is looser than the design's per-deal recipient rules (ruling 22): both apps' mandate requests (`apps/wwaaa_client/` and `apps/openstay_host/`) name every genesis peer returned by `GET /agent/v1/peers`, with no per-deal or user-chosen recipient selector in either form, and a guest search sends a `DISCOVER` envelope carrying the search region to every peer named in the mandate.
 
 ## Specification requirements stated as unmet
 

@@ -375,6 +375,28 @@ def _check_addresses_and_paths(documents: Mapping[str, str], errors: List[str]) 
                 errors.append("%s:%d: absolute local path is not allowed: %s" % (name, line_number, local.group(0)))
 
 
+def _check_ruling_disclosures(
+    documents: Mapping[str, str], root: Path, errors: List[str]
+) -> None:
+    rulings_path = root / "docs/design/RULINGS.md"
+    if not rulings_path.is_file():
+        return
+    rulings = " ".join(rulings_path.read_text(encoding="utf-8").split()).lower()
+    limitations = " ".join(documents.get("LIMITATIONS_AND_RECONCILIATION.md", "").split()).lower()
+    if "per-deal recipient" in rulings:
+        has_recipients = "per-deal" in limitations and (
+            "every genesis peer" in limitations or "all genesis peers" in limitations
+        )
+        has_discover = "discover" in limitations and (
+            "every peer" in limitations or "all peers" in limitations or "every genesis peer" in limitations
+        )
+        if not (has_recipients and has_discover):
+            errors.append(
+                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that mandate requests "
+                "name every genesis peer with no per-deal rule and guest search sends DISCOVER to every peer"
+            )
+
+
 def check_repository(root: Path) -> CheckReport:
     """Check all document rules under root without modifying any files."""
     root = root.resolve()
@@ -396,6 +418,7 @@ def check_repository(root: Path) -> CheckReport:
     _check_overclaiming(documents, errors)
     _check_affiliation(documents, errors)
     _check_addresses_and_paths(documents, errors)
+    _check_ruling_disclosures(documents, root, errors)
     return CheckReport(tuple(errors), planned_exemptions, not_in_repository_exemptions)
 
 

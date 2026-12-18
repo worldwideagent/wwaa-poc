@@ -284,3 +284,23 @@ def test_invalid_register_status_is_caught(document_repo: Path) -> None:
     report = docs_check.check_repository(document_repo)
 
     assert any("cannot load or render register" in error for error in report.errors)
+
+
+def test_ruling22_recipient_limitation_required_in_limitations(document_repo: Path) -> None:
+    rulings = document_repo / "docs/design/RULINGS.md"
+    rulings.parent.mkdir(parents=True, exist_ok=True)
+    rulings.write_text(
+        "22. Looser than the design's per-deal recipient rules and recorded in LIMITATIONS.\n",
+        encoding="utf-8",
+    )
+
+    missing_report = docs_check.check_repository(document_repo)
+    assert not missing_report.ok
+    assert any("per-deal" in error and "DISCOVER" in error for error in missing_report.errors)
+
+    append(
+        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        "- Both apps' mandate requests name every genesis peer; there is no per-deal or user-chosen "
+        "recipient rule, and a guest search sends DISCOVER (with the region) to every peer (ruling 22).\n",
+    )
+    assert docs_check.check_repository(document_repo).ok
