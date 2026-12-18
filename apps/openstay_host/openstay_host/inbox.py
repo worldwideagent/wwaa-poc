@@ -17,7 +17,9 @@ from .models import (
 
 _LEDGER_ISSUER = "ledger-sequencer"
 _CONFIRMED_STAGES = frozenset({OperationStage.CONFIRMED.value, OperationStage.SETTLED.value})
-_FINAL_HOLD_STATES = frozenset({"OPEN", "FROZEN", "SETTLED", "RELEASED"})
+# Hold states are OPEN, FROZEN, SETTLED, RELEASED. A live booking is anything
+# not yet terminal: the brief calls that "still CONFIRMED".
+_TERMINAL_HOLD_STATES = frozenset({"SETTLED", "RELEASED"})
 _ACCEPTED_TOTAL = "Accepted maximum total"
 _PAYEE = "Stay settlement to Alex"
 _DEMURRAGE = "Demurrage to commons"
@@ -114,6 +116,7 @@ class StayView:
     unknowns: tuple[UnknownPanel, ...]
     figures: tuple[EventFigure, ...]
     activity: tuple[ActivityItem, ...]
+    finished: bool
 
 
 def _payload_text(event: Event, key: str) -> str | None:
@@ -151,20 +154,65 @@ def _confirmed_action(event: Event, operation: Operation | None, action_kind: st
     return stage in _CONFIRMED_STAGES and decision != Decision.DENY.value
 
 
-def _term_allows_another_delivery(
+def _hold_states(
     term_cid: str,
     holds: Sequence[HoldView],
     events: Sequence[Event],
-) -> bool:
-    """A second sealed delivery is signed only while a hold for the term is finalized."""
-    if any(hold.term_cid == term_cid and hold.state in _FINAL_HOLD_STATES for hold in holds):
-        return True
+) -> dict[str, str]:
+    """Latest state of each hold on this stay. A terminal report from either source wins."""
+    listed: dict[str, str] = {}
+    if term_cid:
+        for hold in holds:
+            if hold.term_cid == term_cid:
+                listed[hold.hold_id] = hold.state
+    latest: dict[str, str] = {}
     for event in events:
-        if event.kind != "hold.updated" or event.term_cid != term_cid:
+        if event.kind != "hold.updated":
             continue
-        if _payload_text(event, "state") in _FINAL_HOLD_STATES:
-            return True
-    return False
+        if term_cid and event.term_cid not in {None, "", term_cid}:
+            continue
+        state = _payload_text(event, "state")
+        if state is None:
+            continue
+        for hold_id in _hold_tokens(event):
+            latest[hold_id] = state
+    states: dict[str, str] = {}
+    for hold_id in set(listed) | set(latest):
+        event_state = latest.get(hold_id)
+        list_state = listed.get(hold_id)
+        if event_state in _TERMINAL_HOLD_STATES:
+            states[hold_id] = event_state
+        elif list_state in _TERMINAL_HOLD_STATES:
+            states[hold_id] = list_state
+        else:
+            states[hold_id] = event_state or list_state or ""
+    return states
+
+
+def _live_hold(states: Mapping[str, str]) -> bool:
+    """True while some hold for the term is still open or frozen."""
+    return any(state not in _TERMINAL_HOLD_STATES for state in states.values())
+
+
+def _terminal_pair(states: Mapping[str, str]) -> bool:
+    """True when every hold of the pair is SETTLED or RELEASED."""
+    if len(states) < 2:
+        return False
+    return all(state in _TERMINAL_HOLD_STATES for state in states.values())
+
+
+def _open_quote_requests(requests: Sequence[Event], offers: Sequence[Event]) -> tuple[Event, ...]:
+    """Keep a quote request only until a confirmed quote follows it.
+
+    A ``QUOTE_OFFER`` event names the terms, not the request episode, so the
+    feed pairs them by order: one issued quote answers the requests that
+    preceded it. A request that arrives later still needs its own quote.
+    """
+    if not offers:
+        return tuple(requests)
+    return tuple(
+        request for request in requests if not any(offer.seq > request.seq for offer in offers)
+    )
 
 
 def _visible_text(event: Event) -> str | None:
@@ -428,10 +476,19 @@ def _build(
         if (event.event_id, figure.label) not in consumed
     )
     term_cid = acceptance.term_cid if acceptance is not None and acceptance.term_cid else ""
+    stay_events = tuple(event for event, _operation in pairs)
+    states = _hold_states(term_cid, holds, stay_events)
+    finished = _terminal_pair(states)
     sent = door and acceptance is not None
-    hide_observation = checkout or _stay_settled(term_cid or None, holds, pairs)
+    hide_observation = finished or checkout or _stay_settled(term_cid or None, holds, pairs)
     if hide_observation:
         observation_events.clear()
+    offers = [
+        event
+        for event, operation in pairs
+        if _confirmed_action(event, operation, "QUOTE_OFFER") or _confirmed_action(event, operation, "QUOTE")
+    ]
+    open_quotes = () if finished else _open_quote_requests(quote_requests, offers)
     return StayView(
         term_cid=term_cid,
         title=_title(listing, acceptance),
@@ -440,18 +497,19 @@ def _build(
         untrusted=tuple(
             text for event in quote_requests if (text := _visible_text(event)) is not None
         ),
-        quotes=tuple(QuotePanel(event=event, can_issue=listing.term_cid is not None) for event in quote_requests),
+        quotes=tuple(QuotePanel(event=event, can_issue=listing.term_cid is not None) for event in open_quotes),
         access_event_id=acceptance.event_id if acceptance is not None else None,
         access_episode_id=(acceptance.episode_id or "") if acceptance is not None else "",
         access_recipient=guest,
         access_sent=sent,
-        access_another=sent and _term_allows_another_delivery(term_cid, holds, tuple(event for event, _ in pairs)),
+        access_another=sent and _live_hold(states) and not finished,
         observations=tuple(
             ObservationPanel(event=event, slot=_observation_slot(event, listing)) for event in observation_events
         ),
-        unknowns=tuple(unknowns),
+        unknowns=() if finished else tuple(unknowns),
         figures=figures,
         activity=tuple(activity),
+        finished=finished,
     )
 
 
