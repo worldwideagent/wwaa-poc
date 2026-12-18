@@ -310,7 +310,14 @@
             {{ 'OK' if entry.ok else 'FAIL' }}
           </span>
           <span class="journal-time"><bdi hx-disable>{{ entry.recorded_at }}</bdi></span>
+          {% if entry.ledger_tx_id %}
+          <details class="journal-tx">
+            <summary class="journal-ref">{{ entry.ledger_journal_ref }}</summary>
+            <code><bdi hx-disable>{{ entry.ledger_tx_id }}</bdi></code>
+          </details>
+          {% else %}
           <code class="journal-ref"><bdi hx-disable>{{ entry.ledger_journal_ref }}</bdi></code>
+          {% endif %}
         </div>
         <div class="journal-body">
           <strong class="journal-action"><bdi hx-disable>{{ entry.action }}</bdi></strong>

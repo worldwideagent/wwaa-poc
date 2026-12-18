@@ -215,6 +215,12 @@ def test_real_agent_nodes_apps_and_scenario_runner_rendered_correctly():
         assert "/opt/wwaa-probe/probe.py" not in hc
         assert "urllib.request" in hc
 
+    guest = apps["wwaaa-client-app"]
+    assert guest["environment"]["WWAA_INSPECTOR_ORIGIN"] == (
+        "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}"
+    )
+    assert set(guest["networks"]) == {"app-sam", "ui-wwaaa", "llm"}
+
     runner = harness["scenario-runner"]
     assert runner["image"] == "wwaa-poc/harness:local"
     assert runner["command"] == ["python", "-m", "scenarios.control"]

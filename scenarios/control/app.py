@@ -22,8 +22,10 @@ never to an application. It never talks to an app and holds no app token.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -41,6 +43,7 @@ from scenarios.control.fixture_port import InMemoryControlPort
 from scenarios.control.http_port import HttpControlPort
 from scenarios.control.models import (
     AttackId,
+    ClockState,
     ClockStepKey,
     ControlDisabledError,
     ControlPortError,
@@ -63,6 +66,10 @@ STATIC_DIR = PACKAGE_DIR / "static"
 
 HTMX_INTEGRITY = "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"
 
+# Same decimal index shape the hook speaks. Anything else is refused so a
+# notice query cannot be echoed into the page.
+_EPOCH_QUERY_RE = re.compile(r"^(?:0|[1-9][0-9]{0,19})$")
+
 _STATIC_NOTICES: dict[str, tuple[str, str]] = {
     "clock_advanced": ("ok", "Demo clock advanced forward and recorded in the journal."),
     "fault_armed": (
@@ -79,6 +86,73 @@ _STATIC_NOTICES: dict[str, tuple[str, str]] = {
         "Red-team attack completed with an unexpected outcome (FAIL). Review the card below.",
     ),
 }
+
+
+def format_clock_advance_notice(previous: int, current: int, clock: ClockState) -> str:
+    """Sentence shared by the htmx board and the full-page redirect.
+
+    The parenthetical names a milestone only when the new epoch is that
+    milestone. Check-out is epoch 72 in Act 1; the hold limit is epoch 168.
+    """
+    hours = current - previous
+    if current == clock.checkout_epoch:
+        milestone = " (check-out)"
+    elif current == clock.hold_limit_epoch:
+        milestone = " (hold limit)"
+    else:
+        milestone = ""
+    return f"Demo clock advanced forward · +{hours} h: epoch {previous} → {current}{milestone}"
+
+
+def clock_notice_from_query(
+    epoch_from: str | None,
+    epoch_to: str | None,
+    clock: ClockState,
+) -> str | None:
+    """Return the shared clock sentence, or None when ``from``/``to`` are refused.
+
+    Both values must be canonical non-negative integers and the new epoch must
+    be strictly later. A missing, signed, padded, or backwards pair keeps the
+    generic notice.
+    """
+    if (
+        epoch_from is None
+        or epoch_to is None
+        or _EPOCH_QUERY_RE.fullmatch(epoch_from) is None
+        or _EPOCH_QUERY_RE.fullmatch(epoch_to) is None
+    ):
+        return None
+    previous = int(epoch_from)
+    current = int(epoch_to)
+    if current <= previous:
+        return None
+    return format_clock_advance_notice(previous, current, clock)
+
+
+def _resolve_notice(
+    notice: str | None,
+    epoch_from: str | None,
+    epoch_to: str | None,
+    clock: ClockState,
+) -> tuple[str | None, str | None]:
+    """Map a notice key to ``(kind, text)``, refining the clock notice when epochs parse."""
+    pair = _STATIC_NOTICES.get(notice or "")
+    if pair is None:
+        return None, None
+    kind, text = pair
+    if notice == "clock_advanced":
+        detailed = clock_notice_from_query(epoch_from, epoch_to, clock)
+        if detailed is not None:
+            text = detailed
+    return kind, text
+
+
+def _notice_location(notice_key: str, extra: dict[str, str] | None = None) -> str:
+    """Build the post/redirect/get location. Extra pairs stay in insertion order."""
+    pairs = [("notice", notice_key)]
+    if extra:
+        pairs.extend(extra.items())
+    return "/?" + urlencode(pairs)
 
 
 def _build_jinja_env() -> Environment:
@@ -138,8 +212,13 @@ def create_app(
         csrf_token: str,
         notice_kind: str | None = None,
         notice_text: str | None = None,
+        notice: str | None = None,
+        epoch_from: str | None = None,
+        epoch_to: str | None = None,
     ) -> dict[str, Any]:
         snapshot = resolved_port.get_snapshot()
+        if notice_text is None and notice:
+            notice_kind, notice_text = _resolve_notice(notice, epoch_from, epoch_to, snapshot.clock)
         attack_cards = [
             {
                 "spec": ATTACK_SPECS[attack_id],
@@ -177,6 +256,7 @@ def create_app(
         notice_key: str,
         notice_kind: str,
         notice_text: str,
+        notice_query: dict[str, str] | None = None,
     ) -> Response:
         if request.headers.get("hx-request") == "true":
             return _render(
@@ -187,7 +267,10 @@ def create_app(
                     notice_text=notice_text,
                 ),
             )
-        return RedirectResponse(url=f"/?notice={notice_key}", status_code=303)
+        return RedirectResponse(
+            url=_notice_location(notice_key, notice_query),
+            status_code=303,
+        )
 
     def _require_post_guards(request: Request, csrf_field: str | None) -> str:
         verify_origin(request, resolved_settings.allowed_origins)
@@ -202,18 +285,18 @@ def create_app(
     def control_page(
         request: Request,
         notice: str | None = Query(default=None),
+        epoch_from: str | None = Query(default=None, alias="from"),
+        epoch_to: str | None = Query(default=None, alias="to"),
     ) -> HTMLResponse:
         """Render the single demo control page."""
         csrf_token, is_new = get_or_create_csrf_token(request)
-        notice_pair = _STATIC_NOTICES.get(notice or "")
-        notice_kind = notice_pair[0] if notice_pair else None
-        notice_text = notice_pair[1] if notice_pair else None
         response = _render(
             "control.html",
             _build_context(
                 csrf_token=csrf_token,
-                notice_kind=notice_kind,
-                notice_text=notice_text,
+                notice=notice,
+                epoch_from=epoch_from,
+                epoch_to=epoch_to,
             ),
         )
         if is_new:
@@ -253,15 +336,23 @@ def create_app(
         except ControlPortError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+        # Milestones live on the clock the step was computed from. The notice
+        # uses the epochs the port reported, which are also the redirect query.
+        notice_text = format_clock_advance_notice(
+            result.previous_epoch,
+            result.current_epoch,
+            snapshot.clock,
+        )
         return _post_response(
             request,
             csrf_token=csrf_token,
             notice_key="clock_advanced",
             notice_kind="ok",
-            notice_text=(
-                f"Clock advanced +{result.advanced_hours} h "
-                f"(epoch {result.previous_epoch} -> {result.current_epoch})."
-            ),
+            notice_text=notice_text,
+            notice_query={
+                "from": str(result.previous_epoch),
+                "to": str(result.current_epoch),
+            },
         )
 
     @app.post("/v1/faults", response_model=None)
