@@ -11,6 +11,12 @@ event ids from depending on a second concatenation. The bytes differ from L.1.
 Promotion into ``PROCEDURES`` requires an owner-approval digest. Other classes
 may leave it null. The owner-approval record is what the cold root signs
 with ``SIGN_APPROVAL`` (reference C3's ``SIGN_PROMOTION_APPROVAL`` lost).
+
+A ``GENESIS_SEEDED`` memory event records a procedure loaded at genesis, with
+no promotion decision. That event requires ``genesis_digest`` and
+``seed_index``. Every other event kind refuses those fields. The same token
+is a revision status on a ``spine.bom`` dependency. The event id is still the
+ordinary object digest. This record adds no domain tag.
 """
 
 from __future__ import annotations
@@ -53,8 +59,16 @@ _EVENTS = (
     "BOM_DECLARED",
     "CHECKPOINT_ISSUED",
     "IMPORTED",
+    "GENESIS_SEEDED",
 )
-_REVISION_STATUS = ("CAPTURED", "PROMOTION_REQUESTED", "PROMOTED", "REJECTED", "SUPERSEDED")
+_REVISION_STATUS = (
+    "CAPTURED",
+    "PROMOTION_REQUESTED",
+    "PROMOTED",
+    "REJECTED",
+    "SUPERSEDED",
+    "GENESIS_SEEDED",
+)
 _REV_ID_PATTERN = r"^(?:[a-z0-9][a-z0-9._:-]{0,127}|s512:[0-9a-f]{128})$"
 _APPROVALS = (
     "MANDATE_ISSUE",
@@ -162,6 +176,7 @@ class MemoryEvent(Record):
     """One link in the memory chain. Position 1 is the only event with a null predecessor.
 
     See the module docstring for the preimage simplification against appendix L.1.
+    A ``GENESIS_SEEDED`` event also carries ``genesis_digest`` and ``seed_index``.
     """
 
     type_id = "spine.memory_event"
@@ -173,6 +188,8 @@ class MemoryEvent(Record):
         digest("subject_rev"),
         ident("decision_id", null=True),
         digest("prev_digest", null=True),
+        digest("genesis_digest", optional=True),
+        index("seed_index", optional=True),
     )
     example = ex(
         type_id,
@@ -190,6 +207,33 @@ class MemoryEvent(Record):
             raise SchemaError("spine.memory_event.position", "positions start at 1")
         if (obj["prev_digest"] is None) != (position == 1):
             raise SchemaError("spine.memory_event.prev_digest", "only position 1 has a null predecessor")
+        present = [name for name in ("genesis_digest", "seed_index") if name in obj]
+        if obj["event_type"] == "GENESIS_SEEDED":
+            if len(present) != 2:
+                raise SchemaError(
+                    "spine.memory_event",
+                    "a genesis-seeded event requires genesis_digest and seed_index",
+                )
+            return
+        if present:
+            raise SchemaError(
+                "spine.memory_event",
+                "genesis_digest and seed_index are refused on this event kind",
+            )
+
+
+def genesis_seeded_event_example() -> dict[str, Any]:
+    """One ``GENESIS_SEEDED`` memory event. Digests are fixtures, not hashes."""
+    return ex(
+        "spine.memory_event",
+        position="1",
+        event_type="GENESIS_SEEDED",
+        subject_rev=D(90),
+        decision_id=None,
+        prev_digest=None,
+        genesis_digest=D(96),
+        seed_index="0",
+    )
 
 
 class PromotionDecision(Record):
