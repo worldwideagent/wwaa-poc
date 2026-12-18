@@ -81,6 +81,7 @@ from wwaa_services.ledger_node.contract import (
     PolicyUpdateResponse,
     SequencerHealthResponse,
 )
+from wwaa_services.ledger_node.sequencer.translation import extract_envelope_scope
 
 _STATUS_TAG = "wwaa-poc/v1/node.test.receipt"
 _MAX_STATUS_AGE = 24
@@ -166,7 +167,8 @@ class FakeLedgerSequencer:
         self._checkpoints: list[FinalizedCheckpoint] = []
         self._leaf_index: dict[str, tuple[int, int]] = {}  # leaf_digest -> (checkpoint_seq, history_idx)
         self._operations: dict[str, dict[str, Any]] = {}
-        self._idempotency: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._operations_by_scope: dict[tuple[str, str], dict[str, Any]] = {}
+        self._idempotency: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
         self._stream_events: list[LedgerStreamEvent] = []
         self._term_payers: dict[str, str] = {}
         self._term_payees: dict[str, str] = {}
@@ -468,9 +470,11 @@ class FakeLedgerSequencer:
         idempotency_key: str,
     ) -> LedgerOpResponse:
         with self._lock:
+            account_scope, _ = extract_envelope_scope(body.envelope)
             req_digest = digest_text(digest(_STATUS_TAG, dumps(body.model_dump(mode="json"))))
-            if idempotency_key in self._idempotency:
-                prev_digest, prev_resp = self._idempotency[idempotency_key]
+            idem_key = (account_scope, idempotency_key)
+            if idem_key in self._idempotency:
+                prev_digest, prev_resp = self._idempotency[idem_key]
                 if prev_digest != req_digest:
                     raise LedgerProblemError(
                         code="IDEMPOTENCY_KEY_REUSED",
@@ -482,8 +486,9 @@ class FakeLedgerSequencer:
                 replayed["replayed"] = True
                 return LedgerOpResponse.model_validate(replayed)
 
-            if body.operation_id in self._operations:
-                existing = self._operations[body.operation_id]
+            op_scope_key = (account_scope, body.operation_id)
+            if op_scope_key in self._operations_by_scope:
+                existing = self._operations_by_scope[op_scope_key]
                 return LedgerOpResponse(
                     operation_id=body.operation_id,
                     status=existing["status"],
@@ -501,24 +506,28 @@ class FakeLedgerSequencer:
                 self.inject_next_op_status = None
                 reasons = list(self.inject_next_op_reasons) or [ReasonCode.BUDGET_EXCEEDED]
                 self.inject_next_op_reasons = []
-                self._operations[body.operation_id] = {
-                    "status": "REJECTED",
-                    "stage": Stage.DENIED,
-                    "reason_codes": reasons,
-                    "tx_id": None,
-                    "tx_digest": None,
-                    "receipt": None,
-                    "checkpoint_seq": None,
-                    "checkpoint_digest": None,
-                    "inclusion_proof": None,
-                }
+                self._record_operation(
+                    account_scope,
+                    body.operation_id,
+                    {
+                        "status": "REJECTED",
+                        "stage": Stage.DENIED,
+                        "reason_codes": reasons,
+                        "tx_id": None,
+                        "tx_digest": None,
+                        "receipt": None,
+                        "checkpoint_seq": None,
+                        "checkpoint_digest": None,
+                        "inclusion_proof": None,
+                    },
+                )
                 resp = LedgerOpResponse(
                     operation_id=body.operation_id,
                     status="REJECTED",
                     reason_codes=reasons,
                     replayed=False,
                 )
-                self._idempotency[idempotency_key] = (req_digest, resp.model_dump(mode="json"))
+                self._idempotency[idem_key] = (req_digest, resp.model_dump(mode="json"))
                 return resp
 
             force_accepted_only = False
@@ -533,6 +542,7 @@ class FakeLedgerSequencer:
             if env_type == "auth.mandate":
                 resp = self._apply_mandate_registration(
                     operation_id=body.operation_id,
+                    account_scope=account_scope,
                     envelope=body.envelope,
                     force_accepted_only=force_accepted_only,
                 )
@@ -542,6 +552,7 @@ class FakeLedgerSequencer:
                 cosigned_obj = self._extract_cosigned_evidence(body.evidence, operation_id=body.operation_id)
                 resp = self._apply_cosigned_settlement(
                     operation_id=body.operation_id,
+                    account_scope=account_scope,
                     sender_id=None,
                     cosigned=cosigned_obj,
                     env_digest=env_digest,
@@ -552,6 +563,7 @@ class FakeLedgerSequencer:
                 # Ruling 19 Guard (2): register a lone obs.statement body without recording its nonce.
                 resp = self._register_lone_observation(
                     operation_id=body.operation_id,
+                    account_scope=account_scope,
                     envelope=body.envelope,
                     force_accepted_only=force_accepted_only,
                 )
@@ -568,6 +580,7 @@ class FakeLedgerSequencer:
                 att_accounts = [str(s["ctx"]["account_id"]) for s in body.envelope["att"]]
                 resp = self._apply_cosigned_settlement(
                     operation_id=body.operation_id,
+                    account_scope=account_scope,
                     sender_id=att_accounts[0],
                     cosigned=cosigned_obj,
                     env_digest=env_digest,
@@ -578,6 +591,7 @@ class FakeLedgerSequencer:
                 if env_type == "terms":
                     resp = self._apply_terms_pay_hold(
                         operation_id=body.operation_id,
+                        account_scope=account_scope,
                         sender_id=sender_id,
                         terms=payload,
                         env_digest=env_digest,
@@ -586,6 +600,7 @@ class FakeLedgerSequencer:
                 elif env_type == "obs.cosigned":
                     resp = self._apply_cosigned_settlement(
                         operation_id=body.operation_id,
+                        account_scope=account_scope,
                         sender_id=sender_id,
                         cosigned=payload,
                         env_digest=env_digest,
@@ -594,6 +609,7 @@ class FakeLedgerSequencer:
                 elif env_type == "vouch.instruction":
                     resp = self._apply_vouch_instruction(
                         operation_id=body.operation_id,
+                        account_scope=account_scope,
                         sender_id=sender_id,
                         instruction=payload,
                         env_digest=env_digest,
@@ -606,7 +622,7 @@ class FakeLedgerSequencer:
                         operation_id=body.operation_id,
                     )
 
-            self._idempotency[idempotency_key] = (req_digest, resp.model_dump(mode="json"))
+            self._idempotency[idem_key] = (req_digest, resp.model_dump(mode="json"))
             if self.drop_next_op_after_apply:
                 self.drop_next_op_after_apply = False
                 raise LedgerProblemError(
@@ -619,26 +635,37 @@ class FakeLedgerSequencer:
                 )
             return resp
 
+    def _record_operation(self, account_scope: str, operation_id: str, entry: dict[str, Any]) -> None:
+        self._operations_by_scope[(account_scope, operation_id)] = entry
+        self._operations[operation_id] = entry
+
     def _apply_mandate_registration(
         self,
         *,
         operation_id: str,
+        account_scope: str,
         envelope: Mapping[str, Any],
         force_accepted_only: bool = False,
     ) -> LedgerOpResponse:
         """Verify and register a cold-root-signed ``auth.mandate`` (Amendment 4 / Ruling 18)."""
         atts = envelope.get("att")
         if not isinstance(atts, list) or len(atts) != 1:
-            return self._rejected_op_response(operation_id, ReasonCode.MANDATE_ISSUER_NOT_COLD_ROOT)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.MANDATE_ISSUER_NOT_COLD_ROOT, account_scope=account_scope
+            )
         sig_block = atts[0]
         mandate_body = validate("auth.mandate", dict(envelope["payload"]))
         principal_id = str(mandate_body["principal_id"])
         if principal_id not in self._keysets:
-            return self._rejected_op_response(operation_id, ReasonCode.PRINCIPAL_MISMATCH)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.PRINCIPAL_MISMATCH, account_scope=account_scope
+            )
         cold_root_kid = str(self._keysets[principal_id]["cold_root_key_id"])
         cold_root_key = self._keys[principal_id].get(cold_root_kid)
         if cold_root_key is None:
-            return self._rejected_op_response(operation_id, ReasonCode.KEY_NOT_IN_KEYSET)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.KEY_NOT_IN_KEYSET, account_scope=account_scope
+            )
         m_digest = digest_text(record_digest("auth.mandate", mandate_body))
         sig_reasons = verify_signature_block(
             sig_block,
@@ -649,7 +676,7 @@ class FakeLedgerSequencer:
             expected_key_id=cold_root_kid,
         )
         if sig_reasons:
-            return self._rejected_op_response(operation_id, sig_reasons[0])
+            return self._rejected_op_response(operation_id, sig_reasons[0], account_scope=account_scope)
         self.registered_mandates[m_digest] = mandate_body
         cp: FinalizedCheckpoint | None = None
         status_str = "ACCEPTED"
@@ -658,17 +685,21 @@ class FakeLedgerSequencer:
             status_str = "FINAL"
         cp_seq = None if cp is None else cp.body["sequence"]
         cp_dig = None if cp is None else cp.body_digest
-        self._operations[operation_id] = {
-            "status": status_str,
-            "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
-            "reason_codes": [],
-            "tx_id": f"tx-mandate-{operation_id[:20]}",
-            "tx_digest": m_digest,
-            "receipt": None,
-            "checkpoint_seq": cp_seq,
-            "checkpoint_digest": cp_dig,
-            "inclusion_proof": None,
-        }
+        self._record_operation(
+            account_scope,
+            operation_id,
+            {
+                "status": status_str,
+                "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
+                "reason_codes": [],
+                "tx_id": f"tx-mandate-{operation_id[:20]}",
+                "tx_digest": m_digest,
+                "receipt": None,
+                "checkpoint_seq": cp_seq,
+                "checkpoint_digest": cp_dig,
+                "inclusion_proof": None,
+            },
+        )
         return LedgerOpResponse(
             operation_id=operation_id,
             status=status_str,
@@ -684,18 +715,24 @@ class FakeLedgerSequencer:
         self,
         operation_id: str,
         reason: ReasonCode,
+        *,
+        account_scope: str = "unauthenticated",
     ) -> LedgerOpResponse:
-        self._operations[operation_id] = {
-            "status": "REJECTED",
-            "stage": Stage.DENIED,
-            "reason_codes": [reason],
-            "tx_id": None,
-            "tx_digest": None,
-            "receipt": None,
-            "checkpoint_seq": None,
-            "checkpoint_digest": None,
-            "inclusion_proof": None,
-        }
+        self._record_operation(
+            account_scope,
+            operation_id,
+            {
+                "status": "REJECTED",
+                "stage": Stage.DENIED,
+                "reason_codes": [reason],
+                "tx_id": None,
+                "tx_digest": None,
+                "receipt": None,
+                "checkpoint_seq": None,
+                "checkpoint_digest": None,
+                "inclusion_proof": None,
+            },
+        )
         return LedgerOpResponse(
             operation_id=operation_id,
             status="REJECTED",
@@ -707,6 +744,7 @@ class FakeLedgerSequencer:
         self,
         *,
         operation_id: str,
+        account_scope: str,
         sender_id: str,
         terms: dict[str, Any],
         env_digest: str,
@@ -767,7 +805,7 @@ class FakeLedgerSequencer:
             except JournalError as exc:
                 reason = exc.reason or ReasonCode.BUDGET_EXCEEDED
                 if self.return_200_rejected:
-                    return self._rejected_op_response(operation_id, reason)
+                    return self._rejected_op_response(operation_id, reason, account_scope=account_scope)
                 raise LedgerProblemError.from_reason(
                     reason,
                     str(exc),
@@ -793,17 +831,21 @@ class FakeLedgerSequencer:
         )
         cp_seq = None if cp is None else cp.body["sequence"]
         cp_dig = None if cp is None else cp.body_digest
-        self._operations[operation_id] = {
-            "status": status_str,
-            "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
-            "reason_codes": [],
-            "tx_id": last_tx_id,
-            "tx_digest": last_tx_digest,
-            "receipt": receipt,
-            "checkpoint_seq": cp_seq,
-            "checkpoint_digest": cp_dig,
-            "inclusion_proof": proof,
-        }
+        self._record_operation(
+            account_scope,
+            operation_id,
+            {
+                "status": status_str,
+                "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
+                "reason_codes": [],
+                "tx_id": last_tx_id,
+                "tx_digest": last_tx_digest,
+                "receipt": receipt,
+                "checkpoint_seq": cp_seq,
+                "checkpoint_digest": cp_dig,
+                "inclusion_proof": proof,
+            },
+        )
         self._append_stream_event(
             event_type="hold.opened",
             tx_id=last_tx_id,
@@ -856,17 +898,22 @@ class FakeLedgerSequencer:
         self,
         *,
         operation_id: str,
+        account_scope: str,
         envelope: Mapping[str, Any],
         force_accepted_only: bool = False,
     ) -> LedgerOpResponse:
         """Register a lone ``obs.statement`` body WITHOUT recording its nonce (Ruling 19 Guard 2)."""
         atts = envelope.get("att") or []
         if len(atts) != 1:
-            return self._rejected_op_response(operation_id, ReasonCode.EVIDENCE_SIGNATURE_INVALID)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.EVIDENCE_SIGNATURE_INVALID, account_scope=account_scope
+            )
         ctx = atts[0].get("ctx") or {}
         sender_id = str(ctx.get("account_id", ""))
         if sender_id not in self._policy_states:
-            return self._rejected_op_response(operation_id, ReasonCode.PRINCIPAL_MISMATCH)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.PRINCIPAL_MISMATCH, account_scope=account_scope
+            )
         snap = self._account_snapshot_for(sender_id)
         now_epoch = self.journal.clock()
         res = verify_envelope(
@@ -878,10 +925,12 @@ class FakeLedgerSequencer:
         )
         if res.decision is not Decision.ALLOW:
             reason = res.reasons[0] if res.reasons else ReasonCode.EVIDENCE_SIGNATURE_INVALID
-            return self._rejected_op_response(operation_id, reason)
+            return self._rejected_op_response(operation_id, reason, account_scope=account_scope)
         wf = self._writer_fences.get(sender_id)
         if wf is not None and ctx.get("validity_and_fence", {}).get("writer_fence") != wf:
-            return self._rejected_op_response(operation_id, ReasonCode.WRITER_FENCED)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.WRITER_FENCED, account_scope=account_scope
+            )
         stmt = dict(envelope["payload"])
         stmt_digest = digest_text(record_digest("obs.statement", stmt))
         self._registered_lone_observations.append(
@@ -890,17 +939,21 @@ class FakeLedgerSequencer:
         head = self._checkpoints[-1]
         status_str = "ACCEPTED" if force_accepted_only else "FINAL"
         tx_id = f"tx-obs-lone-{stmt_digest[5:21]}"
-        self._operations[operation_id] = {
-            "status": status_str,
-            "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
-            "reason_codes": [],
-            "tx_id": tx_id,
-            "tx_digest": stmt_digest,
-            "receipt": None,
-            "checkpoint_seq": head.body["sequence"],
-            "checkpoint_digest": head.body_digest,
-            "inclusion_proof": None,
-        }
+        self._record_operation(
+            account_scope,
+            operation_id,
+            {
+                "status": status_str,
+                "stage": Stage.CONFIRMED if status_str == "FINAL" else Stage.DISPATCHED,
+                "reason_codes": [],
+                "tx_id": tx_id,
+                "tx_digest": stmt_digest,
+                "receipt": None,
+                "checkpoint_seq": head.body["sequence"],
+                "checkpoint_digest": head.body_digest,
+                "inclusion_proof": None,
+            },
+        )
         return LedgerOpResponse(
             operation_id=operation_id,
             status=status_str,  # type: ignore[arg-type]
@@ -916,6 +969,7 @@ class FakeLedgerSequencer:
         self,
         *,
         operation_id: str,
+        account_scope: str,
         sender_id: str | None,
         cosigned: dict[str, Any],
         env_digest: str,
@@ -926,7 +980,9 @@ class FakeLedgerSequencer:
         sigs = list(cosigned.get("att") or cosigned.get("signatures") or [])
         if len(sigs) < 2:
             if self.return_200_rejected:
-                return self._rejected_op_response(operation_id, ReasonCode.COSIGN_MISSING)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.COSIGN_MISSING, account_scope=account_scope
+                )
             raise LedgerProblemError.from_reason(
                 ReasonCode.COSIGN_MISSING,
                 "co-signed observation requires two distinct signatures",
@@ -942,23 +998,31 @@ class FakeLedgerSequencer:
         # two signers must be exactly the pinned payer and payee (plus writer fence check).
         pinned_terms = self._pinned_terms.get(term_cid)
         if pinned_terms is None:
-            return self._rejected_op_response(operation_id, ReasonCode.TERMS_NOT_PINNED)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.TERMS_NOT_PINNED, account_scope=account_scope
+            )
         declared_slots = tuple(pinned_terms.get("observation_slots") or ())
         if slot not in declared_slots:
-            return self._rejected_op_response(operation_id, ReasonCode.COSIGN_MISSING)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.COSIGN_MISSING, account_scope=account_scope
+            )
 
         expected_payer = self._term_payers.get(term_cid)
         expected_payee = self._term_payees.get(term_cid)
         party_ids = [str(s["ctx"]["account_id"]) for s in sigs[:2]]
         if len(set(party_ids)) != 2 or set(party_ids) != {expected_payer, expected_payee}:
-            return self._rejected_op_response(operation_id, ReasonCode.PRINCIPAL_MISMATCH)
+            return self._rejected_op_response(
+                operation_id, ReasonCode.PRINCIPAL_MISMATCH, account_scope=account_scope
+            )
 
         for sig_block in sigs[:2]:
             pid = str(sig_block["ctx"]["account_id"])
             wf = self._writer_fences.get(pid)
             block_wf = sig_block["ctx"].get("validity_and_fence", {}).get("writer_fence")
             if wf is not None and block_wf != wf:
-                return self._rejected_op_response(operation_id, ReasonCode.WRITER_FENCED)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.WRITER_FENCED, account_scope=account_scope
+                )
 
         merged_keys: dict[str, dict[str, Any]] = {}
         expected_kids: list[str] = []
@@ -989,7 +1053,7 @@ class FakeLedgerSequencer:
         if not res_v.ok:
             reason = res_v.reason_code or ReasonCode.COSIGN_MISSING
             if self.return_200_rejected:
-                return self._rejected_op_response(operation_id, reason)
+                return self._rejected_op_response(operation_id, reason, account_scope=account_scope)
             raise LedgerProblemError.from_reason(
                 reason,
                 f"co-signed observation verification failed: {res_v.reason_code}",
@@ -1006,13 +1070,15 @@ class FakeLedgerSequencer:
         target_hold_id: str | None = None
         if instruction is not None:
             if instruction.get("op") != "HOLD_SETTLE":
-                return self._rejected_op_response(operation_id, ReasonCode.ACTION_NOT_IN_MANDATE)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.ACTION_NOT_IN_MANDATE, account_scope=account_scope
+                )
             target_hold_id = str(instruction["hold_id"])
             if target_hold_id in {h["hold_id"] for h in pinned_terms.get("holds") or []}:
                 # Idempotent re-submission for the exact same registered evidence pair.
                 prior = self._settled_by_evidence.get((target_hold_id, stmt_digest))
                 if prior is not None:
-                    self._operations[operation_id] = dict(prior)
+                    self._record_operation(account_scope, operation_id, dict(prior))
                     return LedgerOpResponse(
                         operation_id=operation_id,
                         status=prior["status"],
@@ -1031,7 +1097,7 @@ class FakeLedgerSequencer:
             # Check if any hold for term_cid was already settled by this exact statement digest.
             for (hid, sd), prior in self._settled_by_evidence.items():
                 if sd == stmt_digest and (target_hold_id is None or hid == target_hold_id):
-                    self._operations[operation_id] = dict(prior)
+                    self._record_operation(account_scope, operation_id, dict(prior))
                     return LedgerOpResponse(
                         operation_id=operation_id,
                         status=prior["status"],
@@ -1045,7 +1111,9 @@ class FakeLedgerSequencer:
                         replayed=True,
                     )
             if self.return_200_rejected:
-                return self._rejected_op_response(operation_id, ReasonCode.TERMS_NOT_PINNED)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.TERMS_NOT_PINNED, account_scope=account_scope
+                )
             raise LedgerProblemError.from_reason(
                 ReasonCode.TERMS_NOT_PINNED,
                 f"no open hold for term_cid {term_cid}",
@@ -1055,9 +1123,13 @@ class FakeLedgerSequencer:
         if target_hold_id is not None:
             primary = next((h for h in open_holds if h.hold_id == target_hold_id), None)
             if primary is None:
-                return self._rejected_op_response(operation_id, ReasonCode.TERMS_NOT_PINNED)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.TERMS_NOT_PINNED, account_scope=account_scope
+                )
             if str(instruction["amount"]) != format_amount(primary.principal):  # type: ignore[index]
-                return self._rejected_op_response(operation_id, ReasonCode.AMOUNT_EXCEEDS_TERMS)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.AMOUNT_EXCEEDS_TERMS, account_scope=account_scope
+                )
         else:
             # Select the primary hold (prefer "primary" in hold_id, else first open).
             primary = next((h for h in open_holds if "primary" in h.hold_id), open_holds[0])
@@ -1096,7 +1168,7 @@ class FakeLedgerSequencer:
         except JournalError as exc:
             reason = exc.reason or ReasonCode.EFFECT_UNKNOWN
             if self.return_200_rejected:
-                return self._rejected_op_response(operation_id, reason)
+                return self._rejected_op_response(operation_id, reason, account_scope=account_scope)
             raise LedgerProblemError.from_reason(reason, str(exc), operation_id=operation_id) from exc
         wire_tx = self._record_committed_tx(tx_header, res)
         tx_idx = len(self._all_txs) - 1
@@ -1128,7 +1200,7 @@ class FakeLedgerSequencer:
             "checkpoint_digest": cp_dig,
             "inclusion_proof": proof,
         }
-        self._operations[operation_id] = op_entry
+        self._record_operation(account_scope, operation_id, op_entry)
         self._settled_by_evidence[(primary.hold_id, stmt_digest)] = dict(op_entry)
         self._append_stream_event(
             event_type="hold.settled",
@@ -1153,6 +1225,7 @@ class FakeLedgerSequencer:
         self,
         *,
         operation_id: str,
+        account_scope: str,
         sender_id: str,
         instruction: dict[str, Any],
         env_digest: str,
@@ -1163,7 +1236,9 @@ class FakeLedgerSequencer:
         hold_row = self.journal.hold(hold_id)
         if hold_row is None or hold_row.status != "open":
             if self.return_200_rejected:
-                return self._rejected_op_response(operation_id, ReasonCode.TERMS_NOT_PINNED)
+                return self._rejected_op_response(
+                    operation_id, ReasonCode.TERMS_NOT_PINNED, account_scope=account_scope
+                )
             raise LedgerProblemError.from_reason(
                 ReasonCode.TERMS_NOT_PINNED,
                 f"open hold {hold_id} not found",
@@ -1221,17 +1296,21 @@ class FakeLedgerSequencer:
             )
             cp_seq = None if cp is None else cp.body["sequence"]
             cp_dig = None if cp is None else cp.body_digest
-            self._operations[operation_id] = {
-                "status": status_str,
-                "stage": Stage.CONFIRMED,
-                "reason_codes": [],
-                "tx_id": tx_id,
-                "tx_digest": tx_digest,
-                "receipt": receipt,
-                "checkpoint_seq": cp_seq,
-                "checkpoint_digest": cp_dig,
-                "inclusion_proof": proof,
-            }
+            self._record_operation(
+                account_scope,
+                operation_id,
+                {
+                    "status": status_str,
+                    "stage": Stage.CONFIRMED,
+                    "reason_codes": [],
+                    "tx_id": tx_id,
+                    "tx_digest": tx_digest,
+                    "receipt": receipt,
+                    "checkpoint_seq": cp_seq,
+                    "checkpoint_digest": cp_dig,
+                    "inclusion_proof": proof,
+                },
+            )
             self._append_stream_event(
                 event_type="hold.settled",
                 tx_id=tx_id,
@@ -1314,17 +1393,21 @@ class FakeLedgerSequencer:
             )
             cp_rel_seq = None if cp_rel is None else cp_rel.body["sequence"]
             cp_rel_dig = None if cp_rel is None else cp_rel.body_digest
-            self._operations[operation_id] = {
-                "status": rel_status,
-                "stage": Stage.CONFIRMED if rel_status == "FINAL" else Stage.DISPATCHED,
-                "reason_codes": [],
-                "tx_id": tx_id,
-                "tx_digest": tx_digest,
-                "receipt": receipt,
-                "checkpoint_seq": cp_rel_seq,
-                "checkpoint_digest": cp_rel_dig,
-                "inclusion_proof": proof_rel,
-            }
+            self._record_operation(
+                account_scope,
+                operation_id,
+                {
+                    "status": rel_status,
+                    "stage": Stage.CONFIRMED if rel_status == "FINAL" else Stage.DISPATCHED,
+                    "reason_codes": [],
+                    "tx_id": tx_id,
+                    "tx_digest": tx_digest,
+                    "receipt": receipt,
+                    "checkpoint_seq": cp_rel_seq,
+                    "checkpoint_digest": cp_rel_dig,
+                    "inclusion_proof": proof_rel,
+                },
+            )
             self._append_stream_event(
                 event_type="hold.released",
                 tx_id=tx_id,
@@ -1440,29 +1523,57 @@ class FakeLedgerSequencer:
                 checkpoint_digest=cp.body_digest,
             )
 
-    def get_ledger_operation(self, operation_id: str) -> LedgerOperationStatusResponse:
+    @staticmethod
+    def _op_row_to_status(operation_id: str, row: dict[str, Any]) -> LedgerOperationStatusResponse:
+        return LedgerOperationStatusResponse(
+            operation_id=operation_id,
+            original_operation_id=operation_id,
+            status=row["status"],
+            stage=row["stage"],
+            reason_codes=list(row["reason_codes"]),
+            tx_id=row["tx_id"],
+            receipt=row["receipt"],
+            checkpoint_seq=row["checkpoint_seq"],
+            checkpoint_digest=row["checkpoint_digest"],
+            inclusion_proof=row["inclusion_proof"],
+        )
+
+    def get_ledger_operation(
+        self,
+        operation_id: str,
+        *,
+        account_id: str | None = None,
+    ) -> LedgerOperationStatusResponse:
+        """Mirror ``SequencerService.get_ledger_operation`` per-account scoping (Ruling 21 T2/T9)."""
         with self._lock:
-            row = self._operations.get(operation_id)
-            if row is None:
-                return LedgerOperationStatusResponse(
+            if account_id is not None:
+                row = self._operations_by_scope.get((f"acct:{account_id}", operation_id))
+                if row is None:
+                    raise LedgerProblemError.not_found(
+                        f"operation {operation_id!r} not found for account {account_id!r}"
+                    )
+                return self._op_row_to_status(operation_id, row)
+
+            matches = [
+                (scope, row)
+                for (scope, oid), row in self._operations_by_scope.items()
+                if oid == operation_id
+            ]
+            distinct_scopes = {scope for scope, _ in matches}
+            if len(distinct_scopes) > 1:
+                raise LedgerProblemError(
+                    code="IDEMPOTENCY_KEY_REUSED",
+                    status=409,
+                    title="Ambiguous Operation ID",
+                    detail=(
+                        f"operation_id {operation_id!r} was used by multiple accounts; "
+                        "supply account_id to disambiguate"
+                    ),
                     operation_id=operation_id,
-                    original_operation_id=operation_id,
-                    status="UNKNOWN",
-                    stage=Stage.UNKNOWN,
-                    reason_codes=[ReasonCode.EFFECT_UNKNOWN],
                 )
-            return LedgerOperationStatusResponse(
-                operation_id=operation_id,
-                original_operation_id=operation_id,
-                status=row["status"],
-                stage=row["stage"],
-                reason_codes=list(row["reason_codes"]),
-                tx_id=row["tx_id"],
-                receipt=row["receipt"],
-                checkpoint_seq=row["checkpoint_seq"],
-                checkpoint_digest=row["checkpoint_digest"],
-                inclusion_proof=row["inclusion_proof"],
-            )
+            if len(matches) == 1:
+                return self._op_row_to_status(operation_id, matches[0][1])
+            raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
         with self._lock:
