@@ -209,7 +209,7 @@ def test_r4_single_display_helper_used_everywhere() -> None:
 def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
     cluster: NodeTestCluster,
 ) -> None:
-    """Ledger: FakeLedgerSequencer. Walk all 25 snapshot _display twins over live Act 1 + allocation/dispute models."""
+    """Ledger: FakeLedgerSequencer. Derive every snapshot _display twin dynamically and verify all over live Act 1."""
     from wwaa_services.agent_node.runtime.display import build_dispute_notice_projection
 
     twins_by_schema = _collect_openapi_display_twins()
@@ -218,7 +218,7 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
         for schema_name, pairs in twins_by_schema.items()
         for _, disp_field in pairs
     }
-    assert len(all_expected_pairs) == 25, f"expected 25 _display fields in snapshot, got {len(all_expected_pairs)}"
+    assert all_expected_pairs, "OpenAPI snapshot must declare at least one _display twin"
     covered: set[tuple[str, str]] = set()
 
     # 1. Provision Alex & Sam mandates (Sam with per_asset_limits, fee_limits, and per_action_limits).
@@ -559,7 +559,35 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
         is Decision.ALLOW
     )
 
-    # Every single one of the 25 snapshot _display fields was verified!
+    # Refresh holds on Sam so terminal hold.updated and receipt.final events are emitted,
+    # then verify every amount-bearing event payload twin from both nodes' live event feeds.
+    cluster.sam.app_client.list_holds()
+    alex_events = cluster.alex.app_client.get_events(limit=200).events
+    acc_ev = next(ev for ev in alex_events if ev.kind == "notice.acceptance")
+    checked_ev: list[tuple[str, str, str]] = []
+    _assert_display_twins_in_payload(
+        acc_ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=checked_ev
+    )
+    covered.add(("NoticeAcceptancePayload", "max_total_display"))
+
+    sam_events = cluster.sam.app_client.get_events(limit=200).events
+    for ev in sam_events:
+        if ev.kind == "hold.updated":
+            ev_checked: list[tuple[str, str, str]] = []
+            _assert_display_twins_in_payload(
+                ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=ev_checked
+            )
+            for _, disp_key, _ in ev_checked:
+                covered.add(("HoldUpdatedPayload", disp_key))
+        elif ev.kind == "receipt.final":
+            ev_checked = []
+            _assert_display_twins_in_payload(
+                ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=ev_checked
+            )
+            for _, disp_key, _ in ev_checked:
+                covered.add(("ReceiptFinalPayload", disp_key))
+
+    # Every single snapshot _display field (derived dynamically) was verified!
     assert covered == all_expected_pairs, f"uncovered snapshot _display twins: {all_expected_pairs - covered}"
     # Ruling 15 exact Act 1 counters: Sam 4/4, Alex 5/5!
     assert cluster.sam.engine.allow_decision_count == 4

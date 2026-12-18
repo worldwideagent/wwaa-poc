@@ -516,22 +516,31 @@ class GateRunner:
             )
             obs_key = f"{term_cid}:{slot}"
             existing_obs = self._engine.store.get_observation(obs_key)
-            can_cosign_existing = False
+            reuse_existing = False
             if existing_obs is not None:
                 ex_stmt = existing_obs["statement"]
                 ex_signers = {
                     s.get("ctx", {}).get("account_id") for s in existing_obs.get("signatures", [])
                 }
-                # Finding #29: co-sign a stored peer statement ONLY if every protocol field matches our terms
-                # and the existing signature belongs to the draft's recipient_authority_id.
-                can_cosign_existing = (
+                # Ruling 19 ("One body per coordinate"): if this node already signed a statement
+                # for (term_cid, slot), always re-sign that exact body on retry (never build a
+                # new observed_at). Otherwise co-sign a stored peer statement ONLY if every
+                # protocol field matches our terms and the existing signature belongs to the
+                # draft's recipient_authority_id (Finding #29).
+                already_signed_by_self = (
+                    self._engine.account_id in ex_signers
+                    and ex_stmt.get("subject_ref") == term_cid
+                    and ex_stmt.get("observation_slot") == slot
+                )
+                can_cosign_peer = (
                     ex_stmt.get("subject_ref") == term_cid
                     and ex_stmt.get("observation_slot") == slot
                     and ex_stmt.get("kind") == slot
                     and ex_stmt.get("measurements_digest") == expected_meas
                     and body.recipient_authority_id in ex_signers
                 )
-            if can_cosign_existing and existing_obs is not None:
+                reuse_existing = already_signed_by_self or can_cosign_peer
+            if reuse_existing and existing_obs is not None:
                 stmt = dict(existing_obs["statement"])
             else:
                 stmt = validate(
@@ -547,7 +556,9 @@ class GateRunner:
                         "observation_slot": slot,
                     },
                 )
-            return ProposedEffect("obs.statement", stmt, body.recipient_authority_id), "border_consultations"
+            # Ruling 19: obs.statement is addressed to the genesis ledger issuer while
+            # delivered to the counterparty's border (body.recipient_authority_id).
+            return ProposedEffect("obs.statement", stmt, ledger_issuer), "border_consultations"
 
         if kind is ActionKind.HOLD_RELEASE:
             if pinned_entry is None or term_cid is None:
@@ -1179,6 +1190,16 @@ class GateRunner:
             op_record["dispatched_envelope"] = signed_env
             self._engine.store.save_operation(op_record)
 
+        # Ruling 19 ("One body per coordinate"): record our own observation block immediately
+        # upon storing the signed envelope so the payee can complete the pair and settle
+        # without waiting for the payer's border acknowledgement.
+        if body.action_kind is ActionKind.OBSERVE and term_cid is not None:
+            self._record_local_observation(
+                term_cid=term_cid,
+                signed_env=signed_env,
+                ledger_epoch=ledger_epoch,
+            )
+
         return self._dispatch_and_finalize(
             op_record=op_record,
             op_state=op_state,
@@ -1323,12 +1344,6 @@ class GateRunner:
                     self._pin_accepted_peer_terms(
                         term_cid=term_cid,
                         counterparty_account_id=body.recipient_authority_id,
-                        ledger_epoch=ledger_epoch,
-                    )
-                elif body.action_kind is ActionKind.OBSERVE and term_cid is not None:
-                    self._record_local_observation(
-                        term_cid=term_cid,
-                        signed_env=signed_env,
                         ledger_epoch=ledger_epoch,
                     )
             else:

@@ -173,7 +173,6 @@ class AgentNodeEngine:
         config.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = NodeStore(config.db_path)
         self.nonce_store = SQLiteNonceStore(self.store)
-        self.cosign_nonce_store = SQLiteNonceStore(self.store, table="cosign_nonces")
         spine_store = SpineStore(config.spine_db_path, tenant=self.account_id)
 
         self._app_token = ensure_app_token(config)

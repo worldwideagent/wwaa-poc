@@ -590,15 +590,14 @@ def test_r3_item4_reconcile_three_verdict_and_real_deny_edge(cluster: NodeTestCl
 
 
 def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_replay(cluster: NodeTestCluster) -> None:
-    """Ledger: FakeLedgerSequencer. Border verify_cosigned enforces ledger_epoch, verifier_id, declared_slots, and replay."""
-    from wwaa_core.wwap import verify_cosigned
+    """Ledger: FakeLedgerSequencer. Border verify_cosigned verifies Ruling-19 ledger-addressed pairs and rejects bad slots/verifier."""
+    from wwaa_core.wwap import MemoryNonceStore, verify_cosigned
 
     cluster.ensure_alex_provider_mandate()
     cluster.ensure_sam_buyer_mandate()
     pinned = _pin_and_quote_terms(cluster, suffix="i4-cosign")
     slot = pinned.protocol_terms.observation_slots[0]
 
-    assert hasattr(cluster.alex.engine, "cosign_nonce_store")
     assert hasattr(cluster.alex.engine.border, "_verify_cosigned_observation")
 
     sam_status = cluster.ledger_backend.get_account_status("sam")
@@ -617,7 +616,7 @@ def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_repla
         idempotency_key="r3-i4-cosign-acc",
     )
     assert acc.decision is Decision.ALLOW
-    # Build real obs.statement envelopes from Sam and Alex via their real nodes.
+    # Build real obs.statement envelopes from Sam and Alex via their real nodes (Ruling 19: audience == ledger).
     obs_sam = cluster.sam.app_client.submit_draft(
         DraftIntentRequest(
             proposal_id="r3-i4-obs-sam",
@@ -651,8 +650,7 @@ def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_repla
     sam_sig = sam_op["dispatched_envelope"]["att"][0]
     alex_sig = alex_op["dispatched_envelope"]["att"][0]
     stmt = sam_op["dispatched_envelope"]["payload"]
-    # Because Sam signed with audience="alex" and Alex signed with audience="sam" (CR-GATE-01/CR-WWAP-01),
-    # verify_cosigned MUST fail closed with RECIPIENT_NOT_ALLOWED rather than accepting mismatched audiences!
+    # Ruling 19: both parties signed with audience == genesis.ledger_issuer(), so verify_cosigned succeeds!
     res = cluster.alex.engine.border._verify_cosigned_observation(
         statement=stmt,
         sig_blocks=[sam_sig, alex_sig],
@@ -662,10 +660,9 @@ def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_repla
         ledger_epoch=10,
         declared_slots=tuple(pinned.protocol_terms.observation_slots),
     )
-    assert res.ok is False
-    assert res.reason_code is ReasonCode.RECIPIENT_NOT_ALLOWED
+    assert res.ok is True
 
-    # Also verify verify_cosigned rejects an undeclared slot cleanly.
+    # Also verify verify_cosigned rejects an undeclared slot and rejects wrong verifier_id cleanly.
     cosigned_wire = validate(
         "obs.cosigned",
         {"schema": "wwaa-poc/obs.cosigned/1", "statement": stmt, "att": [sam_sig, alex_sig]},
@@ -677,10 +674,22 @@ def test_r3_item4_border_verify_cosigned_enforces_epoch_audience_slots_and_repla
         keys={**sam_status.keys, **alex_status.keys},
         ledger_epoch=10,
         verifier_id=cluster.genesis.ledger_issuer(),
-        nonce_store=cluster.alex.engine.cosign_nonce_store,
+        nonce_store=MemoryNonceStore(),
         declared_slots=tuple(pinned.protocol_terms.observation_slots),
     )
     assert res_bad_slot.ok is False
+    res_bad_aud = verify_cosigned(
+        cosigned_wire,
+        slot=slot,
+        expected_key_ids=(sam_sig["key_id"], alex_sig["key_id"]),
+        keys={**sam_status.keys, **alex_status.keys},
+        ledger_epoch=10,
+        verifier_id="alex",
+        nonce_store=MemoryNonceStore(),
+        declared_slots=tuple(pinned.protocol_terms.observation_slots),
+    )
+    assert res_bad_aud.ok is False
+    assert res_bad_aud.reason_code is ReasonCode.RECIPIENT_NOT_ALLOWED
 
 
 def test_r3_item5_spine_epoch_chain_head_and_owner_approval_to_signer(cluster: NodeTestCluster) -> None:
@@ -983,9 +992,9 @@ def test_r3_act1_end_to_end_and_ruling15_counters(cluster: NodeTestCluster) -> N
     )
     assert obs_sam.decision is Decision.ALLOW
     assert obs_alex.decision is Decision.ALLOW
-    # Per Round 3 brief: keep hold open on co-signed observation until Round 4 LedgerOpRequest.evidence.
+    # Ruling 19 + LedgerOpRequest.evidence: co-signed observation settles primary hold with 0 extra delegate sigs!
     holds_after_obs = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
-    assert holds_after_obs["hold-act1-primary"].state == "OPEN"
+    assert holds_after_obs["hold-act1-primary"].state == "SETTLED"
     assert holds_after_obs["hold-act1-secondary"].state == "OPEN"
 
     # +24h (total +96h) -> Alex releases secondary hold via gated HOLD_RELEASE draft (never on read!).

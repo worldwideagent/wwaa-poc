@@ -135,13 +135,6 @@ CREATE TABLE IF NOT EXISTS border_nonces (
     PRIMARY KEY (signer_key_id, nonce)
 );
 
-CREATE TABLE IF NOT EXISTS cosign_nonces (
-    signer_key_id TEXT NOT NULL,
-    nonce TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    PRIMARY KEY (signer_key_id, nonce)
-);
-
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     scope TEXT NOT NULL,
     idem_key TEXT NOT NULL,
@@ -316,17 +309,6 @@ CREATE TABLE IF NOT EXISTS royalty_allocations (
     recorded_epoch INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS seeded_procedures (
-    revision_digest TEXT PRIMARY KEY,
-    object_id TEXT NOT NULL,
-    procedure_id TEXT NOT NULL,
-    revision_no TEXT NOT NULL,
-    author_principal TEXT NOT NULL,
-    content_jcs BLOB NOT NULL,
-    bom_revision_digest TEXT NOT NULL,
-    recorded_epoch INTEGER NOT NULL
-);
-
 CREATE TRIGGER IF NOT EXISTS flow_log_no_update BEFORE UPDATE ON flow_log
 BEGIN SELECT RAISE(ABORT, 'flow_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS flow_log_no_delete BEFORE DELETE ON flow_log
@@ -359,7 +341,6 @@ ALL_TABLES: tuple[str, ...] = (
     "budget_spent",
     "bundles",
     "consumed_observations",
-    "cosign_nonces",
     "events",
     "flow_log",
     "hook_log",
@@ -378,7 +359,6 @@ ALL_TABLES: tuple[str, ...] = (
     "royalty_allocations",
     "royalty_policies",
     "sealed_deliveries",
-    "seeded_procedures",
 )
 
 __all__ = ["ALL_TABLES", "NODE_SCHEMA_SQL"]

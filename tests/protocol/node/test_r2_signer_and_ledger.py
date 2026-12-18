@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_services.agent_node.api_contract import (
@@ -103,10 +102,6 @@ def _open_act1_holds(cluster: NodeTestCluster, term_cid: str, *, suffix: str) ->
     return pay
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CR-GATE-01 / CR-WWAP-01 & Round 4 LedgerOpRequest.evidence: obs.statement uses AudienceRule.RECIPIENT while verify_cosigned enforces single verifier_id; Round 3 keeps hold open on co-signed observation",
-)
 def test_r2_f01_f10_f22_border_cosign_no_delegate_sign(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Co-signed observation settles via self-auth evidence with 0 extra delegate sigs."""
     cluster.ensure_alex_provider_mandate()
@@ -157,10 +152,6 @@ def test_r2_f01_f10_f22_border_cosign_no_delegate_sign(cluster: NodeTestCluster)
     assert settle_op["signer_invoked"] is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CR-GATE-01 / CR-WWAP-01 & Round 4 LedgerOpRequest.evidence: obs.statement uses AudienceRule.RECIPIENT while verify_cosigned enforces single verifier_id; Round 3 keeps hold open on co-signed observation",
-)
 def test_r2_f10_settlement_checks_ledger_rejected_and_accepted(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Border settlement checks ledger answer: REJECTED/ACCEPTED does not mark settled."""
     cluster.ensure_alex_provider_mandate()

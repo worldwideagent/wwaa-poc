@@ -116,6 +116,7 @@ class ApprovalManager:
                 mandate_id=mandate_id,
                 principal_id=self._engine.account_id,
                 delegate_id=delegate_id,
+                delegate_key_id=delegate_key_id,
                 audience=audience,
                 policy_digest=policy_digest,
                 allowed_actions=body.allowed_actions,
@@ -133,10 +134,6 @@ class ApprovalManager:
                 allow_ai_training=ActionKind.AI_TRAINING in body.allowed_actions,
                 allow_redistribution=ActionKind.REDISTRIBUTE in body.allowed_actions,
             )
-            # Contract Amendment 6 / Ruling 16: bind mandate to this runtime's delegate_key_id.
-            # (build_root_mandate does not yet accept delegate_key_id; see CR-MANDATES-01.)
-            mandate_body["delegate_key_id"] = delegate_key_id
-            mandate_body = validate("auth.mandate", mandate_body)
         except ValueError as exc:
             raise ApiProblemError.from_api_error(ApiErrorCode.SCHEMA_INVALID, str(exc)) from exc
 

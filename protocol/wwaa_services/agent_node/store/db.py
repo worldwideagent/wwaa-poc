@@ -27,7 +27,7 @@ class IdempotencyConflictError(Exception):
     """Raised when an idempotency key is reused with a different canonical request body."""
 
 
-_NONCE_TABLES = frozenset({"border_nonces", "cosign_nonces"})
+_NONCE_TABLES = frozenset({"border_nonces"})
 
 
 class SQLiteNonceStore:
@@ -1693,82 +1693,6 @@ class NodeStore:
                 (allocation_digest,),
             ).fetchone()
             return None if row is None else json.loads(str(row["allocation_json"]))
-
-    # -- genesis-seeded procedures (Ruling 13) --------------------------------
-
-    def save_seeded_procedure(
-        self,
-        *,
-        revision_digest: str,
-        object_id: str,
-        procedure_id: str,
-        revision_no: str,
-        author_principal: str,
-        content: Mapping[str, Any],
-        bom_revision_digest: str,
-        epoch: int,
-    ) -> bool:
-        """Persist a genesis-seeded procedure once (idempotent on restart)."""
-        with self.write_tx():
-            cur = self._conn.execute(
-                "INSERT OR IGNORE INTO seeded_procedures("
-                "revision_digest, object_id, procedure_id, revision_no, author_principal, "
-                "content_jcs, bom_revision_digest, recorded_epoch) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    revision_digest,
-                    object_id,
-                    procedure_id,
-                    revision_no,
-                    author_principal,
-                    dumps(dict(content)),
-                    bom_revision_digest,
-                    epoch,
-                ),
-            )
-            return cur.rowcount > 0
-
-    def list_seeded_procedures(self, *, object_id: str | None = None) -> list[dict[str, Any]]:
-        with self._lock:
-            if object_id is not None:
-                rows = self._conn.execute(
-                    "SELECT * FROM seeded_procedures WHERE object_id = ? ORDER BY rowid",
-                    (object_id,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute("SELECT * FROM seeded_procedures ORDER BY rowid").fetchall()
-            return [
-                {
-                    "revision_digest": str(r["revision_digest"]),
-                    "object_id": str(r["object_id"]),
-                    "procedure_id": str(r["procedure_id"]),
-                    "revision_no": str(r["revision_no"]),
-                    "author_principal": str(r["author_principal"]),
-                    "content": loads_strict(bytes(r["content_jcs"]), reject_noncanonical=True),
-                    "bom_revision_digest": str(r["bom_revision_digest"]),
-                    "recorded_epoch": int(r["recorded_epoch"]),
-                }
-                for r in rows
-            ]
-
-    def get_seeded_procedure(self, revision_digest: str) -> dict[str, Any] | None:
-        with self._lock:
-            r = self._conn.execute(
-                "SELECT * FROM seeded_procedures WHERE revision_digest = ?",
-                (revision_digest,),
-            ).fetchone()
-            if r is None:
-                return None
-            return {
-                "revision_digest": str(r["revision_digest"]),
-                "object_id": str(r["object_id"]),
-                "procedure_id": str(r["procedure_id"]),
-                "revision_no": str(r["revision_no"]),
-                "author_principal": str(r["author_principal"]),
-                "content": loads_strict(bytes(r["content_jcs"]), reject_noncanonical=True),
-                "bom_revision_digest": str(r["bom_revision_digest"]),
-                "recorded_epoch": int(r["recorded_epoch"]),
-            }
 
 
 __all__ = [

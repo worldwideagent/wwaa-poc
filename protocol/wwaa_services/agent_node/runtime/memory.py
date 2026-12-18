@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import secrets
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 from wwaa_core.canonical import dumps, format_index, parse_index
 from wwaa_core.dst import digest, digest_text, object_digest, tag_for
@@ -29,6 +29,7 @@ from wwaa_core.spine import (
     PromotionError,
     Revision,
     RevisionNotFound,
+    RevisionStatus,
     Store,
     decision_body,
 )
@@ -81,12 +82,16 @@ _SOURCE_GENESIS_SEEDED = "genesis:seeded"
 
 
 def _map_spine_status(raw_status: str) -> SpineStatusName:
+    if raw_status == RevisionStatus.GENESIS_SEEDED.value:
+        if RevisionStatus.GENESIS_SEEDED.value in get_args(SpineStatusName):
+            return RevisionStatus.GENESIS_SEEDED.value  # type: ignore[return-value]
+        return "PROMOTED"
     mapping: dict[str, SpineStatusName] = {
-        "CAPTURED": "CAPTURED",
-        "PROMOTION_REQUESTED": "EVALUATED",
-        "PROMOTED": "PROMOTED",
-        "REJECTED": "REJECTED",
-        "SUPERSEDED": "STALE",
+        RevisionStatus.CAPTURED.value: "CAPTURED",
+        RevisionStatus.PROMOTION_REQUESTED.value: "EVALUATED",
+        RevisionStatus.PROMOTED.value: "PROMOTED",
+        RevisionStatus.REJECTED.value: "REJECTED",
+        RevisionStatus.SUPERSEDED.value: "STALE",
     }
     return mapping.get(raw_status, "CAPTURED")
 
@@ -108,26 +113,28 @@ class MemoryManager:
         self.spine = spine_store
 
     def load_seeded_procedures(self) -> int:
-        """Load genesis-seeded ``PROCEDURES`` for this account at first start (Ruling 13).
+        """Load genesis-seeded ``PROCEDURES`` into ``wwaa_core.spine.Store`` at first start (Ruling 13 / CR-SPINE-01).
 
-        Seeded procedures enter ``PROCEDURES`` directly as genesis-seeded
-        revisions (zero blocks, zero signatures) and their verified ``spine.bom``
-        manifests are stored in ``boms``. Idempotent across restarts.
+        Each seed enters ``PROCEDURES`` directly through ``Store.load_genesis_seed``
+        with ``RevisionStatus.GENESIS_SEEDED`` provenance (zero blocks, zero signatures),
+        and its verified ``spine.bom`` manifest is stored in ``boms``. Idempotent across
+        restarts even after subsequent non-genesis events.
         """
         loaded = 0
-        for sp in self._engine.genesis.seeded_procedures_for_account(self._engine.account_id):
+        genesis_digest = self._engine.genesis.digest_text
+        for idx, sp in enumerate(
+            self._engine.genesis.seeded_procedures_for_account(self._engine.account_id)
+        ):
             hdr = sp.revision_header
             payload = sp.revision_payload
-            inserted = self._engine.store.save_seeded_procedure(
-                revision_digest=sp.revision_id,
-                object_id=hdr["object_id"],
-                procedure_id=sp.procedure_id,
-                revision_no=str(sp.revision),
-                author_principal=hdr["author_principal"],
-                content={"header": hdr, "payload": payload},
-                bom_revision_digest=sp.bom_revision_digest,
-                epoch=0,
+            before_pos = self.spine.position
+            self.spine.load_genesis_seed(
+                hdr,
+                payload,
+                genesis_digest=genesis_digest,
+                seed_index=idx,
             )
+            inserted = self.spine.position > before_pos
             bom_body = sp.bom
             api_deps = [
                 BomDependency(
@@ -185,49 +192,9 @@ class MemoryManager:
                 loaded += 1
         return loaded
 
-    def _seeded_to_api_view(self, row: Mapping[str, Any]) -> SpineRevisionView:
-        content = row["content"]
-        hdr = content["header"]
-        payload = content["payload"]
-        return SpineRevisionView(
-            revision_digest=row["revision_digest"],
-            object_id=row["object_id"],
-            spine_class="PROCEDURES",
-            compartment=hdr["compartment"],
-            purpose=hdr["purpose"],
-            author_principal=hdr["author_principal"],
-            status="PROMOTED",
-            source_label=_SOURCE_GENESIS_SEEDED,
-            license_digest=hdr.get("license_digest"),
-            supersedes=hdr.get("supersedes"),
-            valid_from=hdr["valid_from"],
-            valid_to=hdr.get("valid_to"),
-            observed_at="0",
-            recorded_at="0",
-            payload_digest=hdr["payload_digest"],
-            payload=dict(payload),
-        )
-
-    def _seeded_to_inspect_entry(self, row: Mapping[str, Any]) -> InspectSpineEntry:
-        content = row["content"]
-        hdr = content["header"]
-        return InspectSpineEntry(
-            revision_digest=row["revision_digest"],
-            object_id=row["object_id"],
-            spine_class="PROCEDURES",
-            compartment=hdr["compartment"],
-            purpose=hdr["purpose"],
-            author_principal=hdr["author_principal"],
-            status="PROMOTED",
-            source_label=_SOURCE_GENESIS_SEEDED,
-            valid_from=hdr["valid_from"],
-            valid_to=hdr.get("valid_to"),
-            observed_at="0",
-            recorded_at="0",
-            payload_digest=hdr["payload_digest"],
-        )
-
     def _source_label_for(self, revision: Revision) -> str:
+        if revision.status is RevisionStatus.GENESIS_SEEDED:
+            return _SOURCE_GENESIS_SEEDED
         author = revision.header.get("author_principal", "")
         if revision.spine_class is MemoryClass.EPISODES:
             if revision.header.get("compartment") == "MESH":
@@ -269,16 +236,34 @@ class MemoryManager:
         valid_from: int = 0,
         valid_to: int | None = None,
     ) -> Revision:
-        """Capture verified inbound border data as an unpromoted SPINE Episode."""
+        """Capture verified inbound border data as an unpromoted SPINE Episode.
+
+        Idempotent on identical content-addressed revisions (for example, when a
+        peer re-sends the exact same ``obs.statement`` body under Ruling 19).
+        """
+        vf = format_index(valid_from)
+        vt = None if valid_to is None else format_index(valid_to)
+        payload_dict = dict(payload)
+        for existing in self.spine.revisions(spine_class=MemoryClass.EPISODES, object_id=object_id):
+            hdr = existing.header
+            if (
+                hdr.get("compartment") == "MESH"
+                and hdr.get("author_principal") == author_principal
+                and hdr.get("purpose") == purpose
+                and hdr.get("valid_from") == vf
+                and hdr.get("valid_to") == vt
+                and existing.payload == payload_dict
+            ):
+                return existing
         return self.spine.capture(
             object_id,
-            payload,
+            payload_dict,
             capabilities=("ingest",),
             author_principal=author_principal,
             purpose=purpose,
             compartment="MESH",
-            valid_from=format_index(valid_from),
-            valid_to=None if valid_to is None else format_index(valid_to),
+            valid_from=vf,
+            valid_to=vt,
         )
 
     def ingest_episode(
@@ -652,11 +637,6 @@ class MemoryManager:
         as_of = None if as_of_recorded is None else parse_index(as_of_recorded)
         revs = self.spine.revisions(spine_class=spine_class, object_id=object_id, as_of=as_of)
         views = [self._revision_to_api_view(r) for r in revs]
-        if spine_class in (None, "PROCEDURES"):
-            seen_ids = {v.revision_digest for v in views}
-            for row in self._engine.store.list_seeded_procedures(object_id=object_id):
-                if row["revision_digest"] not in seen_ids:
-                    views.append(self._seeded_to_api_view(row))
         if status is not None:
             views = [v for v in views if v.status == status]
         views = views[:limit]
@@ -669,9 +649,6 @@ class MemoryManager:
         try:
             rev = self.spine.revision(revision_digest)
         except RevisionNotFound:
-            seeded = self._engine.store.get_seeded_procedure(revision_digest)
-            if seeded is not None:
-                return self._seeded_to_api_view(seeded)
             raise ApiProblemError.not_found(f"SPINE revision {revision_digest} not found") from None
         return self._revision_to_api_view(rev)
 
@@ -916,11 +893,6 @@ class MemoryManager:
             )
             for r in revs
         ]
-        if spine_class in (None, "PROCEDURES"):
-            seen_ids = {e.revision_digest for e in entries}
-            for row in self._engine.store.list_seeded_procedures():
-                if row["revision_digest"] not in seen_ids:
-                    entries.append(self._seeded_to_inspect_entry(row))
         entries = entries[:limit]
         boms = [row["bom_record"] for row in self._engine.store.list_boms()]
         wm = self._engine.store.get_meta("paused_observed_epoch") or str(self.spine.position)

@@ -364,14 +364,19 @@ class StatusTracker:
         ledger_epoch: int,
     ) -> None:
         figures = self._compute_hold_settlement_figures(hold, ledger_hold)
+        asset_id = str(hold["asset_id"])
         payload: dict[str, Any] = {
             "hold_id": hold["hold_id"],
             "state": ledger_hold.state,
             "term_cid": hold["term_cid"],
             "principal_amount": hold["principal_amount"],
+            "principal_amount_display": display_amount(hold["principal_amount"], asset_id),
             "locked_amount": hold["locked_amount"],
-            **figures,
+            "locked_amount_display": display_amount(hold["locked_amount"], asset_id),
         }
+        for fig_key, fig_val in figures.items():
+            payload[fig_key] = fig_val
+            payload[f"{fig_key}_display"] = display_amount(fig_val, asset_id)
         status = self._cached_status.get(self._engine.account_id)
         policy_epoch = (
             str(status.policy_state["policy_epoch"])
@@ -499,6 +504,22 @@ class StatusTracker:
             if status is not None
             else self._engine.store.get_meta("policy_epoch", "1")
         )
+        asset_id = str(term_holds[0]["asset_id"]) if term_holds else FIXTURE_ASSET_ID
+        total_payee = sum(
+            parse_amount(h["principal_amount"]) for h in term_holds if h["state"] == "SETTLED"
+        )
+        receipt_payload: dict[str, Any] = {
+            "operation_id": operation_id,
+            "term_cid": term_cid,
+            "payer_net_cost": str(payer_net_cost),
+            "payer_net_cost_display": display_amount(payer_net_cost, asset_id),
+            "bom_revision_digest": op.get("bom_revision_digest"),
+            "checkpoint_seq": cp_seq,
+            "finality_basis": cp_digest,
+        }
+        if total_payee > 0:
+            receipt_payload["payee_amount"] = str(total_payee)
+            receipt_payload["payee_amount_display"] = display_amount(total_payee, asset_id)
         self._engine.emit_event(
             kind="receipt.final",
             operation_id=operation_id,
@@ -509,14 +530,7 @@ class StatusTracker:
                 "policy_epoch": policy_epoch,
                 "checkpoint_seq": cp_seq,
             },
-            payload={
-                "operation_id": operation_id,
-                "term_cid": term_cid,
-                "payer_net_cost": str(payer_net_cost),
-                "bom_revision_digest": op.get("bom_revision_digest"),
-                "checkpoint_seq": cp_seq,
-                "finality_basis": cp_digest,
-            },
+            payload=receipt_payload,
         )
 
 

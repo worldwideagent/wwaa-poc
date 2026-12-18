@@ -386,7 +386,7 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
     tampered_env = _sign_envelope_as(
         cluster,
         cluster.sam,
-        audience="alex",
+        audience=cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=tampered_stmt,
         operation_id="f08-tampered-obs-op",
@@ -442,10 +442,6 @@ def test_r2_f08_peer_cannot_overwrite_holds_or_observations(cluster: NodeTestClu
     assert all(h["payer_account_id"] == "sam" for h in holds_on_alex)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CR-GATE-01 / CR-WWAP-01 & Round 4 LedgerOpRequest.evidence: obs.statement uses AudienceRule.RECIPIENT while verify_cosigned enforces single verifier_id; Round 3 keeps hold open on co-signed observation",
-)
 def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. Co-signed observation settles only primary hold; second obs never settles secondary."""
     cluster.ensure_alex_provider_mandate()
@@ -548,7 +544,7 @@ def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster
     env_sam = _sign_envelope_as(
         cluster,
         cluster.sam,
-        audience="alex",
+        audience=cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=undeclared_stmt,
         operation_id="f09-undecl-sam",
@@ -556,12 +552,15 @@ def test_r2_f09_cosign_settlement_binds_slot_and_never_settles_secondary(cluster
     env_alex = _sign_envelope_as(
         cluster,
         cluster.alex,
-        audience="sam",
+        audience=cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=undeclared_stmt,
         operation_id="f09-undecl-alex",
     )
-    cluster.alex.border_client.post_consultations(env_sam)
+    # Ruling 19: undeclared slot is refused at the border with PRINCIPAL_MISMATCH before any Episode capture.
+    with pytest.raises(ServiceClientError) as exc_undecl:
+        cluster.alex.border_client.post_consultations(env_sam)
+    assert ReasonCode.PRINCIPAL_MISMATCH in exc_undecl.value.reason_codes
     cluster.alex.engine.border.record_observation_signature(
         term_cid=pinned.term_cid,
         slot="openstay:undeclared",
@@ -672,7 +671,7 @@ def test_r2_f29_observe_verifies_statement_matches_terms_before_cosign(real_clus
     tampered_env = _sign_envelope_as(
         real_cluster,
         real_cluster.alex,
-        audience="sam",
+        audience=real_cluster.genesis.ledger_issuer(),
         payload_type="obs.statement",
         payload=tampered_stmt,
         operation_id="f29-tampered-obs",

@@ -156,7 +156,6 @@ def _setup_open_act1_holds(cluster: NodeTestCluster, *, suffix: str) -> Any:
     return pinned
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 1: event-feed _display twins not yet implemented")
 def test_r5_item1_event_feed_display_twins_on_act1(cluster: NodeTestCluster) -> None:
     """Ledger: FakeLedgerSequencer. GET /agent/v1/events validates and formats all 9 event display twins."""
     pinned = _setup_open_act1_holds(cluster, suffix="ev-twins")
@@ -232,7 +231,6 @@ def test_r5_item1_event_feed_display_twins_on_act1(cluster: NodeTestCluster) -> 
         assert parse_display(disp, FIXTURE_ASSET_ID) == raw
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 2g(i): border expected-audience helper not yet implemented")
 def test_r5_item2g_i_ledger_addressed_envelopes_refused_at_peer_border(
     cluster: NodeTestCluster,
     crypto_cluster: SessionCryptoCluster,
@@ -297,12 +295,12 @@ def test_r5_item2g_i_ledger_addressed_envelopes_refused_at_peer_border(
             "case_id": "case-r5-2gi",
             "term_cid": pinned.term_cid,
             "hold_id": "hold-act1-secondary",
-            "claimant_id": "sam",
-            "respondent_id": "alex",
             "asset_id": FIXTURE_ASSET_ID,
             "exponent": 6,
-            "disputed_amount": "25000000",
-            "reason_code": "DAMAGE_CLAIM",
+            "held_amount": "25000000",
+            "alleged_rule": "protocol:breach_v1",
+            "claimant_authority_id": "sam",
+            "respondent_authority_id": "alex",
             "evidence_digest": pinned.term_cid,
             "opened_at": "1",
         },
@@ -320,7 +318,6 @@ def test_r5_item2g_i_ledger_addressed_envelopes_refused_at_peer_border(
     assert ReasonCode.RECIPIENT_NOT_ALLOWED in exc_disp.value.reason_codes
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 2g(ii): border obs.statement still expects account_id instead of ledger")
 def test_r5_item2g_ii_obs_statement_wrong_audience_refused_at_border(
     cluster: NodeTestCluster,
     crypto_cluster: SessionCryptoCluster,
@@ -370,7 +367,6 @@ def test_r5_item2g_ii_obs_statement_wrong_audience_refused_at_border(
     assert ReasonCode.RECIPIENT_NOT_ALLOWED in exc_maya.value.reason_codes
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 2g(iii): border obs.statement captures Episode before party check and still trusts quotes")
 def test_r5_item2g_iii_forwarded_obs_statement_to_non_party_refused_no_episode_no_event(
     cluster: NodeTestCluster,
     tmp_path: Path,
@@ -419,7 +415,7 @@ def test_r5_item2g_iii_forwarded_obs_statement_to_non_party_refused_no_episode_n
         config=maya_cfg,
         genesis=cluster.genesis,
         signer_client=maya_signer.client,
-        ledger_transport=cluster.ledger_transport,
+        ledger_transport=cluster._ledger_transport,
     )
     try:
         ep_before = len(maya_engine.memory.spine.revisions(spine_class=MemoryClass.EPISODES))
@@ -471,7 +467,6 @@ def test_r5_item2g_iii_forwarded_obs_statement_to_non_party_refused_no_episode_n
         maya_engine.close()
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 2g(iv): second OBSERVE draft currently builds new observed_at")
 def test_r5_item2g_iv_second_observe_draft_resigns_same_statement_digest(
     cluster: NodeTestCluster,
 ) -> None:
@@ -523,7 +518,6 @@ def test_r5_item2g_iv_second_observe_draft_resigns_same_statement_digest(
     assert digest2 == digest1
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 2g(v): payee currently waits for peer ack before recording own block & settling")
 def test_r5_item2g_v_payee_settles_without_payer_border_ack(
     cluster: NodeTestCluster,
 ) -> None:
@@ -581,7 +575,6 @@ def test_r5_item2g_v_payee_settles_without_payer_border_ack(
     assert cluster.alex.engine.signer_accept_count - alex_accepts_before == 1
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Items 2f & 5: fake_ledger Ruling 19 guards and LedgerOpRequest.evidence not yet implemented")
 def test_r5_item2f_item5_fake_ledger_ruling19_guards_and_evidence_idempotency(
     cluster: NodeTestCluster,
     crypto_cluster: SessionCryptoCluster,
@@ -729,7 +722,6 @@ def test_r5_item2f_item5_fake_ledger_ruling19_guards_and_evidence_idempotency(
     assert "r5-good-settle-1" not in good_resp.tx_id
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 3: approvals.py still sets mandate_body['delegate_key_id'] by hand")
 def test_r5_item3_build_root_mandate_takes_delegate_key_id_directly(
     cluster: NodeTestCluster,
 ) -> None:
@@ -766,7 +758,6 @@ def test_r5_item3_build_root_mandate_takes_delegate_key_id_directly(
     assert mandate_rows[0]["body"]["delegate_key_id"] == expected_dk
 
 
-@pytest.mark.xfail(strict=True, reason="Round 5 Item 4: CR-SPINE-01 switchover to Store.load_genesis_seed not yet implemented")
 def test_r5_item4_spine_load_genesis_seed_and_provenance(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
@@ -820,13 +811,15 @@ def test_r5_item4_spine_load_genesis_seed_and_provenance(
         assert insp.revisions[0].source_label == "genesis:seeded"
 
         # Capture a normal Episode after genesis seeding to verify restart idempotency even after non-genesis events!
+        maya_caller = engine.authenticate_app(engine.app_token)
+        assert maya_caller is not None
         reg = engine.register_app_schema(
-            engine.authenticate(engine.app_token),  # type: ignore[arg-type]
+            maya_caller,
             AppSchemaRegisterRequest(schema_document={"type": "object"}),
             idempotency_key="r5-maya-schema",
         )
         engine.ingest_episode(
-            engine.authenticate(engine.app_token),  # type: ignore[arg-type]
+            maya_caller,
             EpisodeIngestRequest(
                 object_id="maya-ep-1",
                 purpose="protocol:note",
@@ -848,3 +841,34 @@ def test_r5_item4_spine_load_genesis_seed_and_provenance(
         assert spine_procs2[0].status is RevisionStatus.GENESIS_SEEDED
     finally:
         engine2.close()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="CR-LEDGER-02: InProcessLedger sequencer does not yet consume LedgerOpRequest.evidence for unsigned HOLD_SETTLE (Ruling 19)",
+)
+def test_r5_item5_cosigned_evidence_settlement_on_inprocess_ledger(
+    fresh_real_cluster: NodeTestCluster,
+) -> None:
+    """Ledger: InProcessLedger. Tracks real-ledger adoption of unsigned HOLD_SETTLE + LedgerOpRequest.evidence."""
+    pinned = _setup_open_act1_holds(fresh_real_cluster, suffix="inproc-ev")
+    fresh_real_cluster.advance_clock(72)
+    for node, pid, recip in (
+        (fresh_real_cluster.sam, "r5-inproc-obs-sam", "alex"),
+        (fresh_real_cluster.alex, "r5-inproc-obs-alex", "sam"),
+    ):
+        res = node.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id=pid,
+                action_kind=ActionKind.OBSERVE,
+                recipient_authority_id=recip,
+                purpose="openstay:checkout",
+                data_scope=["openstay:terms_summary"],
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key=pid,
+        )
+        assert res.decision is Decision.ALLOW
+    holds = {h.hold_id: h.state for h in fresh_real_cluster.sam.app_client.list_holds().holds}
+    assert holds["hold-act1-primary"] == "SETTLED"
