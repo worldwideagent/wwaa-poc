@@ -84,6 +84,26 @@ def _audit(access: StackAccess, signer: Dict) -> Tuple[Optional[List[Dict]], Opt
     return entries, None
 
 
+def _gate_allowed(entry: Dict) -> bool:
+    """True for a gate ALLOW, including ruling 23's lost-ack record.
+
+    Ruling 23 (docs/design/RULINGS.md): after a lost acknowledgement the node's
+    own result is Decision INDETERMINATE, Sub-state PENDING, Stage UNKNOWN, and
+    the gate allowed the draft and the signer signed it once. Stage UNKNOWN is
+    reached only by DISPATCHED -LOSE_ACK-> UNKNOWN
+    (protocol/wwaa_core/wwap/operation.py:111). A gate INDETERMINATE (stage
+    DRAFT, signer not invoked) does not match.
+    """
+    if entry.get("decision") == "ALLOW":
+        return True
+    return (
+        entry.get("decision") == "INDETERMINATE"
+        and entry.get("signer_invoked") is True
+        and entry.get("stage") == "UNKNOWN"
+        and list(entry.get("reason_codes") or []) == ["EFFECT_UNKNOWN"]
+    )
+
+
 def allow_join(access: StackAccess, manifest: Dict, options: Optional[StackProbeOptions] = None):
     opts = _options(options)
     running = running_containers(access)
@@ -120,14 +140,14 @@ def allow_join(access: StackAccess, manifest: Dict, options: Optional[StackProbe
             digest = entry.get("action_intent_digest")
             if digest:
                 by_digest.setdefault(digest, []).append(entry)
-        allows = [entry for entry in decisions if entry.get("decision") == "ALLOW"]
+        allows = [entry for entry in decisions if _gate_allowed(entry)]
         total_allows += len(allows)
         for audit in envelope_audits:
             digest = audit["action_intent_digest"]
-            matches = [entry for entry in by_digest.get(digest, []) if entry.get("decision") == "ALLOW"]
+            matches = [entry for entry in by_digest.get(digest, []) if _gate_allowed(entry)]
             denied = [
                 entry for entry in by_digest.get(digest, [])
-                if entry.get("decision") in ("DENY", "INDETERMINATE")
+                if entry.get("decision") in ("DENY", "INDETERMINATE") and not _gate_allowed(entry)
             ]
             if denied:
                 problems.append("%s audit %s has %s decision for %s" % (

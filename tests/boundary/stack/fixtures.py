@@ -229,8 +229,24 @@ class FakeStack:
             self.flows[node] = {
                 "node_id": node,
                 "entries": [
-                    {"operation_id": "op-allow-" + node, "decision": "ALLOW", "action_intent_digest": allow_digest},
-                    {"operation_id": "op-deny-" + node, "decision": "DENY", "action_intent_digest": deny_digest},
+                    {
+                        "operation_id": "op-allow-" + node,
+                        "decision": "ALLOW",
+                        "action_intent_digest": allow_digest,
+                        "stage": "CONFIRMED",
+                        "sub_state": None,
+                        "reason_codes": [],
+                        "signer_invoked": True,
+                    },
+                    {
+                        "operation_id": "op-deny-" + node,
+                        "decision": "DENY",
+                        "action_intent_digest": deny_digest,
+                        "stage": "DENIED",
+                        "sub_state": None,
+                        "reason_codes": [],
+                        "signer_invoked": False,
+                    },
                 ],
             }
         for _volume, _runtime, _node, app in app_pairs(self.manifest):

@@ -38,6 +38,49 @@ def test_deny_with_audit_line_fails():
     assert "DENY" in result.detail and "sam-signer" in result.detail
 
 
+def _sam_allow(stack):
+    return next(entry for entry in stack.flows["sam-node"]["entries"] if entry["decision"] == "ALLOW")
+
+
+def test_lost_ack_after_allow_passes():
+    stack = clean_stack()
+    entry = _sam_allow(stack)
+    entry["decision"] = "INDETERMINATE"
+    entry["sub_state"] = "PENDING"
+    entry["stage"] = "UNKNOWN"
+    entry["reason_codes"] = ["EFFECT_UNKNOWN"]
+    entry["signer_invoked"] = True
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "PASS", result.detail
+    assert "0 ALLOW" not in result.detail
+    assert "counts differ" not in result.detail
+
+
+def test_gate_indeterminate_with_audit_line_fails():
+    stack = clean_stack()
+    entry = _sam_allow(stack)
+    entry["decision"] = "INDETERMINATE"
+    entry["stage"] = "DRAFT"
+    entry["sub_state"] = None
+    entry["signer_invoked"] = False
+    entry["reason_codes"] = ["VERIFICATION_UNAVAILABLE"]
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "FAIL"
+    assert "INDETERMINATE" in result.detail
+
+
+def test_unknown_without_signer_invoked_fails():
+    stack = clean_stack()
+    entry = _sam_allow(stack)
+    entry["decision"] = "INDETERMINATE"
+    entry["sub_state"] = "PENDING"
+    entry["stage"] = "UNKNOWN"
+    entry["reason_codes"] = ["EFFECT_UNKNOWN"]
+    entry["signer_invoked"] = False
+    result = run_probe(stack, "signer.allow-join")
+    assert result.status == "FAIL"
+
+
 def test_missing_action_intent_field_is_not_run():
     stack = clean_stack()
     del stack.audits["sam-signer"][0]["action_intent_digest"]
