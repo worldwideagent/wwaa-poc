@@ -317,6 +317,10 @@ class OwnerConsoleService:
         # Routes run in the server threadpool, so this dict is guarded.
         self._known_digests: dict[str, str] = {}
         self._state_lock = threading.Lock()
+        # Fetch-path refusals already written: (digest, answering node, reason).
+        # Discovery repeats the same fetch on later renders; owner actions do not
+        # use this set and are logged on every attempt.
+        self._logged_fetch_refusals: set[tuple[str, str, str]] = set()
 
     def close(self) -> None:
         """Close any HTTP clients created by this service."""
@@ -336,6 +340,46 @@ class OwnerConsoleService:
     def _forget_digest(self, approval_request_digest: str) -> None:
         with self._state_lock:
             self._known_digests.pop(approval_request_digest, None)
+
+    def _node_audit_account(self, node_id: str) -> str:
+        """Account a node's own refusals are filed under.
+
+        A node that is not allowed to speak for the account named on a card
+        must not write that account's outcome history. The row is filed under
+        the node's directory account, or under the node id when it has none.
+        """
+        entry = self.directory.node_for(node_id)
+        if entry is not None and entry.account_id:
+            return entry.account_id
+        return node_id
+
+    def _record_fetch_refusal(
+        self,
+        *,
+        approval_request_digest: str,
+        kind: str,
+        account_id: str,
+        node_id: str,
+        canonical_payload_digest: str | None,
+        reason_code: str,
+        logical_epoch: str | None = None,
+    ) -> None:
+        """Log one fetch-path refusal per digest, answering node, and reason."""
+        key = (approval_request_digest, node_id, reason_code)
+        with self._state_lock:
+            if key in self._logged_fetch_refusals:
+                return
+            self._logged_fetch_refusals.add(key)
+        self.audit_log.append(
+            approval_request_digest=approval_request_digest,
+            kind=kind,
+            account_id=account_id,
+            node_id=node_id,
+            outcome="REFUSED",
+            canonical_payload_digest=canonical_payload_digest,
+            reason_code=reason_code,
+            logical_epoch=logical_epoch,
+        )
 
     def current_logical_epoch(self) -> int | None:
         """Read the current logical clock epoch (hours) from the ledger or provider."""
@@ -621,12 +665,11 @@ class OwnerConsoleService:
             if resp.node_id != node_id or (
                 expected_owner is not None and resp.account_id != expected_owner
             ):
-                self.audit_log.append(
+                self._record_fetch_refusal(
                     approval_request_digest=approval_request_digest,
                     kind=resp.kind,
-                    account_id=resp.account_id,
+                    account_id=self._node_audit_account(node_id),
                     node_id=node_id,
-                    outcome="REFUSED",
                     canonical_payload_digest=resp.canonical_payload_digest,
                     reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
                 )
@@ -640,12 +683,11 @@ class OwnerConsoleService:
             )
             if self.sequencer_client is not None and status is None:
                 if self.directory.owner_for(resp.account_id) is None:
-                    self.audit_log.append(
+                    self._record_fetch_refusal(
                         approval_request_digest=approval_request_digest,
                         kind=resp.kind,
-                        account_id=resp.account_id,
+                        account_id=self._node_audit_account(node_id),
                         node_id=node_id,
-                        outcome="REFUSED",
                         canonical_payload_digest=resp.canonical_payload_digest,
                         reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
                     )
@@ -659,12 +701,11 @@ class OwnerConsoleService:
                 resp.account_id,
                 account_status=status,
             ):
-                self.audit_log.append(
+                self._record_fetch_refusal(
                     approval_request_digest=approval_request_digest,
                     kind=resp.kind,
-                    account_id=resp.account_id,
+                    account_id=self._node_audit_account(node_id),
                     node_id=node_id,
-                    outcome="REFUSED",
                     canonical_payload_digest=resp.canonical_payload_digest,
                     reason_code=ReasonCode.PRINCIPAL_MISMATCH.value,
                 )
@@ -779,12 +820,11 @@ class OwnerConsoleService:
                 resolved_status=resolved_status,
             )
         except CardVerificationError as exc:
-            self.audit_log.append(
+            self._record_fetch_refusal(
                 approval_request_digest=approval_request_digest,
                 kind=resp.kind,
                 account_id=resp.account_id,
                 node_id=node_id,
-                outcome="REFUSED",
                 canonical_payload_digest=resp.canonical_payload_digest,
                 reason_code=exc.reason_code.value,
                 logical_epoch=str(current_epoch) if current_epoch is not None else None,

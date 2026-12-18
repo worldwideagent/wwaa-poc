@@ -39,6 +39,7 @@ from wwaa_services.owner_console import (
     OwnerConsoleService,
     SessionSecurityStore,
     create_app,
+    verify_outcome_log,
 )
 from wwaa_services.owner_console import service as console_service
 
@@ -51,6 +52,7 @@ from .conftest import (
     PUBLIC_ORIGIN,
     ConsoleHarness,
     FakeOwnerBackend,
+    extract_csrf_and_code,
     make_approval_request_digest,
     make_mandate_card_response,
 )
@@ -843,3 +845,127 @@ def test_round8_listed_digest_is_fetched_from_the_bound_node_only(
     finally:
         for client in (*clients.values(), *owned):
             client.close()
+
+
+def test_round8_unauthorized_listing_does_not_fill_the_owners_outcome_log(
+    tmp_path: Path,
+    console_harness: ConsoleHarness,
+) -> None:
+    """A node that does not serve an owner cannot write that owner's outcome history.
+
+    Listing the same fabricated cards again must not append another REFUSED row.
+    The owner's own APPROVED row stays in the filtered recent list.
+    """
+    real = make_approval_request_digest("r8-real-approved")
+    hostile_id = "nomad-node"
+    cards = []
+    for index in range(3):
+        card, _mandate = make_mandate_card_response(
+            account_id=OWNER_PRIMARY,
+            node_id=hostile_id,
+            cold_key_id=console_harness.cold_device.owner1_key_id,
+            policy_digest=console_harness.primary_policy_root,
+            mandate_id=f"mandate-r8-nomad-{index}",
+        )
+        cards.append(card)
+    hostile = _CountingBackend(node_id=hostile_id, account_id=None)
+    for card in cards:
+        hostile.add_card(card)
+    primary = _CountingBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
+    secondary = _CountingBackend(node_id=NODE_SECONDARY, account_id=OWNER_SECONDARY)
+    standby = _CountingBackend(node_id=NODE_STANDBY, account_id=None)
+    service, clients, owned = _service_over_backends(
+        console_harness,
+        tmp_path,
+        {
+            hostile_id: hostile,
+            NODE_PRIMARY: primary,
+            NODE_SECONDARY: secondary,
+            NODE_STANDBY: standby,
+        },
+    )
+    service.audit_log.append(
+        approval_request_digest=real,
+        kind="MANDATE_ISSUE",
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        outcome="APPROVED",
+        canonical_payload_digest=real,
+    )
+    try:
+        service.list_inbox(owner_filter=None)
+        service.list_inbox(owner_filter=None)
+        entries = verify_outcome_log(service.audit_log.path)
+        hostile_rows = [
+            entry
+            for entry in entries
+            if entry.node_id == hostile_id and entry.outcome == "REFUSED"
+        ]
+        assert len(hostile_rows) == len(cards)
+        assert {entry.account_id for entry in hostile_rows} == {hostile_id}
+        owner_recent = service.audit_log.recent_entries(account_id=OWNER_PRIMARY, limit=20)
+        assert any(entry.approval_request_digest == real and entry.outcome == "APPROVED" for entry in owner_recent)
+        assert all(entry.node_id != hostile_id for entry in owner_recent)
+    finally:
+        for client in (*clients.values(), *owned):
+            client.close()
+
+
+def test_round8_repeated_discovery_logs_a_bad_card_once(
+    console_harness: ConsoleHarness,
+) -> None:
+    """A listed card that fails verification is refused once, under its owner."""
+    bad, _mandate = make_mandate_card_response(
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r8-tampered-repeat",
+    )
+    tampered = bad.model_copy(update={"canonical_payload_digest": "s512:" + ("ee" * 64)})
+    console_harness.node1_backend.add_card(tampered)
+    console_harness.service.list_inbox(owner_filter=None)
+    console_harness.service.list_inbox(owner_filter=None)
+    entries = verify_outcome_log(console_harness.config.audit_log_path)
+    rows = [
+        entry
+        for entry in entries
+        if entry.approval_request_digest == tampered.approval_request_digest and entry.outcome == "REFUSED"
+    ]
+    assert len(rows) == 1
+    assert rows[0].account_id == OWNER_PRIMARY
+    assert rows[0].node_id == NODE_PRIMARY
+
+
+def test_round8_wrong_confirmation_code_is_logged_on_every_attempt(
+    console_harness: ConsoleHarness,
+) -> None:
+    """An owner typing a bad confirmation code is recorded once per attempt."""
+    card, _mandate = make_mandate_card_response(
+        account_id=OWNER_PRIMARY,
+        node_id=NODE_PRIMARY,
+        cold_key_id=console_harness.cold_device.owner1_key_id,
+        policy_digest=console_harness.primary_policy_root,
+        mandate_id="mandate-r8-bad-code",
+    )
+    console_harness.node1_backend.add_card(card)
+    digest = card.approval_request_digest
+    with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(console_harness.app)) as client:
+        page = client.get(f"/approve/{digest}")
+        assert page.status_code == 200
+        csrf_token, _code = extract_csrf_and_code(page.text)
+        for _attempt in range(2):
+            refused = client.post(
+                f"/approve/{digest}",
+                headers={"Origin": PUBLIC_ORIGIN},
+                data={"csrf_token": csrf_token, "decision": "approve", "approval_code": "WRONG-9999"},
+            )
+            assert refused.status_code == 403
+    entries = verify_outcome_log(console_harness.config.audit_log_path)
+    rows = [
+        entry
+        for entry in entries
+        if entry.approval_request_digest == digest and entry.outcome == "REFUSED"
+    ]
+    assert len(rows) == 2
+    assert all(entry.account_id == OWNER_PRIMARY for entry in rows)
