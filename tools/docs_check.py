@@ -23,7 +23,7 @@ DOCUMENT_PATHS = (
     "SECURITY.md",
     "docs/register/POC-DEC.md",
 )
-OPTIONAL_DOCUMENT_PATHS = ("LICENSE", "BOUNDARIES.md")
+OPTIONAL_DOCUMENT_PATHS = ("LICENSE", "BOUNDARIES.md", "CONTRIBUTING.md", "NOTICE", "TRADEMARKS.md")
 REGISTER_JSON = "docs/register/poc-dec.v1.json"
 REGISTER_MARKDOWN = "docs/register/POC-DEC.md"
 REQUIRED_ENTRY_FIELDS = (
@@ -120,12 +120,15 @@ KNOWN_ROOT_FILES = frozenset(
         ".importlinter",
         "ARCHITECTURE.md",
         "BOUNDARIES.md",
+        "CONTRIBUTING.md",
         "LICENSE",
+        "NOTICE",
         "LIMITATIONS_AND_RECONCILIATION.md",
         "Makefile",
         "OWNERS.json",
         "README.md",
         "SECURITY.md",
+        "TRADEMARKS.md",
         "docker-compose.override.yml",
         "docker-compose.yml",
         "pyproject.toml",
@@ -685,7 +688,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
     print(
         "docs-check: OK (%d documents, %d planned exemptions, %d not-in-repository exemptions)"
-        % (len(DOCUMENT_PATHS), report.planned_exemptions, report.not_in_repository_exemptions)
+        % (
+            sum(1 for name in DOCUMENT_PATHS + OPTIONAL_DOCUMENT_PATHS if (args.root / name).is_file()),
+            report.planned_exemptions,
+            report.not_in_repository_exemptions,
+        )
     )
     return 0
 

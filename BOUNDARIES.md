@@ -41,13 +41,16 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `.worktrees/` | tooling | optional local worktrees (not in repository) |
 | `ARCHITECTURE.md` | docs | present |
 | `BOUNDARIES.md` | docs | this file |
+| `CONTRIBUTING.md` | docs | present |
 | `LICENSE` | docs | present |
+| `NOTICE` | docs | present |
 | `LIMITATIONS_AND_RECONCILIATION.md` | docs | present |
 | `Makefile` | tooling | present |
 | `OWNERS.json` | tooling | present |
 | `mk/` | tooling | work-package make targets |
 | `README.md` | docs | present |
 | `SECURITY.md` | docs | present |
+| `TRADEMARKS.md` | docs | present |
 | `apps/` | application | four application roots present |
 | `build/` | tooling | optional build output (not in repository) |
 | `deploy/` | deployment | present |

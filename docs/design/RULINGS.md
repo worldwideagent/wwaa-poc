@@ -1,5 +1,8 @@
 # Integrator rulings (read this first)
 
+On authorship, affiliation, endorsement and licensing, `README.md` supersedes every file in
+`docs/design/`. Where this file and `PLAN.md` differ, this file wins (see `PLAN.md`'s note).
+
 Authority, highest first: `docs/design/PLAN.md` (the approved plan, especially its "Rulings that
 override anything else" and "Frozen names") → this file → `docs/design/notes/reference-C1..C6-*.md`
 (reconciled tables) → the appendices, audits, reviews and research in `docs/design/notes/`.

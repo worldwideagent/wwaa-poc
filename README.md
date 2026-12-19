@@ -101,17 +101,32 @@ Work packages are authored by several AI coding agents from written briefs, each
 
 ## Licence and documents
 
-Project code is Apache-2.0; see `LICENSE`. The draft specification states no licence, so this repository cites it by page rather than copying its prose.
+Project code and documentation are Apache-2.0, copyright 2026 ryade76, publishing as The Higher Intelligence Agency; see `LICENSE` and `NOTICE`. The Apache licence includes its own patent licence (section 3) for this repository's code.
+
+The WWAA specification is published separately in [worldwideagent/wwaa-spec](https://github.com/worldwideagent/wwaa-spec), as a PDF and a Markdown edition. Its licensing:
+
+- The text is under CC BY 4.0.
+- Its code and data examples are also dedicated to the public domain under CC0 1.0.
+- A royalty-free patent commitment under OWFa 1.0 is planned but not yet signed, so it grants no patent licence for implementations of the specification yet; see that repository's [`PATENTS.md`](https://github.com/worldwideagent/wwaa-spec/blob/main/PATENTS.md).
+
+This repository cites the specification by page rather than copying its prose. The names "WWAA" and "World Wide Agent Architecture" are covered by `TRADEMARKS.md`, not by any of these licences.
+
+To contribute, see `CONTRIBUTING.md`. Every commit in a pull request must carry a Developer Certificate of Origin 1.1 sign-off.
 
 Third-party material, not covered by the Apache-2.0 licence:
 
 - htmx 2.0.11 (0BSD): `third_party/htmx/htmx.min.js` and its byte-identical copies in the `static/vendor/` folder of each application and of `scenarios/control/`, plus `protocol/wwaa_services/inspector/static/vendor/`; see `third_party/htmx/README.md`.
 - A subset of the NIST ACVP-Server v1.1.0.42 FIPS 205 signature-verification vectors and published NIST SHAKE256 (FIPS 202) vectors in `protocol/schemas/vectors/`: US Government works, public domain in the United States (17 U.S.C. 105). Provenance and hashes are in `protocol/schemas/vectors/SOURCES.json`.
-- Example cases from IETF RFC 8785 in `protocol/schemas/vectors/jcs.v1.json`, marked per case; see the RFC for its copyright notice.
+- Example cases from RFC 8785 (JSON Canonicalization Scheme, an Independent Submission RFC) in `protocol/schemas/vectors/jcs.v1.json`, marked per case and reproduced with attribution as short test inputs and expected outputs; see `NOTICE` for the RFC's copyright notice.
+
+Project documents:
 
 - `ARCHITECTURE.md`: planes, control flow, deployment, custody, ledger, memory, and money.
 - `LIMITATIONS_AND_RECONCILIATION.md`: departures, weaknesses, and unmet requirements.
 - `SECURITY.md`: threat model, current test evidence, and planned checks.
 - `docs/register/POC-DEC.md`: generated decision register; edit `docs/register/poc-dec.v1.json` instead.
-- `docs/design/PLAN.md` and `docs/design/RULINGS.md`: approved design and binding conventions.
+- `docs/design/PLAN.md` and `docs/design/notes/`: planning-era records, kept as written.
+- `docs/design/RULINGS.md` (binding conventions), `docs/design/CONTRACTS.md`, `docs/design/SERVICE-CONTRACTS.md` and the other files in `docs/design/`: maintained during the build.
+
+Where any file in `docs/design/` speaks about authorship, affiliation, endorsement or the specification's licence, this README supersedes it. The same applies to recorded test fixtures that contain the old page footer, such as `tests/boundary/stack/turnover_oracle_amounts.fixture.json`.
 - `BOUNDARIES.md`: existing static plane checks and the planned runtime boundary gates.

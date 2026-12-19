@@ -1,6 +1,6 @@
 # Plan: `wwaa-poc` — an independent, unofficial proof of concept of ideas from the draft WWAA v5.3 specification, in local Docker
 
-> **About this document.** This is the planning record as approved before the build began, addressed to the project's owner and kept as written apart from a few machine-specific details. It describes the starting point (an empty folder, no repository) and the intended design. Where the code, `RULINGS.md` or later reviews differ from it, they win.
+> **About this document.** This is the planning record as approved before the build began, addressed to the project's owner and kept as written apart from a few machine-specific details. It describes the starting point (an empty folder, no repository) and the intended design. Where the code, `RULINGS.md` or later reviews differ from it, they win. Its statements on authorship, affiliation, endorsement and the specification's licence are historical: the README (its opening paragraph and "Licence and documents") supersedes them.
 
 ## Context
 

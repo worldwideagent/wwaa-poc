@@ -1,4 +1,4 @@
-"""OpenStay host application package for the independent WWAA proof of concept."""
+"""OpenStay host application package for the WWAA working concept."""
 
 from .app import create_app
 from .fixture import FixtureState, InMemoryHostDataPort

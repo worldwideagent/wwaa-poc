@@ -24,7 +24,7 @@
       "format": "wwaa-poc.jcs-vectors/1",
       "sha256": "135555e7b5463a6b9ecb01c4e5f388572eec0c84a2fda700923bb189ba077997",
       "origin_summary": "Per-case origin marked: 'rfc8785' (RFC 8785 examples) and 'verify2' (wwaa-poc integer-only profile cases).",
-      "licence": "Apache-2.0 (wwaa-poc); RFC 8785 examples from IETF RFC 8785"
+      "licence": "Apache-2.0 (wwaa-poc cases); RFC 8785 example cases: see NOTICE for the RFC's copyright notice"
     },
     "digest.v1.json": {
       "format": "wwaa-poc.digest-vectors/1",
@@ -42,6 +42,6 @@
   "standards": [
     "NIST FIPS 205 (2024-08-13): Stateless Hash-Based Digital Signature Standard (SLH-DSA)",
     "NIST FIPS 202 (2015-08): SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions",
-    "IETF RFC 8785 (2020-06): JSON Canonicalization Scheme (JCS)"
+    "RFC 8785 (2020-06, Independent Submission): JSON Canonicalization Scheme (JCS)"
   ]
 }

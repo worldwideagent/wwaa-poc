@@ -1,0 +1,23 @@
+wwaa-poc
+Copyright 2026 ryade76, publishing as The Higher Intelligence Agency
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It contains third-party material that is not covered by that licence:
+
+- htmx 2.0.11, under the Zero-Clause BSD licence (0BSD): third_party/htmx/htmx.min.js
+  and byte-identical copies in the static/vendor/ folders of the user interfaces.
+- A subset of the NIST ACVP-Server v1.1.0.42 FIPS 205 signature-verification vectors
+  and published NIST SHAKE256 (FIPS 202) vectors in protocol/schemas/vectors/: works
+  of the US Government, public domain in the United States (17 U.S.C. 105).
+- Example cases from RFC 8785 (JSON Canonicalization Scheme) in
+  protocol/schemas/vectors/jcs.v1.json, marked per case. Copyright (c) 2020 IETF Trust
+  and the persons identified as the document authors. All rights reserved. RFC 8785 is
+  subject to BCP 78 and the IETF Trust's Legal Provisions Relating to IETF Documents
+  (https://trustee.ietf.org/license-info).
+
+Container images built from this repository also compile liboqs (MIT licence, with
+some bundled components under other licences; see its README) and install
+liboqs-python (MIT licence) and the Python packages pinned in the lock files, each
+under its own licence. Anyone who distributes those images must include the notices
+those licences require.
