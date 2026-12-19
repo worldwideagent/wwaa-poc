@@ -1,5 +1,7 @@
 ## Review V3 - Spec fidelity and honesty
 
+> **Note on authorship (19 December 2026).** This planning note was written when the project was described as independent and unofficial. It is written by the WWAA specification's publisher; the repository's `README.md` supersedes what this note says about authorship, affiliation, endorsement and licensing.
+
 | ID | Sev | Problem | Evidence | Exact edit |
 |---|---|---|---|---|
 | V3-01 | blocker | Departures row 3, "both fields with the spec's meanings", is false. | App. C.4: omniroot leaves are "postings, holds-disputes, rights, demurrage, policy-epoch, decisions". C risks: "history_root is per block, not the spec's cumulative history". Spec p.242: "visibility compartments". p.464: "<append-only-history>" plus `history_size`, in an 18-field `spine.checkpoint` sketch (C.4 keeps 14). | PoC cell: "`omniroot`: the p.242 encoding over six ledger sub-state roots chosen by the PoC, not visibility compartments. `history_root`: cumulative, with `history_size` (else rename `block_events_root`)". Ledger bullet: "Blocks reuse 14 of 18 field names from the `spine.checkpoint` sketch (p.464)". |

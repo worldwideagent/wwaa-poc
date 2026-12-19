@@ -1,6 +1,6 @@
-# Plan: `wwaa-poc` — an independent, unofficial proof of concept of ideas from the draft WWAA v5.3 specification, in local Docker
+# Plan: `wwaa-poc` — a working concept of the WWAA v5.3 protocol by its publisher, in local Docker
 
-> **About this document.** This is the planning record as approved before the build began, addressed to the project's owner and kept as written apart from a few machine-specific details. It describes the starting point (an empty folder, no repository) and the intended design. Where the code, `RULINGS.md` or later reviews differ from it, they win. Its statements on authorship, affiliation, endorsement and the specification's licence are historical: the README (its opening paragraph and "Licence and documents") supersedes them.
+> **About this document.** This is the planning record as approved before the build began, addressed to the project's owner and kept as written apart from a few machine-specific details and, on 19 December 2026, its title and its statement on authorship and licensing, which now match the README. It describes the starting point (an empty folder, no repository) and the intended design. Where the code, `RULINGS.md` or later reviews differ from it, they win. Wherever it still differs from the README (its opening paragraph and "Licence and documents") on authorship, affiliation, endorsement or licensing, the README wins.
 
 ## Context
 
@@ -31,9 +31,9 @@ What governs, in priority order:
 The brief and the spec conflict in places. The PoC builds what the brief asks and records each
 departure in a numbered register (`POC-DEC-nn`); the main ones are under "Departures".
 
-This PoC is not reviewed or endorsed by the spec's publisher and has no affiliation with
-Airbnb, Mozilla or NIST; the README and every UI footer say so. The spec states no licence, so
-it is cited by page and never copied into the repository.
+This working concept is written by the spec's publisher and has no affiliation with Airbnb,
+Mozilla or NIST; the README and every UI footer say so. The repository cites the spec by page
+and does not copy it; the spec's own licence is in `worldwideagent/wwaa-spec`.
 
 Planning used 48 agent runs in eight workflows: research, design drafts, five consistency
 audits and nine adversarial reviews. Their findings are folded in below.

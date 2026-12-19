@@ -338,8 +338,8 @@ and M3 agent nodes and applications — to their real images and `python -m` com
 
 - **Inspector** (`wwaa-poc/protocol:local`, `python -m wwaa_services.inspector`):
   `CR-0D-INSPECTOR-01` fixed upstream; serves `GET /healthz` (`status=ok`,
-  `verification_anchors=available`, `latest_checkpoint_seq=0`), `GET /` (`Overview ·
-  unofficial WWAA PoC`), `GET /blocks/0` showing the finalised genesis block (`Block 0`,
+  `verification_anchors=available`, `latest_checkpoint_seq=0`), `GET /` (the overview
+  page), `GET /blocks/0` showing the finalised genesis block (`Block 0`,
   `VERIFIED`, `production-128s`, two `7856 bytes` `slh-dsa-shake-128s` signatures,
   genesis `validator_set_digest`), and refuses `POST /` with HTTP 405 (`Allow: GET`).
 - **Four agent nodes** (`sam-node`, `alex-node`, `nomad-node`, `maya-node`,

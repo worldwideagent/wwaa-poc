@@ -129,4 +129,4 @@ Project documents:
 - `docs/design/RULINGS.md` (binding conventions), `docs/design/CONTRACTS.md`, `docs/design/SERVICE-CONTRACTS.md` and the other files in `docs/design/`: maintained during the build.
 - `BOUNDARIES.md`: existing static plane checks and the planned runtime boundary gates.
 
-Where any file in `docs/design/` speaks about authorship, affiliation, endorsement or the specification's licence, this README supersedes it. The same applies to recorded test fixtures that contain the old page footer, such as `tests/boundary/stack/turnover_oracle_amounts.fixture.json`.
+Where any file in `docs/design/` speaks about authorship, affiliation, endorsement or the specification's licence, this README supersedes it.

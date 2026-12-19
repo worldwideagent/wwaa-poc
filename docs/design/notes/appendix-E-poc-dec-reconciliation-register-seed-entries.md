@@ -1,5 +1,7 @@
 ## Appendix E - POC-DEC reconciliation register (seed entries)
 
+> **Note on authorship (19 December 2026).** This planning note was written when the project was described as independent and unofficial. It is written by the WWAA specification's publisher; the repository's `README.md` supersedes what this note says about authorship, affiliation, endorsement and licensing.
+
 Seed for `LIMITATIONS_AND_RECONCILIATION.md`, in the spec's register layout [spec pp.48, 74]. Claim = [brief], decision = [poc], anchor = [spec], each re-read in the v5.3 PDF. Status per CORE-76 [spec p.73]: DD (draft design) until the test passes in-container, then MR (measured result). Claims are supplied intent, anchors are verified source, and qualified implementation is never claimed. Tests: [P] in-process, [S] stack. IDs are POC-DEC-nn, never DEC-183.
 
 | ID | Brief's claim | PoC decision | Spec anchor | Status | Decisive test |

@@ -82,4 +82,6 @@ These rows describe acceptance work, not capabilities available today.
 
 ## Reporting a problem
 
-Report a defect or a discrepancy between a claim and its evidence through the repository's issue tracker. Include the document or source path, the command run, its output, and the smallest reproduction. Do not attach private keys, personal data, or valuable material; this repository is a demonstration and has no confidential disclosure process.
+Report a suspected vulnerability privately with the "Report a vulnerability" button on the repository's Security tab (GitHub private vulnerability reporting), not in a public issue. Only the maintainers see the report until it is resolved.
+
+Report any other defect, or a discrepancy between a claim and its evidence, through the repository's issue tracker. Include the document or source path, the command run, its output, and the smallest reproduction. Do not attach private keys, personal data, or valuable material: this repository is a demonstration that holds nothing of value.

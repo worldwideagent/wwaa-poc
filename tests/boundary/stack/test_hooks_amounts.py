@@ -464,7 +464,7 @@ def test_plain_node_route_is_fetched_as_get():
 def test_real_turnover_oracle_rendered_amounts_pass():
     fixture_path = ROOT / "tests" / "boundary" / "stack" / "turnover_oracle_amounts.fixture.json"
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
-    assert fixture["source_app_commit"] == "5eaf072f0f6adf870fa410acdd6de806b2dcb14c"
+    assert fixture["source_app_commit"] == "eb2120fee4b4f774e692a2960f8146ece0818010"
     stack = clean_stack()
     stack.page("turnover-oracle-app", "/", fixture["html"])
     for route, document in fixture["documents"].items():
