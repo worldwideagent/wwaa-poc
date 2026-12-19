@@ -1,6 +1,6 @@
 ## Appendix E - POC-DEC reconciliation register (seed entries)
 
-> **Note on authorship (19 December 2026).** This planning note was written when the project was described as independent and unofficial. It is written by the WWAA specification's publisher; the repository's `README.md` supersedes what this note says about authorship, affiliation, endorsement and licensing.
+> **Note on authorship (19 December 2026).** This planning note first described the project as independent and unofficial; those passages were reworded on this date. The project is written by the WWAA specification's publisher, and the repository's `README.md` supersedes this note on authorship, affiliation, endorsement and licensing.
 
 Seed for `LIMITATIONS_AND_RECONCILIATION.md`, in the spec's register layout [spec pp.48, 74]. Claim = [brief], decision = [poc], anchor = [spec], each re-read in the v5.3 PDF. Status per CORE-76 [spec p.73]: DD (draft design) until the test passes in-container, then MR (measured result). Claims are supplied intent, anchors are verified source, and qualified implementation is never claimed. Tests: [P] in-process, [S] stack. IDs are POC-DEC-nn, never DEC-183.
 
@@ -30,7 +30,7 @@ Seed for `LIMITATIONS_AND_RECONCILIATION.md`, in the spec's register layout [spe
 | 22 | Reference implementation | V1 with partial V3 and V5 slices | p.460; CORE-76 p.73 | DD | CI: each README claim has a status |
 
 **README wording rules [poc]**
-- **Status line to quote:** "wwaa-poc is an independent, unofficial, unqualified proof of concept of selected ideas from the draft WWAA v5.3 specification. Not conformant or audited; no post-quantum-security claim; KNC is a non-redeemable test credit with no value."
+- **Status line to quote:** "wwaa-poc is a working concept of selected parts of the draft WWAA v5.3 specification, written by the specification's publisher. Unqualified, not conformant or audited; no post-quantum-security claim; KNC is a non-redeemable test credit with no value."
 - **Avoid:** conformant, certified, reference implementation, quantum-safe, secure channel, blockchain, consensus, token, coin, stake, automatic slashing, payment, trustless, "prevents prompt injection", official, endorsed, partner.
 - **Prefer:** checkpoint block (issuer finality), bond recovery after a finding, test credit, simulated, extension (not in v5.3).
 

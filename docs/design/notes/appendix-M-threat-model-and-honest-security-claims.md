@@ -1,8 +1,8 @@
 ## Appendix M - Threat model and honest security claims
 
-> **Note on authorship (19 December 2026).** This planning note was written when the project was described as independent and unofficial. It is written by the WWAA specification's publisher; the repository's `README.md` supersedes what this note says about authorship, affiliation, endorsement and licensing.
+> **Note on authorship (19 December 2026).** This planning note first described the project as independent and unofficial; those passages were reworded on this date. The project is written by the WWAA specification's publisher, and the repository's `README.md` supersedes this note on authorship, affiliation, endorsement and licensing.
 
-Basis for SECURITY.md. Evidence status (CORE-76) [spec p.73]: draft design plus results measured on one machine; independent, unofficial, unqualified.
+Basis for SECURITY.md. Evidence status (CORE-76) [spec p.73]: draft design plus results measured on one machine; a working concept by the specification's publisher, unqualified.
 
 ### M.1 Assets
 

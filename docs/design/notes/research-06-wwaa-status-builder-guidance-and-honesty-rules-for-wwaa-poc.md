@@ -1,6 +1,6 @@
 # WWAA status, builder guidance and honesty rules for wwaa-poc
 
-> **Note on authorship (19 December 2026).** This planning note was written when the project was described as independent and unofficial. It is written by the WWAA specification's publisher; the repository's `README.md` supersedes what this note says about authorship, affiliation, endorsement and licensing.
+> **Note on authorship (19 December 2026).** This planning note first described the project as independent and unofficial; those passages were reworded on this date. The project is written by the WWAA specification's publisher, and the repository's `README.md` supersedes this note on authorship, affiliation, endorsement and licensing.
 
 Sources read 17 Dec 2026. Site root `S` = https://thehigherintelligenceagency.com. Spec = `<local-path>`. Paper = `S/paper/wwaa-paper.pdf`, read in memory.
 
@@ -117,7 +117,7 @@ Sources read 17 Dec 2026. Site root `S` = https://thehigherintelligenceagency.co
 ## 7. Do and do-not for the PoC documents
 
 **Do**
-1. Open the README with the status line verbatim, then state that wwaa-poc is an independent, unofficial PoC, not reviewed or endorsed by the Higher Intelligence Agency [site S/for-ai-helpers/; my proposal].
+1. Open the README with the status line verbatim, then state that wwaa-poc is a working concept written by the specification's publisher, a founding member of the Higher Intelligence Agency, and not a reference implementation [my proposal].
 2. Tag each capability with its CORE-76 status [spec p.73]. Say which of "schema sketch, a compiled placeholder, a bounded model theorem, a verified implementation refinement and a live fault test" you have [spec p.459].
 3. "Count failures and excluded cases alongside successful demonstrations" [spec p.460].
 4. "Label absent integrations and unresolved proof or cryptographic work as unsupported rather than silently emulating success" [spec p.438].
@@ -129,7 +129,7 @@ Sources read 17 Dec 2026. Site root `S` = https://thehigherintelligenceagency.co
 
 **Do not**
 1. Say that WWAA is live or open, that anyone is paid, that "there is a token, a coin or a sale", or that anyone listed supports it [site S/for-ai-helpers/].
-2. Imply any Mozilla link. Mozilla appears only in three places, all under "not affiliated… endorses" banners:
+2. Imply any Mozilla link. Mozilla appears only in three places, each under the site's statement that it has no affiliation with, and no endorsement from, the organisations it names:
    - Mozilla.ai's Otari as a "candidate ecosystem" row [spec p.30, ref 103 on p.612], with "Vendor membership… is not a commitment to this proposal".
    - Mozilla Data Collective and Common Voice as examples [site S/hope/].
    - An interview with Mozilla's CTO [site S/conversation/].
