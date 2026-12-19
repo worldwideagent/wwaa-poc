@@ -16,9 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 try:
-    from tools.tier_plan import stale_problems
+    from tools.tier_plan import runner_cost, stale_problems
 except ModuleNotFoundError:
-    from tier_plan import stale_problems
+    from tier_plan import runner_cost, stale_problems
 
 COLLECTED_ID = re.compile(r"^(tests/.+::.+)$")
 SUMMARY_TAIL = re.compile(r"^(.+) in \d+(?:\.\d+)?s(?: \([^)]*\))?$")
@@ -163,7 +163,9 @@ def main(argv=None):
         if missing or extra:
             print("tests/tiers.json is stale: package set changed (missing=%s, removed=%s)" % (missing, extra), file=sys.stderr)
             return 2
-        packages.sort(key=lambda name: (-plan["packages"][name]["fast_total_seconds"], name))
+        # Submit in the planner's LPT order, so the pool's list scheduling matches its prediction.
+        start_cost = float(plan.get("container_start_seconds", 0.0))
+        packages.sort(key=lambda name: (-runner_cost(plan["packages"][name], start_cost), name))
 
     started = time.monotonic()
     package_failures = []

@@ -161,3 +161,26 @@ def test_unknown_count_fails_main(monkeypatch: pytest.MonkeyPatch, capsys: pytes
     output = capsys.readouterr().out
     assert "count unknown" in output
     assert "1 count unknown" in output
+
+
+def test_fast_tier_submits_packages_in_the_planner_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = {
+        "container_start_seconds": 1.0,
+        "packages": {
+            # By test seconds alone LIGHT_MANY (5 s) comes before HEAVY_ONE (4 s); counting its
+            # three containers started twice, HEAVY_ONE costs 10 s and must go first.
+            "LIGHT_MANY": {"fast_total_seconds": 5.0, "container_count": 1, "slow": [], "collected_count": 0},
+            "HEAVY_ONE": {"fast_total_seconds": 4.0, "container_count": 3, "slow": [], "collected_count": 0},
+        },
+    }
+    order = []
+    monkeypatch.setattr(test_all, "package_names", lambda owners: ["LIGHT_MANY", "HEAVY_ONE"])
+    monkeypatch.setattr(test_all, "load_plan", lambda: plan)
+
+    def fake_run(package, record, slots):
+        order.append(package)
+        return dict(fake_main_result(), package=package)
+
+    monkeypatch.setattr(test_all, "run_fast_package", fake_run)
+    assert test_all.main(["--tier", "fast", "--slots", "1"]) == 0
+    assert order == ["HEAVY_ONE", "LIGHT_MANY"]

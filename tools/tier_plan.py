@@ -89,10 +89,24 @@ def file_key(node_id):
     return node_id.split("::", 1)[0]
 
 
+# tools/test_all.py starts each package's containers twice in the fast tier: a collect-only pass
+# that checks the slow list is current, then the run itself.
+FAST_TIER_CONTAINER_RUNS = 2
+
+
+def start_seconds(container_count, start_cost):
+    return container_count * FAST_TIER_CONTAINER_RUNS * start_cost
+
+
+def runner_cost(package_plan, start_cost):
+    """The cost the planner packed for one tests/tiers.json package entry; test_all orders by it."""
+    return package_plan["fast_total_seconds"] + start_seconds(package_plan.get("container_count", 1), start_cost)
+
+
 def package_cost(record, slow, start_cost):
     slow_set = set(slow)
     seconds = sum(value for node, value in record["tests"].items() if node not in slow_set)
-    return seconds + record.get("container_count", 1) * start_cost
+    return seconds + start_seconds(record.get("container_count", 1), start_cost)
 
 
 def lpt_schedule(records, slow_by_package, start_cost, slots):
@@ -174,6 +188,10 @@ def build_plan(measurement, measurement_date, target=40.0, slots=4, always_fast_
                 members = set(group["members"]) - slow[name]
                 if not members:
                     continue
+                if sum(records[name]["tests"][node] for node in members) <= 0:
+                    # Demoting a family measured at zero seconds cannot lower the prediction. This
+                    # only saves iterations: the restore pass below would bring it back anyway.
+                    continue
                 if protect_file_survivor:
                     file_nodes = files[(name, file_key(family))]
                     if len(remaining[name] & file_nodes) <= len(members):
@@ -188,11 +206,26 @@ def build_plan(measurement, measurement_date, target=40.0, slots=4, always_fast_
         slow[name].update(members)
         remaining[name].difference_update(members)
 
+    # The loop demotes the slowest families wherever they are, including slots that never set the
+    # prediction. Bring back every demoted family that still fits, cheapest first, so the fast tier
+    # keeps as many tests as the target allows.
+    demoted = sorted(
+        (group["total"], name, family)
+        for name, package_groups in groups.items()
+        for family, group in package_groups.items()
+        if set(group["members"]) <= slow[name]
+    )
+    for _total, name, family in demoted:
+        members = set(groups[name][family]["members"])
+        slow[name].difference_update(members)
+        if lpt_schedule(records, slow, start_cost, slots)[0] > target:
+            slow[name].update(members)
+
     predicted, bins = lpt_schedule(records, slow, start_cost, slots)
     packages = {}
     for name, record in sorted(records.items()):
         total = sum(record["tests"].values())
-        slow_total = sum(record["tests"][node] for node in slow[name])
+        slow_total = sum(value for node, value in record["tests"].items() if node in slow[name])
         packages[name] = {
             "measurement_status": record.get("status", "unknown"),
             "collected_count": len(record["tests"]),

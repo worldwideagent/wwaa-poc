@@ -46,9 +46,15 @@ Three empty constrained container runs measure median startup cost. No result fi
 inside a container.
 
 The planner uses longest-processing-time packing on four slots, including measured startup cost
-per package container. It considers the slowest remaining test first and demotes its whole
-parametrized family. It avoids removing the final fast test from a file while another candidate
-exists. IDs matched by `always_fast_patterns` are never candidates. The default target is 40
+for each package container, counted twice because the fast tier starts every container for a
+collect-only pass and again for the run. `tools/test_all.py` submits packages in the same cost
+order, so the pool's scheduling matches the prediction. The planner considers the slowest remaining
+test first and demotes its whole parametrized family. It avoids removing the final fast test from a
+file while another candidate exists. IDs matched by `always_fast_patterns` are never candidates.
+Once the target is met, it brings back every demoted family that still fits, cheapest first,
+because the slowest-first pass also demotes tests in slots that never set the prediction; as a
+result no family measured at zero seconds ends up slow (the planner also skips such families as
+candidates, which only saves iterations). The default target is 40
 seconds, leaving 20 seconds of margin for collection, imports, and machine noise. If the target is
 unreachable, planning stops and reports each overloaded slot, its packages, and the overage; it
 does not emit a plan that sacrifices required coverage.
@@ -106,10 +112,27 @@ their meaning.
 Measurements on this shared machine are inflated and noisy; their relative ranking drives the
 slow list. The planner's LPT result is the quiet-machine model to be refreshed by the integrator.
 
+- 18 December 2026 re-measurement, after the PROBE package was added (the committed plan predated
+  it, so `make test` stopped with "tests/tiers.json is stale"): 28 runnable packages, 2,723 tests,
+  1,447.0 seconds summed across test phases; median empty-container startup 0.761 seconds. TIER was
+  re-measured after its planner tests were added (34 tests), giving 2,727 tests in the plan.
+- The planner as it then stood demoted 2,301 of the 2,723 tests. Two things caused it. The
+  slowest-first pass demoted many tests in slots that never set the prediction. Then the file rule
+  held the NODE slot at 41.9 seconds (one fast test left in each file), so the planner kept
+  demoting other packages' tests without lowering the prediction, 715 of them measured at zero
+  seconds, until it dropped the rule. The restore pass and the zero-second skip described above
+  correct this.
+- Committed plan: 1,827 fast and 900 slow test IDs, predicted at **39.983 seconds** on four slots,
+  counting both container starts per package.
+- `TIER_NO_TIMEBOX=1 make test` with that plan: **253.5 seconds** measured by Make on the loaded
+  machine; 28 packages ok, 1,827 run, 0 failed, 0 errors, 900 deselected, 0 stale, 0 count unknown.
+
+Earlier measurements, 17 December 2026:
+
 - Serial measurement: 27 runnable packages, 1,739 tests, 314.460 seconds summed across all test
   phases and 805.026 seconds summed package wall time. Median empty-container startup was 1.102
-  seconds. ACC remains collection-only and NODE has no collected suite, as in the existing runner.
-- Committed plan: 1,771 fast test IDs and 60 slow test IDs. Predicted four-slot fast wall clock:
+  seconds. ACC was collection-only and NODE had no collected suite at the time.
+- Plan committed then: 1,771 fast test IDs and 60 slow test IDs. Predicted four-slot fast wall clock:
   **39.993 seconds** against the 40-second planning target.
 - First `make test-fast TIER_NO_TIMEBOX=1`: **362.521 seconds** measured by Make; 1,695 run, 44
   deselected, zero stale packages.
@@ -128,6 +151,7 @@ slow list. The planner's LPT result is the quiet-machine model to be refreshed b
 failed in the full measurement, in an isolated CHAIN re-measurement, and when run alone. The
 observation branch of `build_equivocation_evidence` constructs a record without the required
 `observation_slot` field, so schema validation raises `EvidenceError`. This is outside TIER's
-ownership. It remained selected in the fast tier and is retained as historical status in
-`measurement_failures` in `tests/tiers.json`; it was not deselected to make the tier appear green.
+ownership. It remained selected in the fast tier and was retained as historical status in
+`measurement_failures` in the 17 December plan; it was not deselected to make the tier appear
+green. The 18 December re-measurement has no failures.
 The integrated main contains the fix, and the Round 2 fast run passed all 51 selected CHAIN tests.
