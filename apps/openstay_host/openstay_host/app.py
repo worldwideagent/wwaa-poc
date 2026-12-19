@@ -224,7 +224,7 @@ def _release_panel(
 def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastAPI:
     """Build the documentation-free host application around one node data port."""
     app = FastAPI(
-        title="OpenStay Host — unofficial WWAA PoC",
+        title="OpenStay Host — WWAA working concept",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

@@ -360,7 +360,7 @@ def _check_overclaiming(documents: Mapping[str, str], errors: List[str]) -> None
 def _check_affiliation(documents: Mapping[str, str], errors: List[str]) -> None:
     readme = " ".join(documents.get("README.md", "").split())
     required = (
-        "not reviewed or endorsed by the specification's publisher",
+        "not a reference implementation",
         "has no affiliation with Airbnb, Mozilla or NIST",
     )
     for phrase in required:

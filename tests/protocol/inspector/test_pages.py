@@ -25,7 +25,7 @@ def test_honest_chain_and_test_credit_labels(client: TestClient, protocol_state:
     assert "local, permissioned chain: one operator, one machine" in text
     assert "valueless test credit" in text
     assert "test-128f" in text
-    assert "unofficial" in text
+    assert "Working concept by the specification's publisher" in text
     assert protocol_state.genesis.digest_text in text
     assert protocol_state.anchors.validator_set_digest in text
     assert "recomputed by the inspector from the genesis file it loaded" in text

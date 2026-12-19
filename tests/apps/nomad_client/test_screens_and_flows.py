@@ -36,7 +36,7 @@ def test_every_screen_renders_at_every_fixture_state(
 
     if route != "/stay/events":
         body = resp.text
-        assert "Unofficial proof of concept" in body
+        assert "Working concept of the WWAA v5.3 protocol" in body
         assert "valueless test credit" in body
         assert 'class="nm-bottom-nav"' in body
 

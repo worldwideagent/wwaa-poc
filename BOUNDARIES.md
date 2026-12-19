@@ -1,6 +1,6 @@
 # Protocol / application boundaries
 
-This is an independent, unofficial PoC. The process and bridge separation follows the public
+This is a working concept of the WWAA v5.3 protocol by the specification's publisher, not a reference implementation. The process and bridge separation follows the public
 draft's CLI-001 and CLI-003 ideas (p.366); opaque application terms follow CLI-015 (p.369).
 The plane map, rule IDs, lints and canaries are design-brief mechanisms, not specification
 requirements or a conformance claim. Static lints are conservative tripwires. Runtime rules

@@ -88,7 +88,7 @@ TOKEN_PAIRS = (
 
 # Published page verification table: (backend, page_path, title_substring, healthz_predicate_label)
 PUBLISHED_PAGE_SPECS = {
-    "inspector": ("/", "unofficial WWAA PoC"),
+    "inspector": ("/", "WWAA working concept"),
     "wwaaa-client-app": ("/", "Search"),
     "openstay-host-app": ("/calendar", "Calendar"),
     "nomad-client-app": ("/import", "Nomad"),

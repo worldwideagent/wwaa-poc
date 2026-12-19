@@ -1,6 +1,6 @@
 # wwaa-poc
 
-wwaa-poc is an independent, unofficial proof of concept of ideas from the public draft WWAA v5.3 specification, built entirely in local Docker containers with Python 3.12. It explores selected memory, signed-exchange, and clearing ideas, and it is under construction. It is not reviewed or endorsed by the specification's publisher and has no affiliation with Airbnb, Mozilla or NIST.
+wwaa-poc is a working concept of an implementation of the WWAA v5.3 protocol, written by the specification's publisher, a founding member of thehigherintelligenceagency.com. It shows one potential application built on top of the protocol, OpenStay, an Airbnb-style rental app; the possibilities for applications are limited only by your imagination. It runs entirely in local Docker containers with Python 3.12, explores the protocol's memory, signed-exchange and clearing ideas, and is under construction. It is not a reference implementation: `LIMITATIONS_AND_RECONCILIATION.md` records each place where it departs from the specification. It has no affiliation with Airbnb, Mozilla or NIST.
 
 ## Status
 

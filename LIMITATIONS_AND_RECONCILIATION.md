@@ -2,7 +2,7 @@
 
 ## What this proof of concept is not
 
-This is an independent, unofficial demonstration of selected ideas, not a reference implementation of WWAA. It is not reviewed or endorsed by the specification's publisher and has no affiliation with Airbnb, Mozilla or NIST. It is not production-ready, has not been audited, and makes no quantum-safe claim. It must not be used to protect anything of value.
+This is a working concept of an implementation of the WWAA v5.3 protocol, written by the specification's publisher. It is not a reference implementation of WWAA, and it has no affiliation with Airbnb, Mozilla or NIST. It is not production-ready, has not been audited, and makes no quantum-safe claim. It must not be used to protect anything of value.
 
 KNC here is a non-redeemable fixture credit with no value. The lock, sensors, physical access, organisational boundaries, and multi-party setting are local simulations. No real payment rail, identity system, external model, or multi-machine deployment is included. The draft itself reports no supplied implementation or deployment benchmark (v5.3 p.28).
 

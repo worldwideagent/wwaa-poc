@@ -10,7 +10,7 @@ import pytest
 from tools import docs_check
 
 NO_AFFILIATION = (
-    "It is not reviewed or endorsed by the specification's publisher and "
+    "It is not a reference implementation, and it "
     "has no affiliation with Airbnb, Mozilla or NIST."
 )
 

@@ -77,7 +77,7 @@ def create_app(
 ) -> FastAPI:
     """Build the documentation-free inspector around read-only contract clients."""
     app = FastAPI(
-        title="WWAA PoC Inspector — unofficial local review view",
+        title="WWAA Inspector — local review view of the working concept",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

@@ -146,7 +146,7 @@ def test_screens_render_for_every_fixture_state(state: str) -> None:
         assert _VIEWPORT in html
         assert "maximum-scale" not in html
         assert "user-scalable" not in html
-        assert "Unofficial proof of concept" in html
+        assert "Working concept of the WWAA v5.3 protocol" in html
         assert "valueless test credit" in html
         bits = PageBits()
         bits.feed(html)
@@ -293,7 +293,7 @@ def test_docs_routes_are_absent(client: TestClient) -> None:
         response = client.get(path)
         assert response.status_code == 404
         assert _VIEWPORT in response.text
-        assert "Unofficial proof of concept" in response.text
+        assert "Working concept of the WWAA v5.3 protocol" in response.text
 
 
 def test_root_redirects_to_search(client: TestClient) -> None:
