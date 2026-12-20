@@ -16,6 +16,7 @@ from typing import TypeVar
 import httpx
 from wwaa_app_sdk import (
     ActionKind,
+    ActionLimitView,
     AgentApiError,
     AgentClient,
     AgentEvent,
@@ -84,6 +85,10 @@ APP_SCHEMA_DOCUMENT = {
     "additionalProperties": True,
 }
 GENERIC_PURPOSE = "nomad:draft"
+TRANSFER_RECIPIENT = "alex"
+TRANSFER_ACTIONS = (ActionKind.OBSERVE, ActionKind.DISPUTE_SUBMIT)
+TRANSFER_CAP = "600000000"
+DISPUTE_CAP = "50000000"
 _ACTION_ALIASES = {
     "SEALED_DELIVER": "DELIVER_SEALED",
     "HOLD_INSTRUCT": "HOLD_RELEASE",
@@ -116,7 +121,7 @@ class SdkNomadPort:
         if not app_token:
             raise ValueError("WWAA_APP_TOKEN or WWAA_APP_TOKEN_FILE is required for SdkNomadPort")
         self.node_url = node_url.rstrip("/")
-        self._client = AgentClient(self.node_url, app_token, transport=transport)
+        self._client = AgentClient(self.node_url, app_token, transport=transport, timeout=180.0)
         self._schema_cid: str | None = None
         self._schema_lock = threading.Lock()
         self._poll_lock = threading.Lock()
@@ -184,7 +189,7 @@ class SdkNomadPort:
     def _answer_request(self, event: AgentEvent) -> None:
         # Payment and acceptance always require a deliberate form submission.
         action = event.payload.get("action_kind")
-        if action in {"QUOTE_ACCEPT", "PAY_HOLD"} or not isinstance(action, str):
+        if action in {"QUOTE_ACCEPT", "PAY_HOLD", "DISPUTE_SUBMIT"} or not isinstance(action, str):
             return
         if not event.episode_id:
             return
@@ -222,6 +227,9 @@ class SdkNomadPort:
         return principal.mandates[0]
 
     def _submit_draft(self, draft: DraftIntentInput, idempotency_key: str) -> DraftOutcome:
+        if (draft.suggested_action in TRANSFER_ACTIONS and draft.proposed_params.get("term_cid")
+                and self._has_import()):
+            return self._submit_transfer_draft(draft, idempotency_key)
         mandate = self._active_mandate()
         recipient = draft.counterparty_authority_id
         if recipient is None and mandate.recipient_rules:
@@ -253,6 +261,41 @@ class SdkNomadPort:
         )
         return draft_view(response)
 
+    def _has_import(self) -> bool:
+        history = self._call("bundle import history", lambda: self._client.list_bundle_imports(limit=1))
+        return any(
+            row.status == "IMPORTED" and row.import_report and row.import_report.verify2_equal
+            for row in history.imports
+        )
+
+    def _submit_transfer_draft(self, draft: DraftIntentInput, key: str) -> DraftOutcome:
+        """The node supplies the hold and value. A form cannot change its recipient or refund."""
+        kind = ActionKind(draft.suggested_action)
+        purpose = f"action:{kind.value.lower()}"
+        principal = self._call("principal lookup", self._client.get_principal)
+        mandate = next((m for m in principal.mandates if kind in m.allowed_actions
+                        and purpose in m.purpose_rules and TRANSFER_RECIPIENT in m.recipient_rules), None)
+        if mandate is None:
+            raise NodeConnectionError("Request and approve a Nomad mandate before continuing.")
+        hold = next((h for h in self.list_holds() if h.term_cid == draft.proposed_params.get("term_cid")
+                     and h.hold_id == draft.proposed_params.get("hold_id") and h.frozen_slice_micro), None)
+        if hold is None:
+            raise NodeConnectionError("The node no longer reports this frozen hold.")
+        params = DraftProposedParams(term_cid=hold.term_cid)
+        if kind == ActionKind.DISPUTE_SUBMIT:
+            frozen = hold.frozen_slice_micro
+            if frozen is None or frozen.amount != DISPUTE_CAP:
+                raise NodeConnectionError("The frozen slice differs from the approved refund.")
+            params = DraftProposedParams(
+                term_cid=hold.term_cid, hold_id=hold.hold_id, amount=frozen.amount, in_reply_to=hold.term_cid,
+            )
+        request = DraftIntentRequest(
+            proposal_id=key, action_kind=kind, purpose=purpose, data_scope=["action:unspecified"],
+            recipient_authority_id=TRANSFER_RECIPIENT, proposed_params=params, expires_at=mandate.expires_at,
+        )
+        response = self._call("draft submission", lambda: self._client.submit_draft(request, idempotency_key=key))
+        return draft_view(response)
+
     def get_meta(self) -> NodeMeta:
         meta = self._call("metadata lookup", self._client.get_meta)
         health = self._call("health lookup", self._client.get_health)
@@ -272,6 +315,31 @@ class SdkNomadPort:
     def request_mandate(
         self, req: MandateRequestInput, *, idempotency_key: str
     ) -> ApprovalHandoff:
+        if self._has_import():
+            watermark = self.get_principal().watermark_seq
+            hold = next((h for h in self.list_holds() if h.frozen_slice_micro), None)
+            if hold is None:
+                raise NodeConnectionError("There is no longer an open dispute on this node.")
+            if req.max_budget_micro != TRANSFER_CAP or not 1 <= req.duration_days <= 30:
+                raise NodeConnectionError("The transfer mandate must keep the original budget and a valid duration.")
+            window = req.duration_days * 24
+            request = SdkMandateRequestInput(
+                allowed_actions=list(TRANSFER_ACTIONS),
+                purpose_rules=["action:observe", "action:dispute_submit"],
+                recipient_rules=[TRANSFER_RECIPIENT], data_scope=["action:unspecified"],
+                per_asset_limits=[AssetLimitView(asset_id=hold.asset_id, max_amount=TRANSFER_CAP)],
+                per_action_limits=[ActionLimitView(
+                    action_kind=ActionKind.DISPUTE_SUBMIT, asset_id=hold.asset_id, max_amount=DISPUTE_CAP,
+                )],
+                window_epochs=str(window), expires_at=str(watermark + window),
+            )
+            response = self._call("mandate request", lambda: self._client.request_mandate(
+                request, idempotency_key=idempotency_key,
+            ))
+            handoff = approval_view(response.approval)
+            if handoff is None:
+                raise NodeConnectionError("The node did not return an owner approval request.")
+            return handoff
         current = self._active_mandate()
         recipients = list(current.recipient_rules)
         response = self._call(
@@ -396,10 +464,16 @@ class SdkNomadPort:
         view = bundle_view(response)
         if view.state != "IMPORTED":
             return view
+        holds = self.list_holds()
+        terms = {hold.term_cid for hold in holds}
         return view.model_copy(
             update={
                 "carried_budget": self.get_principal().budget,
-                "carried_holds": self.list_holds(),
+                "carried_holds": holds,
+                "carried_unknown_ops": [
+                    op.original_operation_id for op in self.list_operations()
+                    if op.reconcilable and op.action_kind == "PAY_HOLD" and op.term_cid in terms
+                ],
             }
         )
 
@@ -540,7 +614,9 @@ class SdkNomadPort:
         ]
         if not candidates:
             return None
-        operation = candidates[-1]
+        imported = self._has_import()
+        operation = next((row for row in candidates if row.action_kind == ActionKind.PAY_HOLD),
+                         candidates[-1]) if imported else candidates[-1]
         assert operation.term_cid is not None
         terms = self._call("terms lookup", lambda: self._client.get_terms(operation.term_cid))
         matching_holds = [
@@ -587,12 +663,13 @@ class SdkNomadPort:
         )
         return StayView(
             stay_id=body.get("stay_id") if isinstance(body.get("stay_id"), str) else None,
-            source_kind="DIRECT_BOOKING",
+            source_kind="IMPORTED" if imported else "DIRECT_BOOKING",
             term_cid=operation.term_cid,
             hold_id=hold.hold_id if hold else None,
-            host_authority_id=body.get("host_authority_id")
-            if isinstance(body.get("host_authority_id"), str)
-            else self._active_mandate().recipient_rules[0],
+            host_authority_id=TRANSFER_RECIPIENT if imported else (
+                body.get("host_authority_id") if isinstance(body.get("host_authority_id"), str)
+                else self._active_mandate().recipient_rules[0]
+            ),
             host_fingerprint=None,
             listing_title_untrusted=str(body.get("title", "")),
             listing_notes_untrusted=body.get("description")
@@ -603,7 +680,10 @@ class SdkNomadPort:
             check_out=body.get("check_out") if isinstance(body.get("check_out"), str) else None,
             nights_label=None,
             status_label=operation.stage.value,
-            undisputed_settled=operation.stage.value == "SETTLED",
+            undisputed_settled=any(
+                row.term_cid == operation.term_cid and row.action_kind == ActionKind.OBSERVE
+                and row.stage.value in {"CONFIRMED", "SETTLED"} for row in candidates
+            ) if imported else operation.stage.value == "SETTLED",
             dispute_open=bool(hold and hold.frozen_slices),
             asset_id=terms.all_in_total.asset_id,
             exponent=terms.all_in_total.exponent,
@@ -617,6 +697,23 @@ class SdkNomadPort:
         )
 
     def get_active_dispute(self) -> DisputeView | None:
+        if self._has_import():
+            for index, row in enumerate(self._call("hold lookup", self._client.list_holds).holds):
+                if not row.frozen_slices:
+                    continue
+                hold = hold_view(row, index=index)
+                return DisputeView(
+                    dispute_id=row.frozen_slices[0].slice_id, stay_id=None, hold_id=hold.hold_id,
+                    term_cid=hold.term_cid, reason="Frozen slice", asset_id=hold.asset_id,
+                    exponent=hold.exponent, total_hold_micro=hold.principal_micro,
+                    undisputed_micro=hold.undisputed_micro, frozen_slice_micro=hold.frozen_slice_micro,
+                    pinned_rule_summary="", pinned_min_refund_micro=None, pinned_max_refund_micro=None,
+                    proposed_refund_principal_micro=hold.frozen_slice_micro,
+                    proposed_refund_live_micro=None, proposed_host_award_micro=None,
+                    proposed_demurrage_micro=None, within_pinned_limits=None,
+                    counterparty_statement_untrusted="", status="PROVISIONAL_HOLD",
+                )
+            return None
         for event in reversed(self._all_events()):
             if event.kind == "notice.dispute" and event.dispute is not None:
                 return dispute_view(event)

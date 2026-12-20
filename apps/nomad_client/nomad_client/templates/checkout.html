@@ -3,10 +3,17 @@
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Checkout — Undisputed Part</h1>
+  {% if not standalone_mode and stay and stay.source_kind == 'IMPORTED' %}
+  <p class="nm-lead">
+    Send the checkout observation for the imported terms. The frozen slice stays in dispute
+    until the parties agree on its disposition.
+  </p>
+  {% else %}
   <p class="nm-lead">
     Under WWAA v5.3 (p.380), a partial dispute freezes only the disputed slice. The undisputed
     part of the stay settles cleanly at checkout without waiting on dispute resolution.
   </p>
+  {% endif %}
 
   {% if stay %}
     <dl class="nm-kv">
@@ -50,7 +57,10 @@
       {% endif %}
     </dl>
 
-    {% if stay.undisputed_settled %}
+    {% if not standalone_mode and stay.source_kind == 'IMPORTED' and stay.undisputed_settled %}
+      <div class="nm-alert nm-alert-ok" role="status">The node confirmed the checkout observation.</div>
+      <a class="nm-link-btn nm-btn-accent" href="/stay/dispute">Review partial dispute</a>
+    {% elif stay.undisputed_settled %}
       <div class="nm-alert nm-alert-ok" role="status">
         Undisputed part settled.
         {% if stay.dispute_open %}
@@ -68,9 +78,12 @@
         <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
         <input type="hidden" name="operation_key" value="{{ operation_key }}">
         <button class="nm-btn nm-btn-accent" type="submit">
-          Submit Checkout Draft &amp; Settle Undisputed Part
+          {% if not standalone_mode and stay.source_kind == 'IMPORTED' %}Submit checkout observation{% else %}Submit Checkout Draft &amp; Settle Undisputed Part{% endif %}
         </button>
       </form>
+      {% if not standalone_mode and stay.source_kind == 'IMPORTED' %}
+        <a class="nm-link-btn nm-btn-secondary" href="/stay/dispute">Review partial dispute</a>
+      {% endif %}
     {% endif %}
   {% else %}
     <p class="nm-lead">No active stay available for checkout.</p>

@@ -94,6 +94,13 @@
 
 <section class="nm-card" aria-label="Request a new mandate">
   <h2 class="nm-card-title">Request New Mandate</h2>
+  {% if imported %}
+    <p class="nm-lead">Allow only checkout observation and a dispute reply to Alex.
+      The original budget carries over. A new booking or payment requires separate permission.</p>
+    {% if principal.mandates %}
+      <a class="nm-link-btn nm-btn-accent" href="/stay/checkout">Continue to checkout</a>
+    {% endif %}
+  {% endif %}
   <p class="nm-lead">
     Submitting a mandate request creates an approval request on your node and returns a link
     to the owner approval console. Nomad never renders an approval card.
@@ -116,7 +123,7 @@
 
     <div class="nm-field">
       <label for="max_budget_micro">Mandate cap (micro-KNC integer string)</label>
-      <input class="nm-input nm-mono" id="max_budget_micro" name="max_budget_micro" type="text" value="600000000" required>
+      <input class="nm-input nm-mono" id="max_budget_micro" name="max_budget_micro" type="text" value="600000000" required {% if imported %}readonly{% endif %}>
     </div>
 
     <div class="nm-field">

@@ -8,15 +8,17 @@ arithmetic on monetary amounts.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Form, Request, Response, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from starlette.datastructures import UploadFile
 
 from nomad_client.fixture_port import InMemoryNomadPort
 from nomad_client.formatting import cap_untrusted_text, shorten_digest
@@ -46,7 +48,7 @@ HTMX_SRI_HASH = (
     "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"
 )
 DEFAULT_PUBLIC_ORIGIN = "http://nomad.localhost:8083"
-DEFAULT_MAX_BUNDLE_BYTES = 262_144
+DEFAULT_MAX_BUNDLE_BYTES = 16 * 1024 * 1024
 
 
 def _build_jinja_env() -> Environment:
@@ -205,32 +207,26 @@ def create_app(
         )
 
     @app.post("/import", response_class=HTMLResponse)
-    async def import_submit(
-        request: Request,
-        csrf_token: str | None = Form(default=None),
-        operation_key: str | None = Form(default=None),
-        bundle_text: str = Form(default=""),
-        bundle_file: UploadFile | None = None,
-    ) -> HTMLResponse:
-        verify_csrf_token(request, csrf_token)
-        payload = bundle_text.strip()
-        if bundle_file is not None and bundle_file.filename:
-            raw = await bundle_file.read(DEFAULT_MAX_BUNDLE_BYTES + 1)
-            if len(raw) > DEFAULT_MAX_BUNDLE_BYTES:
-                return render_page(
-                    request,
-                    "import.html",
-                    {
-                        "page_title": "Nomad — Bring My Stay",
-                        "bundle": node_port.get_latest_bundle_import(),
-                        "import_error": "Bundle exceeds maximum size cap (256 KiB).",
-                    },
-                    active_tab="import",
-                    status_code=413,
-                )
-            payload = raw.decode("utf-8", errors="replace").strip()
-
-        if not payload:
+    async def import_submit(request: Request) -> HTMLResponse:
+        # Starlette's default multipart text-part limit is smaller than a signed chain.
+        async with request.form(max_files=1, max_fields=4, max_part_size=DEFAULT_MAX_BUNDLE_BYTES) as form:
+            token = form.get("csrf_token")
+            verify_csrf_token(request, token if isinstance(token, str) else None)
+            operation_key = form.get("operation_key")
+            idem_key = operation_key if isinstance(operation_key, str) and operation_key else new_operation_key()
+            upload, text = form.get("bundle_file"), form.get("bundle_text", "")
+            raw = text.encode("utf-8") if isinstance(text, str) else b""
+            if isinstance(upload, UploadFile) and upload.filename:
+                if raw:
+                    raise HTTPException(400, "Use only one import method.")
+                raw = await upload.read(DEFAULT_MAX_BUNDLE_BYTES + 1)
+        if len(raw) > DEFAULT_MAX_BUNDLE_BYTES:
+            raise HTTPException(413, "Bundle exceeds the 16 MiB limit.")
+        try:
+            payload = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(400, "Bundle must be UTF-8 JSON.") from exc
+        if not payload.strip():
             return render_page(
                 request,
                 "import.html",
@@ -243,8 +239,17 @@ def create_app(
                 status_code=400,
             )
 
-        idem_key = operation_key or new_operation_key()
-        bundle = node_port.submit_bundle_import(payload, idempotency_key=idem_key)
+        try:
+            bundle = await asyncio.to_thread(node_port.submit_bundle_import, payload, idempotency_key=idem_key)
+        except NodeConnectionError as exc:
+            if exc.status_code not in {400, 409, 422}:
+                raise
+            return render_page(
+                request, "import.html",
+                {"page_title": "Nomad — Bring My Stay", "bundle": None,
+                 "import_error": "The node refused this bundle. Check the export and the receiving node."},
+                active_tab="import", status_code=409,
+            )
         status = 200 if bundle.reports_byte_identical and bundle.state == "IMPORTED" else 409
         return render_page(
             request,
@@ -500,6 +505,11 @@ def create_app(
         verify_csrf_token(request, csrf_token)
         stay = node_port.get_active_stay()
         dispute = node_port.get_active_dispute()
+        if not standalone_mode and stay and stay.source_kind == "IMPORTED" and (
+            not dispute or (dispute.dispute_id, dispute.term_cid, dispute.hold_id)
+            != (dispute_id, term_cid, hold_id)
+        ):
+            raise HTTPException(409, "The dispute changed. Reload its current status.")
         idem_key = operation_key or new_operation_key()
         draft = DraftIntentInput(
             suggested_action="DISPUTE_SUBMIT",
@@ -554,6 +564,7 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/mandate", response_class=HTMLResponse)
     def mandate_view(request: Request) -> HTMLResponse:
+        transfer = None if standalone_mode else node_port.get_latest_bundle_import()
         return render_page(
             request,
             "mandate.html",
@@ -562,6 +573,7 @@ def create_app(
                 "balances": node_port.get_balances(),
                 "holds": node_port.list_holds(),
                 "approval_handoff": None,
+                "imported": transfer and transfer.state == "IMPORTED",
             },
             active_tab="mandate",
         )
@@ -596,6 +608,7 @@ def create_app(
             deny_ai_training=True,
         )
         handoff = node_port.request_mandate(req, idempotency_key=idem_key)
+        transfer = None if standalone_mode else node_port.get_latest_bundle_import()
         return render_page(
             request,
             "mandate.html",
@@ -604,6 +617,7 @@ def create_app(
                 "balances": node_port.get_balances(),
                 "holds": node_port.list_holds(),
                 "approval_handoff": handoff,
+                "imported": transfer and transfer.state == "IMPORTED",
             },
             active_tab="mandate",
         )

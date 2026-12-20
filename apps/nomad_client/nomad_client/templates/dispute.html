@@ -22,7 +22,7 @@
 
     <dl class="nm-kv">
       <div class="nm-kv-row">
-        <dt>Dispute ID</dt>
+        <dt>{% if not standalone_mode and stay and stay.source_kind == 'IMPORTED' %}Frozen slice ID{% else %}Dispute ID{% endif %}</dt>
         <dd class="nm-mono">{{ dispute.dispute_id }}</dd>
       </div>
       <div class="nm-kv-row">
@@ -108,6 +108,12 @@
     {% endif %}
 
     {% if dispute.status != 'RESOLVED' %}
+      {% if not standalone_mode and stay and stay.source_kind == 'IMPORTED' %}
+        <p class="nm-lead">
+          At the 80-hour mark, reply to Alex with a request to refund the full frozen slice.
+          Alex must agree before the ledger can release it.
+        </p>
+      {% endif %}
       <form class="nm-form" method="post" action="/stay/dispute/accept">
         <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
         <input type="hidden" name="operation_key" value="{{ operation_key }}">
@@ -115,7 +121,11 @@
         <input type="hidden" name="term_cid" value="{{ dispute.term_cid }}">
         <input type="hidden" name="hold_id" value="{{ dispute.hold_id }}">
         <button class="nm-btn nm-btn-accent" type="submit">
-          Accept Disposition (Submit Unsigned Draft to Node)
+          {% if not standalone_mode and stay and stay.source_kind == 'IMPORTED' %}
+            Request a full refund of the frozen slice
+          {% else %}
+            Accept Disposition (Submit Unsigned Draft to Node)
+          {% endif %}
         </button>
       </form>
     {% else %}

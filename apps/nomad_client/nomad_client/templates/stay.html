@@ -40,6 +40,14 @@
       {% endif %}
     </dl>
 
+    {% if not standalone_mode and stay.source_kind == 'IMPORTED' %}
+      {% if stay.frozen_slice_micro %}
+        <p class="nm-lead">Frozen dispute slice {{ amount(stay.frozen_slice_micro) }}</p>
+      {% endif %}
+      {% if not principal.mandates %}
+        <a class="nm-link-btn nm-btn-accent" href="/mandate">Request Nomad permissions</a>
+      {% endif %}
+    {% endif %}
     <div class="nm-btn-row">
       <a class="nm-link-btn" href="/stay/access">Access code</a>
       <a class="nm-link-btn nm-btn-secondary" href="/stay/checkout">Checkout</a>

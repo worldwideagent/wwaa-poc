@@ -4,8 +4,8 @@
 <section class="nm-card">
   <h1 class="nm-page-title">Bring my stay from another app</h1>
   <p class="nm-lead">
-    Submit an exported active-state bundle to your Nomad node. Import proceeds only when both
-    independent verifiers produce byte-identical reports and the previous client is fenced.
+    Upload the original JSON export, up to 16 MiB. Nomad checks that both verification reports
+    match and that the previous client has lost write access. Verification can take a minute.
   </p>
 
   {% if import_error %}
@@ -27,7 +27,7 @@
         class="nm-textarea"
         id="bundle_text"
         name="bundle_text"
-        placeholder='{"bundle_id":"bundle-act3-w6","watermark_seq":6}'
+        placeholder='Paste the complete JSON export here'
       ></textarea>
     </div>
 
@@ -36,6 +36,21 @@
 </section>
 
 {% if bundle %}
+{% if not standalone_mode and bundle.state == 'IMPORTED' and bundle.reports_byte_identical %}
+<section class="nm-card" aria-label="Continue the imported stay">
+  <h2 class="nm-card-title">Your stay is on Nomad</h2>
+  {% for original in bundle.carried_unknown_ops %}
+    <p class="nm-lead">Check the original payment with the ledger. This does not send another payment.</p>
+    <form class="nm-form" method="post" action="/operations/{{ original }}/reconcile">
+      <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
+      <input type="hidden" name="operation_key" value="{{ operation_key }}">
+      <button class="nm-btn nm-btn-accent" type="submit">Reconcile {{ original }}</button>
+    </form>
+  {% endfor %}
+  <a class="nm-link-btn" href="/stay">Continue to Trip Timeline</a>
+  <a class="nm-link-btn nm-btn-secondary" href="/mandate">Review Nomad permissions</a>
+</section>
+{% endif %}
 <section class="nm-card" aria-label="Dual verification verdict">
   <div class="nm-chip-row">
     <h2 class="nm-card-title">Independent Verification Reports</h2>
