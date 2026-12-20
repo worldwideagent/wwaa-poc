@@ -1,17 +1,82 @@
 {% extends "base.html" %}
+{% from "_amount.html" import display as amount %}
+{% macro action(path, label) %}
+  <form class="form-stack" method="post" action="/modules/{{ path }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+    <button type="submit">{{ label }}</button>
+  </form>
+{% endmacro %}
 {% block title %}Modules{% endblock %}
 {% block content %}
   <section class="page-heading">
     <p class="eyebrow">Governed memory</p>
     <h1>Modules</h1>
-    <p>This screen is the Act 2 extension point. No module is ingested or promoted in Act 1.</p>
+    <p>Evaluate a verifier before you use it to offer instant checkout.</p>
   </section>
-  <section class="card future-slot">
-    <h2>Ingest as an Episode</h2>
-    <p>A later module will be shown as “captured, not promoted” after node ingestion.</p>
+  {% include "_notice.html" %}
+  {% if not listing.has_mandate %}
+    <p><a href="/listings">Request a provider mandate</a> before publishing a new offer.</p>
+  {% endif %}
+  <section class="card form-stack">
+    <h2>{{ module.title }}</h2>
+    {% if not module.publication %}
+      <p>Waiting for Maya's signed publication.</p>
+      <a href="/modules">Check for a publication</a>
+    {% elif not module.source %}
+      <p>Published by Maya. Capture the procedure and its bill of materials for review.</p>
+      {{ action("ingest", "Ingest as an Episode") }}
+    {% else %}
+      {% if module.promoted %}
+        <p class="status-line">Promoted to Procedures · Instant checkout on</p>
+      {% elif module.approval %}
+        <p class="status-line">Owner approval required</p>
+        <a href="{{ module.approval.url }}">Owner approval hand-off</a>
+        <a href="/modules">Check approval status</a>
+      {% elif module.proposal_status %}
+        <p class="status-line">Promotion {{ module.proposal_status }}</p>
+      {% else %}
+        <p>Captured as an Episode. Owner approval is required to use this verifier.</p>
+        {{ action("promote", "Validate and request promotion") }}
+      {% endif %}
+      {% if module.validation %}
+        <p>Validation passed for this Episode and SPINE-BOM.</p>
+      {% endif %}
+      <details>
+        <summary>Publication and validation evidence</summary>
+        <p>Publication <code>{{ module.publication }}</code></p>
+        <p>Source Episode <code>{{ module.source }}</code></p>
+        <p>Procedure <code>{{ module.procedure }}</code></p>
+        <p>SPINE-BOM <code>{{ module.bom }}</code></p>
+        {% if module.validation %}<p>Validation receipt <code>{{ module.validation }}</code></p>{% endif %}
+        {% if module.promoted %}<p>Promoted revision <code>{{ module.promoted }}</code></p>{% endif %}
+      </details>
+    {% endif %}
   </section>
-  <section class="card future-slot">
-    <h2>Request promotion</h2>
-    <p>A later unsigned proposal will require validation and the separate owner approval surface.</p>
-  </section>
+  {% if node_mode and listing.has_mandate %}
+    {% if module.promoted %}
+      <section class="card form-stack">
+        <h2>{{ module.waiver_label }}</h2>
+        <p>One hold covers the stay and the consultation fee. The demo uses a fixed summary of sound levels and HVAC readings. No raw audio is shared.</p>
+        {% if selected == "h3" %}
+          <p>Instant checkout published · {{ amount(listing.all_in_total) }}</p>
+          <a href="/stays">Open the stay inbox</a>
+          <p>When the booking is active, send its pinned terms to Maya for evaluation.</p>
+          {{ action("consult", "Consult verifier") }}
+        {% else %}
+          {{ action("publish", "Publish instant checkout offer") }}
+        {% endif %}
+      </section>
+    {% endif %}
+    <section class="card form-stack">
+      <h2>Dispute-enabled stay</h2>
+      <p>Offer a single stay hold without the verifier or a consultation fee.</p>
+      {% if selected == "h4" %}
+        <p>Single hold published · {{ amount(listing.all_in_total) }}</p>
+        <a href="/stays">Open the stay inbox</a>
+      {% else %}
+        {{ action("basic", "Publish single-hold offer") }}
+      {% endif %}
+    </section>
+  {% endif %}
 {% endblock %}

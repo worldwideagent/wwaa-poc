@@ -252,6 +252,8 @@ class HoldView:
     state: str
     release_label: str
     role_label: str = "Hold"
+    frozen_slice_id: str | None = None
+    frozen_amount: DisplayAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)

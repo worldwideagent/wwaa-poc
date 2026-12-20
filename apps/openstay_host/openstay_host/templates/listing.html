@@ -18,7 +18,11 @@
         {% endfor %}
         {% if listing.all_in_total %}<div class="total"><dt>All-in node preview</dt><dd>{{ amount(listing.all_in_total) }}</dd></div>{% endif %}
       </dl>
-      <p>The second hold is refundable. Its release rule opens 24 hours after the stay ends.</p>
+      {% if listing.terms_draft.protocol_terms.holds|length > 1 %}
+        <p>The second hold is refundable. Its release rule opens 24 hours after the stay ends.</p>
+      {% else %}
+        <p>{{ listing.description }}</p>
+      {% endif %}
       <p class="status-line">{% if listing.published %}Published · {{ listing.revision }}{% else %}Draft · not yet published{% endif %}</p>
       {% if listing.memory_status %}<p>Node memory status: {{ listing.memory_status }}</p>{% endif %}
       {% if listing.term_cid %}<p class="reference">Terms reference: <code>{{ listing.term_cid }}</code></p>{% endif %}
@@ -37,6 +41,12 @@
       <p>No mandate yet. The owner approves one on the owner console. This app does not sign it.</p>
       <button type="submit">Request provider mandate</button>
     </form>
+  {% elif node_mode and listing.terms_draft and listing.terms_draft.protocol_terms.holds|length == 1 %}
+    <form class="card form-stack" method="post" action="/listings/mandate">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+      <button type="submit">Renew provider mandate</button>
+    </form>
   {% endif %}
   {% if approval %}
     <section class="card" aria-labelledby="approval-title">
@@ -45,6 +55,9 @@
       <p><a href="{{ approval.url }}">Owner approval hand-off</a></p>
     </section>
   {% endif %}
+  {% if listing.terms_draft and listing.terms_draft.protocol_terms.holds|length == 1 %}
+    <p><a href="/modules">Choose a single-hold offer on Modules</a></p>
+  {% else %}
   <form class="card form-stack" method="post" action="/listings/publish">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
@@ -58,4 +71,5 @@
     <p id="region-help" class="field-help">Discovery shares this coarse region only. No street address is requested or displayed.</p>
     <button type="submit">Publish offer as unsigned draft</button>
   </form>
+  {% endif %}
 {% endblock %}

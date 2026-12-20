@@ -227,9 +227,9 @@ def _live_hold(states: Mapping[str, str]) -> bool:
     return any(state not in _TERMINAL_HOLD_STATES for state in states.values())
 
 
-def _terminal_pair(states: Mapping[str, str]) -> bool:
-    """True when every hold of the pair is SETTLED or RELEASED."""
-    if len(states) < 2:
+def _terminal_holds(states: Mapping[str, str]) -> bool:
+    """A single-hold offer finishes on its own terminal receipt."""
+    if len(states) < 2 and not {"h3", "h4"}.intersection(states):
         return False
     return all(state in _TERMINAL_HOLD_STATES for state in states.values())
 
@@ -622,7 +622,7 @@ def _build(
         else item
         for item in activity
     )
-    finished = _terminal_pair(states)
+    finished = _terminal_holds(states)
     sent = door and acceptance is not None
     hide_observation = finished or checkout or _stay_settled(term_cid or None, holds, pairs)
     if hide_observation:
@@ -693,23 +693,32 @@ def project_inbox(
     *,
     fixture_mode: bool,
 ) -> tuple[tuple[StayView, ...], tuple[ActivityItem, ...]]:
-    """Group the feed by accepted term. One stay absorbs otherwise loose events."""
+    """Group the feed by accepted term, leaving fresh requests on the current offer."""
     paired: list[Pair] = [(event, operations.get(event.event_id)) for event in events]
     acceptances: dict[str, Event] = {}
     for event, _operation in paired:
         if event.kind == "notice.acceptance" and event.term_cid and event.term_cid not in acceptances:
             acceptances[event.term_cid] = event
     buckets: dict[str, list[Pair]] = {term: [] for term in acceptances}
+    offers = [
+        event for event, operation in paired
+        if _confirmed_action(event, operation, "QUOTE_OFFER") or _confirmed_action(event, operation, "QUOTE")
+    ]
     unbound: list[Pair] = []
     for pair in paired:
-        term = pair[0].term_cid
+        event = pair[0]
+        term = event.term_cid
+        if not term and event.kind == "request.quote":
+            # Interests have no term reference. Pair each with the next
+            # confirmed quote, just as _open_quote_requests does.
+            term = next((quote.term_cid for quote in offers if quote.seq > event.seq), None)
         if term in buckets:
             buckets[term].append(pair)
         else:
             unbound.append(pair)
     stays: list[StayView] = []
     page_activity: list[ActivityItem] = []
-    if len(acceptances) == 1:
+    if len(acceptances) == 1 and (listing.term_cid is None or listing.term_cid in acceptances):
         term, acceptance = next(iter(acceptances.items()))
         stays.append(
             _build(buckets[term] + unbound, acceptance, listing, holds, account_id, fixture_mode=fixture_mode)

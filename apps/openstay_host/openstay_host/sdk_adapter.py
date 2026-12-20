@@ -16,8 +16,12 @@ from wwaa_app_sdk import (
     AssetLimitView,
     DraftIntentRequest,
     DraftProposedParams,
+    EpisodeIngestRequest,
     EventPoller,
     MandateRequestInput,
+    MandateSummary,
+    PrincipalResponse,
+    PromotionProposalRequest,
     ProtocolTermsInput,
     SealedCreateRequest,
     TermsDraftRequest,
@@ -44,6 +48,7 @@ from .models import (
     TermsDraft,
     hold_role,
 )
+from .modules import MODULE_ID, ModuleStatus, read_module, single_hold_offer
 from .offer_terms import (
     DAMAGE_AMOUNT,
     DAMAGE_CLAIM_WINDOW_EPOCHS,
@@ -131,6 +136,25 @@ def _published_offer(operations: list[object], term_cid: str) -> bool:
     return False
 
 
+def _current_mandate(
+    principal: PrincipalResponse, action: str, recipient: str | None = None
+) -> MandateSummary | None:
+    """Use the same action and peer selection as the node, newest first.
+
+    If the peer is known but the action isn't granted, the node still
+    receives a bounded unsigned draft and reports the precise denial.
+    """
+    current = [
+        mandate for mandate in reversed(principal.mandates)
+        if int(mandate.expires_at) > int(principal.watermark)
+        and (recipient is None or recipient in mandate.recipient_rules)
+    ]
+    return next(
+        (m for m in current if ActionKind(action) in m.allowed_actions),
+        current[0] if current else None,
+    )
+
+
 class SdkHostDataPort:
     """Implement every screen read and mutation through one owner-node client."""
 
@@ -162,6 +186,7 @@ class SdkHostDataPort:
         self._stop = ThreadEvent()
         self._thread: Thread | None = None
         self._approval: ApprovalCard | None = None
+        self._module_proposal: str | None = None
         self._rule_digest_ids: tuple[str, str, str] | None = None
 
     @property
@@ -325,7 +350,7 @@ class SdkHostDataPort:
 
     def _get_listing(self) -> Listing:
         principal = self._client.get_principal()
-        has_mandate = bool(principal.mandates)
+        has_mandate = _current_mandate(principal, "PUBLISH") is not None
         revisions = self._client.query_spine(spine_class="STATE").revisions
         episodes = self._client.query_spine(spine_class="EPISODES").revisions
         revisions = [*revisions, *episodes]
@@ -335,6 +360,17 @@ class SdkHostDataPort:
             term_revision = next((item for item in reversed(revisions) if "term_cid" in item.payload), None)
             term_cid = term_revision.payload["term_cid"] if term_revision else None
         operations = self._client.list_operations().operations
+        # The last accepted booking remains in State while a newer offer is
+        # advertised. A fresh quote must use the latest confirmed publication.
+        published = next((
+            op for op in reversed(operations)
+            if op.action_kind == ActionKind.PUBLISH and op.term_cid
+            and op.decision.value == "ALLOW" and op.stage.value == "CONFIRMED"
+        ), None)
+        if published is not None:
+            term_cid = published.term_cid
+            if offer and offer.payload.get("term_cid") != term_cid:
+                offer = None
         if term_cid is None:
             operation = next((item for item in reversed(operations) if item.term_cid), None)
             term_cid = operation.term_cid if operation else None
@@ -362,6 +398,84 @@ class SdkHostDataPort:
     def get_listing(self) -> Listing:
         """Read the current offer from node terms and memory, with no local defaults."""
         return self._call(self._get_listing)
+
+    def module_status(self) -> ModuleStatus:
+        """Read the published module, captured bytes, validation and promotion independently."""
+        return self._call(lambda: read_module(self._client, self._module_proposal))
+
+    def module_action(self, action: str, *, operation_key: str) -> Operation | None:
+        """Ask the provider's own node to perform one step selected on the Modules page."""
+        return self._call(lambda: self._module_action(action, operation_key))
+
+    def _module_action(self, action: str, key: str) -> Operation | None:
+        state = self.module_status()
+        if action == "ingest":
+            if not state.publication or not state.procedure:
+                raise NodeAdapterError("Wait for a signed module publication", status_code=409)
+            if not state.source:
+                self._client.ingest_episode(
+                    EpisodeIngestRequest(
+                        object_id=MODULE_ID, purpose="rights:module-procedure",
+                        app_schema_cid=self._ensure_schema(),
+                        payload={
+                            "publication_episode_digest": state.publication,
+                            "procedure_digest": state.procedure,
+                        },
+                    ),
+                    idempotency_key=key,
+                )
+            return None
+        if action == "promote":
+            if not state.source or not state.bom or state.promoted:
+                raise NodeAdapterError("Select a captured procedure first", status_code=409)
+            # Reopening the same request after a restart retrieves its original handoff.
+            proposal = self._client.request_promotion(
+                PromotionProposalRequest(
+                    source_revision_digest=state.source, target_object_id=MODULE_ID,
+                    target_spine_class="PROCEDURES", bom_revision_digest=state.bom,
+                ),
+                idempotency_key=f"promote-{state.source[5:69]}",
+            )
+            self._module_proposal = proposal.proposal_id
+            return None
+        if action not in {"publish", "basic", "consult"}:
+            raise NodeAdapterError("Unknown module action", status_code=404)
+        if action != "basic" and not (state.promoted and state.validation and state.procedure):
+            raise NodeAdapterError("Complete validation and owner approval first", status_code=409)
+        if action == "consult":
+            listing = self._get_listing()
+            if not listing.term_cid or not any(
+                hold.hold_id == "h3" and hold.state == "OPEN" and hold.term_cid == listing.term_cid
+                for hold in self.list_holds()
+            ):
+                raise NodeAdapterError("The instant checkout hold must be open", status_code=409)
+            term_cid = listing.term_cid
+        else:
+            release, predicate, dispute = self._registered_rule_digests()
+            policy = None
+            if action == "publish":
+                assert state.procedure is not None
+                predicate = state.procedure
+                policy = self._client.get_royalty_policy(predicate)
+                if policy.bom_revision_digest != state.bom:
+                    raise NodeAdapterError("The policy names another manifest", status_code=409)
+            row = next((
+                b for b in self._client.get_balances().balances if b.kind in {"bond_free", "bond_frozen"}
+            ), None)
+            if row is None:
+                raise NodeAdapterError("The offer requires a provider bond", status_code=409)
+            request = single_hold_offer(
+                schema=self._ensure_schema(), asset=row.asset_id, exponent=row.exponent,
+                release_rule=release, predicate=predicate, dispute_policy=dispute, policy=policy,
+            )
+            term_cid = self._client.submit_terms_draft(request, idempotency_key=f"{key}:terms").term_cid
+        return self._submit_draft(
+            DraftIntent(
+                action_kind="PUBLISH", term_cid=term_cid, in_reply_to=None,
+                recipient_authority_id="maya" if action == "consult" else "sam",
+            ),
+            operation_key=f"module-{action}-{key}",
+        )
 
     def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
         """Ask the node for a provider mandate and keep the owner-console hand-off."""
@@ -476,14 +590,15 @@ class SdkHostDataPort:
 
     def _publish_recipients(self) -> tuple[str, ...]:
         principal = self._client.get_principal()
-        if not principal.mandates:
+        mandate = _current_mandate(principal, "PUBLISH")
+        if mandate is None:
             raise NodeAdapterError(
                 "Request a provider mandate before publishing an offer",
                 status_code=409,
             )
         own_account = self._client.get_health().account_id
         recipients = tuple(
-            account for account in principal.mandates[0].recipient_rules if account != own_account
+            account for account in mandate.recipient_rules if account != own_account
         )
         if not recipients:
             raise NodeAdapterError("Node returned no counterparty", status_code=409)
@@ -510,11 +625,12 @@ class SdkHostDataPort:
             self._call(lambda: self._client.submit_terms_draft(request, idempotency_key=operation_key))
         )
 
-    def _default_expiry(self) -> str:
+    def _default_expiry(self, action: str, recipient: str) -> str:
         principal = self._client.get_principal()
-        if not principal.mandates:
-            raise NodeAdapterError("Node returned no mandate validity for the unsigned draft")
-        return principal.mandates[0].expires_at
+        mandate = _current_mandate(principal, action, recipient)
+        if mandate is None:
+            raise NodeAdapterError("Request a current provider mandate for this recipient", status_code=409)
+        return mandate.expires_at
 
     def _draft_app_terms(self, draft: DraftIntent) -> object | None:
         """OBSERVE and HOLD_RELEASE send null. Other drafts send the pinned terms verbatim."""
@@ -531,13 +647,16 @@ class SdkHostDataPort:
                 status_code=409,
             )
         purpose = "action:observe" if action_kind == "OBSERVE" else "app:draft"
+        expiry = self._default_expiry(action_kind, recipient)
+        if draft.expires_at and int(draft.expires_at) < int(expiry):
+            expiry = draft.expires_at
         request = DraftIntentRequest(
             action_kind=action_kind,
             proposal_id=operation_key,
             purpose=purpose,
             data_scope=["app:opaque_terms"],
             recipient_authority_id=recipient,
-            expires_at=draft.expires_at or self._default_expiry(),
+            expires_at=expiry,
             proposed_params=DraftProposedParams(
                 term_cid=draft.term_cid,
                 in_reply_to=draft.in_reply_to,
@@ -584,11 +703,14 @@ class SdkHostDataPort:
         lost response can be reported as an unknown outcome instead of a 503.
         """
         not_before = request.valid_not_before or watermark
-        if request.valid_expires_at:
-            return not_before, request.valid_expires_at
         principal = self._client.get_principal()
-        if principal.mandates:
-            return not_before, principal.mandates[0].expires_at
+        mandate = _current_mandate(principal, "DELIVER_SEALED", request.recipient_authority_id)
+        if request.valid_expires_at and (
+            mandate is None or int(request.valid_expires_at) < int(mandate.expires_at)
+        ):
+            return not_before, request.valid_expires_at
+        if mandate is not None:
+            return not_before, mandate.expires_at
         return not_before, not_before
 
     def _seal_delivery(self, request: SealedDeliveryRequest, operation_key: str) -> Operation:
@@ -666,9 +788,40 @@ class SdkHostDataPort:
                 state=hold.state,
                 release_label=f"Maximum hold epochs: {hold.max_hold_epochs}",
                 role_label=roles.get((hold.term_cid, hold.hold_id), "Hold"),
+                frozen_slice_id=hold.frozen_slices[0].slice_id if len(hold.frozen_slices) == 1 else None,
+                frozen_amount=display_amount(
+                    hold.frozen_slices[0].amount_display, "GET /agent/v1/holds",
+                    f"/holds/{index}/frozen_slices/0/amount_display",
+                ) if len(hold.frozen_slices) == 1 else None,
             )
             for index, hold in enumerate(holds)
         )
+
+    def refund_frozen_slice(self, term_cid: str, slice_id: str, *, operation_key: str) -> Operation:
+        """Confirm the displayed slice against a fresh ledger read and co-sign the refund."""
+        def _refund() -> Operation:
+            hold = next((
+                h for h in self._client.list_holds().holds
+                if h.hold_id == "h4" and h.term_cid == term_cid and h.state in {"OPEN", "FROZEN"}
+                and len(h.frozen_slices) == 1 and h.frozen_slices[0].slice_id == slice_id
+                and h.frozen_slices[0].hold_id == h.hold_id
+            ), None)
+            if hold is None:
+                raise NodeAdapterError("This frozen slice is no longer available", status_code=409)
+            request = DraftIntentRequest(
+                action_kind=ActionKind.DISPUTE_SUBMIT, proposal_id=operation_key,
+                purpose="app:draft", data_scope=["app:opaque_terms"],
+                recipient_authority_id="sam", expires_at=self._default_expiry("DISPUTE_SUBMIT", "sam"),
+                proposed_params=DraftProposedParams(
+                    term_cid=hold.term_cid, in_reply_to=hold.term_cid,
+                    hold_id=hold.hold_id, amount=hold.frozen_slices[0].amount,
+                ),
+            )
+            return operation_from_draft(
+                self._write(lambda: self._writer.submit_draft(request, idempotency_key=operation_key))
+            )
+
+        return self._call(_refund)
 
     def _postings(self, events: tuple[Event, ...]) -> tuple[PostingView, ...]:
         """One posting per hold and field. A receipt that repeats a field is skipped."""

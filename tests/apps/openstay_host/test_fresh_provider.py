@@ -107,6 +107,7 @@ def test_request_provider_mandate_matches_pinned_shape(
             "DELIVER_SEALED",
             "OBSERVE",
             "HOLD_RELEASE",
+            "DISPUTE_SUBMIT",
         ],
         "budget_authority_id": None,
         "data_scope": ["app:opaque_terms"],

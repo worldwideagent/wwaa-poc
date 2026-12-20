@@ -95,6 +95,17 @@
     </article>
   {% endfor %}
   {% with items=activity %}{% include "_activity.html" %}{% endwith %}
+  {% if refund_hold %}
+    <form class="action-panel" method="post" action="/stays/h4/refund">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+      <input type="hidden" name="term_cid" value="{{ refund_hold.term_cid }}">
+      <input type="hidden" name="slice_id" value="{{ refund_hold.frozen_slice_id }}">
+      <h2>Resolve the disputed stay</h2>
+      <p>Sam requested a refund of {{ amount(refund_hold.frozen_amount) }}. Only this frozen amount is affected.</p>
+      <button type="submit">Co-sign refund to Sam</button>
+    </form>
+  {% endif %}
   {% if release_form %}
     <form class="action-panel" method="post" action="/stays/refundable/release" hx-post="/stays/refundable/release" hx-target="#stay-feed" hx-swap="outerHTML" hx-headers='{"X-CSRF-Token":"{{ csrf_token }}"}'>
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

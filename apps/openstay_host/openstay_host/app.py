@@ -31,6 +31,7 @@ from .models import (
     SealedDeliveryRequest,
     TermsDraft,
 )
+from .modules import ModuleStatus
 from .ports import HostDataPort
 from .sdk_adapter import NodeAdapterError, OutcomeUnknown, SdkHostDataPort
 from .security import install_security, require_csrf
@@ -273,6 +274,18 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
                 raise
         return None
 
+    def _reply_event(kind: str, episode_id: str | None, recipient: str) -> Event | None:
+        """Retain the verified peer and subject when replying after another publication."""
+        if not episode_id:
+            return None
+        event = next((
+            item for item in port.get_events().events
+            if item.episode_id == episode_id and item.kind == kind and item.verified
+        ), None)
+        if event and event.counterparty_authority_id != recipient:
+            raise HTTPException(status_code=409, detail="The recipient differs from the verified request")
+        return event
+
     def _feed_context() -> dict[str, Any]:
         feed = port.get_events()
         listing = port.get_listing()
@@ -302,6 +315,11 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             "listing": listing,
             "release_form": release_form,
             "release_reason": release_reason,
+            "refund_hold": next((
+                hold for hold in holds
+                if hold.hold_id == "h4" and hold.state in {"OPEN", "FROZEN"}
+                and hold.frozen_slice_id and hold.frozen_amount
+            ), None),
             "active_nav": "stays",
         }
 
@@ -503,6 +521,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         key = _form_text(form, "operation_key", maximum=128)
 
         def _quote() -> Operation:
+            _reply_event("request.quote", episode_id, recipient)
             listing = port.get_listing()
             if listing.term_cid is None or listing.terms_draft is None:
                 raise HTTPException(status_code=409, detail="Publish the offer before issuing a quote")
@@ -537,7 +556,13 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             valid_expires_at=_optional_form_text(form, "valid_expires_at", maximum=40),
         )
         key = _form_text(form, "operation_key", maximum=128)
-        operation = await run_in_threadpool(port.seal_delivery, sealed, operation_key=key)
+        def _send() -> Operation:
+            acceptance = _reply_event("notice.acceptance", sealed.in_reply_to, recipient)
+            if acceptance and acceptance.term_cid != sealed.term_cid:
+                raise HTTPException(status_code=409, detail="The acceptance names another stay")
+            return port.seal_delivery(sealed, operation_key=key)
+
+        operation = await run_in_threadpool(_send)
         context = await run_in_threadpool(_feed_context)
         return _render_mutation(
             request,
@@ -560,13 +585,14 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         key = _form_text(form, "operation_key", maximum=128)
 
         def _observe() -> Operation:
-            listing = port.get_listing()
-            if listing.term_cid is None or listing.terms_draft is None:
+            observation = _reply_event("request.observation", episode_id, recipient)
+            term_cid = observation.term_cid if observation else port.get_listing().term_cid
+            if term_cid is None:
                 raise HTTPException(status_code=409, detail="The offer has no terms reference")
             return port.submit_draft(
                 DraftIntent(
                     action_kind="OBSERVE",
-                    term_cid=listing.term_cid,
+                    term_cid=term_cid,
                     in_reply_to=episode_id,
                     app_terms=None,
                     recipient_authority_id=recipient,
@@ -582,6 +608,21 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             _page_notice(operation, kind="observe", recipient=recipient),
             context,
         )
+
+    @app.post("/stays/h4/refund", include_in_schema=False)
+    async def refund_slice(request: Request) -> Response:
+        await require_csrf(request)
+        if not isinstance(port, SdkHostDataPort):
+            raise HTTPException(status_code=409, detail="Connect your node to confirm a refund")
+        form = await request.form()
+        operation = await run_in_threadpool(
+            port.refund_frozen_slice,
+            _form_text(form, "term_cid", maximum=200),
+            _form_text(form, "slice_id", maximum=128),
+            operation_key=_form_text(form, "operation_key", maximum=128),
+        )
+        context = await run_in_threadpool(_feed_context)
+        return _render_mutation(request, _page_notice(operation), context)
 
     @app.post("/stays/{operation_id}/release", include_in_schema=False)
     async def release_hold(request: Request, operation_id: str) -> Response:
@@ -617,9 +658,28 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             context,
         )
 
+    def _modules(request: Request, result: Operation | None = None) -> Response:
+        module = port.module_status() if isinstance(port, SdkHostDataPort) else ModuleStatus()
+        listing = port.get_listing()
+        lines = listing.terms_draft.protocol_terms.holds if listing.terms_draft else ()
+        return render(request, "modules.html", {
+            "active_nav": "modules", "module": module,
+            "notice": _page_notice(result) if result else None,
+            "listing": listing, "selected": lines[0].hold_id if len(lines) == 1 else None,
+        })
+
     @app.get("/modules", include_in_schema=False)
-    async def modules(request: Request) -> Response:
-        return render(request, "modules.html", {"active_nav": "modules"})
+    def modules(request: Request) -> Response:
+        return _modules(request)
+
+    @app.post("/modules/{action}", include_in_schema=False)
+    async def module_action(request: Request, action: str) -> Response:
+        await require_csrf(request)
+        key = _form_text(await request.form(), "operation_key", maximum=90)
+        if not isinstance(port, SdkHostDataPort):
+            raise HTTPException(status_code=409, detail="Module actions need a connected node")
+        result = await run_in_threadpool(port.module_action, action, operation_key=key)
+        return await run_in_threadpool(_modules, request, result)
 
     @app.get("/earnings", include_in_schema=False)
     async def earnings(request: Request) -> Response:

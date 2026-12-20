@@ -28,6 +28,7 @@ PROVIDER_ACTIONS = (
     "DELIVER_SEALED",
     "OBSERVE",
     "HOLD_RELEASE",
+    "DISPUTE_SUBMIT",
 )
 RULE_SCHEMAS = (
     ("release-rule-v1", "ReleaseRule"),

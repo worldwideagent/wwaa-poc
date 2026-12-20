@@ -17,7 +17,7 @@
       <a class="brand" href="/listings">OpenStay <span>Host</span></a>
       <span class="header-status">
         {% if node_mode %}<span class="node-chip">Node: {{ node_label }}</span>{% endif %}
-        <span class="act-chip">Act 1</span>
+        <span class="act-chip">{{ "Modules" if active_nav == "modules" else "Provider" }}</span>
       </span>
     </header>
     {% if fixture_mode %}
