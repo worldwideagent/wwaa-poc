@@ -241,11 +241,19 @@ def _open_quote_requests(requests: Sequence[Event], offers: Sequence[Event]) -> 
     feed pairs them by order: one issued quote answers the requests that
     preceded it. A request that arrives later still needs its own quote.
     """
-    if not offers:
-        return tuple(requests)
-    return tuple(
-        request for request in requests if not any(offer.seq > request.seq for offer in offers)
-    )
+    # Repeating discovery before a quote arrives can create several interests
+    # from the same verified guest. Reply to the latest matching Episode once.
+    latest: dict[tuple[str, str | None, str | None, str | None], Event] = {}
+    for request in requests:
+        if any(offer.seq > request.seq for offer in offers):
+            continue
+        peer = request.counterparty_authority_id if request.verified else None
+        key = (
+            peer or request.event_id, request.term_cid,
+            _payload_text(request, "topic_prefix"), _payload_text(request, "coarse_scope"),
+        )
+        latest[key] = request
+    return tuple(latest.values())
 
 
 def _visible_text(event: Event) -> str | None:

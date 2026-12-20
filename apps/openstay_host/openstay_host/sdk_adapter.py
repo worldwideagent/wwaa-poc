@@ -136,6 +136,13 @@ def _published_offer(operations: list[object], term_cid: str) -> bool:
     return False
 
 
+def _epoch_index(value: str) -> int:
+    """Validate an epoch from a form before comparing it with a node expiry."""
+    if not value.isascii() or not value.isdecimal() or len(value) > 20 or (value.startswith("0") and len(value) > 1):
+        raise NodeAdapterError("Invalid validity epoch", status_code=422)
+    return int(value)
+
+
 def _current_mandate(
     principal: PrincipalResponse, action: str, recipient: str | None = None
 ) -> MandateSummary | None:
@@ -146,7 +153,7 @@ def _current_mandate(
     """
     current = [
         mandate for mandate in reversed(principal.mandates)
-        if int(mandate.expires_at) > int(principal.watermark)
+        if _epoch_index(mandate.expires_at) > _epoch_index(principal.watermark)
         and (recipient is None or recipient in mandate.recipient_rules)
     ]
     return next(
@@ -648,7 +655,7 @@ class SdkHostDataPort:
             )
         purpose = "action:observe" if action_kind == "OBSERVE" else "app:draft"
         expiry = self._default_expiry(action_kind, recipient)
-        if draft.expires_at and int(draft.expires_at) < int(expiry):
+        if draft.expires_at and _epoch_index(draft.expires_at) < _epoch_index(expiry):
             expiry = draft.expires_at
         request = DraftIntentRequest(
             action_kind=action_kind,
@@ -706,7 +713,7 @@ class SdkHostDataPort:
         principal = self._client.get_principal()
         mandate = _current_mandate(principal, "DELIVER_SEALED", request.recipient_authority_id)
         if request.valid_expires_at and (
-            mandate is None or int(request.valid_expires_at) < int(mandate.expires_at)
+            mandate is None or _epoch_index(request.valid_expires_at) < _epoch_index(mandate.expires_at)
         ):
             return not_before, request.valid_expires_at
         if mandate is not None:
