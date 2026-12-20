@@ -158,7 +158,7 @@ def render_page(
     """Render a full page inside the mobile chrome."""
     payload: dict[str, object] = {
         "csrf_token": request.app.state.csrf_token,
-        "idempotency_key": secrets.token_urlsafe(18),
+        "idempotency_key": secrets.token_hex(18),
         "title": "Guest",
         "hx_history": False,
         "htmx_integrity": HTMX_INTEGRITY,

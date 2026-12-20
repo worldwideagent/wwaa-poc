@@ -4,6 +4,7 @@
 <article class="card from-host-card">
   <p class="from-host"><span class="mark" aria-hidden="true">“</span> from host, unverified</p>
   <h2 class="card-title"><bdi hx-disable>{{ title_text }}</bdi></h2>
+  {% if quote.waiver %}<p><bdi hx-disable>{{ quote.waiver }}</bdi></p>{% endif %}
 </article>
 {% if quote.waiting %}
   <p>Waiting for the host's quote</p>

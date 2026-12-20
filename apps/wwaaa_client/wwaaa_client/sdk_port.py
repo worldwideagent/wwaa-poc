@@ -1080,10 +1080,19 @@ class SdkLocalAgentPort:
         route = f"GET /agent/v1/terms/{pinned.term_cid}"
         actions = {line.hold_id: line.default_action for line in protocol.holds}
         lines: list[LabelledMoney] = []
+        waiver = ""
+        if protocol.rights_dependencies:
+            waiver = pinned.app_terms.body.get("waiver_label", "")
+            for index, dependency in enumerate(protocol.rights_dependencies):
+                lines.append(LabelledMoney(
+                    "Verifier fee included in the hold",
+                    _copied(asset, exponent, dependency.fee, dependency.fee_display, route,
+                            f"/protocol_terms/rights_dependencies/{index}/fee_display"),
+                ))
         for index, preview in enumerate(pinned.hold_previews):
             action = actions.get(preview.hold_id)
             if action == "settle":
-                label = "Stay"
+                label = "Stay and verifier" if protocol.rights_dependencies else "Stay"
             elif action == "release":
                 label = "Refundable damage hold"
             else:
@@ -1153,6 +1162,7 @@ class SdkLocalAgentPort:
             expiry_label=expiry,
             recipient_authority_id=author,
             accepted=bool(pinned.signed),
+            waiver=waiver if isinstance(waiver, str) else "",
         )
 
     def _ensure_schema(self) -> str:

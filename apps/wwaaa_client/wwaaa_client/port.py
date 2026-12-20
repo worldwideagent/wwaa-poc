@@ -130,6 +130,7 @@ class QuoteView:
     accepted: bool = True
     # True when the host has not issued a commerce.quote yet. The page waits.
     waiting: bool = False
+    waiver: str = ""
 
 
 @dataclass(frozen=True)
