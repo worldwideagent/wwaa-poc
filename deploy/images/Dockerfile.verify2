@@ -1,0 +1,10 @@
+# Independent, standard-library-only verifier. The only shared input is wire data.
+ARG PY_IMAGE
+FROM ${PY_IMAGE}
+COPY protocol/wwaa_verify2 /opt/wwaa/wwaa_verify2
+COPY protocol/schemas/wire /opt/wwaa/schemas/wire
+RUN mkdir -p /run/wwaa-verify2 /etc/wwaa/genesis && chmod -R a+rX /opt/wwaa
+ENV PYTHONPATH=/opt/wwaa HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+WORKDIR /opt/wwaa
+USER 10007:10022
+CMD ["python", "-S", "-m", "wwaa_verify2"]

@@ -204,7 +204,9 @@
           "mounts": [
             "protocol/wwaa_verify2",
             "tests/verify2",
-            "protocol/schemas/vectors"
+            "protocol/schemas/vectors",
+            "protocol/schemas/wire",
+            "tests/protocol/chain/fixtures"
           ],
           "pythonpath": [
             "protocol"

@@ -73,6 +73,12 @@ def _app_policy(tag_suffix: str, own_pkg: str, uid: int) -> Dict[str, Any]:
 
 
 IMAGE_POLICIES: Dict[str, Dict[str, Any]] = {
+    "verify2": {
+        "tag": "wwaa-poc/verify2:local",
+        "allow_liboqs": False,
+        "expected_uid": 10007,
+        "forbidden": sorted(set(PROTOCOL_CRYPTO + WEB_STACK + ALL_PROJECT_ROOTS) - {"wwaa_verify2"}),
+    },
     "signer": {
         "tag": "wwaa-poc/signer:local",
         "allow_liboqs": True,

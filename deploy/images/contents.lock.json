@@ -246,6 +246,15 @@
         "isolated_signer"
       ]
     },
+    "verify2": {
+      "image": "wwaa-poc/verify2:local",
+      "liboqs_files": [],
+      "pip_freeze": [],
+      "project_packages": [
+        "wwaa_verify2"
+      ],
+      "wwaa_services_subpackages": []
+    },
     "vol-init": {
       "image": "wwaa-poc/vol-init:local",
       "liboqs_files": [],

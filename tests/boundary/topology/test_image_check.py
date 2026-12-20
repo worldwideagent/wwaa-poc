@@ -46,6 +46,9 @@ def test_contents_lock_matches_declared_image_policies():
     assert signer_pip.isdisjoint({"fastapi", "starlette", "uvicorn", "httpx", "jinja2", "pydantic"})
     assert set(images["signer"]["wwaa_services_subpackages"]) <= {"isolated_signer", "cold_device", "bootstrap"}
 
+    assert images["verify2"]["project_packages"] == ["wwaa_verify2"]
+    assert images["verify2"]["pip_freeze"] == []
+
     # Each app image has exactly its own app package plus wwaa_app_sdk.
     for key, own_pkg in (
         ("app-wwaaa-client", "wwaaa_client"),
@@ -136,6 +139,7 @@ def test_image_builder_uses_pull_false_and_covers_all_final_images():
     for required in (
         "wwaa-poc/signer:local",
         "wwaa-poc/protocol:local",
+        "wwaa-poc/verify2:local",
         "wwaa-poc/app-wwaaa-client:local",
         "wwaa-poc/app-openstay-host:local",
         "wwaa-poc/app-nomad-client:local",

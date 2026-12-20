@@ -52,6 +52,13 @@ def image_specs(root: str, prefix: str, py_image: str, include_stub: bool = True
             "build_args": {},
         },
         {
+            "tag": "%s/verify2:local" % prefix,
+            "dockerfile": "deploy/images/Dockerfile.verify2",
+            "context": ".",
+            "target": None,
+            "build_args": {"PY_IMAGE": py_image},
+        },
+        {
             "tag": "%s/app-wwaaa-client:local" % prefix,
             "dockerfile": "deploy/images/Dockerfile.app",
             "context": ".",
