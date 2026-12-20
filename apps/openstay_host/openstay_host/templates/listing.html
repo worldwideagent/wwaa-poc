@@ -39,12 +39,16 @@
       <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
       <h2>Provider mandate</h2>
       <p>No mandate yet. The owner approves one on the owner console. This app does not sign it.</p>
+      <label for="guest-account">Guest account for this offer</label>
+      <input id="guest-account" type="text" name="guest_account" value="sam" maxlength="128" required>
       <button type="submit">Request provider mandate</button>
     </form>
   {% elif node_mode and listing.terms_draft and listing.terms_draft.protocol_terms.holds|length == 1 %}
     <form class="card form-stack" method="post" action="/listings/mandate">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="operation_key" value="{{ new_operation_key() }}">
+      <label for="renew-guest">Guest account for this offer</label>
+      <input id="renew-guest" type="text" name="guest_account" value="sam" maxlength="128" required>
       <button type="submit">Renew provider mandate</button>
     </form>
   {% endif %}

@@ -35,6 +35,8 @@ class ModuleStatus:
     promoted: str | None = None
     approval: ApprovalCard | None = None
     proposal_status: str | None = None
+    verifier_active: bool = False
+    verifier_approval: ApprovalCard | None = None
 
 
 def read_module(client: AgentClient, proposal_id: str | None) -> ModuleStatus:

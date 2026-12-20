@@ -402,9 +402,12 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
         await require_csrf(request)
         form = await request.form()
         key = _form_text(form, "operation_key", maximum=128)
+        guest = _form_text(form, "guest_account", maximum=128) if "guest_account" in form else "sam"
+        if not isinstance(port, SdkHostDataPort) and guest != "sam":
+            raise HTTPException(status_code=422, detail="The sample listing is for Sam.")
 
         def _load() -> tuple[Listing, object]:
-            approval = port.request_provider_mandate(operation_key=key)
+            approval = port.request_provider_mandate(operation_key=key, guest_account=guest)
             return port.get_listing(), approval
 
         listing, approval = await run_in_threadpool(_load)

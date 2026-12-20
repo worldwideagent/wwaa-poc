@@ -567,7 +567,7 @@ class InMemoryHostDataPort:
             self._reconciled = True
         return self.get_operation(operation_id)
 
-    def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
+    def request_provider_mandate(self, *, operation_key: str, guest_account: str = "sam") -> ApprovalCard:
         """Record an unsigned mandate request and a stand-in owner-console hand-off."""
         self._approval = ApprovalCard(
             url="http://owner.localhost:8088/approve/fixture-provider-mandate",
@@ -629,9 +629,9 @@ class InMemoryHostDataPort:
         )
 
     def publish_recipients(self) -> tuple[str, ...]:
-        """Empty start publishes to the genesis peers. Later moments keep one story counterparty."""
+        """Keep one guest throughout the sample stay."""
         if self._state is FixtureState.EMPTY:
-            return ("sam", "maya")
+            return ("sam",)
         return ("fixture:authority:sam",)
 
     def create_terms_draft(self, draft: TermsDraft, *, operation_key: str) -> Terms:

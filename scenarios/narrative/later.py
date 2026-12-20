@@ -4,20 +4,22 @@ from __future__ import annotations
 from dataclasses import replace
 
 from scenarios.fixtures import load_fixture
+
 from .act1 import Step, format_micro, load_act1_steps
 
 
 def _clock(offset: int, hours: int) -> list[Step]:
-    steps = [Step(f"clock-open-{offset}", "demo", "control", "open", ("Clock",))]
-    epoch = offset
-    while hours:
-        delta = next(step for step in (24, 8, 1) if hours >= step)
-        hours -= delta
-        epoch += delta
-        label = f"+{delta} hours" if delta > 1 else "+1 hour"
-        steps.append(Step(f"clock-to-{epoch}", "demo", "control", "fill_submit", (str(epoch),),
-                          button=f"{label} Move to epoch {epoch}"))
-    return steps
+    """Use one public preset between actions. The ledger still applies every hour."""
+    epoch = offset + hours
+    if epoch == 168:
+        button = f"To hold limit (epoch 168) +{hours} h to 7-day hold limit"
+    else:
+        button = f"+{hours} hours Move to epoch {epoch}"
+    return [
+        Step(f"clock-open-{offset}", "demo", "control", "open", ("Clock",)),
+        Step(f"clock-to-{epoch}", "demo", "control", "fill_submit",
+             ("Demo clock advanced forward", f"Epoch {epoch}"), button=button),
+    ]
 
 
 def booking(number: int) -> list[Step]:
@@ -72,6 +74,9 @@ def load_act2_steps() -> tuple[Step, ...]:
         modules("validate", "Validate and request promotion", "Owner approval required"),
         Step("a2-owner", "alex", "owner", "approve", ("APPROVED",), within="alex"),
         show("verify-promotion", "Promoted to Procedures"),
+        modules("request-verifier", "Request verifier mandate", "Verifier approval requested"),
+        Step("a2-authorize-verifier", "alex", "owner", "approve", ("APPROVED",), within="alex"),
+        show("verify-consultation", "Verifier mandate active"),
         modules("offer", "Publish instant checkout offer", "Instant checkout published"),
         *booking(2),
         *_clock(96, 72),

@@ -1,10 +1,4 @@
-"""Fresh provider start: mandate request, authored offer, and HTML errors.
-
-These tests run against 0S's fresh provider stub (no mandate, no terms, no
-Episodes). The host request shape is the one NODE's
-``test_r11_act1_app_shapes.py`` is specified to pin; that file is not on this
-branch yet, so the shape is copied from the round brief.
-"""
+"""Fresh provider start with a single guest, an authored offer and HTML errors."""
 
 import json
 import os
@@ -116,10 +110,11 @@ def test_request_provider_mandate_matches_pinned_shape(
         "per_action_limits": [],
         "per_asset_limits": [{"asset_id": row.asset_id, "max_amount": "0"}],
         "purpose_rules": ["app:draft", "action:observe"],
-        "recipient_rules": [peer.account_id for peer in peers.peers],
+        "recipient_rules": ["sam"],
         "window_epochs": epochs,
     }
     assert "alex" not in mandate["recipient_rules"]
+    assert {peer.account_id for peer in peers.peers} == {"sam", "maya"}
     assert "http://owner.localhost:8088/approve/" in response.text
 
 
@@ -183,24 +178,19 @@ def test_fresh_publish_authors_terms_for_peers_only(client_factory: ClientFactor
     assert terms["app_terms"]["body"]["region_coarse"] == region
     assert terms["app_terms"]["body"]["title"] == title
 
-    schema_keys = [
-        item["idempotency_key"]
+    schema_documents = {
+        item["idempotency_key"]: item["body"]["schema_document"]
         for item in transport.requests
         if item["path"] == "/agent/v1/app-schemas"
-    ]
-    for key in ("release-rule-v1", "completion-predicate-v1", "dispute-policy-v1"):
-        assert key in schema_keys
-    for item in transport.requests:
-        if item["idempotency_key"] in {
-            "release-rule-v1",
-            "completion-predicate-v1",
-            "dispute-policy-v1",
-        }:
-            assert "openstay" not in json.dumps(item["body"])
+    }
+    for kind in ("release_rule", "completion_predicate", "dispute_policy"):
+        doc = schema_documents[kind.replace("_", "-") + "-v2"]
+        assert doc["kind"] == kind
+        assert "openstay" not in json.dumps(doc)
 
     publishes = [item["body"] for item in transport.requests if item["path"] == "/agent/v1/drafts"]
-    assert [body["action_kind"] for body in publishes] == ["PUBLISH", "PUBLISH"]
-    assert [body["recipient_authority_id"] for body in publishes] == ["sam", "maya"]
+    assert [body["action_kind"] for body in publishes] == ["PUBLISH"]
+    assert [body["recipient_authority_id"] for body in publishes] == ["sam"]
     assert all(body["recipient_authority_id"] != "alex" for body in publishes)
     assert [peer.account_id for peer in peers.peers] == ["sam", "maya"]
     assert principal.mandates == []
@@ -284,5 +274,26 @@ def test_fixture_empty_start_requests_then_authors(client_factory: ClientFactory
     assert terms_draft.protocol_terms.holds[1].settle_slot is None
     assert terms_draft.app_terms.body["region_coarse"] == "lakes"
     recipients = [draft.recipient_authority_id for draft, _key in port.draft_requests]
-    assert recipients == ["sam", "maya"]
+    assert recipients == ["sam"]
     assert "alex" not in recipients
+
+
+def test_provider_names_only_the_chosen_directory_guest(
+    client_factory: ClientFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.stubnode import act1, server
+
+    monkeypatch.setattr(server, "account_directory", lambda fresh: (*act1.FRESH_DIRECTORY, ("pat", "pat-node")))
+    stub, transport, client = _fresh_client(client_factory)
+    token = csrf_token(client, "/listings")
+    for account in ("alex", "maya", "missing-guest", "pat"):
+        response = client.post(
+            "/listings/mandate",
+            data={"csrf_token": token, "operation_key": "grant-" + account, "guest_account": account},
+            headers={"Origin": PUBLIC_ORIGIN},
+        )
+        assert response.status_code == (200 if account == "pat" else 409)
+    request, = [item["body"] for item in transport.requests if item["path"] == "/agent/v1/mandate-requests"]
+    assert request["recipient_rules"] == ["pat"]
+    stub.approve_mandate_request()
+    assert client.app.state.port.publish_recipients() == ("pat",)

@@ -45,7 +45,7 @@ class HostDataPort(Protocol):
         """Ask the node to bind typed terms and opaque application terms."""
         ...
 
-    def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
+    def request_provider_mandate(self, *, operation_key: str, guest_account: str = "sam") -> ApprovalCard:
         """Ask the node for an owner-console hand-off. The app does not sign it."""
         ...
 
@@ -58,7 +58,7 @@ class HostDataPort(Protocol):
         ...
 
     def publish_recipients(self) -> tuple[str, ...]:
-        """Return mandate counterparties other than this host's own account."""
+        """Return the approved guest for this offer."""
         ...
 
     def submit_draft(self, draft: DraftIntent, *, operation_key: str) -> Operation:

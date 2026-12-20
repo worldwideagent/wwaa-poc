@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from threading import Event as ThreadEvent
 from threading import Lock, Thread
 from typing import TypeVar
@@ -82,6 +83,8 @@ from .sdk_translation import (
 _Result = TypeVar("_Result")
 _READ_TIMEOUT = 5.0
 _WRITE_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+_VERIFIER = "maya"
+_CONSULTATION = "rights:consult"
 
 
 class _SharedTransport(httpx.BaseTransport):
@@ -154,12 +157,33 @@ def _current_mandate(
     current = [
         mandate for mandate in reversed(principal.mandates)
         if _epoch_index(mandate.expires_at) > _epoch_index(principal.watermark)
-        and (recipient is None or recipient in mandate.recipient_rules)
+        and (
+            recipient in mandate.recipient_rules if recipient is not None else
+            len(mandate.recipient_rules) == 1
+            and mandate.recipient_rules[0] not in {principal.account_id, _VERIFIER}
+        )
     ]
     return next(
         (m for m in current if ActionKind(action) in m.allowed_actions),
         current[0] if current else None,
     )
+
+
+def _verifier_mandate(principal: PrincipalResponse) -> MandateSummary | None:
+    """The publisher only receives the approved consultation, with no spending authority."""
+    mandate = _current_mandate(principal, "PUBLISH", _VERIFIER)
+    if (
+        mandate is not None
+        and mandate.recipient_rules == [_VERIFIER]
+        and mandate.allowed_actions == [ActionKind.PUBLISH]
+        and mandate.purpose_rules == [_CONSULTATION]
+        and mandate.data_scope == ["app:opaque_terms"]
+        and len(mandate.per_asset_limits) == 1
+        and mandate.per_asset_limits[0].max_amount == MANDATE_ASSET_CAP
+        and not mandate.fee_limits
+    ):
+        return mandate
+    return None
 
 
 class SdkHostDataPort:
@@ -193,6 +217,7 @@ class SdkHostDataPort:
         self._stop = ThreadEvent()
         self._thread: Thread | None = None
         self._approval: ApprovalCard | None = None
+        self._verifier_approval: ApprovalCard | None = None
         self._module_proposal: str | None = None
         self._rule_digest_ids: tuple[str, str, str] | None = None
 
@@ -408,7 +433,11 @@ class SdkHostDataPort:
 
     def module_status(self) -> ModuleStatus:
         """Read the published module, captured bytes, validation and promotion independently."""
-        return self._call(lambda: read_module(self._client, self._module_proposal))
+        state = self._call(lambda: read_module(self._client, self._module_proposal))
+        if not state.promoted:
+            return state
+        active = _verifier_mandate(self._call(self._client.get_principal)) is not None
+        return replace(state, verifier_active=active, verifier_approval=None if active else self._verifier_approval)
 
     def module_action(self, action: str, *, operation_key: str) -> Operation | None:
         """Ask the provider's own node to perform one step selected on the Modules page."""
@@ -445,10 +474,17 @@ class SdkHostDataPort:
             )
             self._module_proposal = proposal.proposal_id
             return None
-        if action not in {"publish", "basic", "consult"}:
+        if action not in {"publish", "basic", "consult", "authorize"}:
             raise NodeAdapterError("Unknown module action", status_code=404)
         if action != "basic" and not (state.promoted and state.validation and state.procedure):
             raise NodeAdapterError("Complete validation and owner approval first", status_code=409)
+        if action == "authorize":
+            if state.verifier_active:
+                raise NodeAdapterError("Verifier mandate already active", status_code=409)
+            self._verifier_approval = self._request_mandate(key, _VERIFIER, verifier=True)
+            return None
+        if action in {"publish", "consult"} and not state.verifier_active:
+            raise NodeAdapterError("Request a verifier mandate first", status_code=409)
         if action == "consult":
             listing = self._get_listing()
             if not listing.term_cid or not any(
@@ -479,48 +515,56 @@ class SdkHostDataPort:
         return self._submit_draft(
             DraftIntent(
                 action_kind="PUBLISH", term_cid=term_cid, in_reply_to=None,
-                recipient_authority_id="maya" if action == "consult" else "sam",
+                recipient_authority_id=_VERIFIER if action == "consult" else "sam",
             ),
             operation_key=f"module-{action}-{key}",
+            consultation=action == "consult",
         )
 
-    def request_provider_mandate(self, *, operation_key: str) -> ApprovalCard:
+    def request_provider_mandate(self, *, operation_key: str, guest_account: str = "sam") -> ApprovalCard:
         """Ask the node for a provider mandate and keep the owner-console hand-off."""
-        return self._call(lambda: self._request_provider_mandate(operation_key))
+        self._approval = self._call(lambda: self._request_mandate(operation_key, guest_account, verifier=False))
+        return self._approval
 
-    def _request_provider_mandate(self, operation_key: str) -> ApprovalCard:
+    def _request_mandate(self, operation_key: str, recipient: str, *, verifier: bool) -> ApprovalCard:
         principal = self._client.get_principal()
         peers = self._client.list_peers()
+        if (
+            peers.account_id != principal.account_id
+            or recipient == principal.account_id
+            or (recipient == _VERIFIER) != verifier
+            or not any(peer.account_id == recipient for peer in peers.peers)
+        ):
+            raise NodeAdapterError("Choose a counterparty in your node's directory for this role", status_code=409)
         rows = self._client.get_balances().balances
         row = next((item for item in rows if item.kind in {"bond_free", "bond_frozen"}), None)
         if row is None:
             row = next(iter(rows), None)
         if row is None:
             raise NodeAdapterError("Node returned no balance for the provider mandate", status_code=409)
-        epochs = provider_mandate_epochs()
+        epochs = STAY_MAX_HOLD_EPOCHS if verifier else provider_mandate_epochs()
         watermark = principal.watermark
         # Epoch-index arithmetic (ruling 22). window_epochs is the duration, not this sum.
         expires_at = f"{int(watermark) + int(epochs)}"
         response = self._client.request_mandate(
             MandateRequestInput(
-                allowed_actions=[ActionKind(name) for name in PROVIDER_ACTIONS],
+                allowed_actions=[ActionKind.PUBLISH] if verifier else [ActionKind(name) for name in PROVIDER_ACTIONS],
                 budget_authority_id=None,
                 data_scope=["app:opaque_terms"],
                 expires_at=expires_at,
                 fee_limits=[],
                 per_action_limits=[],
                 per_asset_limits=[AssetLimitView(asset_id=row.asset_id, max_amount=MANDATE_ASSET_CAP)],
-                purpose_rules=["app:draft", "action:observe"],
-                recipient_rules=[peer.account_id for peer in peers.peers],
+                purpose_rules=[_CONSULTATION] if verifier else ["app:draft", "action:observe"],
+                recipient_rules=[recipient],
                 window_epochs=epochs,
             ),
             idempotency_key=operation_key,
         )
-        self._approval = ApprovalCard(
+        return ApprovalCard(
             url=response.approval.url,
             digest=response.approval.approval_request_digest,
         )
-        return self._approval
 
     def pending_approval(self) -> ApprovalCard | None:
         """Return the hand-off from the latest mandate request."""
@@ -533,13 +577,14 @@ class SdkHostDataPort:
     def _registered_rule_digests(self) -> tuple[str, str, str]:
         if self._rule_digest_ids is None:
             issued: list[str] = []
-            for key, title in RULE_SCHEMAS:
+            for key, title, kind in RULE_SCHEMAS:
                 response = self._call(
-                    lambda key=key, title=title: self._client.register_app_schema(
+                    lambda key=key, title=title, kind=kind: self._client.register_app_schema(
                         AppSchemaRegisterRequest(
                             schema_document={
                                 "type": "object",
                                 "title": title,
+                                "kind": kind,
                                 "additionalProperties": False,
                             }
                         ),
@@ -592,7 +637,7 @@ class SdkHostDataPort:
         )
 
     def publish_recipients(self) -> tuple[str, ...]:
-        """Mandate counterparties except this node's own account. Never address self."""
+        """An offer goes only to the single guest on the provider mandate."""
         return self._call(self._publish_recipients)
 
     def _publish_recipients(self) -> tuple[str, ...]:
@@ -603,13 +648,7 @@ class SdkHostDataPort:
                 "Request a provider mandate before publishing an offer",
                 status_code=409,
             )
-        own_account = self._client.get_health().account_id
-        recipients = tuple(
-            account for account in mandate.recipient_rules if account != own_account
-        )
-        if not recipients:
-            raise NodeAdapterError("Node returned no counterparty", status_code=409)
-        return recipients
+        return tuple(mandate.recipient_rules)
 
     def create_terms_draft(self, draft: TermsDraft, *, operation_key: str) -> Terms:
         """Register and pin terms using only integer strings and node-issued references."""
@@ -645,7 +684,7 @@ class SdkHostDataPort:
             return None
         return self._client.get_terms(draft.term_cid).app_terms
 
-    def _submit_draft(self, draft: DraftIntent, operation_key: str) -> Operation:
+    def _submit_draft(self, draft: DraftIntent, operation_key: str, *, consultation: bool = False) -> Operation:
         action_kind = draft.action_kind
         recipient = draft.recipient_authority_id
         if recipient is None:
@@ -653,8 +692,16 @@ class SdkHostDataPort:
                 "The node event supplied no counterparty for this draft",
                 status_code=409,
             )
-        purpose = "action:observe" if action_kind == "OBSERVE" else "app:draft"
-        expiry = self._default_expiry(action_kind, recipient)
+        if consultation:
+            grant = _verifier_mandate(self._client.get_principal())
+            if grant is None or action_kind != "PUBLISH" or recipient != _VERIFIER:
+                raise NodeAdapterError("A verifier mandate is required for this consultation", status_code=409)
+            purpose, expiry = _CONSULTATION, grant.expires_at
+        else:
+            if recipient == _VERIFIER:
+                raise NodeAdapterError("Verifier requests must go through Modules", status_code=409)
+            purpose = "action:observe" if action_kind == "OBSERVE" else "app:draft"
+            expiry = self._default_expiry(action_kind, recipient)
         if draft.expires_at and _epoch_index(draft.expires_at) < _epoch_index(expiry):
             expiry = draft.expires_at
         request = DraftIntentRequest(
@@ -721,6 +768,8 @@ class SdkHostDataPort:
         return not_before, not_before
 
     def _seal_delivery(self, request: SealedDeliveryRequest, operation_key: str) -> Operation:
+        if request.recipient_authority_id == _VERIFIER:
+            raise NodeAdapterError("Access is for the guest only", status_code=409)
         health = self._client.get_health()
         not_before, expires_at = self._seal_bounds(request, health.watermark)
         sdk_request = SealedCreateRequest(

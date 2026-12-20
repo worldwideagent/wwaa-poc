@@ -28,7 +28,7 @@
       {{ action("ingest", "Ingest as an Episode") }}
     {% else %}
       {% if module.promoted %}
-        <p class="status-line">Promoted to Procedures · Instant checkout on</p>
+        <p class="status-line">Promoted to Procedures</p>
       {% elif module.approval %}
         <p class="status-line">Owner approval required</p>
         <a href="{{ module.approval.url }}">Owner approval hand-off</a>
@@ -58,6 +58,16 @@
       <section class="card form-stack">
         <h2>{{ module.waiver_label }}</h2>
         <p>One hold covers the stay and the consultation fee. The demo uses a fixed summary of sound levels and HVAC readings. No raw audio is shared.</p>
+        {% if not module.verifier_active %}
+          <p>Ask the owner for permission to send the pinned terms to Maya for verification. The guest keeps a separate mandate for the stay.</p>
+          {% if module.verifier_approval %}
+            <p>Verifier approval requested</p>
+            <a href="{{ module.verifier_approval.url }}">Owner approval hand-off</a>
+            <a href="/modules">Check verifier approval</a>
+          {% endif %}
+          {{ action("authorize", "Request verifier mandate") }}
+        {% else %}
+        <p>Verifier mandate active</p>
         {% if selected == "h3" %}
           <p>Instant checkout published · {{ amount(listing.all_in_total) }}</p>
           <a href="/stays">Open the stay inbox</a>
@@ -65,6 +75,7 @@
           {{ action("consult", "Consult verifier") }}
         {% else %}
           {{ action("publish", "Publish instant checkout offer") }}
+        {% endif %}
         {% endif %}
       </section>
     {% endif %}

@@ -31,7 +31,7 @@ PROVIDER_ACTIONS = (
     "DISPUTE_SUBMIT",
 )
 RULE_SCHEMAS = (
-    ("release-rule-v1", "ReleaseRule"),
-    ("completion-predicate-v1", "CompletionPredicate"),
-    ("dispute-policy-v1", "DisputePolicy"),
+    ("release-rule-v2", "ReleaseRule", "release_rule"),
+    ("completion-predicate-v2", "CompletionPredicate", "completion_predicate"),
+    ("dispute-policy-v2", "DisputePolicy", "dispute_policy"),
 )

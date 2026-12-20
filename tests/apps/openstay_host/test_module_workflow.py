@@ -2,8 +2,11 @@
 
 from copy import deepcopy
 
+import pytest
 from conftest import ClientFactory, csrf_token
-from openstay_host.modules import WAIVER_LABEL, single_hold_offer
+from openstay_host import sdk_adapter
+from openstay_host.models import DraftIntent, SealedDeliveryRequest
+from openstay_host.modules import WAIVER_LABEL, ModuleStatus, single_hold_offer
 from test_act1_real_feed import PUBLIC_ORIGIN, _drafts, _hold, _published
 from wwaa_app_sdk import RoyaltyPolicyResponse
 
@@ -90,3 +93,64 @@ def test_refund_rechecks_the_frozen_slice_and_uses_newest_matching_mandate(clien
     params = body["proposed_params"]
     assert params["term_cid"] == params["in_reply_to"] == listing.term_cid
     assert (params["amount"], params["hold_id"]) == ("50000000", "h4")
+
+
+def test_consultation_uses_a_separate_zero_spend_verifier_mandate(
+    client_factory: ClientFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub, transport, port, client, listing = _published(client_factory)
+    provider = deepcopy(stub._mandates[0])
+    assert provider["recipient_rules"] == ["sam"]
+    promoted = ModuleStatus(
+        publication="publication", source="source", validation="receipt", promoted="revision",
+        procedure=act1.ACT2_ROYALTY_POLICY_DIGEST, bom=act1.ACT2_BOM_DIGEST,
+    )
+    monkeypatch.setattr(sdk_adapter, "read_module", lambda client, proposal_id: promoted)
+    token = csrf_token(client, "/modules")
+
+    def post(action: str):
+        return client.post(
+            "/modules/" + action, headers={"Origin": PUBLIC_ORIGIN},
+            data={"csrf_token": token, "operation_key": "test-" + action, "guest_account": "sam"},
+        )
+
+    assert "Request verifier mandate" in client.get("/modules").text
+    assert post("publish").status_code == 409
+    response = post("authorize")
+    assert response.status_code == 200 and "Verifier approval requested" in response.text
+    request = [r["body"] for r in transport.requests if r["path"] == "/agent/v1/mandate-requests"][-1]
+    assert request["allowed_actions"] == ["PUBLISH"]
+    assert request["recipient_rules"] == ["maya"]
+    assert request["purpose_rules"] == ["rights:consult"]
+    assert request["data_scope"] == ["app:opaque_terms"]
+    assert request["window_epochs"] == "168"
+    assert request["per_asset_limits"] == [{"asset_id": act1.FIXTURE_ASSET_ID, "max_amount": "0"}]
+    assert request["fee_limits"] == []
+    # The Act 1 stub replaces the previous mandate and always adds a sample fee.
+    # Project both active mandates and the requested fee limits for the Act 2 read.
+    stub.approve_mandate_request()
+    verifier = stub._mandates[0]
+    verifier.update(mandate_id="consultation", fee_limits=request["fee_limits"])
+    stub._mandates.insert(0, provider)
+    assert "Verifier mandate active" in client.get("/modules").text
+    assert port.publish_recipients() == ("sam",)
+    assert port._default_expiry("DELIVER_SEALED", "sam") == provider["expires_at"]
+    assert post("publish").status_code == 200
+    term = port.get_listing().term_cid
+    assert term and term != listing.term_cid
+    stub._holds = [_hold("h3", term, "OPEN", "410000000")]
+    assert post("consult").status_code == 200
+    offer, consultation = _drafts(transport, "PUBLISH")[-2:]
+    assert offer["recipient_authority_id"] == "sam" and offer["purpose"] == "app:draft"
+    assert consultation["recipient_authority_id"] == "maya"
+    assert consultation["purpose"] == "rights:consult"
+    assert consultation["expires_at"] == verifier["expires_at"]
+    assert consultation["proposed_params"]["term_cid"] == term
+    assert consultation["proposed_params"].get("app_terms") is None
+    with pytest.raises(sdk_adapter.NodeAdapterError, match="Modules"):
+        port.submit_draft(DraftIntent("PUBLISH", term, None, recipient_authority_id="maya"), operation_key="other")
+    with pytest.raises(sdk_adapter.NodeAdapterError, match="guest"):
+        port.seal_delivery(SealedDeliveryRequest("maya", term, None, "sample"), operation_key="access")
+    verifier["recipient_rules"].append("sam")
+    assert post("consult").status_code == 409
+    assert len(_drafts(transport, "PUBLISH")) == 3

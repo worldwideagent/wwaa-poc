@@ -24,6 +24,7 @@ from scenarios.control.models import ClockState
 from scenarios.fixtures import load_fixture
 from scenarios.narrative.act1 import Step, fixture_variables, format_micro, load_act1_steps
 from scenarios.narrative.approval import OwnerConsoleApproval
+from scenarios.narrative.later import load_act2_steps, load_exit_steps, load_resume_steps
 from scenarios.narrative.runner import NarrativeRunner, default_origins, main
 from tests.scenarios.narrative.fakes import FakeApprovalSite, FakeInspectorSite, HostRouter, SyncASGITransport
 
@@ -386,6 +387,17 @@ def test_release_clock_button_matches_the_checkout_detail() -> None:
     plus = next(item for item in presets if item.key == "plus_24h")
     step = next(step for step in load_act1_steps() if step.step_id == "control-advance-96h")
     assert step.button == f"{plus.label} {plus.detail}"
+    # A single forward step between public actions preserves the four
+    # milestones while each advance still accounts for every ledger epoch.
+    later = (*load_act2_steps(), *load_exit_steps(), *load_resume_steps())
+    clock = [step for step in later if step.step_id.startswith("clock-to-")]
+    epochs = (96, 168, 216, 240, 248)
+    assert [s.step_id for s in clock] == [f"clock-to-{n}" for n in epochs[1:]]
+    for before, after, row in zip(epochs[:-1], epochs[1:], clock, strict=True):
+        presets = build_clock_presets(ClockState(epoch=before), controls_enabled=True)
+        assert row.button in {
+            f"{item.label} {item.detail}" for item in presets if item.hours_delta == after - before
+        }
 
 
 def test_console_driver_names_the_real_approval_controls() -> None:
