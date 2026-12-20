@@ -317,14 +317,23 @@ def test_ruling22_recipient_limitation_required_in_limitations(document_repo: Pa
         encoding="utf-8",
     )
 
+    limitations = document_repo / "LIMITATIONS_AND_RECONCILIATION.md"
+    original = limitations.read_text(encoding="utf-8")
     missing_report = docs_check.check_repository(document_repo)
     assert not missing_report.ok
     assert any("per-deal" in error and "DISCOVER" in error for error in missing_report.errors)
 
     append(
-        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        limitations,
         "- Both apps' mandate requests name every genesis peer; there is no per-deal or user-chosen "
         "recipient rule, and a guest search sends DISCOVER (with the region) to every peer (ruling 22).\n",
+    )
+    assert not docs_check.check_repository(document_repo).ok
+    limitations.write_text(original, encoding="utf-8")
+    append(
+        limitations,
+        "- Per-deal DISCOVER sends the region to one directory recipient. "
+        "The verifier needs separate approval with zero spending authority.\n",
     )
     assert docs_check.check_repository(document_repo).ok
 
@@ -337,14 +346,23 @@ def test_ruling22_unissued_content_ids_limitation_required(document_repo: Path) 
         encoding="utf-8",
     )
 
+    limitations = document_repo / "LIMITATIONS_AND_RECONCILIATION.md"
+    original = limitations.read_text(encoding="utf-8")
     missing_report = docs_check.check_repository(document_repo)
     assert not missing_report.ok
     assert any("node-issued" in error for error in missing_report.errors)
 
     append(
-        document_repo / "LIMITATIONS_AND_RECONCILIATION.md",
+        limitations,
         "- Terms drafts do not yet reject `release_rule_digest`, `completion_predicate_digest`, "
         "or `dispute_policy_digest` values that are not node-issued through `POST /app-schemas` (ruling 22).\n",
+    )
+    assert not docs_check.check_repository(document_repo).ok
+    limitations.write_text(original, encoding="utf-8")
+    append(
+        limitations,
+        "- Check node-issued `release_rule_digest`, `completion_predicate_digest` and "
+        "`dispute_policy_digest` against registered roles or the signed catalogue.\n",
     )
     assert docs_check.check_repository(document_repo).ok
 

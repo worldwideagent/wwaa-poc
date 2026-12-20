@@ -428,30 +428,25 @@ def _check_ruling_disclosures(
         return
     rulings = " ".join(rulings_path.read_text(encoding="utf-8").split()).lower()
     if "per-deal recipient" in rulings:
-        has_recipients = "per-deal" in limitations and (
-            "every genesis peer" in limitations or "all genesis peers" in limitations
-        )
-        has_discover = "discover" in limitations and (
-            "every peer" in limitations or "all peers" in limitations or "every genesis peer" in limitations
-        )
-        if not (has_recipients and has_discover):
+        required = ("per-deal", "one directory recipient", "discover", "separate approval", "zero spending")
+        if not all(phrase in limitations for phrase in required):
             errors.append(
-                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that mandate requests "
-                "name every genesis peer with no per-deal rule and guest search sends DISCOVER to every peer"
+                "LIMITATIONS_AND_RECONCILIATION.md: explain per-deal DISCOVER scope and "
+                "the verifier's separate zero spending approval"
             )
     if "refusing ids the node did not issue" in rulings:
         needed = (
             "release_rule_digest",
             "completion_predicate_digest",
             "dispute_policy_digest",
+            "node-issued",
+            "registered roles",
+            "signed catalogue",
         )
-        if not (
-            all(field in limitations for field in needed)
-            and ("node-issued" in limitations or "node did not issue" in limitations)
-        ):
+        if not all(phrase in limitations for phrase in needed):
             errors.append(
-                "LIMITATIONS_AND_RECONCILIATION.md: missing ruling 22 disclosure that rule, predicate, "
-                "and dispute digests are not yet checked as node-issued"
+                "LIMITATIONS_AND_RECONCILIATION.md: explain node-issued rule, predicate and dispute "
+                "digests, registered roles and the signed catalogue"
             )
     if "nine blocks is a target" in rulings:
         if not (
