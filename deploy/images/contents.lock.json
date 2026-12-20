@@ -210,10 +210,12 @@
         "agent_node",
         "bootstrap",
         "cold_device",
+        "drills",
         "inspector",
         "isolated_signer",
         "ledger_node",
-        "owner_console"
+        "owner_console",
+        "watchtower"
       ]
     },
     "signer": {
