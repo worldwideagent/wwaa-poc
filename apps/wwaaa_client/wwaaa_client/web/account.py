@@ -39,7 +39,10 @@ def mandate_request(request: Request) -> Response:
     profile = form_text(request, "profile") or "standard"
     if profile not in {"standard", "consultation", "portable"}:
         raise ClientError(422, "Mandate", "Unknown mandate profile")
-    handoff = port.request_mandate(idempotency_key=key, profile=profile)
+    provider = form_text(request, "provider_account").strip() if "provider_account" in request.state.form else "alex"
+    if not provider or (not isinstance(port, SdkLocalAgentPort) and provider != "alex"):
+        raise ClientError(422, "Mandate", "Choose a provider account for this booking.")
+    handoff = port.request_mandate(idempotency_key=key, profile=profile, provider_account=provider)
     return render_page(
         request,
         "mandate.html",

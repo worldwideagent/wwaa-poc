@@ -471,7 +471,10 @@ class NodeInbox:
         client = self._port._inbox_client
         if client is None:
             return
-        poller = client.poller(wait_ms=0, limit=50)
+        # The node wakes a waiting poll when an event arrives. Keep the idle
+        # interval below stop()'s join deadline instead of polling every 50 ms.
+        poller = client.poller(wait_ms=1000, limit=50)
+        backoff = 0.1
         while not self._stop.is_set():
             try:
                 if self._port._inbox_client is None:
@@ -480,9 +483,13 @@ class NodeInbox:
             except (AgentApiError, httpx.HTTPError):
                 with self._port._lock:
                     self._port._node_contact_succeeded = False
-                if self._stop.wait(0.05):
+                if self._stop.wait(backoff):
                     return
+                backoff = min(1.0, backoff * 2)
                 continue
+            if self._stop.is_set():
+                return
+            backoff = 0.1
             with self._port._lock:
                 self._port._node_contact_succeeded = True
             for event in page.events:
@@ -736,7 +743,7 @@ class SdkLocalAgentPort:
 
     def offers(self) -> tuple[OfferView, ...]:
         with self._guard():
-            return self._offers(self._episode_revisions())
+            return self._offers(self._episode_revisions(), self._raw_events(None))
 
     def quote(self, offer_id: str) -> QuoteView | None:
         with self._guard():
@@ -777,9 +784,11 @@ class SdkLocalAgentPort:
         with self._guard():
             return self._receipt(operation_id)
 
-    def request_mandate(self, *, idempotency_key: str, profile: str = "standard") -> MandateHandoff:
+    def request_mandate(
+        self, *, idempotency_key: str, profile: str = "standard", provider_account: str = "alex"
+    ) -> MandateHandoff:
         with self._guard():
-            return self._request_mandate(idempotency_key, profile)
+            return self._request_mandate(idempotency_key, profile, provider_account)
 
     def answer_request(self, event: AgentEvent) -> OperationView:
         """Unsigned reply to one ``request.*`` event. Deadline does not choose the action."""
@@ -1034,11 +1043,11 @@ class SdkLocalAgentPort:
             for row in self._api().query_spine(spine_class="EPISODES", limit=50).revisions
         }
 
-    def _offers(self, revisions: dict[str, Any]) -> tuple[OfferView, ...]:
+    def _offers(self, revisions: dict[str, Any], events: tuple[AgentEvent, ...]) -> tuple[OfferView, ...]:
         found: list[OfferView] = []
         seen: set[str] = set()
         advertised: set[tuple[str | None, str]] = set()
-        for event in self._raw_events(None):
+        for event in events:
             if str(event.kind) != "episode.captured" or not event.episode_id:
                 continue
             cid = _advert_term(event)
@@ -1119,12 +1128,13 @@ class SdkLocalAgentPort:
 
     def _quote(self, offer_id: str) -> QuoteView | None:
         revisions = self._episode_revisions()
-        offers = {row.offer_id: row for row in self._offers(revisions)}
+        events = self._raw_events(None)
+        offers = {row.offer_id: row for row in self._offers(revisions, events)}
         offer = offers.get(offer_id)
         if offer is None:
             return None
         if offer.term_cid and _DIGEST.fullmatch(offer.term_cid):
-            return self._pinned_quote(offer, revisions)
+            return self._pinned_quote(offer, revisions, events)
         client = self._api()
         seen: list[str] = []
         carrier: dict[str, Any] = {}
@@ -1146,13 +1156,15 @@ class SdkLocalAgentPort:
             return self._quote_view(offer, pinned, carrier[cid])
         return None
 
-    def _pinned_quote(self, offer: OfferView, revisions: dict[str, Any]) -> QuoteView | None:
+    def _pinned_quote(
+        self, offer: OfferView, revisions: dict[str, Any], events: tuple[AgentEvent, ...],
+    ) -> QuoteView | None:
         """Fresh advert: the quote is GET /terms/{term_cid}, not a listing-id scan."""
         try:
             pinned = self._api().get_terms(offer.term_cid)
         except NotFoundError:
             return None
-        revision = self._commerce_revision(offer, revisions)
+        revision = self._commerce_revision(offer, revisions, events)
         if revision is None:
             return self._waiting_quote(offer)
         return self._quote_view(offer, pinned, revision)
@@ -1176,9 +1188,11 @@ class SdkLocalAgentPort:
             waiting=True,
         )
 
-    def _commerce_revision(self, offer: OfferView, revisions: dict[str, Any]) -> Any:
+    def _commerce_revision(
+        self, offer: OfferView, revisions: dict[str, Any], events: tuple[AgentEvent, ...],
+    ) -> Any:
         """The commerce.quote episode from this counterparty for this term."""
-        for event in self._raw_events(None):
+        for event in events:
             if str(event.kind) != "episode.captured" or not event.episode_id:
                 continue
             payload = event.payload if isinstance(event.payload, dict) else {}
@@ -1822,13 +1836,19 @@ class SdkLocalAgentPort:
             mandate_id=self._one_mandate_id(),
         )
 
-    def _request_mandate(self, idempotency_key: str, profile: str) -> MandateHandoff:
+    def _request_mandate(self, idempotency_key: str, profile: str, provider_account: str) -> MandateHandoff:
         client = self._api()
         principal = client.get_principal()
-        # Peers are account ids. Each later booking gets its own budget, so this
-        # request names none. Expiry is the watermark plus the window, as text.
+        # The directory verifies one selection. The module publisher is never
+        # a booking counterparty. Both special offers are pinned to Alex.
         peers = client.list_peers()
-        recipients = [peer.account_id for peer in peers.peers if _RECIPIENT.fullmatch(peer.account_id)]
+        if (
+            peers.account_id != principal.account_id
+            or provider_account in {principal.account_id, "maya"}
+            or not any(peer.account_id == provider_account for peer in peers.peers)
+            or (profile != "standard" and provider_account != "alex")
+        ):
+            raise NodeAccessError(409, "Choose a provider in your node's directory for this booking.")
         window = self._mandate_duration_epochs
         expires_at = f"{int(principal.watermark) + int(window)}"
         actions = [ActionKind.DISCOVER, ActionKind.QUOTE_ACCEPT, ActionKind.PAY_HOLD, ActionKind.OBSERVE]
@@ -1854,7 +1874,7 @@ class SdkLocalAgentPort:
                 expires_at=expires_at,
                 per_asset_limits=[AssetLimitView(asset_id=ASSET_ID, max_amount=self._mandate_limit)],
                 purpose_rules=purposes,
-                recipient_rules=recipients,
+                recipient_rules=[provider_account],
                 window_epochs=window,
                 budget_authority_id=None,
             ),

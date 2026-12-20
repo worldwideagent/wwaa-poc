@@ -352,7 +352,7 @@ def test_guest_act1_through_the_pages() -> None:
         assert principal.remaining.amount == act1.ACT1_MANDATE_LIMIT
         _shown(principal.limit.display, mandate.text)
         _shown(principal.remaining.display, mandate.text)
-        asked = _post(client, "/mandate", mandate.text)
+        asked = _post(client, "/mandate", mandate.text, provider_account=act1.ACT1_ALEX_ACCOUNT)
         assert asked.status_code == 200
         assert "Approval requested" in asked.text
         assert "INDETERMINATE" in asked.text
@@ -583,6 +583,7 @@ def test_guest_act1_through_the_pages() -> None:
             assert receipt.bom.bom_revision_digest == bom.bom_revision_digest
             assert receipt.bom.completeness_label == bom.completeness_label
     assert port.inbox is not None and not port.inbox.running
+    assert any(target.startswith("/agent/v1/events?") and "wait_ms=1000" in target for _, target, _ in recorder.calls)
     assert _leaks(recorder) == []
     bodies = _json_bodies(recorder)
     discover = next(body for body in bodies if body.get("action_kind") == "DISCOVER")

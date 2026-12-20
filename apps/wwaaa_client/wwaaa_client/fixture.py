@@ -310,6 +310,7 @@ class FixturePort:
             actions=_MANDATE_ACTIONS,
             expiry_label="7d",
             ai_training=self.world.ai_training,
+            recipients=(RECIPIENT,),
         )
 
     def balances(self) -> tuple[BalanceView, ...]:
@@ -485,9 +486,13 @@ class FixturePort:
         self._note("receipt", {"operation_id": operation_id})
         return self.world.receipts.get(operation_id)
 
-    def request_mandate(self, *, idempotency_key: str, profile: str = "standard") -> MandateHandoff:
+    def request_mandate(
+        self, *, idempotency_key: str, profile: str = "standard", provider_account: str = RECIPIENT
+    ) -> MandateHandoff:
         """Record the request and issue the sample mandate. The hand-off URL is stored."""
-        self._note("request_mandate", {"idempotency_key": idempotency_key, "profile": profile})
+        self._note("request_mandate", {
+            "idempotency_key": idempotency_key, "profile": profile, "provider_account": provider_account,
+        })
         self.world.mandate_issued = True
         return MandateHandoff(
             decision="INDETERMINATE",

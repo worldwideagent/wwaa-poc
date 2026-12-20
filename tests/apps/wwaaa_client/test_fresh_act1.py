@@ -193,7 +193,7 @@ def test_fresh_mandate_page_is_an_empty_state() -> None:
 
 
 def test_fresh_mandate_request_matches_the_pinned_shape() -> None:
-    """Recipients are the peers. The budget authority is null. The limit is copied."""
+    """One selected provider gets the booking mandate. The publisher receives no authority."""
     stub = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
     port, recorder = _bind(stub)
     with AgentClient(_NODE, stub.token, transport=stub.transport()) as side:
@@ -219,7 +219,7 @@ def test_fresh_mandate_request_matches_the_pinned_shape() -> None:
             "action:pay_hold",
             "action:observe",
         ],
-        "recipient_rules": ["alex", "maya"],
+        "recipient_rules": ["alex"],
         "window_epochs": "168",
     }
     port.close()
@@ -256,7 +256,7 @@ def test_search_without_a_mandate_is_a_conflict_page() -> None:
 
 
 def test_discover_once_per_recipient_and_the_card_uses_the_terms_preview() -> None:
-    """One DISCOVER per peer. The card's title is the advert. The total waits for a quote."""
+    """Only the chosen provider receives a region. The total waits for a quote."""
     stub = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
     _publish(stub, quote=False)
     port, recorder = _bind(stub)
@@ -269,8 +269,8 @@ def test_discover_once_per_recipient_and_the_card_uses_the_terms_preview() -> No
         found = _post(client, "/search", search.text, region=region)
     assert found.status_code == 200
     discovers = _bodies(recorder, "DISCOVER")
-    assert [body["recipient_authority_id"] for body, _key in discovers] == ["alex", "maya"]
-    assert [key for _body, key in discovers] == [form_key + ":alex", form_key + ":maya"]
+    assert [body["recipient_authority_id"] for body, _key in discovers] == ["alex"]
+    assert [key for _body, key in discovers] == [form_key + ":alex"]
     for body, _key in discovers:
         params = body["proposed_params"]
         assert isinstance(params, dict)
@@ -392,6 +392,7 @@ def test_separate_booking_mandates_do_not_share_permissions_or_budget() -> None:
                 assert rejected.status_code == 422
             body = _mandate_body(recorder)
             assert body.get("budget_authority_id") is None
+            assert body["recipient_rules"] == ["alex"]
             if profile == "consultation":
                 assert body["fee_limits"] == [{"asset_id": ASSET_ID, "max_amount": "10000000"}]
                 assert "DISPUTE_SUBMIT" not in body["allowed_actions"]
@@ -403,3 +404,28 @@ def test_separate_booking_mandates_do_not_share_permissions_or_budget() -> None:
                 ]
         finally:
             port.close()
+
+
+def test_only_a_directory_provider_can_be_named_for_the_booking() -> None:
+    stub = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
+    port, recorder = _bind(stub)
+    with TestClient(create_app(port, _settings(stub.token))) as client:
+        page = client.get("/mandate")
+        assert _field(page.text, "provider_account") == "alex"
+        for account in ("sam", "maya", "missing-provider"):
+            rejected = _post(client, "/mandate", page.text, provider_account=account)
+            assert rejected.status_code == 409
+        assert not any(path == "/agent/v1/mandate-requests" for _, path, _, _ in recorder.calls)
+    port.close()
+
+
+def test_legacy_broad_mandate_cannot_broadcast_a_search() -> None:
+    stub = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
+    port, recorder = _bind(stub)
+    with TestClient(create_app(port, _settings(stub.token))) as client:
+        _approve(stub, client)
+        stub._mandates[0]["recipient_rules"] = ["alex", "maya"]
+        response = _post(client, "/search", client.get("/search").text, region="lakes")
+        assert response.status_code == 409 and "naming one provider" in response.text
+        assert not _bodies(recorder, "DISCOVER")
+    port.close()

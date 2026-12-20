@@ -64,7 +64,7 @@ def search_get(request: Request, region: str = "") -> Response:
 
 @writes.post("/search")
 def search_post(request: Request) -> Response:
-    """Submit one DISCOVER per mandate recipient, then show captured offers."""
+    """Only the one provider approved for this booking may receive the region."""
     raw = form_text(request, "region")
     chosen = clean_region(raw)
     if chosen is None:
@@ -74,14 +74,13 @@ def search_post(request: Request) -> Response:
     principal = port.principal()
     if principal.mandate_id == "":
         raise ClientError(409, "Search", "Request a mandate first")
+    if len(principal.recipients) != 1 or principal.recipients[0] in {principal.account_id, "maya"}:
+        raise ClientError(409, "Search", "Request a mandate naming one provider before searching.")
+    recipient = principal.recipients[0]
     result = proposer_of(request).propose(Goal("discover", chosen), ())
     if result.draft is None:
         return _search_page(request, region=chosen, cards=[], error=f"No draft was submitted. {result.error or ''}".strip())
-    if principal.recipients:
-        for recipient in principal.recipients:
-            submit_prepared(port, _with_recipient(result.draft, recipient), f"{key}:{recipient}")
-    else:
-        submit_prepared(port, result.draft, key)
+    submit_prepared(port, _with_recipient(result.draft, recipient), f"{key}:{recipient}")
     return redirect_local(f"/search?region={url_quote(chosen, safe='')}")
 
 

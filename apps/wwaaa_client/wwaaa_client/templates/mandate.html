@@ -10,6 +10,7 @@
   </div>
   {% endif %}
   <p>Expiry {{ principal.expiry_label }}</p>
+  <p>Approved recipients {{ principal.recipients|join(", ") }}</p>
   <p>AI training {{ principal.ai_training }}</p>
   <h2>Allowed actions</h2>
   <ul class="actions">
@@ -22,15 +23,18 @@
 {% else %}
 <p>No mandate yet</p>
 {% endif %}
-<form method="post" action="/mandate">
+<form class="card stack" method="post" action="/mandate">
   <input type="hidden" name="csrf" value="{{ csrf_token }}">
   <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+  <label for="provider-account">Provider account</label>
+  <input id="provider-account" type="text" name="provider_account" value="alex" maxlength="128" required>
+  <p>Only this account will receive your search region and booking requests.</p>
   <button class="btn primary" type="submit">Request mandate</button>
 </form>
 {% if principal.mandate_id and not handoff %}
 <section class="card">
   <h2>Another booking</h2>
-  <p>Each request opens a separate budget for owner review. Earlier holds stay in force.</p>
+  <p>Each offer from Alex opens a separate budget for owner review. Earlier holds stay in force.</p>
   {% for profile, label in [('consultation', 'Include a verifier fee'), ('portable', 'Allow a dispute and export')] %}
   <form method="post" action="/mandate">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">

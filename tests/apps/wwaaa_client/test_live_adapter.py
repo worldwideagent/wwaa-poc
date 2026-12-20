@@ -83,7 +83,7 @@ def test_bad_model_output_never_falls_back():
         json.dumps({**DRAFT, "proposed_params": {**DRAFT["proposed_params"], "signature": "fake"}}),
     )
     for text in bad:
-        adapter = LiveProposer(GATEWAY, MODEL, transport=gateway(lambda request: completion(text)))
+        adapter = LiveProposer(GATEWAY, MODEL, transport=gateway(lambda request, raw=text: completion(raw)))
         result = adapter.propose(GOAL, ())
         assert result.draft is None and result.error == "APP_PROPOSER_OUTPUT_INVALID"
 
