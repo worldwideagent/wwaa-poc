@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Run package tests in network-less containers, in the fast or full tier.
 
-Fast-tier planning lives in tests/tiers.json. A collect-only pass validates that file before
-running each package. Host-side tool: Python 3.9 standard library and the docker CLI only.
+Fast-tier planning lives in tests/tiers.json. A pytest collection hook validates that file
+inside each check. Host-side tool: Python 3.9 standard library and the docker CLI only.
 """
 import argparse
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
@@ -16,11 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 try:
-    from tools.tier_plan import runner_cost, stale_problems
+    from tools.tier_plan import runner_cost
 except ModuleNotFoundError:
-    from tier_plan import runner_cost, stale_problems
+    from tier_plan import runner_cost
 
-COLLECTED_ID = re.compile(r"^(tests/.+::.+)$")
 SUMMARY_TAIL = re.compile(r"^(.+) in \d+(?:\.\d+)?s(?: \([^)]*\))?$")
 SUMMARY_COUNT = re.compile(r"(\d+) (passed|failed|skipped|xfailed|xpassed|deselected|errors?|warnings?)")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -44,14 +42,13 @@ def package_names(owners):
     ]
 
 
-def parse_collected_ids(output):
-    """Parse quiet pytest collection output; spaces, brackets and '::' remain untouched."""
-    ids = []
+def parse_stale_problems(output):
+    problems = []
     for raw_line in ANSI.sub("", output).splitlines():
-        match = COLLECTED_ID.match(raw_line.strip())
+        match = re.fullmatch(r"(?:ERROR: )?WWAA_STALE (.+)", raw_line.strip())
         if match:
-            ids.append(match.group(1))
-    return ids
+            problems.extend(json.loads(match.group(1)))
+    return problems
 
 
 def parse_summary_counts(output):
@@ -81,21 +78,16 @@ def parse_summary_counts(output):
     return counts
 
 
-def deselect_args(node_ids):
-    args = []
-    for node_id in node_ids:
-        args.extend(("--deselect", node_id))
-    return shlex.join(args)
-
-
-def run_wp(package, slots, pytest_args=None):
+def run_wp(package, slots, record=None):
     env = os.environ.copy()
     env["WP_TEST_SLOTS"] = str(slots)
-    if pytest_args is not None:
-        env["WP_PYTEST_ARGS"] = pytest_args
+    argv = [sys.executable, os.path.join(ROOT, "tools", "wp_check.py"), package, "--no-lint", "--no-ownership"]
+    if record is not None:
+        argv.append("--fast-tier")
     started = time.monotonic()
     proc = subprocess.run(
-        [sys.executable, os.path.join(ROOT, "tools", "wp_check.py"), package, "--no-lint", "--no-ownership"],
+        argv,
+        input=json.dumps(record) if record is not None else None,
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -111,20 +103,10 @@ def run_wp(package, slots, pytest_args=None):
 
 
 def run_fast_package(package, record, slots):
-    started = time.monotonic()
-    collected = run_wp(package, slots, "--collect-only -q -o addopts=--strict-markers")
-    if collected["returncode"]:
-        collected.update(parse_summary_counts(""), stale=["collection failed"], count_unknown=True)
-        return collected
-    ids = parse_collected_ids(collected["output"])
-    stale = stale_problems(record, ids)
-    if stale:
-        collected.update(parse_summary_counts(""), stale=stale, count_unknown=True)
-        return collected
-    result = run_wp(package, slots, deselect_args(record["slow"]))
+    result = run_wp(package, slots, record)
+    stale = parse_stale_problems(result["output"])
     counts = parse_summary_counts(result["output"])
-    result.update(counts, stale=[], count_unknown=counts["summaries"] == 0)
-    result["seconds"] = time.monotonic() - started
+    result.update(counts, stale=stale, count_unknown=counts["summaries"] != record["container_count"])
     return result
 
 

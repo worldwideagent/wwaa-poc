@@ -1,9 +1,13 @@
-import shlex
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from tools import test_all
-from tools.test_all import deselect_args, parse_collected_ids, parse_summary_counts
+from tools import test_all, tier_pytest, wp_check
+from tools.test_all import parse_stale_problems, parse_summary_counts
 from tools.tier_plan import stale_problems
 
 
@@ -34,23 +38,88 @@ def test_stale_count_tolerance_is_exactly_the_slow_list_length() -> None:
     assert "changed by 3" in problems[0]
 
 
-def test_collect_parser_preserves_parametrized_ids() -> None:
-    output = """
-tests/x.py::test_plain
-tests/x.py::test_param[spaces and :: and [brackets]]
+def test_stale_parser_preserves_parametrized_ids() -> None:
+    messages = ["listed node id no longer exists: tests/x.py::test_param[spaces and :: and [brackets]]"]
+    assert parse_stale_problems("ERROR: WWAA_STALE " + json.dumps(messages)) == messages
+    assert parse_stale_problems("WWAA_STALE " + json.dumps(messages)) == messages
 
-2 tests collected in 0.01s
-"""
-    assert parse_collected_ids(output) == [
-        "tests/x.py::test_plain",
-        "tests/x.py::test_param[spaces and :: and [brackets]]",
+
+def run_sample(tmp_path: Path, record: dict) -> subprocess.CompletedProcess:
+    (tmp_path / "test_sample.py").write_text(
+        "import pytest\n"
+        "from pathlib import Path\n"
+        "def test_same(): assert False\n"
+        "def test_same_prefix(): Path('ran').touch()\n"
+        "@pytest.mark.parametrize('value', [1], ids=['spaces and ::'])\n"
+        "def test_param(value): assert False\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", Path(tier_pytest.__file__).read_text(), json.dumps(record),
+         "-q", "-p", "no:cacheprovider", "test_sample.py"],
+        cwd=tmp_path, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+
+
+def test_single_pass_deselects_only_exact_ids(tmp_path: Path) -> None:
+    record = {"slow": ["test_sample.py::test_same", "test_sample.py::test_param[spaces and ::]"],
+              "collected_count": 3}
+    proc = run_sample(tmp_path, record)
+    assert proc.returncode == 0, proc.stdout
+    assert parse_summary_counts(proc.stdout) == counts(1, deselected=2)
+    assert (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("record", [
+    {"slow": ["test_sample.py::test_removed"], "collected_count": 3},
+    {"slow": [], "collected_count": 2},
+])
+def test_stale_plan_stops_before_any_test_runs(tmp_path: Path, record: dict) -> None:
+    proc = run_sample(tmp_path, record)
+    assert proc.returncode != 0
+    assert parse_stale_problems(proc.stdout), proc.stdout
+    assert not (tmp_path / "ran").exists()
+
+
+def test_multi_check_plan_stays_with_its_own_mounts() -> None:
+    checks = [{"pytest": ["tests/x"]}, {"pytest": ["tests/xy"]}]
+    slow = "tests/xy/test_case.py::test_one"
+    record = {"container_count": 2, "collected_count": 5, "slow": [slow],
+              "counts_by_file": {"tests/x/test_case.py": 2, "tests/xy/test_case.py": 3}}
+    assert wp_check.fast_records(checks, record) == [
+        {"collected_count": 2, "slow": []}, {"collected_count": 3, "slow": [slow]},
     ]
+    with pytest.raises(ValueError, match="expected one pytest check"):
+        wp_check.fast_records([checks[0], checks[0]], record)
+    with pytest.raises(ValueError, match="number of pytest checks"):
+        wp_check.fast_records(checks[:1], record)
+    with pytest.raises(ValueError, match="unknown test file"):
+        wp_check.fast_records(checks, dict(record, slow=["tests/y/other.py::test_missing"]))
 
 
-def test_deselect_arguments_round_trip_through_wp_check_shlex() -> None:
-    ids = ["tests/x.py::test_param[spaces and ::]", "tests/x.py::test_plain"]
-    split = shlex.split(deselect_args(ids))
-    assert split == ["--deselect", ids[0], "--deselect", ids[1]]
+def test_fast_wp_skips_ownership_scan_and_reuses_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path.cwd()
+    runs = []
+    expected = json.loads((root / "OWNERS.json").read_text())["packages"]["TIER"]["checks"][0]
+    record = {"container_count": 1, "collected_count": 2, "slow": ["tests/a.py::test_slow"]}
+
+    def git(*args, **kwargs):
+        assert args in (("rev-parse", "--show-toplevel"), ("rev-parse", "--git-common-dir"))
+        return str(root)
+
+    def run(container_root, check, prefix, argv, common):
+        assert check == expected
+        assert argv[:3] == ["python", "-c", Path(tier_pytest.__file__).read_text()]
+        assert json.loads(argv[3]) == {"slow": record["slow"], "collected_count": 2}
+        assert argv[4:] == ["-p", "no:cacheprovider", *expected["pytest"]]
+        runs.append(check)
+        return 0
+
+    monkeypatch.setattr(wp_check, "git", git)
+    monkeypatch.setattr(wp_check, "docker_run", run)
+    monkeypatch.setattr(sys, "argv", ["wp_check.py", "TIER", "--no-lint", "--no-ownership", "--fast-tier"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(record)))
+    assert wp_check.main() == 0
+    assert runs == [expected]
 
 
 def test_real_tier_quiet_summary() -> None:
@@ -118,16 +187,10 @@ def test_successful_full_package_without_summary_is_count_unknown(monkeypatch: p
 
 def test_fast_package_counts_come_from_the_same_parser(monkeypatch: pytest.MonkeyPatch) -> None:
     responses = iter([
-        {
-            "package": "X",
-            "returncode": 0,
-            "seconds": 0.1,
-            "output": "tests/x.py::test_a\ntests/x.py::test_b\ntests/x.py::test_c\n",
-        },
         {"package": "X", "returncode": 1, "seconds": 0.1, "output": "1 failed, 2 deselected in 1.00s"},
     ])
     monkeypatch.setattr(test_all, "run_wp", lambda *args: next(responses))
-    record = {"slow": ["tests/x.py::test_b", "tests/x.py::test_c"], "collected_count": 3}
+    record = {"slow": ["tests/x.py::test_b", "tests/x.py::test_c"], "collected_count": 3, "container_count": 1}
     result = test_all.run_fast_package("X", record, 4)
     assert (result["tests_run"], result["failed"], result["errors"], result["deselected"]) == (1, 1, 0, 2)
 
@@ -168,7 +231,7 @@ def test_fast_tier_submits_packages_in_the_planner_order(monkeypatch: pytest.Mon
         "container_start_seconds": 1.0,
         "packages": {
             # By test seconds alone LIGHT_MANY (5 s) comes before HEAVY_ONE (4 s); counting its
-            # three containers started twice, HEAVY_ONE costs 10 s and must go first.
+            # three containers, HEAVY_ONE costs 7 s and must go first.
             "LIGHT_MANY": {"fast_total_seconds": 5.0, "container_count": 1, "slow": [], "collected_count": 0},
             "HEAVY_ONE": {"fast_total_seconds": 4.0, "container_count": 3, "slow": [], "collected_count": 0},
         },

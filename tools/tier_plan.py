@@ -12,6 +12,12 @@ import os
 import re
 import sys
 import tempfile
+from collections import Counter
+
+if __package__:
+    from .tier_pytest import stale_problems as stale_problems
+else:
+    from tier_pytest import stale_problems as stale_problems
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUTPUT = os.path.join(ROOT, "tests", "tiers.json")
@@ -89,13 +95,8 @@ def file_key(node_id):
     return node_id.split("::", 1)[0]
 
 
-# tools/test_all.py starts each package's containers twice in the fast tier: a collect-only pass
-# that checks the slow list is current, then the run itself.
-FAST_TIER_CONTAINER_RUNS = 2
-
-
 def start_seconds(container_count, start_cost):
-    return container_count * FAST_TIER_CONTAINER_RUNS * start_cost
+    return container_count * start_cost
 
 
 def runner_cost(package_plan, start_cost):
@@ -235,6 +236,9 @@ def build_plan(measurement, measurement_date, target=40.0, slots=4, always_fast_
             "slow_total_seconds": round(slow_total, 6),
             "slow": sorted(slow[name]),
         }
+        if packages[name]["container_count"] > 1:
+            # Each isolated check verifies its own count before running any tests.
+            packages[name]["counts_by_file"] = dict(Counter(file_key(node) for node in record["tests"]))
     return {
         "schema_version": 1,
         "measurement_date": measurement_date,
@@ -257,21 +261,6 @@ def latest_measurement():
     if not paths:
         raise PlanningError("no measurement file found; run make tier-measure or pass MEASUREMENT=<path>")
     return max(paths, key=os.path.getmtime)
-
-
-def stale_problems(record, collected_ids):
-    """Cheap stale-list checks against ids from pytest --collect-only -q."""
-    collected = set(collected_ids)
-    missing = sorted(set(record.get("slow", [])) - collected)
-    problems = ["listed node id no longer exists: " + node for node in missing]
-    difference = abs(len(collected) - int(record.get("collected_count", 0)))
-    tolerance = len(record.get("slow", []))
-    if difference > tolerance:
-        problems.append(
-            "collected test count changed by %d (recorded %d, now %d, tolerance %d)"
-            % (difference, record.get("collected_count", 0), len(collected), tolerance)
-        )
-    return problems
 
 
 def main(argv=None):

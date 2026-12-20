@@ -16,13 +16,18 @@ is enforced only by the `test-fast` Makefile recipe around the whole run.
   to `--tier full`, preserving its command-line behavior until the root targets are switched.
 - The integrator connects `make test` to `test-fast` and `make test-all` to `test-full`.
 
-The fast runner first invokes each package with quiet `--collect-only`, then invokes its tests in
-a second container run. It overrides pytest's configured `addopts` during collection so the
-command-line `-q` yields exactly one quiet level (`-qq` would print file counts instead of IDs).
-This costs one extra collection/import pass per package check and no test
-execution; it is included in the reported wall clock. Collection catches listed node IDs that no
-longer exist. It also fails if the collected count changed by more than the number of slow IDs,
-which is the cheap drift check. A changed package set is rejected before any tests run.
+The fast runner starts one pytest process per check declared in `OWNERS.json`. The collection
+hook in `tools/tier_pytest.py` verifies the plan before executing tests in that check. It stops
+if any listed slow ID is missing or if the collected count changed by more than the number of
+slow IDs. It then deselects exact matches and reports them through pytest. An ID that shares
+only a prefix with a slow test stays selected. Packages with multiple checks carry per-file
+counts, so each isolated check receives only its own slow IDs and expected count. A changed
+package set fails before any tests run.
+
+The host sends the fixed hook source and the selection as separate arguments to Python in
+the existing container. The command retains the package's image, mounts, import paths, resource
+limits and network isolation. The integrator skips Git ownership scans when it invokes
+`wp_check.py --no-ownership`. Individual `make wp` checks still enforce ownership.
 
 ## Measuring and refreshing the slow list
 
@@ -46,8 +51,7 @@ Three empty constrained container runs measure median startup cost. No result fi
 inside a container.
 
 The planner uses longest-processing-time packing on four slots, including measured startup cost
-for each package container, counted twice because the fast tier starts every container for a
-collect-only pass and again for the run. `tools/test_all.py` submits packages in the same cost
+once for each package check. `tools/test_all.py` submits packages in the same cost
 order, so the pool's scheduling matches the prediction. The planner considers the slowest remaining
 test first and demotes its whole parametrized family. It avoids removing the final fast test from a
 file while another candidate exists. IDs matched by `always_fast_patterns` are never candidates.
@@ -67,8 +71,7 @@ committed in `tests/tiers.json` for review.
 ## Property -> fast-tier test that proves it
 
 A suffix `*` below means every collected parameter of that test family. The literal patterns are
-in `tests/tiers.json`; brackets and spaces in node IDs are passed through `shlex` without changing
-their meaning.
+in `tests/tiers.json`. The hook compares pytest node IDs as strings, preserving brackets and spaces.
 
 | Property | Fast-tier node ID or family |
 |---|---|
@@ -109,10 +112,21 @@ their meaning.
 
 ## Measurements
 
+The 19 December 2026 refresh for the three-act story, drills and optional profiles covers
+2,846 test IDs in 32 packages. All 34 isolated checks have fast cases. The planner selected
+1,953 fast and 893 slow, retaining all 186 IDs covered by the 45 mandatory patterns. With
+one container start per check and four slots, the predicted time is **39.997 seconds**.
+
+The refresh measured 206 IDs through `tools/tier_measure.py`, including all new cases and the
+complete DRILLS, AUDIT, topology, demo and tier suites. It retained the Act 1 plan's observations
+for 2,640 IDs and the 18 December median startup cost of 0.760583 seconds. A live demo shared
+the machine during measurement. The prediction includes test phases and container startup.
+Imports, collection and resource contention can increase elapsed time.
+
 On 19 December 2026 the Act 1 refresh added ACC, DEMO and AUDIT to the offline suite.
-The 31 packages contain 2,764 test IDs. The planner selected 1,762 fast and 1,002 slow
-using the 40-second target on four slots. These estimates retain the 18 December startup
-and unchanged test timings and use new measurements for added cases and the changed guest
+The 31 packages contained 2,764 test IDs. The planner selected 1,762 fast and 1,002 slow
+using the 40-second target on four slots. Those estimates retained the 18 December startup
+and unchanged test timings and used new measurements for added cases and the changed guest
 receipt tests. The timings were collected on a shared machine, so the prediction can differ
 substantially from elapsed time. The live SDK checks and two disposable projects in
 `make test-stack` run separately.

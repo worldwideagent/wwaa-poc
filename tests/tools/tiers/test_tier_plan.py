@@ -53,12 +53,11 @@ def test_always_fast_is_never_demoted_and_output_is_deterministic() -> None:
     assert first["packages"]["A"]["slow"] == ["tests/a.py::test_drop"]
 
 
-def test_lpt_packing_includes_both_container_starts_of_the_fast_tier() -> None:
-    # The fast tier starts each container twice: a collect-only pass, then the run.
+def test_lpt_packing_includes_one_container_start_per_check() -> None:
     source = measurement({"A": {"tests/a.py::test_a": 8.0}, "B": {"tests/b.py::test_b": 7.0}}, start=0.5)
     predicted, bins = lpt_schedule(source["packages"], {"A": [], "B": []}, 0.5, 2)
-    assert predicted == 9.0
-    assert [load for load, _packages in bins] == [9.0, 8.0]
+    assert predicted == 8.5
+    assert [load for load, _packages in bins] == [8.5, 7.5]
 
 
 def test_runner_cost_matches_the_packed_cost() -> None:
@@ -68,6 +67,8 @@ def test_runner_cost_matches_the_packed_cost() -> None:
     }, start=0.5)
     source["packages"]["TWO"]["container_count"] = 2
     plan = build_plan(source, "2026-12-17", target=100, slots=2, always_fast_patterns=[])
+    assert plan["packages"]["TWO"]["counts_by_file"] == {"tests/two.py": 1}
+    assert "counts_by_file" not in plan["packages"]["ONE"]
     for name, entry in plan["packages"].items():
         packed = lpt_schedule({name: source["packages"][name]}, {name: entry["slow"]}, 0.5, 1)[0]
         assert runner_cost(entry, plan["container_start_seconds"]) == packed

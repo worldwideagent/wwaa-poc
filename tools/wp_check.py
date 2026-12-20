@@ -33,6 +33,34 @@ def owned(path, patterns):
     return False
 
 
+def fast_records(checks, record):
+    """Partition a package plan across its isolated pytest commands without losing any slow IDs."""
+    if len(checks) != record["container_count"]:
+        raise ValueError("number of pytest checks changed")
+    if len(checks) == 1:
+        return [{"collected_count": record["collected_count"], "slow": record["slow"]}]
+    counts = record.get("counts_by_file", {})
+    if sum(counts.values()) != record["collected_count"]:
+        raise ValueError("missing or inconsistent per-file counts")
+    records = [{"collected_count": 0, "slow": []} for _ in checks]
+    owners = {}
+    for filename, count in counts.items():
+        matched = [
+            index for index, check in enumerate(checks)
+            if any(filename == path or filename.startswith(path.rstrip("/") + "/") for path in check["pytest"])
+        ]
+        if len(matched) != 1:
+            raise ValueError("expected one pytest check for " + filename)
+        owners[filename] = records[matched[0]]
+        owners[filename]["collected_count"] += count
+    for node in record["slow"]:
+        filename = node.split("::", 1)[0]
+        if filename not in owners:
+            raise ValueError("unknown test file in slow list: " + filename)
+        owners[filename]["slow"].append(node)
+    return records
+
+
 def test_slots():
     """Machine-wide test containers at once: 3 unless WP_TEST_SLOTS says 1 to 4 (the tier runner raises it on a quiet machine)."""
     raw = os.environ.get("WP_TEST_SLOTS", "3")
@@ -154,19 +182,18 @@ def main():
     prefix = owners.get("image_prefix", "wwaa-poc")
 
     # 1. ownership
-    base = git("merge-base", "HEAD", ownership_base(root, pk), cwd=root)
-    changed = set(git("diff", "--name-only", base, cwd=root).split("\n"))
-    changed |= set(git("ls-files", "--others", "--exclude-standard", cwd=root).split("\n"))
-    changed.discard("")
-    foreign = sorted(f for f in changed if not owned(f, pk["owns"]))
-    if "--no-ownership" in flags:
-        foreign = []  # integrator only: the fast tier and integration branches run every package's tests
-    if foreign:
-        print("OWNERSHIP FAILED for %s: these paths are not yours (file a change request instead):" % wp)
-        for f in foreign:
-            print("  " + f)
-        return 1
-    print("ownership ok: %d changed paths, all owned by %s" % (len(changed), wp))
+    if "--no-ownership" not in flags:
+        base = git("merge-base", "HEAD", ownership_base(root, pk), cwd=root)
+        changed = set(git("diff", "--name-only", base, cwd=root).split("\n"))
+        changed |= set(git("ls-files", "--others", "--exclude-standard", cwd=root).split("\n"))
+        changed.discard("")
+        foreign = sorted(f for f in changed if not owned(f, pk["owns"]))
+        if foreign:
+            print("OWNERSHIP FAILED for %s: these paths are not yours (file a change request instead):" % wp)
+            for f in foreign:
+                print("  " + f)
+            return 1
+        print("ownership ok: %d changed paths, all owned by %s" % (len(changed), wp))
 
     checks = pk.get("checks") or [pk]
 
@@ -204,14 +231,26 @@ def main():
 
     # 3. tests (one run per declared check: each has its own image, mounts and import path)
     if "--no-tests" not in flags:
-        for check in checks:
-            if not check.get("pytest"):
-                continue
-            argv = ["python", "-m", "pytest", "-p", "no:cacheprovider"] + check["pytest"]
-            if os.environ.get("K"):
+        checks = [check for check in checks if check.get("pytest")]
+        fast = "--fast-tier" in flags
+        if fast:
+            try:
+                records = fast_records(checks, json.load(sys.stdin))
+            except (KeyError, ValueError) as exc:
+                print("WWAA_STALE " + json.dumps([str(exc)]))
+                return 2
+            # The fixed bootstrap goes through argv, so no tooling or test-plan mount is needed.
+            with open(os.path.join(root, "tools", "tier_pytest.py"), encoding="utf-8") as stream:
+                runner = stream.read()
+        for index, check in enumerate(checks):
+            argv = ["python", "-m", "pytest"]
+            if fast:
+                argv = ["python", "-c", runner, json.dumps(records[index])]
+            argv += ["-p", "no:cacheprovider"] + check["pytest"]
+            if not fast and os.environ.get("K"):
                 argv += ["-k", os.environ["K"]]
-            if os.environ.get("WP_PYTEST_ARGS"):
-                # extra pytest arguments from the tier tools (for example --durations=0 or --deselect ids)
+            if not fast and os.environ.get("WP_PYTEST_ARGS"):
+                # Extra pytest arguments from the tier measurement tool (for example --durations=0).
                 argv += shlex.split(os.environ["WP_PYTEST_ARGS"])
             print("== pytest in %s: %s" % (check["image"], " ".join(check["pytest"])))
             rc = docker_run(root, check, prefix, argv, common)

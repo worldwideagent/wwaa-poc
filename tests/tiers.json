@@ -60,48 +60,68 @@
       "slow_total_seconds": 0
     },
     "0C": {
-      "collected_count": 101,
+      "collected_count": 106,
       "container_count": 1,
-      "fast_total_seconds": 7.27,
-      "measured_total_seconds": 7.27,
+      "fast_total_seconds": 8.12,
+      "measured_total_seconds": 8.12,
       "measurement_status": "ok",
       "slow": [],
       "slow_total_seconds": 0
     },
     "0D": {
-      "collected_count": 63,
+      "collected_count": 67,
       "container_count": 1,
-      "fast_total_seconds": 1.0,
-      "measured_total_seconds": 1.49,
+      "fast_total_seconds": 1.6,
+      "measured_total_seconds": 2.69,
       "measurement_status": "ok",
       "slow": [
+        "tests/boundary/topology/test_manifest.py::test_guest_app_declares_inspector_origin_and_runner_resolves_inspector_via_harness",
         "tests/boundary/topology/test_manifest.py::test_no_secret_tokens_in_manifest_environment",
-        "tests/boundary/topology/test_smoke_checks.py::test_cold_seed_audit_fails_on_idle_window_change",
+        "tests/boundary/topology/test_profiles.py::test_profile_arguments_fail_closed",
         "tests/boundary/topology/test_smoke_checks.py::test_cold_seed_audit_planted_extra_line_of_any_op_fails[GET_STATS-sam-SIGNED-None-10004]",
         "tests/boundary/topology/test_smoke_checks.py::test_cold_seed_audit_planted_extra_line_of_any_op_fails[PEER_UID_REJECTED-None-REFUSED-GRANT_RESTRICTED-10006]",
         "tests/boundary/topology/test_smoke_checks.py::test_cold_seed_audit_planted_extra_line_of_any_op_fails[SIGN_APPROVAL-sam-SIGNED-None-10004]",
         "tests/boundary/topology/test_smoke_checks.py::test_cold_seed_audit_planted_extra_line_of_any_op_fails[SIGN_GENESIS_ACCEPTANCE-acoustic-lab-SIGNED-None-None]",
         "tests/boundary/topology/test_smoke_checks.py::test_smoke_switches_match_round6_policy"
       ],
-      "slow_total_seconds": 0.49
+      "slow_total_seconds": 1.09
     },
     "0S": {
       "collected_count": 145,
       "container_count": 2,
-      "fast_total_seconds": 3.54,
+      "counts_by_file": {
+        "tests/protocol/api_contract/test_openapi_contract.py": 9,
+        "tests/protocol/api_contract/test_peers_and_hold_lines.py": 2,
+        "tests/protocol/api_contract/test_round10_hold_lien.py": 2,
+        "tests/protocol/api_contract/test_round6_event_amounts.py": 3,
+        "tests/protocol/api_contract/test_round7_additions.py": 4,
+        "tests/protocol/api_contract/test_router_behavior.py": 21,
+        "tests/protocol/service_contracts/test_border_mesh_hooks.py": 5,
+        "tests/protocol/service_contracts/test_ledger_contracts.py": 6,
+        "tests/protocol/service_contracts/test_round7_inspect_health.py": 2,
+        "tests/protocol/service_contracts/test_round8_operation_account.py": 2,
+        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py": 31,
+        "tests/sdk/test_act1_roundtrip.py": 5,
+        "tests/sdk/test_boundaries_and_snapshot.py": 7,
+        "tests/sdk/test_errors_and_poller.py": 15,
+        "tests/sdk/test_round10_fresh_stub.py": 16,
+        "tests/sdk/test_round6_events_and_raw.py": 4,
+        "tests/sdk/test_round7_stub.py": 5,
+        "tests/sdk/test_round8_stub_events.py": 1,
+        "tests/sdk/test_round9_fresh_stub.py": 5
+      },
+      "fast_total_seconds": 4.61,
       "measured_total_seconds": 11.91,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/api_contract/test_openapi_contract.py::test_core_registries_and_strict_schema_rules_mirrored",
         "tests/protocol/api_contract/test_openapi_contract.py::test_every_response_amount_field_has_required_display_twin",
         "tests/protocol/api_contract/test_openapi_contract.py::test_fastapi_docs_redoc_and_openapi_routes_are_switched_off",
-        "tests/protocol/api_contract/test_openapi_contract.py::test_live_route_table_catches_hidden_routes",
         "tests/protocol/api_contract/test_round10_hold_lien.py::test_bond_lien_released_requires_its_display_twin",
         "tests/protocol/api_contract/test_round6_event_amounts.py::test_amount_bearing_event_payloads_are_a_kind_union_with_display_twins",
         "tests/protocol/api_contract/test_round7_additions.py::test_dispute_projection_party_amounts_have_display_twins",
         "tests/protocol/api_contract/test_round7_additions.py::test_memory_status_enums_include_genesis_seeded",
         "tests/protocol/api_contract/test_round7_additions.py::test_pinned_terms_aggregate_amounts_have_display_twins",
-        "tests/protocol/api_contract/test_router_behavior.py::test_capability_checks_enforce_exact_four_capabilities",
         "tests/protocol/api_contract/test_router_behavior.py::test_draft_status_codes_open_sealed_no_store_and_episode_201",
         "tests/protocol/api_contract/test_router_behavior.py::test_every_api_error_code_maps_to_registered_http_status[ApiErrorCode.CAPABILITY_MISSING]",
         "tests/protocol/api_contract/test_router_behavior.py::test_every_api_error_code_maps_to_registered_http_status[ApiErrorCode.IDEMPOTENCY_KEY_REUSED]",
@@ -112,7 +132,6 @@
         "tests/protocol/api_contract/test_router_behavior.py::test_every_api_error_code_maps_to_registered_http_status[ApiErrorCode.TOKEN_INVALID]",
         "tests/protocol/api_contract/test_router_behavior.py::test_every_api_error_code_maps_to_registered_http_status[ApiErrorCode.UNSUPPORTED_APP_SCHEMA]",
         "tests/protocol/api_contract/test_router_behavior.py::test_every_api_error_code_maps_to_registered_http_status[ApiErrorCode.VERIFICATION_UNAVAILABLE]",
-        "tests/protocol/api_contract/test_router_behavior.py::test_missing_or_invalid_bearer_token_returns_401_problem_json",
         "tests/protocol/api_contract/test_router_behavior.py::test_round4_routes_501_roundtrips_and_additive_models",
         "tests/protocol/api_contract/test_router_behavior.py::test_strict_raw_json_rejects_duplicate_keys_floats_and_noncanonical_numbers[raw_body0]",
         "tests/protocol/api_contract/test_router_behavior.py::test_strict_raw_json_rejects_duplicate_keys_floats_and_noncanonical_numbers[raw_body1]",
@@ -120,38 +139,17 @@
         "tests/protocol/api_contract/test_router_behavior.py::test_strict_raw_json_rejects_duplicate_keys_floats_and_noncanonical_numbers[raw_body3]",
         "tests/protocol/api_contract/test_router_behavior.py::test_strict_raw_json_rejects_duplicate_keys_floats_and_noncanonical_numbers[raw_body4]",
         "tests/protocol/api_contract/test_router_behavior.py::test_unimplemented_backend_answers_501_problem_json",
-        "tests/protocol/api_contract/test_router_behavior.py::test_validation_rejects_missing_idempotency_extra_fields_and_floats",
         "tests/protocol/service_contracts/test_ledger_contracts.py::test_sequencer_and_validator_roundtrips_and_core_conversions",
         "tests/protocol/service_contracts/test_round7_inspect_health.py::test_sequencer_health_exposes_halt_details",
-        "tests/protocol/service_contracts/test_round8_operation_account.py::test_operation_status_documents_optional_account_scope",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_inspector_published_routes_snapshot_matches_live_app",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[hooks_node.v1.openapi.json-<lambda>-export_node_hooks_openapi]",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[hooks_sequencer.v1.openapi.json-<lambda>-export_sequencer_hooks_openapi]",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[inspect.v1.openapi.json-create_inspect_app-export_inspect_openapi]",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[ledger_sequencer.v1.openapi.json-create_sequencer_app-export_sequencer_openapi]",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[ledger_validator.v1.openapi.json-create_validator_app-export_validator_openapi]",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[owner.v1.openapi.json-create_owner_app-export_owner_openapi]",
-        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_service_apps_disable_docs_redoc_and_openapi[wwap_border.v1.openapi.json-create_border_app-export_border_openapi]",
-        "tests/sdk/test_boundaries_and_snapshot.py::test_stubnode_imports_nothing_from_protocol",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[400-SCHEMA_INVALID-SchemaInvalidError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[401-TOKEN_INVALID-TokenInvalidError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[403-CAPABILITY_MISSING-CapabilityMissingError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[404-NOT_FOUND-NotFoundError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[409-IDEMPOTENCY_KEY_REUSED-IdempotencyKeyReusedError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[409-REVISION_CONFLICT-RevisionConflictError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[413-PROPOSAL_TOO_LARGE-ProposalTooLargeError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[422-UNSUPPORTED_APP_SCHEMA-UnsupportedAppSchemaError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[429-QUOTA_LIMIT-QuotaLimitError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[501-NOT_IMPLEMENTED-NotImplementedApiError]",
-        "tests/sdk/test_errors_and_poller.py::test_every_problem_code_maps_to_typed_exception[503-VERIFICATION_UNAVAILABLE-VerificationUnavailableError]"
+        "tests/protocol/service_contracts/test_snapshots_and_boundaries.py::test_inspector_published_routes_snapshot_matches_live_app"
       ],
-      "slow_total_seconds": 8.37
+      "slow_total_seconds": 7.3
     },
     "A1": {
-      "collected_count": 157,
+      "collected_count": 160,
       "container_count": 1,
-      "fast_total_seconds": 3.45,
-      "measured_total_seconds": 17.72,
+      "fast_total_seconds": 5.87,
+      "measured_total_seconds": 19.65,
       "measurement_status": "ok",
       "slow": [
         "tests/apps/openstay_host/test_act1_real_feed.py::test_acceptance_renders_one_send_form_addressed_to_sam",
@@ -161,23 +159,13 @@
         "tests/apps/openstay_host/test_act1_real_feed.py::test_release_form_appears_once_the_stay_hold_is_settled",
         "tests/apps/openstay_host/test_act1_real_feed.py::test_request_observation_renders_one_cosign_form",
         "tests/apps/openstay_host/test_amount_provenance.py::test_acceptance_and_hold_figures_have_verbatim_event_provenance",
-        "tests/apps/openstay_host/test_amount_provenance.py::test_feed_amounts_have_verbatim_node_provenance",
-        "tests/apps/openstay_host/test_amount_provenance.py::test_release_figures_have_verbatim_event_provenance",
-        "tests/apps/openstay_host/test_boundaries.py::test_app_imports_stay_inside_the_application_allowlist",
         "tests/apps/openstay_host/test_boundaries.py::test_rendered_pages_and_static_assets_have_no_external_urls",
-        "tests/apps/openstay_host/test_forms.py::test_access_code_is_handed_to_node_port_and_not_rendered_back",
-        "tests/apps/openstay_host/test_forms.py::test_hold_release_is_a_hold_instruction_not_a_ledger_write",
-        "tests/apps/openstay_host/test_forms.py::test_missing_csrf_and_cross_origin_posts_are_refused",
-        "tests/apps/openstay_host/test_forms.py::test_observation_is_an_unsigned_observe_draft",
-        "tests/apps/openstay_host/test_forms.py::test_quote_uses_listing_term_reference_and_request_episode",
-        "tests/apps/openstay_host/test_forms.py::test_reconcile_uses_original_operation_and_makes_one_reservation",
-        "tests/apps/openstay_host/test_forms.py::test_stay_post_accepts_public_origin_and_refuses_null_or_other_origins",
         "tests/apps/openstay_host/test_fresh_provider.py::test_fresh_publish_authors_terms_for_peers_only",
         "tests/apps/openstay_host/test_fresh_provider.py::test_request_provider_mandate_matches_pinned_shape",
         "tests/apps/openstay_host/test_inbox_story.py::test_cosign_button_is_absent_after_checkout_or_settlement",
         "tests/apps/openstay_host/test_inbox_story.py::test_release_button_stays_hidden_when_the_hold_event_is_released",
-        "tests/apps/openstay_host/test_inbox_story.py::test_second_code_is_omitted_when_no_hold_is_finalized",
-        "tests/apps/openstay_host/test_inbox_story.py::test_stay_card_tells_the_story_and_collapses_node_noise",
+        "tests/apps/openstay_host/test_module_workflow.py::test_older_bookings_do_not_consume_the_next_request",
+        "tests/apps/openstay_host/test_module_workflow.py::test_refund_rechecks_the_frozen_slice_and_uses_newest_matching_mandate",
         "tests/apps/openstay_host/test_round11_stay_card.py::test_any_terminal_hold_pair_hides_actions",
         "tests/apps/openstay_host/test_round11_stay_card.py::test_finished_stay_has_no_controls_and_second_code_needs_a_live_hold",
         "tests/apps/openstay_host/test_round11_stay_card.py::test_finished_stay_lists_each_hold_and_settled_amount_once",
@@ -193,9 +181,6 @@
         "tests/apps/openstay_host/test_round12_mobile.py::test_every_stays_table_uses_the_mobile_stack[quoted]",
         "tests/apps/openstay_host/test_round12_mobile.py::test_every_stays_table_uses_the_mobile_stack[released]",
         "tests/apps/openstay_host/test_round12_mobile.py::test_every_stays_table_uses_the_mobile_stack[settled]",
-        "tests/apps/openstay_host/test_round12_notice.py::test_idle_notice_is_hidden_above_the_stay_card",
-        "tests/apps/openstay_host/test_round12_notice.py::test_operation_result_notice_stays_visible",
-        "tests/apps/openstay_host/test_screens.py::test_confirmed_hold_has_one_calendar_entry_and_access_form",
         "tests/apps/openstay_host/test_screens.py::test_live_feed_renders_and_empty_poll_does_not_swap[accepted]",
         "tests/apps/openstay_host/test_screens.py::test_live_feed_renders_and_empty_poll_does_not_swap[access_sent]",
         "tests/apps/openstay_host/test_screens.py::test_live_feed_renders_and_empty_poll_does_not_swap[draft]",
@@ -207,7 +192,6 @@
         "tests/apps/openstay_host/test_screens.py::test_live_feed_renders_and_empty_poll_does_not_swap[quoted]",
         "tests/apps/openstay_host/test_screens.py::test_live_feed_renders_and_empty_poll_does_not_swap[released]",
         "tests/apps/openstay_host/test_screens.py::test_live_feed_renders_and_empty_poll_does_not_swap[settled]",
-        "tests/apps/openstay_host/test_screens.py::test_observation_release_and_earnings_come_from_later_states",
         "tests/apps/openstay_host/test_screens.py::test_screen_renders_at_each_state[/calendar-accepted]",
         "tests/apps/openstay_host/test_screens.py::test_screen_renders_at_each_state[/calendar-access_sent]",
         "tests/apps/openstay_host/test_screens.py::test_screen_renders_at_each_state[/calendar-draft]",
@@ -263,25 +247,19 @@
         "tests/apps/openstay_host/test_screens.py::test_screen_renders_at_each_state[/stays-quoted]",
         "tests/apps/openstay_host/test_screens.py::test_screen_renders_at_each_state[/stays-released]",
         "tests/apps/openstay_host/test_screens.py::test_screen_renders_at_each_state[/stays-settled]",
-        "tests/apps/openstay_host/test_screens.py::test_unknown_explains_reconciliation_without_retry",
         "tests/apps/openstay_host/test_sdk_adapter.py::test_host_side_act1_end_to_end_through_pages",
-        "tests/apps/openstay_host/test_sdk_adapter.py::test_no_app_domain_word_is_sent_outside_opaque_bodies",
-        "tests/apps/openstay_host/test_sdk_adapter.py::test_node_publish_is_an_unsigned_node_request_and_origin_checked",
-        "tests/apps/openstay_host/test_sdk_adapter.py::test_node_unknown_reconciles_once_and_origin_is_checked",
         "tests/apps/openstay_host/test_sdk_adapter.py::test_sealed_delivery_and_observation_settlement_through_pages"
       ],
-      "slow_total_seconds": 14.27
+      "slow_total_seconds": 13.78
     },
     "A2": {
-      "collected_count": 179,
+      "collected_count": 191,
       "container_count": 1,
-      "fast_total_seconds": 2.39,
-      "measured_total_seconds": 23.35,
+      "fast_total_seconds": 4.32,
+      "measured_total_seconds": 24.48,
       "measurement_status": "ok",
       "slow": [
-        "tests/apps/wwaaa_client/test_boundary.py::test_app_imports_stay_on_the_allow_list",
         "tests/apps/wwaaa_client/test_display.py::test_act1_pages_show_only_marked_node_display_strings",
-        "tests/apps/wwaaa_client/test_display.py::test_package_does_not_format_or_calculate_amounts",
         "tests/apps/wwaaa_client/test_forms.py::test_agent_case_shows_unsigned_draft_and_catalogue_outcome[P0]",
         "tests/apps/wwaaa_client/test_forms.py::test_agent_case_shows_unsigned_draft_and_catalogue_outcome[P1]",
         "tests/apps/wwaaa_client/test_forms.py::test_agent_case_shows_unsigned_draft_and_catalogue_outcome[P2]",
@@ -301,32 +279,24 @@
         "tests/apps/wwaaa_client/test_forms.py::test_agent_case_submission_returns_the_catalogue_gate_result[P7]",
         "tests/apps/wwaaa_client/test_forms.py::test_agent_case_submission_returns_the_catalogue_gate_result[P8]",
         "tests/apps/wwaaa_client/test_forms.py::test_html_responses_send_same_origin_referrer",
-        "tests/apps/wwaaa_client/test_forms.py::test_loopback_host_serves_the_page_and_accepts_its_own_origin",
-        "tests/apps/wwaaa_client/test_forms.py::test_open_shows_the_code_and_later_drafts_omit_it",
-        "tests/apps/wwaaa_client/test_forms.py::test_reconcile_confirms_the_same_booking",
         "tests/apps/wwaaa_client/test_fresh_act1.py::test_book_is_offered_only_after_the_quote_is_accepted",
-        "tests/apps/wwaaa_client/test_fresh_act1.py::test_discover_once_per_recipient_and_the_card_uses_the_terms_preview",
-        "tests/apps/wwaaa_client/test_fresh_act1.py::test_fixture_accept_then_book_and_the_ready_quote_stays_one_tap",
+        "tests/apps/wwaaa_client/test_fresh_act1.py::test_separate_booking_mandates_do_not_share_permissions_or_budget",
+        "tests/apps/wwaaa_client/test_live_adapter.py::test_guest_only_invokes_model_on_submit_and_forwards_the_draft",
         "tests/apps/wwaaa_client/test_node.py::test_form_origins_in_node_mode",
         "tests/apps/wwaaa_client/test_node.py::test_guest_act1_through_the_pages",
-        "tests/apps/wwaaa_client/test_node.py::test_injected_draft_is_shown_as_deny",
-        "tests/apps/wwaaa_client/test_node.py::test_node_quote_exposes_one_carry_buffer",
-        "tests/apps/wwaaa_client/test_node.py::test_token_file_selects_the_node_and_a_gap_does_not_fall_back",
-        "tests/apps/wwaaa_client/test_node.py::test_unreachable_401_and_403_stay_on_the_page",
+        "tests/apps/wwaaa_client/test_portable_wallet.py::test_destination_is_pinned_and_only_explicit_download_reads_the_bundle",
+        "tests/apps/wwaaa_client/test_portable_wallet.py::test_dispute_is_bound_to_the_portable_mandate_and_active_hold",
         "tests/apps/wwaaa_client/test_round12.py::test_accept_then_book_uses_real_length_operation_ids",
         "tests/apps/wwaaa_client/test_round12.py::test_access_page_shows_the_door_code_outside_its_label",
         "tests/apps/wwaaa_client/test_round12.py::test_checkout_lands_on_the_interim_receipt",
         "tests/apps/wwaaa_client/test_round12.py::test_checkout_waits_for_host_before_settlement",
-        "tests/apps/wwaaa_client/test_round12.py::test_draft_read_timeout_renders_status_unknown",
         "tests/apps/wwaaa_client/test_round12.py::test_lost_ack_panel_names_the_node_decision_and_one_signer_call",
         "tests/apps/wwaaa_client/test_round12.py::test_open_sealed_503_and_404_render_pages",
         "tests/apps/wwaaa_client/test_round12.py::test_payee_release_shows_the_returned_hold_and_episodes",
         "tests/apps/wwaaa_client/test_round12.py::test_quote_page_waits_until_the_host_issues_a_quote",
         "tests/apps/wwaaa_client/test_round12.py::test_term_bound_drafts_omit_app_terms_and_reply_to_the_quote_episode",
-        "tests/apps/wwaaa_client/test_round12.py::test_trips_names_one_booking_open_booking",
         "tests/apps/wwaaa_client/test_round13.py::test_every_form_control_on_every_page_has_an_accessible_name",
         "tests/apps/wwaaa_client/test_round13.py::test_receipt_summary_uses_the_node_bom_kinds_and_issuers",
-        "tests/apps/wwaaa_client/test_round13.py::test_standalone_trip_list_follows_the_scripted_beat",
         "tests/apps/wwaaa_client/test_round13.py::test_trip_list_names_the_stage_the_node_events_reached",
         "tests/apps/wwaaa_client/test_round14.py::test_lost_ack_pages_keep_the_act1_script_strings",
         "tests/apps/wwaaa_client/test_round14.py::test_trip_next_step_follows_the_stage_reached",
@@ -341,20 +311,18 @@
         "tests/apps/wwaaa_client/test_screens.py::test_screens_render_for_every_fixture_state[settled]",
         "tests/apps/wwaaa_client/test_screens.py::test_screens_render_for_every_fixture_state[unknown]"
       ],
-      "slow_total_seconds": 20.96
+      "slow_total_seconds": 20.16
     },
     "A3": {
-      "collected_count": 171,
+      "collected_count": 172,
       "container_count": 1,
-      "fast_total_seconds": 3.11,
-      "measured_total_seconds": 25.67,
+      "fast_total_seconds": 11.67,
+      "measured_total_seconds": 33.09,
       "measurement_status": "ok",
       "slow": [
-        "tests/apps/nomad_client/test_amount_provenance.py::test_fresh_node_without_mandate_or_budget_renders_welcome_and_import",
         "tests/apps/nomad_client/test_amount_provenance.py::test_node_amount_markers_resolve_to_stub_and_cover_all_amount_text",
         "tests/apps/nomad_client/test_amount_provenance.py::test_receipt_uses_event_display_twins_for_all_settlement_figures",
         "tests/apps/nomad_client/test_amount_provenance.py::test_sample_pages_wrap_every_amount_without_unmarked_amount_text",
-        "tests/apps/nomad_client/test_screens_and_flows.py::test_access_code_view_headers_label_and_reveal_flow",
         "tests/apps/nomad_client/test_screens_and_flows.py::test_brief_listing_title_exact_em_dash_on_all_listing_pages",
         "tests/apps/nomad_client/test_screens_and_flows.py::test_every_screen_renders_at_every_fixture_state[/-checked_out]",
         "tests/apps/nomad_client/test_screens_and_flows.py::test_every_screen_renders_at_every_fixture_state[/-hostile_text]",
@@ -445,15 +413,9 @@
         "tests/apps/nomad_client/test_screens_and_flows.py::test_every_screen_renders_at_every_fixture_state[/stay/receipt-resealed]",
         "tests/apps/nomad_client/test_screens_and_flows.py::test_every_screen_renders_at_every_fixture_state[/stay/receipt-resolved]",
         "tests/apps/nomad_client/test_screens_and_flows.py::test_full_act3_exit_drill_walkthrough_via_forms",
-        "tests/apps/nomad_client/test_screens_and_flows.py::test_htmx_event_polling_status_codes",
-        "tests/apps/nomad_client/test_screens_and_flows.py::test_import_file_upload_calls_port",
-        "tests/apps/nomad_client/test_screens_and_flows.py::test_import_mismatch_refused_and_read_only",
-        "tests/apps/nomad_client/test_screens_and_flows.py::test_standalone_search_quote_book_path",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_act1_guest_flow_through_pages_and_lost_ack_reconcile",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_banner_and_attached_node_in_standalone_and_sdk_modes",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_no_domain_vocabulary_leaks_outside_app_terms",
-        "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_auth_errors_are_explicit_and_retryable[no-read-403]",
-        "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_auth_errors_are_explicit_and_retryable[wrong-token-401]",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_mode_forms_enforce_origin_and_csrf[http://nomad.localhost:8083-200-access-reseal]",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_mode_forms_enforce_origin_and_csrf[http://nomad.localhost:8083-200-access-reveal]",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_mode_forms_enforce_origin_and_csrf[http://nomad.localhost:8083-200-checkout]",
@@ -478,20 +440,17 @@
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_mode_forms_enforce_origin_and_csrf[null-403-mandate-request]",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_mode_forms_enforce_origin_and_csrf[null-403-operation-reconcile]",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_node_mode_forms_enforce_origin_and_csrf[null-403-search]",
-        "tests/apps/nomad_client/test_sdk_node_mode.py::test_sdk_bundle_import_screen_uses_only_node_report",
         "tests/apps/nomad_client/test_sdk_node_mode.py::test_unreachable_node_is_explicit_and_retryable",
         "tests/apps/nomad_client/test_security_and_boundaries.py::test_no_rendered_page_or_static_file_references_external_url",
-        "tests/apps/nomad_client/test_security_and_boundaries.py::test_python_imports_and_ast_boundary_rules",
-        "tests/apps/nomad_client/test_security_and_boundaries.py::test_templates_have_autoescape_no_safe_filter_and_no_arithmetic",
         "tests/apps/nomad_client/test_security_and_boundaries.py::test_viewport_meta_tag_htmx_sri_and_44px_touch_rule"
       ],
-      "slow_total_seconds": 22.56
+      "slow_total_seconds": 21.42
     },
     "A4": {
-      "collected_count": 128,
+      "collected_count": 131,
       "container_count": 1,
-      "fast_total_seconds": 0.58,
-      "measured_total_seconds": 5.7,
+      "fast_total_seconds": 1.76,
+      "measured_total_seconds": 5.81,
       "measurement_status": "ok",
       "slow": [
         "tests/apps/turnover_oracle/test_amount_markers.py::test_every_marked_amount_resolves_verbatim_in_stub_response[/-default_payer_act1]",
@@ -514,29 +473,19 @@
         "tests/apps/turnover_oracle/test_amount_markers.py::test_no_unmarked_amount_like_text_in_standalone_states[/partials/live-published_idle]",
         "tests/apps/turnover_oracle/test_amount_markers.py::test_no_unmarked_amount_like_text_in_standalone_states[/partials/live-settled_act2]",
         "tests/apps/turnover_oracle/test_amount_markers.py::test_no_unmarked_amount_like_text_in_standalone_states[/partials/live-unpublished]",
-        "tests/apps/turnover_oracle/test_boundaries.py::test_app_imports_and_ast_obey_boundary_rules",
-        "tests/apps/turnover_oracle/test_boundaries.py::test_base_template_htmx_config_disables_indicator_styles",
         "tests/apps/turnover_oracle/test_boundaries.py::test_no_external_urls_in_rendered_pages_or_static_files",
-        "tests/apps/turnover_oracle/test_sdk_integration.py::test_background_event_poller_starts_answers_and_stops_with_app_lifespan",
-        "tests/apps/turnover_oracle/test_sdk_integration.py::test_env_mode_selection_switches_between_standalone_and_sdk_adapter",
         "tests/apps/turnover_oracle/test_sdk_integration.py::test_lost_ack_unknown_shows_stage_and_reconciles_without_second_draft",
         "tests/apps/turnover_oracle/test_sdk_integration.py::test_node_mode_page_shows_node_amounts_uses_and_no_standalone_banner",
         "tests/apps/turnover_oracle/test_sdk_integration.py::test_node_unreachable_and_401_and_403_never_fall_back_to_sample_data",
-        "tests/apps/turnover_oracle/test_sdk_integration.py::test_ruling6_origin_and_csrf_enforced_in_node_mode",
         "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[failed_invariant]",
         "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[hostile_input]",
         "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[lost_ack_unknown]",
         "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[pending_consultation]",
         "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[published_idle]",
         "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[settled_act2]",
-        "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[unpublished]",
-        "tests/apps/turnover_oracle/test_ui.py::test_live_partial_returns_204_when_cursor_unchanged",
-        "tests/apps/turnover_oracle/test_ui.py::test_poll_once_form_invokes_handler_and_updates_uses",
-        "tests/apps/turnover_oracle/test_ui.py::test_publish_form_calls_port_with_expected_unsigned_drafts",
-        "tests/apps/turnover_oracle/test_ui.py::test_reconcile_form_in_standalone_lost_ack_unknown_state",
-        "tests/apps/turnover_oracle/test_ui.py::test_settled_act2_displays_exact_node_reported_amounts"
+        "tests/apps/turnover_oracle/test_ui.py::test_every_screen_renders_at_each_fixture_state[unpublished]"
       ],
-      "slow_total_seconds": 5.12
+      "slow_total_seconds": 4.05
     },
     "ACC": {
       "collected_count": 6,
@@ -551,20 +500,20 @@
       "slow_total_seconds": 1.53
     },
     "AUDIT": {
-      "collected_count": 12,
+      "collected_count": 19,
       "container_count": 1,
-      "fast_total_seconds": 0.08,
-      "measured_total_seconds": 0.42,
+      "fast_total_seconds": 0.09,
+      "measured_total_seconds": 0.96,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/act1_audit/test_audit.py::test_public_votes_and_extra_rejected_vote"
       ],
-      "slow_total_seconds": 0.34
+      "slow_total_seconds": 0.87
     },
     "BOOT": {
       "collected_count": 32,
       "container_count": 1,
-      "fast_total_seconds": 0.7,
+      "fast_total_seconds": 0.83,
       "measured_total_seconds": 63.93,
       "measurement_status": "ok",
       "slow": [
@@ -584,39 +533,36 @@
         "tests/protocol/bootstrap/test_round2.py::test_end_to_end_signer_lazy_cold_root_pin_from_genesis_and_refusal",
         "tests/protocol/bootstrap/test_round2.py::test_genesis_acceptances_verify_cold_root_signatures_and_refuse_unsigned_by_default",
         "tests/protocol/bootstrap/test_round2.py::test_seeded_publisher_module_procedure_rev1_and_zero_extra_cost",
-        "tests/protocol/bootstrap/test_round2.py::test_standby_runtime_and_signer_cold_root_and_delegate_accessors",
         "tests/protocol/bootstrap/test_seed_and_peers.py::test_peers_validator_refuses_wildcard_and_bad_ports"
       ],
-      "slow_total_seconds": 63.23
+      "slow_total_seconds": 63.1
     },
     "CHAIN": {
       "collected_count": 52,
       "container_count": 1,
-      "fast_total_seconds": 3.5,
+      "fast_total_seconds": 3.76,
       "measured_total_seconds": 13.17,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/chain/test_checkpoint.py::test_chain_linkage_and_serialization_edge_cases",
-        "tests/protocol/chain/test_checkpoint.py::test_merkle_leaves_and_block_ids_exclude_randomised_signatures",
         "tests/protocol/chain/test_evidence.py::test_equivocation_false_cases_comprehensive",
         "tests/protocol/chain/test_evidence.py::test_observation_slot_equivocation_true_and_false_cases",
         "tests/protocol/chain/test_evidence.py::test_production_128s_checkpoint_equivocation_validates_against_frozen_schema",
         "tests/protocol/chain/test_golden_128s.py::test_fresh_golden_three_block_chain_128s_and_roundtrip_bytes",
         "tests/protocol/chain/test_meta_tamper.py::test_cryptographic_tamper_checks_pass_with_real_verifier",
-        "tests/protocol/chain/test_quorum.py::test_duplicate_signer_counted_once_including_hedged_resign",
         "tests/protocol/chain/test_quorum.py::test_quorum_thresholds_zero_one_two_three",
         "tests/protocol/chain/test_quorum.py::test_wrong_purpose_rejected[APPROVAL]",
         "tests/protocol/chain/test_quorum.py::test_wrong_purpose_rejected[DISPATCH]",
         "tests/protocol/chain/test_quorum.py::test_wrong_purpose_rejected[ROOT_MANDATE]",
         "tests/protocol/chain/test_quorum.py::test_wrong_purpose_rejected[WWAP_ENVELOPE]"
       ],
-      "slow_total_seconds": 9.67
+      "slow_total_seconds": 9.41
     },
     "CONSOLE": {
-      "collected_count": 75,
+      "collected_count": 76,
       "container_count": 1,
-      "fast_total_seconds": 1.41,
-      "measured_total_seconds": 83.72,
+      "fast_total_seconds": 2.41,
+      "measured_total_seconds": 101.38,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/owner_console/test_approval_flows.py::test_decline_client_rebind_never_invokes_cold_device_and_logs_rejection",
@@ -632,10 +578,7 @@
         "tests/protocol/owner_console/test_config_audit_boundaries.py::test_stdout_json_request_logging_and_inbox_digest_lookup",
         "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item1_approve_request_none_card_refused_and_never_signs",
         "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item1_approve_request_without_card_refused_and_never_signs",
-        "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item2_verify_and_build_card_requires_answering_node_id",
-        "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item2_verify_and_build_card_requires_cold_root_key_id",
         "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item3_pages_use_owner_scoped_fetch_without_contacting_foreign_node",
-        "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item3_unscoped_fetch_refuses_foreign_node_answering_first",
         "tests/protocol/owner_console/test_round4_defaults_and_guards.py::test_round4_item4_decline_request_never_reaches_cold_device",
         "tests/protocol/owner_console/test_round5_approval_binding.py::test_round5_end_to_end_all_three_cold_ops_signed_with_approval_binding",
         "tests/protocol/owner_console/test_round5_approval_binding.py::test_round5_reused_code_refused_by_console_and_by_cold_device_when_bypassed",
@@ -646,12 +589,10 @@
         "tests/protocol/owner_console/test_round7_delivery_timeout.py::test_round7_node_that_never_answers_does_not_claim_approved",
         "tests/protocol/owner_console/test_round7_delivery_timeout.py::test_round7_slow_node_approval_succeeds_past_read_timeout",
         "tests/protocol/owner_console/test_round7_delivery_timeout.py::test_round7_slow_policy_update_succeeds_past_read_timeout",
-        "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_all_nodes_unreached_is_not_an_empty_inbox",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_card_fetch_503_is_not_an_empty_inbox",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_discovery_caps_a_node_list_and_forgets_missing_digests",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_discovery_polls_nodes_concurrently",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_filtered_inbox_is_503_when_the_owner_node_is_unreached",
-        "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_genesis_authorization_without_a_ledger_stays_200",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_held_list_does_not_block_the_rest_of_the_inbox",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_listed_digest_is_fetched_from_the_bound_node_only",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_malformed_card_does_not_keep_failing_the_inbox",
@@ -659,8 +600,6 @@
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_malformed_list_does_not_fail_the_inbox[NOT_JSON]",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_no_authorized_node_is_an_empty_inbox",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_partial_outage_names_the_unreached_node_and_keeps_the_rest",
-        "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_pending_provider_does_not_503_when_nodes_are_down",
-        "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_reached_empty_list_stays_the_empty_state",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_repeated_discovery_logs_a_bad_card_once",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_resolved_digest_is_dropped_and_not_refetched",
         "tests/protocol/owner_console/test_round8_inbox_resilience.py::test_round8_stalled_node_does_not_block_healthz_on_the_event_loop",
@@ -681,23 +620,21 @@
         "tests/protocol/owner_console/test_trust_path_findings.py::test_finding_5_foreign_node_refused_and_cannot_shadow_owner_node",
         "tests/protocol/owner_console/test_trust_path_findings.py::test_finding_5_owner_scoped_fetch_asks_only_owner_candidate_nodes",
         "tests/protocol/owner_console/test_trust_path_findings.py::test_finding_5_rebound_standby_node_accepted_and_superseded_node_refused",
-        "tests/protocol/owner_console/test_trust_path_findings.py::test_ruling_14_signed_context_fields_pinned_for_every_approval_kind"
+        "tests/protocol/owner_console/test_trust_path_findings.py::test_ruling_14_signed_context_fields_pinned_for_every_approval_kind",
+        "tests/protocol/owner_console/test_verified_promotion.py::test_promotion_target_verified_before_display"
       ],
-      "slow_total_seconds": 82.31
+      "slow_total_seconds": 98.97
     },
     "CTRL": {
-      "collected_count": 85,
+      "collected_count": 91,
       "container_count": 1,
-      "fast_total_seconds": 0.69,
-      "measured_total_seconds": 7.36,
+      "fast_total_seconds": 1.5,
+      "measured_total_seconds": 14.17,
       "measurement_status": "ok",
       "slow": [
         "tests/scenarios/control/test_actions_and_port.py::test_act1_control_page_strings_stay_exact",
-        "tests/scenarios/control/test_actions_and_port.py::test_clock_buttons_call_port_with_expected_positive_hours",
-        "tests/scenarios/control/test_actions_and_port.py::test_every_post_returns_404_when_controls_are_off",
         "tests/scenarios/control/test_actions_and_port.py::test_fault_injection_and_exit_drill_and_attack_buttons_call_port",
         "tests/scenarios/control/test_actions_and_port.py::test_no_route_or_parameter_moves_clock_backwards",
-        "tests/scenarios/control/test_actions_and_port.py::test_settings_from_env_and_runtime_port_selection",
         "tests/scenarios/control/test_clock_wording.py::test_full_page_clock_post_shows_the_epoch_transition",
         "tests/scenarios/control/test_clock_wording.py::test_full_page_hour_and_hold_limit_notices_name_only_real_milestones",
         "tests/scenarios/control/test_clock_wording.py::test_full_page_plus_24h_after_checkout_shows_epoch_72_to_96",
@@ -714,6 +651,11 @@
         "tests/scenarios/control/test_clock_wording.py::test_non_integer_clock_epochs_fall_back_to_the_generic_notice[from=abc&to=72-abc]",
         "tests/scenarios/control/test_clock_wording.py::test_non_integer_clock_epochs_fall_back_to_the_generic_notice[to=72-None]",
         "tests/scenarios/control/test_clock_wording.py::test_plus_24h_detail_at_checkout_says_the_host_releases_the_hold",
+        "tests/scenarios/control/test_live_drills.py::test_a_missing_result_does_not_leave_a_previous_pass_on_the_card[http-error]",
+        "tests/scenarios/control/test_live_drills.py::test_a_missing_result_does_not_leave_a_previous_pass_on_the_card[malformed]",
+        "tests/scenarios/control/test_live_drills.py::test_a_missing_result_does_not_leave_a_previous_pass_on_the_card[mismatch]",
+        "tests/scenarios/control/test_live_drills.py::test_a_missing_result_does_not_leave_a_previous_pass_on_the_card[timeout]",
+        "tests/scenarios/control/test_live_drills.py::test_all_six_controls_call_only_the_actor_and_display_the_matching_result",
         "tests/scenarios/control/test_security_and_boundaries.py::test_all_responses_use_same_origin_referrer_policy",
         "tests/scenarios/control/test_security_and_boundaries.py::test_form_groups_accept_public_origin_and_refuse_null_or_foreign_origins[/v1/clock/advance-payload0]",
         "tests/scenarios/control/test_security_and_boundaries.py::test_form_groups_accept_public_origin_and_refuse_null_or_foreign_origins[/v1/drills/exit-payload2]",
@@ -729,8 +671,6 @@
         "tests/scenarios/control/test_security_and_boundaries.py::test_posts_without_valid_origin_or_csrf_are_refused[/v1/redteam/rt4-payload6]",
         "tests/scenarios/control/test_security_and_boundaries.py::test_posts_without_valid_origin_or_csrf_are_refused[/v1/redteam/rt5-payload7]",
         "tests/scenarios/control/test_security_and_boundaries.py::test_posts_without_valid_origin_or_csrf_are_refused[/v1/redteam/rt6-payload8]",
-        "tests/scenarios/control/test_tmo05_clock_timeout.py::test_tmo05_control_page_timeout_is_502_and_the_same_click_stays_at_epoch_96",
-        "tests/scenarios/control/test_views_and_states.py::test_renders_all_passed_and_mixed_attack_fixtures",
         "tests/scenarios/control/test_views_and_states.py::test_renders_each_attack_not_run_passed_and_failed[failed-rt1]",
         "tests/scenarios/control/test_views_and_states.py::test_renders_each_attack_not_run_passed_and_failed[failed-rt2]",
         "tests/scenarios/control/test_views_and_states.py::test_renders_each_attack_not_run_passed_and_failed[failed-rt3]",
@@ -750,21 +690,16 @@
         "tests/scenarios/control/test_views_and_states.py::test_renders_each_attack_not_run_passed_and_failed[passed-rt5]",
         "tests/scenarios/control/test_views_and_states.py::test_renders_each_attack_not_run_passed_and_failed[passed-rt6]"
       ],
-      "slow_total_seconds": 6.67
+      "slow_total_seconds": 12.67
     },
     "DEMO": {
-      "collected_count": 8,
+      "collected_count": 10,
       "container_count": 1,
-      "fast_total_seconds": 0.22,
-      "measured_total_seconds": 1.29,
+      "fast_total_seconds": 0.19,
+      "measured_total_seconds": 0.19,
       "measurement_status": "ok",
-      "slow": [
-        "tests/tools/demo/test_demo_stack.py::DemoStackTests::test_demo_drives_managed_pages_and_reaudits_without_reset",
-        "tests/tools/demo/test_demo_stack.py::DemoStackTests::test_live_tests_then_audit_then_probes_and_separate_hooks_off_project",
-        "tests/tools/demo/test_demo_stack.py::DemoStackTests::test_reset_only_removes_own_run_and_refuses_forged_selector",
-        "tests/tools/demo/test_demo_stack.py::DemoStackTests::test_startup_failure_cleans_partial_resources_and_preserves_failure"
-      ],
-      "slow_total_seconds": 1.07
+      "slow": [],
+      "slow_total_seconds": 0
     },
     "DOCS": {
       "collected_count": 50,
@@ -774,6 +709,24 @@
       "measurement_status": "ok",
       "slow": [],
       "slow_total_seconds": 0
+    },
+    "DRILLS": {
+      "collected_count": 12,
+      "container_count": 1,
+      "fast_total_seconds": 0.7,
+      "measured_total_seconds": 51.2,
+      "measurement_status": "ok",
+      "slow": [
+        "tests/protocol/drills/test_checks.py::test_narrow_child_accepted_once_and_payment_access_denied",
+        "tests/protocol/drills/test_checks.py::test_restricted_uses_and_missing_event_yield_no_debt",
+        "tests/protocol/drills/test_checks.py::test_signed_policy_rotation_keeps_earlier_hold_and_stale_status_stops",
+        "tests/protocol/drills/test_checks.py::test_unexpected_gate_verdict_cannot_pass",
+        "tests/protocol/drills/test_checks.py::test_untrusted_source_stays_captured_and_never_reaches_signer",
+        "tests/protocol/drills/test_decisions.py::test_control_pair_matches_golden_journal",
+        "tests/protocol/drills/test_decisions.py::test_watchtower_and_bond_restitution",
+        "tests/protocol/drills/test_decisions.py::test_watchtower_refuses_invalid_observations"
+      ],
+      "slow_total_seconds": 50.5
     },
     "FIX": {
       "collected_count": 85,
@@ -787,7 +740,7 @@
     "GATE": {
       "collected_count": 119,
       "container_count": 1,
-      "fast_total_seconds": 1.02,
+      "fast_total_seconds": 1.36,
       "measured_total_seconds": 16.58,
       "measurement_status": "ok",
       "slow": [
@@ -827,7 +780,6 @@
         "tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[indet_reservation_pending]",
         "tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[indet_watermark_ckpt_mismatch]",
         "tests/protocol/gate/test_gate_matrix.py::test_gate_decision_matrix[indet_watermark_lagging]",
-        "tests/protocol/gate/test_mandates.py::test_grandchild_chain_depth_exhaustion_rejected",
         "tests/protocol/gate/test_properties.py::test_app_terms_mutation_changes_only_term_cid",
         "tests/protocol/gate/test_properties.py::test_narrowing_mandate_never_turns_deny_into_allow",
         "tests/protocol/gate/test_round4_ruling19_and_delegate_key.py::test_cr_mandates_01_root_and_child_mandate_delegate_key_id",
@@ -852,22 +804,17 @@
         "tests/protocol/gate/test_stateless.py::test_recheck_stateless_sign_child_mandate_attenuation_matrix[wide_tool_bindings]",
         "tests/protocol/gate/test_stateless.py::test_recheck_stateless_sign_child_mandate_attenuation_matrix[wide_total_limit_higher]",
         "tests/protocol/gate/test_stateless.py::test_recheck_stateless_sign_child_mandate_attenuation_matrix[wide_total_limit_new_asset]",
-        "tests/protocol/gate/test_stateless.py::test_recheck_stateless_sign_child_mandate_attenuation_matrix[wide_window_epochs]",
-        "tests/protocol/gate/test_trust_path_findings.py::test_finding_02_recheck_gated_send_enforces_links_and_closed_table",
-        "tests/protocol/gate/test_trust_path_findings.py::test_finding_20_unbound_delegate_label_refused_at_child_and_leaf"
+        "tests/protocol/gate/test_stateless.py::test_recheck_stateless_sign_child_mandate_attenuation_matrix[wide_window_epochs]"
       ],
-      "slow_total_seconds": 15.56
+      "slow_total_seconds": 15.22
     },
     "INSPECT": {
-      "collected_count": 104,
+      "collected_count": 106,
       "container_count": 1,
-      "fast_total_seconds": 5.66,
-      "measured_total_seconds": 26.83,
+      "fast_total_seconds": 6.57,
+      "measured_total_seconds": 54.47,
       "measurement_status": "ok",
       "slow": [
-        "tests/protocol/inspector/test_block_and_journal_views.py::test_blocks_list_shows_epoch_op_counts_and_latest_marker",
-        "tests/protocol/inspector/test_block_and_journal_views.py::test_clock_advance_blocks_collapse_into_one_summary_card",
-        "tests/protocol/inspector/test_block_and_journal_views.py::test_earlier_block_stops_scan_early_and_shows_both_hold_opens",
         "tests/protocol/inspector/test_block_and_journal_views.py::test_journal_scan_stays_within_bound",
         "tests/protocol/inspector/test_block_and_journal_views.py::test_release_block_page_lists_hold_release_and_tx_root_note",
         "tests/protocol/inspector/test_block_and_journal_views.py::test_runner_beat5_strings_preserved",
@@ -907,8 +854,9 @@
         "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/app.css]",
         "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/icon.svg]",
         "tests/protocol/inspector/test_pages.py::test_every_page_renders[/static/vendor/htmx.min.js]",
+        "tests/protocol/inspector/test_retirement.py::test_ordinary_outage",
+        "tests/protocol/inspector/test_retirement.py::test_retired_routes",
         "tests/protocol/inspector/test_security.py::test_module_entry_point_exposes_all_cli_settings",
-        "tests/protocol/inspector/test_security.py::test_only_vendored_script_and_no_inline_script",
         "tests/protocol/inspector/test_security.py::test_reads_leave_all_upstream_state_digests_unchanged",
         "tests/protocol/inspector/test_security.py::test_security_headers_on_every_response[/]",
         "tests/protocol/inspector/test_security.py::test_security_headers_on_every_response[/blocks/0]",
@@ -931,13 +879,9 @@
         "tests/protocol/inspector/test_security.py::test_security_headers_on_every_response[/static/app.css]",
         "tests/protocol/inspector/test_security.py::test_security_headers_on_every_response[/static/icon.svg]",
         "tests/protocol/inspector/test_security.py::test_security_headers_on_every_response[/static/vendor/htmx.min.js]",
-        "tests/protocol/inspector/test_verification.py::test_block_page_names_what_each_tamper_check_changes",
-        "tests/protocol/inspector/test_verification.py::test_block_view_reverifies_real_signatures_and_chain_link",
-        "tests/protocol/inspector/test_verification.py::test_body_tamper_says_the_altered_copy_is_rejected",
-        "tests/protocol/inspector/test_verification.py::test_tampered_copy_fails_with_two_signatures_and_names_body_digest",
         "tests/protocol/inspector/test_verification.py::test_vote_profile_markers_for_production_and_test_blocks"
       ],
-      "slow_total_seconds": 21.17
+      "slow_total_seconds": 47.9
     },
     "INTEG": {
       "collected_count": 37,
@@ -949,10 +893,35 @@
       "slow_total_seconds": 0
     },
     "LEDGER": {
-      "collected_count": 123,
+      "collected_count": 125,
       "container_count": 2,
-      "fast_total_seconds": 33.63,
-      "measured_total_seconds": 658.91,
+      "counts_by_file": {
+        "tests/protocol/journal/test_bond.py": 2,
+        "tests/protocol/journal/test_hypothesis.py": 1,
+        "tests/protocol/journal/test_invariants.py": 10,
+        "tests/protocol/journal/test_recheck1_journal_repro.py": 3,
+        "tests/protocol/journal/test_recheck2_money_journal_repro.py": 2,
+        "tests/protocol/journal/test_review1_journal_repro.py": 2,
+        "tests/protocol/journal/test_story.py": 5,
+        "tests/protocol/ledger_service/test_act1_and_replay.py": 3,
+        "tests/protocol/ledger_service/test_act2_royalty.py": 1,
+        "tests/protocol/ledger_service/test_act3_rebind.py": 1,
+        "tests/protocol/ledger_service/test_policy_gate_clock_routes.py": 4,
+        "tests/protocol/ledger_service/test_property_differential.py": 2,
+        "tests/protocol/ledger_service/test_quorum_and_validators.py": 5,
+        "tests/protocol/ledger_service/test_recheck1_repro.py": 15,
+        "tests/protocol/ledger_service/test_recheck2_money_repro.py": 4,
+        "tests/protocol/ledger_service/test_recheck2_repro.py": 14,
+        "tests/protocol/ledger_service/test_recheck3_repro.py": 10,
+        "tests/protocol/ledger_service/test_recheck4_repro.py": 5,
+        "tests/protocol/ledger_service/test_review1_auth_repro.py": 7,
+        "tests/protocol/ledger_service/test_review1_state_quorum_repro.py": 12,
+        "tests/protocol/ledger_service/test_round8_quorum_wait_and_liens.py": 5,
+        "tests/protocol/ledger_service/test_round9_repro.py": 5,
+        "tests/protocol/ledger_service/test_ruling19_evidence_repro.py": 7
+      },
+      "fast_total_seconds": 33.48,
+      "measured_total_seconds": 793.38,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/journal/test_story.py::test_act1",
@@ -961,6 +930,8 @@
         "tests/protocol/journal/test_story.py::test_attack_sixty_days",
         "tests/protocol/ledger_service/test_act1_and_replay.py::test_act1_money_flow_golden_numbers_and_chain_verification",
         "tests/protocol/ledger_service/test_act1_and_replay.py::test_idempotency_replay_posts_nothing_and_conflict_is_409",
+        "tests/protocol/ledger_service/test_act2_royalty.py::test_act2_registered_use_and_one_block_split",
+        "tests/protocol/ledger_service/test_act3_rebind.py::test_act3_rebind_and_resolve_frozen_hold",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_clock_forward_only_and_hook_absent_without_flag",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_policy_update_cas_and_old_epoch_envelope_refused",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_status_route_builds_real_gate_snapshot_and_evaluates_mandate",
@@ -1022,6 +993,7 @@
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_18_await_finality_false_is_durable_immediately",
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_21_bad_validator_reply_and_wrong_slot_vote_do_not_abort_quorum",
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_23_validator_refuses_mismatched_genesis",
+        "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_24_keystore_refuses_loose_mode_and_silent_remint",
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_26_healthy_cluster_records_three_signatures",
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_4_5_restart_sequencer_and_validators_on_existing_data",
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py::test_finding_6_cobatched_duplicate_op_does_not_halt_chain",
@@ -1043,36 +1015,34 @@
         "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_idempotent_pair_registration_and_per_block_writer_fence",
         "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle"
       ],
-      "slow_total_seconds": 625.28
+      "slow_total_seconds": 759.9
     },
     "MONEY": {
       "collected_count": 39,
       "container_count": 1,
-      "fast_total_seconds": 0.31,
+      "fast_total_seconds": 0.69,
       "measured_total_seconds": 2.42,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/money/test_bond_properties.py::test_bond_loss_never_exceeds_frozen_free_cover",
-        "tests/protocol/money/test_bond_properties.py::test_releasing_lien_returns_only_its_live_value",
         "tests/protocol/money/test_demurrage.py::test_index_strictly_decreases",
-        "tests/protocol/money/test_demurrage.py::test_reanchor_separates_payout_from_decay",
         "tests/protocol/money/test_demurrage.py::test_sweep_is_balanced_and_reanchors",
         "tests/protocol/money/test_golden_numbers.py::test_generator_reproduces_committed_json",
         "tests/protocol/money/test_hold_properties.py::test_frozen_slice_settles_around_and_disposes_exactly",
         "tests/protocol/money/test_hold_properties.py::test_settlement_is_balanced_and_never_short",
-        "tests/protocol/money/test_royalty_properties.py::test_allocator_conserves_and_is_order_stable",
-        "tests/protocol/money/test_royalty_properties.py::test_commons_offset_is_never_negative_or_double_counted"
+        "tests/protocol/money/test_royalty_properties.py::test_allocator_conserves_and_is_order_stable"
       ],
-      "slow_total_seconds": 2.11
+      "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 116,
+      "collected_count": 121,
       "container_count": 1,
-      "fast_total_seconds": 28.97,
-      "measured_total_seconds": 397.84,
+      "fast_total_seconds": 30.46,
+      "measured_total_seconds": 465.8,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/node/test_bp01_standby_balances.py::test_bp01_standby_nomad_balances_are_empty",
+        "tests/protocol/node/test_m2_promotion.py::test_published_procedure_needs_validation_and_cold_approval",
         "tests/protocol/node/test_r10_operation_status_scope.py::test_r10_u1_reconcile_ignores_foreign_account_operation_on_inprocess_ledger",
         "tests/protocol/node/test_r11_act1_app_shapes.py::test_r11_act1_app_shapes_end_to_end_reconcile",
         "tests/protocol/node/test_r11_terms_authoring.py::test_r11_cosigned_observation_settles_h1_on_real_ledger",
@@ -1165,9 +1135,10 @@
         "tests/protocol/node/test_standby_reads.py::test_bound_runtime_ledger_404_or_503_stays_unavailable",
         "tests/protocol/node/test_standby_reads.py::test_standby_flag_is_genesis_owner_and_gates_the_balance_read",
         "tests/protocol/node/test_standby_reads.py::test_standby_health_is_ok_until_the_follower_is_paused",
-        "tests/protocol/node/test_standby_reads.py::test_standby_nomad_balances_empty_when_ledger_says_not_found"
+        "tests/protocol/node/test_standby_reads.py::test_standby_nomad_balances_empty_when_ledger_says_not_found",
+        "tests/protocol/node/test_transfer_status.py::test_terminal_payouts_include_both_partial_settlement_and_disposition"
       ],
-      "slow_total_seconds": 368.87
+      "slow_total_seconds": 435.34
     },
     "P1": {
       "collected_count": 21,
@@ -1185,12 +1156,15 @@
     "PROBE": {
       "collected_count": 184,
       "container_count": 1,
-      "fast_total_seconds": 2.76,
-      "measured_total_seconds": 11.08,
+      "fast_total_seconds": 3.04,
+      "measured_total_seconds": 11.09,
       "measurement_status": "ok",
       "slow": [
-        "tests/boundary/stack/test_cli_contracts.py::test_tool_files_parse_as_python_39_and_import_only_standard_library",
-        "tests/boundary/stack/test_hooks_amounts.py::test_incomplete_hook_listener_batch_is_not_a_stub_deferral",
+        "tests/boundary/stack/test_hooks_amounts.py::test_clean_hooks_enabled[hooks.banner-enabled]",
+        "tests/boundary/stack/test_hooks_amounts.py::test_clean_hooks_enabled[hooks.clock-backward]",
+        "tests/boundary/stack/test_hooks_amounts.py::test_clean_hooks_enabled[hooks.clock-journal]",
+        "tests/boundary/stack/test_hooks_amounts.py::test_clean_hooks_enabled[hooks.enabled-auth]",
+        "tests/boundary/stack/test_hooks_amounts.py::test_clean_hooks_enabled[hooks.enabled-network]",
         "tests/boundary/stack/test_hooks_amounts.py::test_invalid_amount_route_syntax_fails[ GET /agent/v1/balances]",
         "tests/boundary/stack/test_hooks_amounts.py::test_invalid_amount_route_syntax_fails[/agent/v1/balances#total]",
         "tests/boundary/stack/test_hooks_amounts.py::test_invalid_amount_route_syntax_fails[/agent/v1/balances?account=maya]",
@@ -1218,7 +1192,6 @@
         "tests/boundary/stack/test_network_listeners.py::test_mesh_reaches_node_api_via_mesh_ip_fails",
         "tests/boundary/stack/test_network_listeners.py::test_multihomed_name_resolving_to_other_network_is_clean",
         "tests/boundary/stack/test_network_listeners.py::test_name_connect_to_undeclared_listener_fails",
-        "tests/boundary/stack/test_network_listeners.py::test_net_snippet_keeps_order_matches_single_checks_and_propagates_worker_failure",
         "tests/boundary/stack/test_network_listeners.py::test_shared_network_name_without_listener_is_clean",
         "tests/boundary/stack/test_network_listeners.py::test_unexpected_dns_answer_fails",
         "tests/boundary/stack/test_signer_pages.py::test_clean_pages[pages.console-write-guards]",
@@ -1226,41 +1199,30 @@
         "tests/boundary/stack/test_signer_pages.py::test_clean_pages[pages.inspector-read-only]",
         "tests/boundary/stack/test_signer_pages.py::test_clean_pages[pages.same-origin]",
         "tests/boundary/stack/test_signer_pages.py::test_clean_pages[pages.security-headers]",
-        "tests/boundary/stack/test_signer_pages.py::test_clean_pages[pages.trusted-content]",
-        "tests/boundary/stack/test_topology.py::test_clean_topology[topology.hardening]",
-        "tests/boundary/stack/test_topology.py::test_clean_topology[topology.memberships]",
-        "tests/boundary/stack/test_topology.py::test_clean_topology[topology.networks]",
-        "tests/boundary/stack/test_topology.py::test_clean_topology[topology.publication]",
-        "tests/boundary/stack/test_topology.py::test_clean_topology[topology.running-set]",
-        "tests/boundary/stack/test_topology.py::test_clean_topology[topology.volumes]"
+        "tests/boundary/stack/test_signer_pages.py::test_clean_pages[pages.trusted-content]"
       ],
-      "slow_total_seconds": 8.32
+      "slow_total_seconds": 8.05
     },
     "RUNNER": {
       "collected_count": 29,
       "container_count": 1,
-      "fast_total_seconds": 0.53,
+      "fast_total_seconds": 0.79,
       "measured_total_seconds": 1.5,
       "measurement_status": "ok",
       "slow": [
-        "tests/scenarios/narrative/test_act1.py::test_quote_refreshes_only_while_waiting[delayed-2-True]",
-        "tests/scenarios/narrative/test_act1.py::test_quote_refreshes_only_while_waiting[waiting-8-False]",
-        "tests/scenarios/narrative/test_act1.py::test_quote_refreshes_only_while_waiting[wrong-amount-2-False]",
-        "tests/scenarios/narrative/test_act1.py::test_release_receipt_requires_real_node_clock_effect",
         "tests/scenarios/narrative/test_act1.py::test_standalone_control_fault_and_clock_to_96h",
         "tests/scenarios/narrative/test_act1.py::test_standalone_guest_book_reconcile_access_checkout_and_receipt",
         "tests/scenarios/narrative/test_act1.py::test_standalone_host_access_observation_and_settlement"
       ],
-      "slow_total_seconds": 0.97
+      "slow_total_seconds": 0.71
     },
     "SIGNER": {
       "collected_count": 42,
       "container_count": 1,
-      "fast_total_seconds": 0.66,
+      "fast_total_seconds": 1.03,
       "measured_total_seconds": 64.25,
       "measurement_status": "ok",
       "slow": [
-        "tests/protocol/signer/test_cold_device.py::test_cold_device_signs_only_allowlisted_cold_purposes",
         "tests/protocol/signer/test_cold_device.py::test_cold_file_modes_and_multi_owner_public_keys",
         "tests/protocol/signer/test_cold_device.py::test_cold_restart_persistence_peer_uid_and_selftest_failure",
         "tests/protocol/signer/test_isolated_signer.py::test_clients_never_import_secret_crypto_or_web_stack",
@@ -1270,7 +1232,6 @@
         "tests/protocol/signer/test_isolated_signer.py::test_selftest_failure_exits_nonzero_before_listening",
         "tests/protocol/signer/test_isolated_signer.py::test_wwap_and_adjudicator_signatures_verify_with_public",
         "tests/protocol/signer/test_round4_gated_send.py::test_round4_chain_rooted_in_caller_supplied_key_refused",
-        "tests/protocol/signer/test_round4_gated_send.py::test_round4_gated_send_happy_path_and_audit_accounting",
         "tests/protocol/signer/test_round4_gated_send.py::test_round4_leaf_delegate_key_binding_and_genesis_label_fallback",
         "tests/protocol/signer/test_round4_gated_send.py::test_round4_ledger_audience_must_match_genesis_issuer",
         "tests/protocol/signer/test_round4_gated_send.py::test_round4_standby_runtime_pin_on_rebind",
@@ -1278,135 +1239,123 @@
         "tests/protocol/signer/test_round5_findings.py::test_item4_finding22_cold_device_approval_code_binding_and_single_use",
         "tests/protocol/signer/test_round6_frozen_extensions.py::test_round6_cold_device_client_imports_no_daemon_and_no_oqs",
         "tests/protocol/signer/test_round6_frozen_extensions.py::test_round6_frozen_validator_rejects_malformed_binding_and_oversized_chain",
-        "tests/protocol/signer/test_round7_ledger_audience.py::test_round7_ruling19_observe_statement_audience_ledger_vs_counterparty",
         "tests/protocol/signer/test_trust_path_findings.py::test_finding_10_procedures_promotion_verifies_subject_and_console_context",
         "tests/protocol/signer/test_trust_path_findings.py::test_finding_3_caller_asserted_epoch_and_amount_not_used_in_decision",
         "tests/protocol/signer/test_trust_path_findings.py::test_finding_6_lazy_genesis_pinning_and_wrong_genesis_refusal",
         "tests/protocol/signer/test_trust_path_findings.py::test_finding_6_signer_refuses_start_without_pin_or_genesis_path"
       ],
-      "slow_total_seconds": 63.59
+      "slow_total_seconds": 63.22
     },
     "SPINE": {
       "collected_count": 48,
       "container_count": 1,
-      "fast_total_seconds": 1.0,
+      "fast_total_seconds": 2.65,
       "measured_total_seconds": 10.71,
       "measurement_status": "ok",
       "slow": [
-        "tests/protocol/spine/test_bom.py::test_build_and_verify_answer_manifest",
-        "tests/protocol/spine/test_bom.py::test_manifest_digest_tampering_is_rejected",
         "tests/protocol/spine/test_bom.py::test_published_procedure_has_integer_contributor_weights",
         "tests/protocol/spine/test_bom.py::test_verification_uses_status_at_declared_position",
-        "tests/protocol/spine/test_bom.py::test_verify_catches_changed_digest",
-        "tests/protocol/spine/test_bom.py::test_verify_catches_missing_revision",
-        "tests/protocol/spine/test_bom.py::test_verify_catches_stale_status",
-        "tests/protocol/spine/test_chain.py::test_chain_detects_reordered_pair",
-        "tests/protocol/spine/test_chain.py::test_export_honours_event_range",
-        "tests/protocol/spine/test_chain.py::test_replay_reproduces_heads_and_chain",
         "tests/protocol/spine/test_store.py::test_compare_and_set_conflict_leaves_second_source_uncommitted",
-        "tests/protocol/spine/test_store.py::test_forged_or_wrong_key_adjudicator_is_rejected[forged-signature]",
-        "tests/protocol/spine/test_store.py::test_forged_or_wrong_key_adjudicator_is_rejected[wrong-key]",
         "tests/protocol/spine/test_store.py::test_head_advance_supersedes_old_revision",
         "tests/protocol/spine/test_store.py::test_procedures_with_real_cold_root_approval",
-        "tests/protocol/spine/test_store.py::test_signed_rejection_is_derived_from_events",
-        "tests/protocol/spine/test_store.py::test_valid_promotion_and_queries",
-        "tests/protocol/spine/test_trust_path.py::test_finding_12_import_refuses_promotion_without_decision",
         "tests/protocol/spine/test_trust_path.py::test_finding_12_import_replays_and_requires_procedure_approval",
         "tests/protocol/spine/test_trust_path.py::test_finding_13_console_approval_is_accepted_and_consumed_once",
         "tests/protocol/spine/test_trust_path.py::test_finding_14_signed_rejection_does_not_compare_stale_head",
-        "tests/protocol/spine/test_trust_path.py::test_finding_14_stale_head_records_conflict_and_allows_new_request",
         "tests/protocol/spine/test_trust_path.py::test_finding_15_approval_expiry_uses_ledger_epoch",
-        "tests/protocol/spine/test_trust_path.py::test_finding_15_decision_window_uses_ledger_epoch",
-        "tests/protocol/spine/test_trust_path.py::test_finding_16_import_resolves_snapshot_for_each_decision_epoch",
-        "tests/protocol/spine/test_trust_path.py::test_finding_23_procedure_bom_requires_promoted_procedure",
-        "tests/protocol/spine/test_trust_path.py::test_finding_24_chain_head_and_truncated_signed_tail",
-        "tests/protocol/spine/test_trust_path.py::test_finding_24_chain_verification_detects_head_edit"
+        "tests/protocol/spine/test_trust_path.py::test_finding_16_import_resolves_snapshot_for_each_decision_epoch"
       ],
-      "slow_total_seconds": 9.71
+      "slow_total_seconds": 8.06
     },
     "TIER": {
-      "collected_count": 34,
+      "collected_count": 38,
       "container_count": 1,
-      "fast_total_seconds": 0.01,
-      "measured_total_seconds": 0.01,
+      "fast_total_seconds": 0.04,
+      "measured_total_seconds": 16.52,
       "measurement_status": "ok",
-      "slow": [],
-      "slow_total_seconds": 0
+      "slow": [
+        "tests/tools/tiers/test_test_all.py::test_single_pass_deselects_only_exact_ids",
+        "tests/tools/tiers/test_test_all.py::test_stale_plan_stops_before_any_test_runs[record0]",
+        "tests/tools/tiers/test_test_all.py::test_stale_plan_stops_before_any_test_runs[record1]"
+      ],
+      "slow_total_seconds": 16.48
     },
     "WWAP": {
       "collected_count": 61,
       "container_count": 1,
-      "fast_total_seconds": 0.58,
+      "fast_total_seconds": 0.67,
       "measured_total_seconds": 1.47,
       "measurement_status": "ok",
       "slow": [
-        "tests/protocol/wwap/test_envelope.py::test_every_leaf_tamper_is_rejected",
         "tests/protocol/wwap/test_envelope.py::test_happy_path_allows_once",
         "tests/protocol/wwap/test_operation.py::test_no_sequence_leaves_an_undeclared_stage"
       ],
-      "slow_total_seconds": 0.89
+      "slow_total_seconds": 0.8
     },
     "Y1": {
-      "collected_count": 23,
+      "collected_count": 36,
       "container_count": 1,
-      "fast_total_seconds": 0.8,
-      "measured_total_seconds": 0.8,
+      "fast_total_seconds": 1.35,
+      "measured_total_seconds": 1.98,
       "measurement_status": "ok",
-      "slow": [],
-      "slow_total_seconds": 0
+      "slow": [
+        "tests/verify2/test_checkpoints.py::Checkpoints::test_detect_reordering_and_missing_link",
+        "tests/verify2/test_checkpoints.py::Checkpoints::test_production_chain"
+      ],
+      "slow_total_seconds": 0.63
     }
   },
-  "predicted_fast_seconds": 39.993992,
+  "predicted_fast_seconds": 39.996996,
   "predicted_slots": [
     {
-      "load_seconds": 39.944664,
+      "load_seconds": 39.993498,
       "packages": [
         "LEDGER",
+        "SIGNER",
+        "DRILLS",
         "DEMO",
+        "FIX"
+      ]
+    },
+    {
+      "load_seconds": 39.543498,
+      "packages": [
+        "NODE",
+        "0D",
+        "GATE",
+        "BOOT",
+        "MONEY",
         "TIER"
       ]
     },
     {
-      "load_seconds": 38.64583,
+      "load_seconds": 39.56583,
       "packages": [
-        "NODE",
+        "A3",
+        "A1",
+        "A2",
+        "PROBE",
+        "CONSOLE",
+        "A4",
         "Y1",
-        "SIGNER",
         "RUNNER",
+        "WWAP",
         "DOCS"
       ]
     },
     {
-      "load_seconds": 39.993992,
+      "load_seconds": 39.996996,
       "packages": [
         "0C",
-        "CHAIN",
-        "A3",
-        "PROBE",
-        "CONSOLE",
-        "GATE",
-        "0D",
-        "BOOT",
-        "A4",
-        "MONEY",
-        "AUDIT",
-        "INTEG"
-      ]
-    },
-    {
-      "load_seconds": 39.163992,
-      "packages": [
         "INSPECT",
         "0S",
-        "A1",
-        "A2",
-        "P1",
-        "0B",
+        "CHAIN",
         "SPINE",
+        "P1",
         "CTRL",
-        "WWAP",
+        "0B",
         "ACC",
-        "FIX"
+        "AUDIT",
+        "INTEG"
       ]
     }
   ],

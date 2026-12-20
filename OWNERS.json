@@ -282,6 +282,7 @@
       "owns": [
         "scripts/run_demo.py",
         "tools/demo_stack.py",
+        "tools/mobile_audit.cjs",
         "tests/tools/demo/"
       ],
       "checks": [
@@ -293,19 +294,38 @@
         }
       ]
     },
+    "DRILLS": {
+      "title": "Local policy checks and observation evidence",
+      "plane": "protocol",
+      "owns": [
+        "protocol/wwaa_services/drills/",
+        "protocol/wwaa_services/watchtower/",
+        "tests/protocol/drills/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": ["protocol", "tests/protocol/drills", "tests/fixtures/contract/golden_numbers.json"],
+          "pythonpath": ["protocol", "."],
+          "pytest": ["tests/protocol/drills"]
+        }
+      ]
+    },
     "AUDIT": {
-      "title": "Read-only Act 1 evidence collection and offline verification",
+      "title": "Read-only story evidence collection and offline verification",
       "plane": "test",
       "owns": [
         "tools/act1_audit.py",
+        "tools/story_audit.py",
+        "tests/protocol/story_audit/",
         "tests/protocol/act1_audit/"
       ],
       "checks": [
         {
           "image": "protocol-test",
-          "mounts": ["tools", "protocol", "tests/protocol/act1_audit", "tests/fixtures/contract", "tests/protocol/chain/fixtures"],
+          "mounts": ["tools", "protocol", "tests/protocol/act1_audit", "tests/protocol/story_audit", "tests/fixtures/contract", "tests/protocol/chain/fixtures"],
           "pythonpath": ["protocol", "."],
-          "pytest": ["tests/protocol/act1_audit"]
+          "pytest": ["tests/protocol/act1_audit", "tests/protocol/story_audit"]
         }
       ]
     },
@@ -437,6 +457,7 @@
         "TRADEMARKS.md",
         "docs/register/",
         "docs/design/ACT1-MOBILE.md",
+        "docs/design/DELIVERY.md",
         "tools/docs_check.py",
         "tests/docs/",
         "mk/DOCS.mk"
@@ -864,6 +885,7 @@
         "tools/test_all.py",
         "tools/tier_measure.py",
         "tools/tier_plan.py",
+        "tools/tier_pytest.py",
         "tests/tiers.json",
         "tests/tools/tiers/",
         "mk/TIER.mk",
