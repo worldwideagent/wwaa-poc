@@ -38,6 +38,12 @@ CREATE INDEX IF NOT EXISTS idx_operations_op_id ON operations(operation_id);
 CREATE INDEX IF NOT EXISTS idx_operations_idem ON operations(idem_store_key);
 CREATE INDEX IF NOT EXISTS idx_operations_rec_dig ON operations(record_digest_key);
 
+CREATE TABLE IF NOT EXISTS royalty_allocations (
+    use_receipt_digest TEXT PRIMARY KEY,
+    allocation_digest TEXT NOT NULL,
+    allocation_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS policy_updates (
     idempotency_key TEXT PRIMARY KEY,
     body_digest TEXT NOT NULL,
@@ -350,6 +356,16 @@ class SequencerStore:
                     ),
                 )
             for op_rec in op_records:
+                allocation = op_rec.get("allocation")
+                if allocation is not None:
+                    self._conn.execute(
+                        "INSERT INTO royalty_allocations VALUES (?, ?, ?)",
+                        (
+                            allocation["use_receipt_digest"],
+                            op_rec["response"]["receipt"]["allocation_digest"],
+                            json.dumps(allocation, sort_keys=True),
+                        ),
+                    )
                 self._conn.execute(
                     """
                     INSERT OR REPLACE INTO operations (
@@ -441,6 +457,13 @@ class SequencerStore:
             raise
 
     # -- Metadata & non-block operation records ------------------------------
+
+    def get_royalty_allocation(self, use_receipt_digest: str) -> tuple[str, dict[str, Any]] | None:
+        row = self._conn.execute(
+            "SELECT allocation_digest, allocation_json FROM royalty_allocations WHERE use_receipt_digest=?",
+            (use_receipt_digest,),
+        ).fetchone()
+        return (row[0], json.loads(row[1])) if row is not None else None
 
     def load_metadata(self) -> dict[str, Any] | None:
         row = self._conn.execute("SELECT meta_json FROM replica_meta WHERE singleton = 1").fetchone()

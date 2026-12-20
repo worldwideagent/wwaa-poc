@@ -88,12 +88,15 @@ from wwaa_services.ledger_node.contract import (
     MerkleProofView,
     PolicyUpdateRequest,
     PolicyUpdateResponse,
+    RightsRecordResponse,
+    RoyaltyAllocationResponse,
     SequencerHealthResponse,
     ValidatorClient,
     ValidatorFinalRequest,
     ValidatorProposalRequest,
     create_sequencer_app,
 )
+from wwaa_services.ledger_node.rights import build_allocation
 from wwaa_services.ledger_node.sequencer.store import SequencerStore, StoredPendingProposal
 from wwaa_services.ledger_node.sequencer.translation import (
     PlannedTx,
@@ -1008,12 +1011,17 @@ class SequencerService:
                 leaf_idx = int(item["primary_leaf_index"])
                 proof = inclusion_proof(all_leaves, leaf_idx)
                 proof_view = MerkleProofView.model_validate(proof.to_dict())
+                allocation = item.get("allocation")
+                allocation_digest = (
+                    digest_text(record_digest("royalty.allocation", allocation))
+                    if allocation is not None else item["primary_tx_digest"]
+                )
                 receipt = validate(
                     "vouch.receipt",
                     {
                         "schema": "wwaa-poc/vouch.receipt/1",
                         "accepted_contract_digest": item["contract_digest"],
-                        "allocation_digest": item["primary_tx_digest"],
+                        "allocation_digest": allocation_digest,
                         "status": "ACCEPTED",
                         "finality_basis": finalized.body_digest,
                     },
@@ -1042,6 +1050,7 @@ class SequencerService:
                         "envelope_digest": item["envelope_digest"],
                         "status": "FINAL",
                         "response": resp.model_dump(mode="json"),
+                        "allocation": allocation,
                     }
                 )
 
@@ -1688,6 +1697,7 @@ class SequencerService:
 
                         op_wire: list[dict[str, Any]] = []
                         op_jrows: list[dict[str, Any]] = []
+                        allocation = None
                         for ptx in plan.transactions:
                             res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
                             if res.replayed:
@@ -1696,6 +1706,21 @@ class SequencerService:
                                     f"duplicate transaction {ptx.tx_header['tx_id']!r} in batch",
                                 )
                             wire = build_wire_tx(ptx.tx_header, res)
+                            if plan.use_receipt_digest is not None:
+                                # Only the single HOLD_SETTLE consuming a signed
+                                # use has an allocation. It stays in the pending
+                                # bundle until the checkpoint reaches quorum.
+                                use = snap_m.use_receipts[plan.use_receipt_digest]
+                                policy = snap_m.royalty_policies[use["royalty_policy_digest"]]
+                                assert ptx.supplement is not None and plan.term_cid is not None
+                                allocation = build_allocation(
+                                    policy=policy,
+                                    use_receipt=use,
+                                    fee=ptx.supplement["fee"],
+                                    term_cid=plan.term_cid,
+                                    checkpoint_seq=next_seq,
+                                    commons_net=res.effects["commons_fee"],
+                                )
                             leaf_idx = snap_m.append_history_leaf(wire)
                             tx_dig = digest_text(record_digest("ledger.transaction", wire))
                             l_hash = digest_text(hash_leaf(canonical_leaf_bytes(wire)))
@@ -1862,6 +1887,7 @@ class SequencerService:
                             "primary_tx_digest": op_jrows[0]["tx_digest"],
                             "primary_leaf_index": op_jrows[0]["leaf_index"],
                             "contract_digest": contract_digest,
+                            "allocation": allocation,
                         }
                     )
                     staged_ops_by_store[t.store_key] = (
@@ -3040,6 +3066,34 @@ class SequencerService:
                 checkpoint_seq=format_index(seq),
                 accounts=rows,
             )
+
+    def get_rights_record(self, record_digest: str) -> RightsRecordResponse:
+        with self._state_lock, self._guard_storage_read("rights record read"):
+            # Only _meta has passed quorum and the atomic metadata commit.
+            row = self._meta.rights_records.get(record_digest)
+            if row is None:
+                raise LedgerProblemError.not_found("no such finalised rights record")
+            if row["type"] == "royalty_policy":
+                body = self._meta.royalty_policies[record_digest]
+            elif row["type"] == "rights.use_receipt":
+                body = self._meta.use_receipts[record_digest]
+            else:
+                body = row["body"]
+            return RightsRecordResponse(
+                record_digest=record_digest,
+                record_type=row["type"],
+                body=copy.deepcopy(body),
+                key_id=row["key_id"],
+                account_id=row["account_id"],
+            )
+
+    def get_royalty_allocation(self, use_receipt_digest: str) -> RoyaltyAllocationResponse:
+        with self._state_lock, self._guard_storage_read("royalty allocation read"):
+            row = self._store.get_royalty_allocation(use_receipt_digest)
+            if row is None:
+                raise LedgerProblemError.not_found("no finalised allocation for this receipt")
+            allocation_digest, allocation = row
+            return RoyaltyAllocationResponse(allocation_digest=allocation_digest, allocation=allocation)
 
     def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
         with self._state_lock, self._guard_storage_read("ledger hold read"):

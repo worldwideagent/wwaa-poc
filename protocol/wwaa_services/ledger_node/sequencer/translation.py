@@ -483,6 +483,7 @@ class ReplicaMetadata:
     verified_observations: dict[str, VerifiedObservationRecord] = field(default_factory=dict)
     consumed_observations: set[str] = field(default_factory=set)
     royalty_policies: dict[str, dict[str, Any]] = field(default_factory=dict)
+    rights_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     use_receipts: dict[str, dict[str, Any]] = field(default_factory=dict)
     used_utilization_events: set[str] = field(default_factory=set)
     rights_fee_charged_holds: set[str] = field(default_factory=set)
@@ -538,6 +539,7 @@ class ReplicaMetadata:
             verified_observations=dict(self.verified_observations),
             consumed_observations=set(self.consumed_observations),
             royalty_policies=copy.deepcopy(self.royalty_policies),
+            rights_records=copy.deepcopy(self.rights_records),
             use_receipts=copy.deepcopy(self.use_receipts),
             used_utilization_events=set(self.used_utilization_events),
             rights_fee_charged_holds=set(self.rights_fee_charged_holds),
@@ -592,6 +594,9 @@ class ReplicaMetadata:
             "decision_holds": self.decision_holds,
             "nonces": sorted([kid, nonce] for kid, nonce in self.nonces),
         }
+        # Preserve the existing checkpoint preimage until the first publication.
+        if self.rights_records:
+            doc["rights_records"] = self.rights_records
         return digest_text(digest(tag_for("ledger.substate.root"), dumps(doc)))
 
     def nonce_store(self) -> NonceStore:
@@ -635,6 +640,7 @@ class ReplicaMetadata:
             },
             "consumed_observations": sorted(self.consumed_observations),
             "royalty_policies": copy.deepcopy(self.royalty_policies),
+            "rights_records": copy.deepcopy(self.rights_records),
             "use_receipts": copy.deepcopy(self.use_receipts),
             "used_utilization_events": sorted(self.used_utilization_events),
             "rights_fee_charged_holds": sorted(self.rights_fee_charged_holds),
@@ -668,6 +674,7 @@ class ReplicaMetadata:
             },
             consumed_observations=set(data.get("consumed_observations", ())),
             royalty_policies=copy.deepcopy(dict(data["royalty_policies"])),
+            rights_records=copy.deepcopy(dict(data.get("rights_records", {}))),
             use_receipts=copy.deepcopy(dict(data["use_receipts"])),
             used_utilization_events=set(data["used_utilization_events"]),
             rights_fee_charged_holds=set(data.get("rights_fee_charged_holds", ())),
@@ -876,6 +883,7 @@ def _find_unused_rights_split(
     meta: ReplicaMetadata,
     *,
     consume: bool,
+    measurements_digest: str | None = None,
 ) -> tuple[bool, dict[str, Any] | None]:
     """Resolve rights dependency split in canonical receipt-digest order (R3/R10).
 
@@ -895,15 +903,33 @@ def _find_unused_rights_split(
     rpol_digest = str(dep["royalty_policy_digest"])
     bom_digest = str(dep["bom_revision_digest"])
     policy = meta.royalty_policies.get(rpol_digest)
-    if policy is None:
+    if (policy is None or policy["license_digest"] != dep["license_digest"]
+            or policy["bom_revision_digest"] != bom_digest or dep["payer_account_id"] != pinned.payer_id):
         return False, None
     # R3: scan receipts in deterministic digest order, skipping already-consumed events.
-    for _rec_digest, receipt in sorted(meta.use_receipts.items(), key=lambda kv: kv[0]):
+    for rec_digest, receipt in sorted(meta.use_receipts.items()):
         if (
             receipt["royalty_policy_digest"] == rpol_digest
             and receipt["bom_revision_digest"] == bom_digest
         ):
             util_id = str(receipt["utilization_event_digest"])
+            if "asset_id" in policy:
+                # Only this exact use, not another customer's unused receipt
+                # for the same procedure, can satisfy the observation.
+                event = meta.rights_records.get(util_id, {}).get("body")
+                if not event or event["schema"] != "wwaa-poc/rights.utilization_event/1":
+                    continue
+                result = meta.rights_records.get(event["result_digest"], {}).get("body")
+                if not result or result["schema"] != "wwaa-poc/completion.attestation/1":
+                    continue
+                if (event["actor_authority_id"] != pinned.payee_id
+                        or result["predicate_digest"] != pinned.terms["completion_predicate_digest"]
+                        or result["inputs_digest"] != pinned.term_cid):
+                    continue
+                # An automatic default lacks an observation. Explicit checkout
+                # additionally requires both parties to name this use receipt.
+                if measurements_digest is not None and measurements_digest != rec_digest:
+                    continue
             if util_id not in meta.used_utilization_events:
                 if consume:
                     meta.used_utilization_events.add(util_id)
@@ -2214,6 +2240,172 @@ def _validate_royalty_policy_weights(policy: Mapping[str, Any]) -> None:
         ) from exc
 
 
+def _consultation_fee(
+    genesis: Genesis,
+    policy: Mapping[str, Any],
+    signer_id: str,
+    licence: Mapping[str, Any],
+    grant: Mapping[str, Any],
+) -> str:
+    """Resolve the tariff from the upstream payees' signed genesis acceptances."""
+    if (policy.get("asset_id") != genesis.ledger.asset_id or policy.get("exponent") != genesis.ledger.exponent
+            or not any(
+                proc.procedure_digest == licence["resource_digest"]
+                and proc.bom_revision_digest == policy["bom_revision_digest"]
+                for proc in genesis.seeded_procedures_for_account(signer_id)
+            )):
+        raise TranslationRejected(ReasonCode.PAYLOAD_DIGEST_MISMATCH, "incorrect licence, BOM or asset")
+    # One leg per leaf and at most one extra collector leg.
+    if len(policy["fee_split"]) + len(policy["pool_split"]) > 64:
+        raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "allocation would exceed the leg limit")
+
+    def weights(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, int]]:
+        # Order resolves largest-remainder ties. Display labels have no effect.
+        return [(row["payee_account_id"], row["basis_points"]) for row in rows]
+
+    payees = {row["payee_account_id"] for row in policy["pool_split"]}
+    acceptances: dict[tuple[str, str], set[str]] = {}
+    for acceptance in genesis.initial_acceptances:
+        ref = acceptance.royalty_policy_ref
+        if (acceptance.signed and ref["publisher_account_id"] == signer_id
+                and ref["pool_account_id"] == policy["pool_account_id"]
+                and ref["cascade"] == policy["cascade"]
+                and weights(ref["fee_split"]) == weights(policy["fee_split"])
+                and weights(ref["pool_split"]) == weights(policy["pool_split"])
+                and set(ref["granted_actions"]) == set(grant["allowed_actions"])
+                and set(ref["denied_rights"]) == set(grant["denied_actions"])):
+            key = (ref["policy_id"], ref["fee_amount"])
+            acceptances.setdefault(key, set()).add(acceptance.account_id)
+    fees = {fee for (_, fee), accounts in acceptances.items() if payees <= accounts}
+    if len(fees) != 1:
+        raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "no unique accepted royalty tariff")
+    return fees.pop()
+
+
+def _register_rights_record(
+    env_type: str,
+    payload: Mapping[str, Any],
+    signer_id: str,
+    signing_key_id: str,
+    genesis: Genesis,
+    meta: ReplicaMetadata,
+) -> None:
+    """Admit a signed zero-posting record on every replica (rulings 12 and 14).
+
+    Each reference resolves by its typed record digest *and* the publisher's
+    delegate key. The digest alone names the body, not who signed it.
+    """
+    record_id = digest_text(record_digest(env_type, dict(payload)))
+    identity = {"type": env_type, "key_id": signing_key_id, "account_id": signer_id}
+    stored = meta.rights_records.get(record_id)
+    if stored and stored["key_id"] != signing_key_id:
+        raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "cannot change a registered publisher")
+
+    def resolve(kind: str, ref: str) -> dict[str, Any]:
+        prior = meta.rights_records.get(ref)
+        if not prior or prior["type"] != kind:
+            raise TranslationRejected(ReasonCode.ROYALTY_NO_UTILIZATION_EVENT, f"missing signed {kind}")
+        if prior["key_id"] != signing_key_id:
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "incorrect publisher signing key")
+        return prior["body"]
+
+    if env_type == "rights.grant":
+        if not any(p.procedure_digest == payload["resource_digest"]
+                   for p in genesis.seeded_procedures_for_account(signer_id)):
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "grant is not for the publisher's procedure")
+        if (not payload["consult_only"] or payload["allowed_actions"] != [ActionKind.CONSULT_EXECUTE.value]
+                or ActionKind.CONSULT_EXECUTE.value in payload["denied_actions"]
+                or payload["requires_consented_quote"] or payload["consented_quote_digest"] is not None):
+            raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "expected a consultation-only grant")
+    elif env_type == "rights.license":
+        if payload["issuer_authority_id"] != signer_id:
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "incorrect licence issuer")
+        grant = resolve("rights.grant", payload["grant_digest"])
+        if not payload["consult_only"] or payload["resource_digest"] != grant["resource_digest"]:
+            raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "licence does not match grant")
+    elif env_type == "royalty_policy":
+        _validate_royalty_policy_weights(payload)
+        # Original unscoped policies remain valid for independent fee lines.
+        # Omitting the asset cannot downgrade a seeded module, pool or licence.
+        licensed = (
+            "asset_id" in payload or payload["license_digest"] in meta.rights_records
+            or any(a.royalty_policy_ref["pool_account_id"] == payload["pool_account_id"]
+                   for a in genesis.initial_acceptances)
+            or any(p.bom_revision_digest == payload["bom_revision_digest"]
+                   for a in genesis.accounts.values() for p in a.seeded_procedures)
+        )
+        fee = None
+        if licensed:
+            licence = resolve("rights.license", payload["license_digest"])
+            grant = resolve("rights.grant", licence["grant_digest"])
+            fee = _consultation_fee(genesis, payload, signer_id, licence, grant)
+        meta.royalty_policies[record_id] = copy.deepcopy(dict(payload))
+        meta.rights_records[record_id] = {**identity, "fee": fee}
+        return
+    elif env_type == "completion.attestation":
+        if payload["authority_id"] != signer_id or not any(
+            proc.procedure_digest == payload["procedure_digest"]
+            for proc in genesis.seeded_procedures_for_account(signer_id)
+        ):
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "incorrect evaluation authority")
+        if payload["result"] != "SATISFIED":
+            raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "a failed evaluation cannot earn a fee")
+        pinned = meta.pinned_terms.get(payload["inputs_digest"])
+        if (pinned is None or not pinned.terms["rights_dependencies"]
+                or pinned.terms["completion_predicate_digest"] != payload["predicate_digest"]):
+            raise TranslationRejected(ReasonCode.TERM_CID_MISMATCH, "evaluation does not match pinned terms")
+        dep = pinned.terms["rights_dependencies"][0]
+        licence = resolve("rights.license", dep["license_digest"])
+        if licence["resource_digest"] != payload["procedure_digest"]:
+            raise TranslationRejected(ReasonCode.PAYLOAD_DIGEST_MISMATCH, "incorrect licensed procedure")
+    elif env_type == "rights.utilization_event":
+        licence = resolve("rights.license", payload["license_digest"])
+        result = resolve("completion.attestation", payload["result_digest"])
+        if (payload["grant_digest"] != licence["grant_digest"]
+                or payload["resource_digest"] != licence["resource_digest"]
+                or payload["resource_digest"] != result["procedure_digest"]):
+            raise TranslationRejected(ReasonCode.PAYLOAD_DIGEST_MISMATCH, "event and licensed result differ")
+        if payload["action_kind"] != ActionKind.CONSULT_EXECUTE.value or payload["quantity"] != "1":
+            raise TranslationRejected(ReasonCode.GRANT_RESTRICTED, "expected one licensed consultation")
+        if any(r["type"] == env_type and r["body"]["event_id"] == payload["event_id"]
+               for r in meta.rights_records.values()):
+            raise TranslationRejected(ReasonCode.NONCE_REPLAY, "utilization event already registered")
+        pinned = meta.pinned_terms[result["inputs_digest"]]
+        if (pinned.payee_id != payload["actor_authority_id"]
+                or pinned.terms["rights_dependencies"][0]["license_digest"] != payload["license_digest"]):
+            raise TranslationRejected(ReasonCode.TERM_CID_MISMATCH, "event does not match hold terms")
+    elif env_type == "rights.use_receipt":
+        policy_id = payload["royalty_policy_digest"]
+        policy = meta.royalty_policies.get(policy_id)
+        authority = meta.rights_records.get(policy_id)
+        if policy is None or authority is None:
+            raise TranslationRejected(ReasonCode.ROYALTY_NO_UTILIZATION_EVENT, "missing registered policy")
+        if authority["key_id"] != signing_key_id:
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "incorrect receipt signer")
+        if policy["bom_revision_digest"] != payload["bom_revision_digest"] or payload["quantity"] != "1":
+            raise TranslationRejected(ReasonCode.PAYLOAD_DIGEST_MISMATCH, "incorrect receipt BOM or quantity")
+        event_digest = payload["utilization_event_digest"]
+        if "asset_id" in policy or event_digest in meta.rights_records:
+            event = resolve("rights.utilization_event", event_digest)
+            if (policy["license_digest"] != event["license_digest"]
+                    or payload["usage_policy_digest"] != event["grant_digest"]
+                    or payload["result_digest"] != event["result_digest"]):
+                raise TranslationRejected(ReasonCode.PAYLOAD_DIGEST_MISMATCH, "receipt does not match event")
+            result = resolve("completion.attestation", payload["result_digest"])
+            pinned = meta.pinned_terms[result["inputs_digest"]]
+            if pinned.terms["rights_dependencies"][0]["royalty_policy_digest"] != policy_id:
+                raise TranslationRejected(ReasonCode.TERM_CID_MISMATCH, "receipt does not match hold policy")
+        if any(r["utilization_event_digest"] == event_digest for r in meta.use_receipts.values()):
+            raise TranslationRejected(ReasonCode.NONCE_REPLAY, "utilization event already receipted")
+        meta.use_receipts[record_id] = copy.deepcopy(dict(payload))
+        meta.rights_records[record_id] = identity
+        return
+    else:
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, "unsupported rights record")
+
+    meta.rights_records[record_id] = {**identity, "body": copy.deepcopy(dict(payload))}
+
+
 def _mandate_storage_key(account_id: str, mandate_digest: str) -> str:
     """Account-scoped storage key for registered mandates (Ruling 18 R4)."""
     return f"{account_id}:{mandate_digest}"
@@ -2332,6 +2524,20 @@ class EnvelopePlan:
     extra_envelopes: tuple[dict[str, Any], ...] = ()
     term_cid: str | None = None
     hold_ids: tuple[str, ...] = ()
+    use_receipt_digest: str | None = None
+
+
+def _settled_use(
+    pinned: PinnedTermsRecord,
+    meta: ReplicaMetadata,
+    supplement: Mapping[str, Any] | None,
+    measurements_digest: str,
+) -> str | None:
+    if supplement is None:
+        return None
+    dep = pinned.terms["rights_dependencies"][0]
+    policy = meta.royalty_policies[dep["royalty_policy_digest"]]
+    return measurements_digest if "asset_id" in policy else None
 
 
 def _plan_evidence_hold_settle(
@@ -2488,8 +2694,11 @@ def _plan_evidence_hold_settle(
         )
 
     # Dry-run rights dependency check BEFORE recording any nonce.
+    measurements_digest = statement["measurements_digest"]
     if hold_id not in meta.rights_fee_charged_holds:
-        rights_ok, _ = _find_unused_rights_split(pinned, meta, consume=False)
+        rights_ok, _ = _find_unused_rights_split(
+            pinned, meta, consume=False, measurements_digest=measurements_digest
+        )
         if not rights_ok:
             raise TranslationRejected(
                 ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
@@ -2517,7 +2726,9 @@ def _plan_evidence_hold_settle(
     if hold_id in meta.rights_fee_charged_holds:
         supplement = None
     else:
-        rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+        rights_ok, supplement = _find_unused_rights_split(
+            pinned, meta, consume=True, measurements_digest=measurements_digest
+        )
         if not rights_ok:  # pragma: no cover - verified by dry-run above
             raise TranslationRejected(
                 ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
@@ -2563,6 +2774,7 @@ def _plan_evidence_hold_settle(
         extra_envelopes=(evidence_env,),
         term_cid=pinned.term_cid,
         hold_ids=(hold_id,),
+        use_receipt_digest=_settled_use(pinned, meta, supplement, measurements_digest),
     )
 
 
@@ -2768,6 +2980,28 @@ def _dispatch_authenticated_envelope(
             ledger_epoch=journal.clock(),
             meta=meta,
         )
+        if rights_deps:
+            dep = rights_deps[0]
+            policy_id = dep["royalty_policy_digest"]
+            policy = meta.royalty_policies.get(policy_id)
+            if dep["payer_account_id"] != signer_id:
+                raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "incorrect rights fee payer")
+            if (policy is None or policy["license_digest"] != dep["license_digest"]
+                    or policy["bom_revision_digest"] != dep["bom_revision_digest"]):
+                raise TranslationRejected(ReasonCode.TERM_CID_MISMATCH, "terms do not pin the registered policy")
+            if "asset_id" in policy and (
+                policy["asset_id"] != payload["asset_id"] or policy["exponent"] != payload["exponent"]
+                or meta.rights_records.get(policy_id, {}).get("fee") != dep["fee"]
+            ):
+                raise TranslationRejected(ReasonCode.TERM_CID_MISMATCH, "terms differ from accepted tariff")
+            mandate = meta.registered_mandates[_mandate_storage_key(signer_id, mandate_digest)]
+            fee_limits = [parse_amount(lim["max_amount"]) for lim in mandate["fee_limits"]
+                          if lim["asset_id"] == payload["asset_id"]]
+            fee_bearing = sum(line.get("default_action") == "settle" or line.get("settle_slot") is not None
+                              for line in holds_list)
+            total_fee = sum(parse_amount(f["amount"]) for f in payload["fees"]) + fee_bearing * total_dep_fee
+            if len(fee_limits) != 1 or total_fee > fee_limits[0]:
+                raise TranslationRejected(ReasonCode.FEE_LIMIT_EXCEEDED, "fees exceed the mandate fee limit")
         journal.register_budget(signer_id, mandate_digest, str(payload["asset_id"]), asset_cap)
 
         term_cid = digest_text(record_digest("terms", payload))
@@ -2868,16 +3102,12 @@ def _dispatch_authenticated_envelope(
         meta.signed_bodies[cp_digest] = copy.deepcopy(payload)
         return EnvelopePlan(transactions=())
 
-    # 3. Royalty policy & rights use-receipt registration (Act 2; travels in block; validated on R7).
-    if env_type == "royalty_policy":
-        _validate_royalty_policy_weights(payload)
-        p_digest = digest_text(record_digest("royalty_policy", payload))
-        meta.royalty_policies[p_digest] = copy.deepcopy(dict(payload))
-        return EnvelopePlan(transactions=())
-
-    if env_type == "rights.use_receipt":
-        r_digest = digest_text(record_digest("rights.use_receipt", payload))
-        meta.use_receipts[r_digest] = copy.deepcopy(payload)
+    # 3. Catalogue and use records are zero-posting registrations in the block.
+    if env_type in {
+        "rights.grant", "rights.license", "royalty_policy",
+        "completion.attestation", "rights.utilization_event", "rights.use_receipt",
+    }:
+        _register_rights_record(env_type, payload, signer_id, signing_key_id, genesis, meta)
         return EnvelopePlan(transactions=())
 
     # 4. Hold instructions: HOLD_SETTLE / HOLD_RELEASE / HOLD_REFUND_BREACH.
@@ -3123,10 +3353,13 @@ def _plan_hold_instruction(
 
         # Optional Act 2 rights fee split (frozen ledger.supplement.hold_settle, R3 canonical scan,
         # Ruling 20 S3: charged at most once per hold line).
+        measurements_digest = obs_payload["statement"]["measurements_digest"]
         if hold_id in meta.rights_fee_charged_holds:
             rights_ok, supplement = True, None
         else:
-            rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+            rights_ok, supplement = _find_unused_rights_split(
+                pinned, meta, consume=True, measurements_digest=measurements_digest
+            )
             if not rights_ok:
                 raise TranslationRejected(
                     ReasonCode.ROYALTY_NO_UTILIZATION_EVENT,
@@ -3170,6 +3403,7 @@ def _plan_hold_instruction(
             ),
             term_cid=pinned.term_cid,
             hold_ids=(hold_id,),
+            use_receipt_digest=_settled_use(pinned, meta, supplement, measurements_digest),
         )
 
     if inst_op == LedgerOp.HOLD_RELEASE.value:

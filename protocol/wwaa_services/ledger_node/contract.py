@@ -53,6 +53,7 @@ from pydantic import (
 )
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from wwaa_core.canonical import CanonicalError, dumps, parse_index
+from wwaa_core.dst import digest_text
 from wwaa_core.errors import (
     BORDER_CONFLICT_CODES,
     INDETERMINATE_REASONS,
@@ -62,7 +63,7 @@ from wwaa_core.errors import (
 )
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
 from wwaa_core.merkle import MerkleProof
-from wwaa_core.types import SchemaError, validate
+from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.model import ASSET_PATTERN, ID_PATTERN
 from wwaa_core.types.refs import ACCOUNT_REF_PATTERN
 from wwaa_ledger.checkpoint import (
@@ -167,6 +168,7 @@ WireKeyset = _wire_type("keyset", "KeysetRecord")
 WireKeyRecord = _wire_type("key", "KeyRecord")
 WireCheckpointBlock = _wire_type("ledger.checkpoint", "CheckpointBlockRecord")
 WireLedgerTransaction = _wire_type("ledger.transaction", "LedgerTransactionRecord")
+WireRoyaltyAllocation = _wire_type("royalty.allocation", "RoyaltyAllocationRecord")
 
 
 class _StrictLedgerModel(BaseModel):
@@ -710,6 +712,39 @@ class LedgerHoldResponse(_StrictLedgerModel):
     )
 
 
+class RightsRecordResponse(_StrictLedgerModel):
+    """One finalised public record and its verified publisher identity."""
+
+    record_digest: DigestStr
+    record_type: Literal[
+        "rights.grant", "rights.license", "royalty_policy",
+        "completion.attestation", "rights.utilization_event", "rights.use_receipt",
+    ]
+    body: dict[str, Any]
+    account_id: IdentStr
+    key_id: DigestStr
+
+    @model_validator(mode="after")
+    def _verify_digest(self) -> RightsRecordResponse:
+        self.body = validate(self.record_type, self.body)
+        if digest_text(record_digest(self.record_type, self.body)) != self.record_digest:
+            raise ValueError("incorrect public record digest")
+        return self
+
+
+class RoyaltyAllocationResponse(_StrictLedgerModel):
+    """A finalised settlement allocation, indexed by its single-use receipt."""
+
+    allocation_digest: DigestStr
+    allocation: WireRoyaltyAllocation
+
+    @model_validator(mode="after")
+    def _verify_digest(self) -> RoyaltyAllocationResponse:
+        if digest_text(record_digest("royalty.allocation", self.allocation)) != self.allocation_digest:
+            raise ValueError("incorrect royalty allocation digest")
+        return self
+
+
 class JournalEntryView(_StrictLedgerModel):
     """One sealed journal transaction row for the inspector."""
 
@@ -874,6 +909,14 @@ class SequencerBackend(Protocol):
         self,
         hold_id: str,
     ) -> LedgerHoldResponse | Awaitable[LedgerHoldResponse]: ...
+
+    def get_rights_record(
+        self, record_digest: str,
+    ) -> RightsRecordResponse | Awaitable[RightsRecordResponse]: ...
+
+    def get_royalty_allocation(
+        self, use_receipt_digest: str,
+    ) -> RoyaltyAllocationResponse | Awaitable[RoyaltyAllocationResponse]: ...
 
     def get_ledger_journal(
         self,
@@ -1142,6 +1185,24 @@ def create_sequencer_router(backend: SequencerBackend) -> APIRouter:
     )
     async def get_ledger_hold(hold_id: IdentStr) -> LedgerHoldResponse:
         return await _invoke(backend.get_ledger_hold, hold_id)
+
+    @router.get(
+        "/ledger/v1/rights/{record_digest}",
+        operation_id="get_rights_record",
+        response_model=RightsRecordResponse,
+        responses=read_errors,
+    )
+    async def get_rights_record(record_digest: DigestStr) -> RightsRecordResponse:
+        return await _invoke(backend.get_rights_record, record_digest)
+
+    @router.get(
+        "/ledger/v1/royalties/{use_receipt_digest}",
+        operation_id="get_royalty_allocation",
+        response_model=RoyaltyAllocationResponse,
+        responses=read_errors,
+    )
+    async def get_royalty_allocation(use_receipt_digest: DigestStr) -> RoyaltyAllocationResponse:
+        return await _invoke(backend.get_royalty_allocation, use_receipt_digest)
 
     @router.get(
         "/ledger/v1/journal",
@@ -1444,6 +1505,20 @@ class SequencerClient(_BaseLedgerClient):
     def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
         path = f"/ledger/v1/holds/{quote(hold_id, safe='')}"
         return LedgerHoldResponse.model_validate(self._request("GET", path))
+
+    def get_rights_record(self, record_digest: str) -> RightsRecordResponse:
+        path = f"/ledger/v1/rights/{quote(record_digest, safe='')}"
+        result = RightsRecordResponse.model_validate(self._request("GET", path))
+        if result.record_digest != record_digest:
+            raise ValueError("wrong rights record returned")
+        return result
+
+    def get_royalty_allocation(self, use_receipt_digest: str) -> RoyaltyAllocationResponse:
+        path = f"/ledger/v1/royalties/{quote(use_receipt_digest, safe='')}"
+        result = RoyaltyAllocationResponse.model_validate(self._request("GET", path))
+        if result.allocation["use_receipt_digest"] != use_receipt_digest:
+            raise ValueError("wrong royalty allocation returned")
+        return result
 
     def get_ledger_journal(
         self,
