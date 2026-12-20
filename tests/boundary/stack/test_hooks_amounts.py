@@ -14,6 +14,7 @@ import pytest
 
 from tests.boundary.stack.fixtures import ROOT, _http, clean_stack, run_probe
 from tools.stack_probe import snippets
+from tools.stack_probe.access import ExecResult
 
 ENABLED_PROBES = (
     "hooks.enabled-network",
@@ -165,6 +166,33 @@ def test_backwards_clock_journaled_fails():
     result = run_probe(stack, "hooks.clock-backward")
     assert result.status == "FAIL"
     assert "journal count" in result.detail
+
+
+def test_clock_retries_a_disconnected_setup_read_once_and_never_reposts(monkeypatch):
+    stack = clean_stack(hooks=True)
+    callback = stack.access.exec_callback
+    delays = []
+    monkeypatch.setattr("tools.stack_probe.hooks.time.sleep", delays.append)
+    disconnected = ExecResult(1, "", "Cannot connect to the Docker daemon at unix:///test")
+    reads = []
+
+    def disconnect_once(service, probe, payload):
+        if probe == "env-read":
+            reads.append(service)
+            if len(reads) == 1:
+                return disconnected
+        return callback(service, probe, payload)
+
+    stack.access.exec_callback = disconnect_once
+    assert run_probe(stack, "hooks.clock-journal").status == "PASS"
+    assert reads == ["ledger-sequencer", "ledger-sequencer"]
+    assert delays == [0.5]
+    posts = [call for call in stack.access.exec_calls if call["stdin"].get("method") == "POST"]
+    assert len(posts) == 1
+
+    stack.access.exec_callback = lambda *_args: disconnected
+    assert run_probe(stack, "hooks.clock-journal").status == "NOT_RUN"
+    assert delays == [0.5, 0.5]
 
 
 def test_forward_clock_failure_fails():

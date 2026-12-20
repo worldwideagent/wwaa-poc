@@ -112,8 +112,8 @@ in `tests/tiers.json`. The hook compares pytest node IDs as strings, preserving 
 
 ## Measurements
 
-The 20 December boundary changes added six cases in A1, A2, AUDIT and NODE. The updated
-collection counts give 2,852 IDs and 1,959 fast cases. All 893 slow selections and the
+The 20 December boundary changes added seven cases in A1, A2, AUDIT, NODE and PROBE. The updated
+collection counts give 2,853 IDs and 1,960 fast cases. All 893 slow selections and the
 mandatory patterns are unchanged. The timing estimates below predate the new cases.
 
 The 19 December 2026 refresh for the three-act story, drills and optional profiles covers

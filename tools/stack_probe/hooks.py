@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Dict, List, Optional, Tuple
 
 from tools.stack_probe import snippets
@@ -141,7 +142,12 @@ def _hooks_token(access: StackAccess, running: Dict, opts: StackProbeOptions) ->
     if sequencer is None:
         return None, "ledger-sequencer is not running"
     container = str(sequencer.get("Name") or "").lstrip("/")
-    answer, error = exec_json(access, container, snippets.ENV_READ, {"name": "WWAA_HOOKS_TOKEN"})
+    request = {"name": "WWAA_HOOKS_TOKEN"}
+    answer, error = exec_json(access, container, snippets.ENV_READ, request)
+    if error and error.startswith("Cannot connect to the Docker daemon at "):
+        # Only retry this read. Never repeat a clock request or ignore a missing credential.
+        time.sleep(0.5)
+        answer, error = exec_json(access, container, snippets.ENV_READ, request)
     if error or not isinstance(answer, dict) or not answer.get("available"):
         return None, "WWAA_HOOKS_TOKEN is unavailable inside ledger-sequencer: %s" % (error or "empty")
     token = str(answer.get("value") or "")
