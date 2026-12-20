@@ -293,8 +293,15 @@ def test_clock_buttons_call_port_with_expected_positive_hours() -> None:
     )
     assert r5.status_code == 200
     assert "Epoch 176" in r5.text
-    assert [c[0] for c in spy.calls] == ["advance_clock"] * 5
-    assert [c[1]["hours"] for c in spy.calls] == [1, 24, 47, 96, 8]
+    r6 = client.post(
+        "/v1/clock/advance",
+        data={"_csrf": csrf, "step": "plus_48h", "basis_epoch": "176"},
+        headers=auth_headers(hx_request=True),
+    )
+    assert r6.status_code == 200
+    assert "Epoch 224" in r6.text
+    assert [c[0] for c in spy.calls] == ["advance_clock"] * 6
+    assert [c[1]["hours"] for c in spy.calls] == [1, 24, 47, 96, 8, 48]
 
 
 def test_no_route_or_parameter_moves_clock_backwards() -> None:

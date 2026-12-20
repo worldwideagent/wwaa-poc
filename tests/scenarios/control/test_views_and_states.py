@@ -58,7 +58,7 @@ def test_renders_controls_off_distinct_state_with_disabled_controls() -> None:
     assert "404" in body
 
     buttons = re.findall(r"<button\b[^>]*>", body)
-    assert len(buttons) == 13  # 5 clock + 1 fault + 1 exit drill + 6 red-team attacks
+    assert len(buttons) == 14  # 6 clock + 1 fault + 1 exit drill + 6 red-team attacks
     for button_tag in buttons:
         assert "disabled" in button_tag, f"Expected button to be disabled when OFF: {button_tag}"
 
