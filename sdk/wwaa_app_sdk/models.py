@@ -686,6 +686,13 @@ class TermsRightsDependencyView(_StrictSdkModel):
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
+class TransferTarget(_StrictSdkModel):
+    'Standby runtime and delegate identity provisioned in genesis.'
+
+    delegate_key_id: str = Field(pattern='^s512:[0-9a-f]{128}$')
+    node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+
+
 class AllocationResponse(_StrictSdkModel):
     'Finalised ledger allocation legs bound to a royalty policy and BOM revision.'
 
@@ -1091,6 +1098,7 @@ class PrincipalResponse(_StrictSdkModel):
     mandates: list[MandateSummary]
     node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     policy_epoch: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+    transfer_targets: list[TransferTarget] = Field(default_factory=list)
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
@@ -1276,6 +1284,7 @@ __all__ = [
     'TermsHoldPreview',
     'TermsRightsDependency',
     'TermsRightsDependencyView',
+    'TransferTarget',
     'AllocationResponse',
     'BalancesResponse',
     'BomDependency',

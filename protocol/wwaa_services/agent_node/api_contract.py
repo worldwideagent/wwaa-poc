@@ -524,6 +524,13 @@ class BudgetBreakdown(_StrictModel):
     remaining_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
 
 
+class TransferTarget(_StrictModel):
+    """Standby runtime and delegate identity provisioned in genesis."""
+
+    node_id: IdentStr
+    delegate_key_id: DigestStr
+
+
 class PrincipalResponse(_StrictModel):
     """Account policy epoch, watermark, active mandates and budget breakdowns."""
 
@@ -533,6 +540,7 @@ class PrincipalResponse(_StrictModel):
     watermark: IndexStr
     mandates: list[MandateSummary]
     budgets: list[BudgetBreakdown]
+    transfer_targets: list[TransferTarget] = Field(default_factory=list)
 
 
 class PeerEntry(_StrictModel):
