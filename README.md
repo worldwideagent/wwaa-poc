@@ -38,6 +38,8 @@ Browsers share cookies between ports on the same hostname. Use a separate browse
 
 After setup, use `make story RUN_ID=story` for the longer sequence. The separate run name keeps the default Act 1 booking available. The command rebuilds local service images, checks the first booking before advancing the clock and ends with an offline replay of all three bookings. Use `make demo-down RUN_ID=story` to remove the story project and its data. Use `make story-audit RUN_ID=story` to replay the completed three-booking run without changing it. The standalone `make audit` expects the first booking's exact history.
 
+On 20 December 2026, three consecutive fresh runs completed all 158 steps. The median was **605.88 seconds** on a ready stack, excluding build, startup and audits. The [timing report](docs/design/DELIVERY.md#three-consecutive-four-act-runs) records the measurements and the targets still open.
+
 1. **Book a stay.** Start with the same guest, host, owner approvals and checkout as the five-step walk below.
 2. **Pay the publisher.** Maya publishes a checkout procedure and its bill of materials. Alex validates it and requests owner approval. The second booking includes a 10 KNC fee. After a signed consultation and checkout, Maya's earnings page shows 7 KNC for Maya, 1.68 and 1.12 KNC for the two upstream labs, and 0.062350 KNC for the commons reserve. The other 0.137650 KNC of the commons share covers decay.
 3. **Move a disputed stay.** Sam freezes 50 KNC of a 400 KNC booking and requests an owner-approved transfer to Nomad. The two import verifiers must agree on the same report. The ledger can then pay Alex the undisputed 350 KNC and return the remaining live balance to Sam on a jointly signed disposition.

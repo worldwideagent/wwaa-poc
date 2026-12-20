@@ -16,8 +16,8 @@ The standalone `make audit` expects a history ending at Act 1.
 | M1 · Booking | `scenarios/narrative/act1.json` drives the guest and host through approval, quote, hold, sealed access and checkout. The apps reach the node through `sdk/wwaa_app_sdk/`. | `make test-stack` adds SDK checks in `tools/live_acceptance.py`, including denial and lost-acknowledgement recovery. `tests/protocol/act1_audit/verify.py` checks signatures, postings and recipient records. The access code and payments are simulated. |
 | M2 · Licensed procedure | `apps/turnover_oracle/` publishes Maya's module and bill of materials. `protocol/wwaa_services/agent_node/runtime/procedures.py` handles promotion. `protocol/wwaa_services/ledger_node/rights.py` validates signed rights and use records. | `tests/protocol/node/test_m2_promotion.py` and `tests/protocol/ledger_service/test_act2_royalty.py` cover approval and a single-block 70/28/2 allocation of 10 KNC, including the labs' 60/40 split. The story uses one configured procedure. |
 | M3 · Transfer | `scenarios/narrative/later.py` freezes 50 of 400 KNC. The runner stops the old guest, node and signer before Nomad imports. `protocol/wwaa_services/agent_node/runtime/transfer.py` and `protocol/wwaa_verify2/bundle.py` check the transfer. | `tests/protocol/ledger_service/test_act3_rebind.py` and `tests/verify2/test_import.py` cover fencing and verification. The story requires matching reports, reconciliation, a 350 KNC payment and a jointly authorised refund of the live remainder. It uses a preconfigured destination and does not exercise fresh access delivery to Nomad. The export contains readable private data. |
-| M4 · Six drills | `scenarios/control/` invokes `protocol/wwaa_services/drills/`. The watchtower checks contradictory signed observations. The paired simulation compares a sham refund with an idle control. | `tests/protocol/drills/` covers the checks. The story requests each result through the control page. A passing result can mean an accepted but unprofitable transaction. The drills use isolated fixtures, including test-profile validators for local journals. |
-| M5 · Hardening | See [test tiers](TEST-TIERS.md), [Act 1 mobile checks](ACT1-MOBILE.md), `tools/mobile_audit.cjs` and `deploy/edge/profiles.py`. | `make test` times the fast tier. `make test-all` runs the full offline suite. The browser check samples the six remaining interfaces after transfer. `tests/boundary/topology/test_profiles.py` and `tests/apps/wwaaa_client/test_live_adapter.py` cover configuration and simulated responses. Physical phones, live models, all UI states and repeated timing targets need separate evidence. |
+| M4 · Six drills | `scenarios/control/` invokes `protocol/wwaa_services/drills/`. The watchtower checks contradictory signed observations. The paired simulation compares a sham refund with an idle control. | `tests/protocol/drills/` covers the checks. The story requests each result through the control page. A passing result can mean an accepted but unprofitable transaction. The running drills use disposable 128s validator keys. Offline tests can select 128f for the isolated journals. |
+| M5 · Hardening | See [test tiers](TEST-TIERS.md), [Act 1 mobile checks](ACT1-MOBILE.md), `tools/mobile_audit.cjs` and `deploy/edge/profiles.py`. | `make test` times the fast tier. `make test-all` runs the full offline suite. The browser check samples the six remaining interfaces after transfer. `tests/boundary/topology/test_profiles.py` and `tests/apps/wwaaa_client/test_live_adapter.py` cover configuration and simulated responses. Physical phones, live models and transient UI states need separate checks. The timings below exceed the target. |
 
 The final `tools/story_audit.py` uses `tests/protocol/story_audit/verify.py` to check
 the three bookings against signed checkpoints, postings, the original hold and budget
@@ -49,6 +49,25 @@ Runtime source names below are relative to `tools/stack_probe/`.
 | 13 | `python3 tools/boundary_static.py --only guests` and the Act 3 walk | Compare files and Python bodies across the guest apps. They share the SDK, node implementation and vendored htmx. The walk does not replay Act 1 through both against identical image digests. |
 | 14 | `hooks.py` | Listener scope, token, closed commands, journaled forward clock, banner and disabled state. |
 | 15 | `amounts.py` | Compare marked amounts on crawled pages with the node's exact display strings. Unmarked values and unreached states remain outside the comparison. |
+
+## Three consecutive four-act runs
+
+On 20 December 2026 each fresh `make story` run completed all 158 scripted page steps,
+including the six control results, with no intervention. The two existing demo projects
+remained online. Each run used separate volumes and ports. Times are in seconds.
+
+| Run | Startup | First audit | Four acts on ready stack | Final audit |
+|---|---:|---:|---:|---:|
+| 1 | 147.05 | 27.85 | 600.04 | 38.21 |
+| 2 | 152.70 | 23.25 | 637.82 | 35.54 |
+| 3 | 158.38 | 23.63 | 605.88 | 40.41 |
+
+The median story took **605.88 seconds** excluding builds, startup and both audits.
+Each final replay verified 32 checkpoints, 96 validator votes, 267 transactions
+and 71 postings. The story included eight owner approvals. That is above the
+original plan's budgets of 60 seconds, nine blocks and six on-stage approvals.
+The booking ledger includes signed clock advances, publication, promotion and
+a replacement mandate after import. The isolated drill checkpoints are excluded.
 
 ## Timing and test results
 
@@ -88,15 +107,17 @@ evidence and reserve calculation. A second replay after the drills took 41.75 se
 and found the same 39 checkpoints, 117 votes, 267 transactions and 71 postings.
 
 The static checks kept all 16 import contracts and caught all 12 planted import
-violations. Both optional profile renderings passed `docker compose config --quiet`.
+violations. The final image check matched all ten images and caught both planted
+package violations. Both optional profile renderings passed `docker compose config --quiet`.
 The profile checks used a simulated model and left the LAN relay off.
 
 ### Mobile evidence after the transfer
 
 On 20 December, Chromium 161.0.8219.4 used a 375 × 812 CSS pixel viewport with touch
-emulation. The browser made 129 requests, all local. Across 36 page states and 586
-visible controls it reported no horizontal overflow, undersized tap targets, blocked
-requests, HTTP errors or page exceptions. The inspector showed why Sam's retired node
+emulation. The initial check covered 36 pages, 586 controls and 129 local requests. The
+final check after the third uninterrupted run covered the same 36 pages, 559 controls
+and 133 local requests. Both reported no horizontal overflow, undersized tap targets,
+blocked requests, HTTP errors or page exceptions. The inspector showed why Sam's retired node
 was unavailable. It rejected a changed body and flagged a changed vote, then accepted
 the unchanged checkpoint.
 
