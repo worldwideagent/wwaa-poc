@@ -52,4 +52,5 @@ def build_app(client, genesis) -> FastAPI:
 
 if __name__ == "__main__":
     app = build_app(SequencerClient(os.environ["WWAA_LEDGER_URL"]), load(Path("/etc/wwaa/genesis/genesis.json")))
-    uvicorn.run(app, host=os.environ["WWAA_BIND_ADDRESS"], port=int(os.environ["WWAA_PORT"]), access_log=False)
+    config = uvicorn.Config(app, os.environ["WWAA_BIND_ADDRESS"], int(os.environ["WWAA_PORT"]), access_log=False)
+    uvicorn.Server(config).run()

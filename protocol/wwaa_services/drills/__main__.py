@@ -63,4 +63,5 @@ def build_app(enabled: bool, token: str) -> FastAPI:
 
 if __name__ == "__main__":
     app = build_app(os.getenv("WWAA_DEMO_HOOKS") == "1", os.getenv("WWAA_CONTROL_TOKEN", ""))
-    uvicorn.run(app, host=os.environ["WWAA_BIND_ADDRESS"], port=int(os.environ["WWAA_PORT"]), access_log=False)
+    config = uvicorn.Config(app, os.environ["WWAA_BIND_ADDRESS"], int(os.environ["WWAA_PORT"]), access_log=False)
+    uvicorn.Server(config).run()

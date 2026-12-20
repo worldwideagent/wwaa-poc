@@ -471,7 +471,7 @@ class StatusTracker:
     ) -> dict[str, str]:
         """Derive exact integer settlement/release figures from the hold's opening terms and ref epoch."""
         principal = parse_amount(hold["principal_amount"])
-        pinned = self._engine.store.get_pinned_terms(hold["term_cid"])
+        pinned = self._engine.store.get_pinned_terms(ledger_hold.term_cid)
         if ((pinned and pinned["terms"].get("rights_dependencies"))
                 or parse_amount(ledger_hold.principal_amount) != principal):
             return self._posted_figures(hold, ledger_hold)
