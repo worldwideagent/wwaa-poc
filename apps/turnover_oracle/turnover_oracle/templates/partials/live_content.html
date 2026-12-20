@@ -113,6 +113,18 @@
   </ul>
 
   <div class="action-group">
+    {% if snapshot.mandate_required %}
+      {% if snapshot.approval_url %}
+        <p><a href="{{ snapshot.approval_url }}">Owner approval hand-off</a></p>
+        <p><a href="/">Check publisher mandate</a></p>
+      {% else %}
+        <form method="post" action="/actions/mandate">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <input type="hidden" name="operation_key" value="{{ operation_key }}">
+          <button type="submit" class="btn btn-primary">Request publisher mandate</button>
+        </form>
+      {% endif %}
+    {% else %}
     <form
       method="post"
       action="/actions/publish"
@@ -130,6 +142,7 @@
         {% endif %}
       </button>
     </form>
+    {% endif %}
 
     <form
       method="post"
@@ -225,9 +238,11 @@
             <span>Per consultation: <strong>{{ render_amount(contributor.per_use_share) }}</strong></span>
           {% endif %}
         </div>
-        <div class="contributor-meta">
-          <span>Edge: <code>{{ contributor.edge_type }}</code> ({{ contributor.materiality }})</span>
-        </div>
+        {% if contributor.edge_type != "CONTRIBUTOR" %}
+          <div class="contributor-meta">
+            <span>Edge: <code>{{ contributor.edge_type }}</code> ({{ contributor.materiality }})</span>
+          </div>
+        {% endif %}
       </li>
       {% endfor %}
     </ul>

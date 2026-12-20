@@ -312,6 +312,7 @@ class OperationStatus(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     operation_id: str
+    proposal_id: str = ""
     original_operation_id: str | None = None
     action_kind: str = ""
     stage: OperationStage
@@ -426,6 +427,8 @@ class ModuleSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     principal: PrincipalState
+    mandate_required: bool = False
+    approval_url: str | None = None
     module_title: str
     module_address: str
     predicate_version: str

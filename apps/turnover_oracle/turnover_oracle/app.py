@@ -312,6 +312,23 @@ def create_app(
             )
         return response
 
+    @app.post("/actions/mandate", response_model=None)
+    def action_mandate(
+        request: Request,
+        csrf_field: str | None = Form(default=None, alias="_csrf"),
+        operation_key: str = Form(..., min_length=1, max_length=128),
+    ) -> Response:
+        """Request only the publisher's capabilities and link to the owner console."""
+        _check_origin(request, resolved_settings)
+        csrf_token = _check_csrf(request, csrf_field)
+        if not isinstance(resolved_port, SdkPublisherDataPort):
+            raise HTTPException(status_code=409, detail="A connected owner node is required")
+        try:
+            resolved_port.request_mandate(operation_key)
+            return _render("publisher.html", _template_context(csrf_token=csrf_token))
+        except NodePortError as exc:
+            return _render_node_error(exc, csrf_token=csrf_token, partial=False)
+
     @app.post("/actions/publish", response_model=None)
     def action_publish(
         request: Request,

@@ -32,6 +32,7 @@ from wwaa_app_sdk import (
     AllocationResponse,
     AppSchemaRegisterRequest,
     AppTermsObject,
+    AssetLimitView,
     BomArtifact,
     BomDependency,
     BomDraftRequest,
@@ -41,10 +42,12 @@ from wwaa_app_sdk import (
     BomRights,
     BomRoyalty,
     CapabilityMissingError,
+    DraftDecisionResponse,
     DraftIntentRequest,
     DraftProposedParams,
     EpisodeIngestRequest,
     EventKind,
+    MandateRequestInput,
     NotFoundError,
     OperationResponse,
     PinnedTermsResponse,
@@ -169,6 +172,7 @@ def _map_operation(op: OperationResponse) -> OperationStatus:
     )
     return OperationStatus(
         operation_id=op.operation_id,
+        proposal_id=op.proposal_id,
         original_operation_id=op.original_operation_id,
         action_kind=op.action_kind.value,
         stage=op.stage.value,  # type: ignore[arg-type]
@@ -228,6 +232,18 @@ def _map_bom(
             )
 
     contributors: list[BomContributor] = []
+    if policy and not bom.dependencies:
+        # Genesis manifests declare contributors directly. The policy names
+        # their shares and points to the exact same BOM revision.
+        contributors = [
+            BomContributor(
+                ordinal=idx, contributor_id=account, display_name=account,
+                revision_id=bom.bom_revision, digest=bom.bom_revision_digest,
+                edge_type="CONTRIBUTOR", pool_share_bp=weight,
+                per_use_share=leg_by_payee.get(account),
+            )
+            for idx, (account, weight) in enumerate(pool_weights.items(), start=1)
+        ]
     for idx, dep in enumerate(bom.dependencies, start=1):
         contributors.append(
             BomContributor(
@@ -248,7 +264,7 @@ def _map_bom(
         bom_revision=bom.bom_revision,
         bom_revision_digest=bom.bom_revision_digest,
         manifest_digest=bom.evidence_graph_root,
-        royalty_policy_digest=bom.royalty_policy_digest,
+        royalty_policy_digest=policy.royalty_policy_digest if policy else bom.royalty_policy_digest,
         completeness_label=bom.completeness_label,
         limits=ViewBomLimits(
             max_depth=int(bom.limits.max_depth),
@@ -306,6 +322,8 @@ class SdkPublisherDataPort:
         self._feed_cursor: str = "0"
         self._submitted_attestations: dict[str, dict[str, Any]] = {}
         self._observed_receipt_events: dict[str, dict[str, Any]] = {}
+        self._seed: SpineRevisionView | None = None
+        self._approval_url: str | None = None
 
     @property
     def node_label(self) -> str:
@@ -412,6 +430,31 @@ class SdkPublisherDataPort:
             return principal.mandates[0].expires_at
         return principal.watermark
 
+    def _seeded_procedure(self) -> SpineRevisionView | None:
+        """Use the publisher's genesis seed when the connected node has one."""
+        if self._seed is None:
+            rows = self._call(lambda: self._client.query_spine(spine_class="PROCEDURES"))
+            self._seed = next((
+                row for row in rows.revisions
+                if row.status == "GENESIS_SEEDED" and row.purpose == "rights:module-procedure"
+            ), None)
+        return self._seed
+
+    def request_mandate(self, operation_key: str) -> None:
+        """Request publishing and attestation only, addressed to the provider."""
+        principal = self._call(self._client.get_principal)
+        if principal.mandates:
+            return
+        request = MandateRequestInput(
+            allowed_actions=[ActionKind.PUBLISH, ActionKind.ATTEST],
+            recipient_rules=["alex"], purpose_rules=["rights:publish", "rights:attest"],
+            data_scope=["app:opaque_terms"],
+            per_asset_limits=[AssetLimitView(asset_id=ASSET_ID, max_amount="0")],
+            window_epochs="720", expires_at=str(int(principal.watermark) + 720),
+        )
+        response = self._call(lambda: self._client.request_mandate(request, idempotency_key=operation_key))
+        self._approval_url = response.approval.url
+
     def get_principal(self) -> PrincipalState:
         principal = self._call(self._client.get_principal)
         meta = self._call(self._client.get_meta)
@@ -501,6 +544,19 @@ class SdkPublisherDataPort:
         *,
         idempotency_key: str,
     ) -> BomDraftReceipt:
+        seed = self._seeded_procedure()
+        if seed:
+            # The publisher already has the verified manifest. A replacement
+            # draft would produce a different revision from the policy pin.
+            self._last_bom_digest = seed.payload["procedure"]["bom_revision_digest"]
+            bom = self._call(lambda: self._client.get_bom(self._last_bom_digest))
+            policy = self._call(lambda: self._client.get_royalty_policy(seed.payload["procedure_digest"]))
+            if policy.bom_revision_digest != bom.bom_revision_digest:
+                raise NodePortError(message="Policy and procedure manifests differ.", node_label=self.node_label)
+            return BomDraftReceipt(
+                bom_revision_digest=bom.bom_revision_digest, manifest_digest=bom.evidence_graph_root,
+                royalty_policy_digest=policy.royalty_policy_digest, completeness_label=bom.completeness_label,
+            )
         app_schema_cid = self.ensure_app_schema_cid()
         policy_digest = self._node_policy_digest()
 
@@ -604,6 +660,9 @@ class SdkPublisherDataPort:
             or self._last_artifact_digest
             or policy_digest
         )
+        seed = self._seeded_procedure()
+        if seed:
+            predicate_digest = seed.payload["procedure_digest"]
         raw_fee = draft.protocol_terms.get("fee_amount")
         fee_units = raw_fee if isinstance(raw_fee, str) and raw_fee else "10000000"
 
@@ -638,6 +697,40 @@ class SdkPublisherDataPort:
                 node_pointer="/all_in_total/amount_display",
             ),
         )
+
+    def _submit_records(
+        self, kind: ActionKind, term_cid: str, expires_at: str, draft: UnsignedDraftIntent
+    ) -> DraftDecisionResponse:
+        """Register the catalogue before advertising, or the evaluated result before use."""
+        verdict = None
+        if kind == ActionKind.PUBLISH:
+            registrations = ("rights.grant", "rights.license", "royalty_policy", None)
+        else:
+            result = draft.app_terms.get("predicate_result") or {}
+            verdict = "SATISFIED" if result.get("verdict") == "PASS" else "NOT_SATISFIED"
+            registrations = (
+                ("completion.attestation", "rights.utilization_event", "rights.use_receipt")
+                if verdict == "SATISFIED" else ("completion.attestation",)
+            )
+        for registration in registrations:
+            # Stable across replay of the same event and a publisher restart.
+            label = registration or "advert"
+            key = f"reg-{label}-{term_cid[5:69]}"
+            req = DraftIntentRequest(
+                proposal_id=key, action_kind=kind,
+                purpose="rights:publish" if kind == ActionKind.PUBLISH else "rights:attest",
+                data_scope=["app:opaque_terms"], recipient_authority_id="alex",
+                proposed_params=DraftProposedParams(
+                    term_cid=term_cid, registration=registration, verdict=verdict
+                ),
+                expires_at=expires_at,
+            )
+            decision = self._call(
+                lambda req=req, key=key: self._client.submit_draft(req, idempotency_key=key)
+            )
+            if decision.decision.value != "ALLOW" or decision.stage.value not in {"CONFIRMED", "SETTLED"}:
+                break
+        return decision
 
     def submit_draft(
         self,
@@ -680,8 +773,15 @@ class SdkPublisherDataPort:
             ),
             expires_at=expires_at,
         )
-        decision = self._call(lambda: self._client.submit_draft(req, idempotency_key=idempotency_key))
-        if decision.term_cid:
+        if self._seeded_procedure():
+            if term_cid is None or not principal.mandates:
+                raise NodePortError(
+                    message="Publication requires a term and an approved mandate.", node_label=self.node_label
+                )
+            decision = self._submit_records(action_kind, term_cid, expires_at, draft)
+        else:
+            decision = self._call(lambda: self._client.submit_draft(req, idempotency_key=idempotency_key))
+        if decision.term_cid and action_kind == ActionKind.PUBLISH:
             self._last_term_cid = decision.term_cid
         if decision.bom_revision_digest:
             self._last_bom_digest = decision.bom_revision_digest
@@ -714,6 +814,8 @@ class SdkPublisherDataPort:
             if kinds
             else None
         )
+        if filtered_kinds and "request.evaluation" in filtered_kinds:
+            filtered_kinds.append("episode.captured")
         wait_ms = max(0, wait_seconds * 1000)
         page = self._call(
             lambda: self._poller.poll_once(
@@ -726,14 +828,38 @@ class SdkPublisherDataPort:
 
         mapped: list[AgentEvent] = []
         for ev in page.events:
+            payload = ev.model_dump(mode="json")["payload"] or {}
+            kind = ev.kind
+            if kind == "episode.captured" and ev.term_cid and ev.episode_id and (
+                ev.verification.verified and ev.verification.sender_authority_id == "alex"
+                and payload.get("envelope_type") == "route.advert"
+            ):
+                # Only the provider's signed publication of the consented
+                # terms can trigger evaluation. A plain advert has no rights.
+                seed = self._seeded_procedure()
+                if seed is None:
+                    continue
+                terms = self._call(lambda cid=ev.term_cid: self._client.get_terms(cid))
+                deps = terms.protocol_terms.rights_dependencies
+                if (
+                    terms.protocol_terms.completion_predicate_digest != seed.payload["procedure_digest"]
+                    or len(deps) != 1
+                    or deps[0].bom_revision_digest != seed.payload["procedure"]["bom_revision_digest"]
+                ):
+                    continue
+                telemetry = terms.app_terms.body.get("telemetry")
+                if not isinstance(telemetry, dict) or "invariants" in telemetry:
+                    continue
+                kind = "request.evaluation"
+                payload = {"telemetry": telemetry, "counterparty_label": ev.verification.sender_authority_id}
             if ev.kind == "receipt.final" and ev.operation_id:
-                self._observed_receipt_events[ev.operation_id] = dict(ev.payload)
-            counterparty_label = str(ev.payload.get("counterparty_label") or "")
+                self._observed_receipt_events[ev.operation_id] = payload
+            counterparty_label = str(payload.get("counterparty_label") or "")
             mapped.append(
                 AgentEvent(
                     seq=int(ev.seq),
                     event_id=ev.event_id,
-                    kind=ev.kind,
+                    kind=kind,
                     operation_id=ev.operation_id,
                     episode_id=ev.episode_id,
                     counterparty_authority_id=ev.verification.sender_authority_id,
@@ -743,7 +869,7 @@ class SdkPublisherDataPort:
                         "verified_at_border" if ev.verification.verified else "unverified"
                     ),
                     deadline=ev.deadline,
-                    payload=dict(ev.payload),
+                    payload=payload,
                 )
             )
         return EventFeedBatch(
@@ -762,17 +888,28 @@ class SdkPublisherDataPort:
         uses: list[ConsultationUse] = []
         allocations: list[AllocationResponse] = []
         seen_op_ids: set[str] = set()
+        seen_terms: set[str] = set()
+        finalized: dict[str, AllocationResponse] = {}
+        if self._seed and any(op.action_kind == "ATTEST" for op in operations):
+            earnings = self._call(self._client.get_earnings)
+            for ref in earnings.allocation_digests:
+                item = self._fetch_allocation(ref)
+                if item and item.term_cid and item.bom_revision_digest == self._seed.payload["procedure"]["bom_revision_digest"]:
+                    finalized[item.term_cid] = item
 
-        # 1. Surface consultation/attestation operations and receipt-bearing operations from the node.
-        for op in operations:
+        # A catalogue registration is never a consultation. The attestation,
+        # utilization and receipt all refer to one use of the same pinned terms.
+        for op in reversed(operations):
             local_meta = self._submitted_attestations.get(op.operation_id, {})
             receipt_evt = self._observed_receipt_events.get(op.operation_id, {})
-            if (
-                op.action_kind not in {"ATTEST", "CONSULT_EXECUTE"}
-                and not op.receipt_summaries
-                and not local_meta
-            ):
+            if op.action_kind not in {"ATTEST", "CONSULT_EXECUTE"}:
                 continue
+            if self._seed:
+                if not op.term_cid or op.term_cid in seen_terms:
+                    continue
+                if op.term_cid not in finalized and not op.proposal_id.startswith("reg-rights.use_receipt-"):
+                    continue
+                seen_terms.add(op.term_cid)
             seen_op_ids.add(op.operation_id)
             pred = (
                 local_meta.get("predicate_result")
@@ -784,7 +921,7 @@ class SdkPublisherDataPort:
                 "PASS" if raw_verdict == "PASS" else "FAIL" if raw_verdict == "FAIL" else "UNKNOWN"
             )
             first_receipt = op.receipt_summaries[0] if op.receipt_summaries else None
-            alloc = (
+            alloc = finalized.get(op.term_cid or "") or (
                 self._fetch_allocation(first_receipt.allocation_digest)
                 if first_receipt is not None
                 else None
@@ -797,6 +934,8 @@ class SdkPublisherDataPort:
                 if first_receipt and first_receipt.checkpoint_seq is not None
                 else None
             )
+            if alloc and alloc.checkpoint_seq:
+                block_ref = f"Checkpoint #{alloc.checkpoint_seq}"
             fee_amt: MoneyAmount | None = None
             payout_amt: MoneyAmount | None = None
             payout_legs: tuple[PayoutLeg, ...] = ()
@@ -844,7 +983,8 @@ class SdkPublisherDataPort:
                 ConsultationUse(
                     use_id=f"use-{op.operation_id}",
                     utilization_event_id=str(
-                        local_meta.get("utilization_event_id")
+                        (alloc.utilization_event_digest if alloc else None)
+                        or local_meta.get("utilization_event_id")
                         or receipt_evt.get("utilization_event_id")
                         or op.operation_id
                     ),
@@ -864,16 +1004,18 @@ class SdkPublisherDataPort:
                     verdict=verdict,
                     predicate_version=str(pred.get("predicate_version") or PREDICATE_VERSION),
                     invariants_summary=str(pred.get("summary") or f"Node stage: {op.stage}"),
-                    stage=op.stage,
+                    stage="SETTLED" if alloc is not None else op.stage,
                     decision=op.decision,
                     sub_state=op.sub_state,
                     reason_codes=op.reason_codes,
                     reconciled=op.reconciled,
                     block_ref=block_ref,
-                    receipt_digest=first_receipt.receipt_digest if first_receipt else None,
-                    allocation_digest=first_receipt.allocation_digest if first_receipt else None,
+                    receipt_digest=alloc.use_receipt_digest if alloc else (
+                        first_receipt.receipt_digest if first_receipt else None
+                    ),
+                    allocation_digest=alloc.allocation_digest if alloc else None,
                     term_cid=op.term_cid,
-                    bom_revision_digest=op.bom_revision_digest,
+                    bom_revision_digest=alloc.bom_revision_digest if alloc else op.bom_revision_digest,
                     royalty_policy_digest=royalty_digest,
                     fee_charged=fee_amt,
                     publisher_payout=payout_amt,
@@ -881,6 +1023,9 @@ class SdkPublisherDataPort:
                     note_from_counterparty=str(local_meta.get("note") or ""),
                 )
             )
+
+        if self._seed:
+            return uses, allocations
 
         # 2. Surface non-monetary metadata from SPINE consultation revisions (amounts come only from
         # typed Local Agent API routes carrying node-formatted `_display` strings).
@@ -959,6 +1104,7 @@ class SdkPublisherDataPort:
         principal = self.get_principal()
         operations = self.list_operations()
         spine = self._call(self._client.query_spine)
+        self._seeded_procedure()
         uses, _ = self._extract_uses_and_allocations(
             operations,
             spine.revisions,
@@ -971,6 +1117,8 @@ class SdkPublisherDataPort:
         balances = self.get_balances()
         operations = self.list_operations()
         spine = self._call(self._client.query_spine)
+        seed = self._seeded_procedure()
+        needs_mandate = bool(seed and not self._call(self._client.get_principal).mandates)
 
         # Locate latest publish operation, term_cid, and bom_revision_digest from node data.
         publish_ops = [op for op in operations if op.action_kind == "PUBLISH"]
@@ -996,6 +1144,9 @@ class SdkPublisherDataPort:
                 if op.bom_revision_digest:
                     bom_digest = op.bom_revision_digest
                     break
+        if seed:
+            spine_status = seed.status
+            bom_digest = seed.payload["procedure"]["bom_revision_digest"]
 
         pinned_terms: PinnedTermsResponse | None = None
         if term_cid:
@@ -1026,6 +1177,8 @@ class SdkPublisherDataPort:
                 policy_digest = raw_bom.royalty_policy_digest or (
                     single_allocation.royalty_policy_digest if single_allocation else None
                 )
+                if seed and not policy_digest:
+                    policy_digest = seed.payload["procedure_digest"]
                 policy = self._fetch_royalty_policy(policy_digest)
                 bom_view = _map_bom(
                     raw_bom,
@@ -1060,6 +1213,8 @@ class SdkPublisherDataPort:
                 publication_status = "DENIED"
             elif latest_publish.stage == "UNKNOWN":
                 publication_status = "UNKNOWN"
+            elif seed and latest_publish.proposal_id.startswith("reg-") and not latest_publish.proposal_id.startswith("reg-advert-"):
+                publication_status = "PENDING"
             elif (
                 latest_publish.stage in {"CONFIRMED", "SETTLED", "DISPATCHED"}
                 and latest_publish.decision == "ALLOW"
@@ -1067,7 +1222,7 @@ class SdkPublisherDataPort:
                 publication_status = "PUBLISHED"
             else:
                 publication_status = "PENDING"
-        elif pinned_terms is not None or bom_view is not None:
+        elif not seed and (pinned_terms is not None or bom_view is not None):
             publication_status = "PUBLISHED"
         else:
             publication_status = "UNPUBLISHED"
@@ -1095,9 +1250,9 @@ class SdkPublisherDataPort:
                 )
                 if leg.role_label == "poc:publisher" or leg.payee_account_id == principal.account_id:
                     pub_earned = leg_money
-                elif leg.role_label == "poc:upstream_primary":
+                elif leg.role_label == "poc:upstream_primary" or leg.payee_account_id == "acoustic-lab":
                     acoustic_paid = leg_money
-                elif leg.role_label == "poc:upstream_secondary":
+                elif leg.role_label == "poc:upstream_secondary" or leg.payee_account_id == "hvac-coop":
                     hvac_paid = leg_money
                 elif leg.role_label == "poc:commons" or leg.payee_account_id == "commons:reserve":
                     commons_reserve = leg_money
@@ -1118,10 +1273,12 @@ class SdkPublisherDataPort:
         )
 
         cursor_token = (
-            f"node-w{principal.watermark}-ops{len(operations)}-uses{len(uses)}-c{self._feed_cursor}"
+            f"node-w{principal.watermark}-ops{len(operations)}-uses{len(uses)}-s{settled_count}-c{self._feed_cursor}"
         )
         return ModuleSnapshot(
             principal=principal,
+            mandate_required=needs_mandate,
+            approval_url=self._approval_url if needs_mandate else None,
             module_title=module_title,
             module_address=module_address,
             predicate_version=predicate_version,

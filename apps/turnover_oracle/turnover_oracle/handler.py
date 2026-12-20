@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from threading import Lock
 
 from pydantic import ValidationError
 
@@ -196,6 +197,7 @@ class ConsultationHandlerLoop:
         self._cursor: str | None = initial_cursor
         self._handled: list[HandledConsultation] = []
         self._last_error: str | None = None
+        self._poll_lock = Lock()
 
     @property
     def cursor(self) -> str | None:
@@ -292,6 +294,11 @@ class ConsultationHandlerLoop:
 
     def process_once(self, *, wait_seconds: int = 0) -> list[HandledConsultation]:
         """Poll the event feed once and handle all `request.evaluation` events returned."""
+        # Manual polls and the background loop must not process the same cursor.
+        with self._poll_lock:
+            return self._poll_and_submit(wait_seconds)
+
+    def _poll_and_submit(self, wait_seconds: int) -> list[HandledConsultation]:
         batch = self._port.poll_events(
             cursor=self._cursor,
             wait_seconds=wait_seconds,
