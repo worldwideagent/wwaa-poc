@@ -405,9 +405,9 @@ def test_runner_waits_for_ledger_writes_and_opens_the_inspector(monkeypatch: pyt
     assert origins["inspector"] == "http://inspector.example:9090"
     runner = NarrativeRunner(origins, steps=())
     try:
-        assert runner.browsers["sam"]._client.timeout.read == 40
-        assert runner.browsers["alex"]._client.timeout.read == 40
-        assert runner.browsers["demo"]._client.timeout.read >= 30
+        assert runner.browsers["sam"]._client.timeout.read == 150
+        assert runner.browsers["alex"]._client.timeout.read == 150
+        assert runner.browsers["demo"]._client.timeout.read > 300
         assert runner.browsers["reviewer"]._client.timeout.read >= 30
         assert runner.origins["inspector"] == "http://inspector.example:9090"
     finally:

@@ -110,7 +110,7 @@ class NarrativeRunner:
                 "demo",
                 (self.origins["control"],),
                 transport=transport,
-                timeout=_PAGE_TIMEOUT,
+                timeout=315.0,  # A drill can wait on several rounds of validator signatures.
             ),
             "reviewer": Browser(
                 "reviewer",

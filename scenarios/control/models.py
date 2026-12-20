@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 AttackId = Literal["rt1", "rt2", "rt3", "rt4", "rt5", "rt6"]
 AttackStatus = Literal["not_run", "passed", "failed", "unavailable"]
-ClockStepKey = Literal["plus_1h", "plus_24h", "to_checkout", "to_hold_limit"]
+ClockStepKey = Literal["plus_1h", "plus_8h", "plus_24h", "to_checkout", "to_hold_limit"]
 FaultTarget = Literal["sam-node", "alex-node"]
 FaultKind = Literal["drop_ack_once"]
 ExitDrillStatus = Literal["ready", "fenced_exported"]

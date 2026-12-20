@@ -245,7 +245,7 @@ def _auth_headers(token: str = _HOOK_TOKEN, *, idempotency_key: str | None = Non
 
 
 def test_clock_buttons_call_port_with_expected_positive_hours() -> None:
-    """Each of the four fixed clock buttons calls port.advance_clock with exact positive hours."""
+    """Each fixed clock button calls port.advance_clock with exact positive hours."""
     spy = SpyControlPort(InMemoryControlPort(controls_enabled=True, initial_epoch=0))
     client, _ = make_client(port=spy)
     csrf = fetch_csrf_token(client)
@@ -286,8 +286,15 @@ def test_clock_buttons_call_port_with_expected_positive_hours() -> None:
     assert r4.status_code == 200
     assert "Epoch 168" in r4.text
 
-    assert [c[0] for c in spy.calls] == ["advance_clock"] * 4
-    assert [c[1]["hours"] for c in spy.calls] == [1, 24, 47, 96]
+    r5 = client.post(
+        "/v1/clock/advance",
+        data={"_csrf": csrf, "step": "plus_8h", "basis_epoch": "168"},
+        headers=auth_headers(hx_request=True),
+    )
+    assert r5.status_code == 200
+    assert "Epoch 176" in r5.text
+    assert [c[0] for c in spy.calls] == ["advance_clock"] * 5
+    assert [c[1]["hours"] for c in spy.calls] == [1, 24, 47, 96, 8]
 
 
 def test_no_route_or_parameter_moves_clock_backwards() -> None:

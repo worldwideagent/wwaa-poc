@@ -59,7 +59,7 @@ from scenarios.control.models import (
 # arrive as decimal strings, not JSON numbers.
 _INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]{0,19})$")
 _IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
-# Closed clock-step names are plus_1h, plus_24h, to_checkout, to_hold_limit.
+# The public form restricts steps to ClockStepKey.
 _CLOCK_STEP_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
@@ -541,7 +541,7 @@ class HttpControlPort:
             resp = self._client.post(
                 f"{rt_url}/v1/redteam/{attack_id}",
                 headers=self._mutation_headers(f"drill-{attack_id}"),
-                timeout=clock_post_timeout(max(self._clock_timeout.read or 0, 180)),
+                timeout=clock_post_timeout(max(self._clock_timeout.read or 0, 300)),
             )
             resp.raise_for_status()
             evidence = _DrillEvidence.model_validate_json(resp.content)

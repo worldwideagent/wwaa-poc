@@ -33,6 +33,7 @@ class ClockPresetView:
 
 CLOCK_STEP_KEYS: tuple[ClockStepKey, ...] = (
     "plus_1h",
+    "plus_8h",
     "plus_24h",
     "to_checkout",
     "to_hold_limit",
@@ -47,6 +48,8 @@ def compute_clock_delta(step: ClockStepKey, clock: ClockState) -> tuple[int, str
     """
     if step == "plus_1h":
         return 1, "Advance demo clock +1 hour"
+    if step == "plus_8h":
+        return 8, "Advance demo clock +8 hours"
     if step == "plus_24h":
         return 24, "Advance demo clock +24 hours"
     if step == "to_checkout":
@@ -84,7 +87,7 @@ def _plus_24h_detail(clock: ClockState) -> str:
 
 
 def build_clock_presets(clock: ClockState, *, controls_enabled: bool) -> tuple[ClockPresetView, ...]:
-    """Build the four fixed forward-only clock buttons for the current epoch."""
+    """Build fixed forward-only clock buttons for the current epoch."""
     checkout_delta = clock.checkout_epoch - clock.epoch
     hold_limit_delta = clock.hold_limit_epoch - clock.epoch
     return (
@@ -93,6 +96,14 @@ def build_clock_presets(clock: ClockState, *, controls_enabled: bool) -> tuple[C
             label="+1 hour",
             detail=f"Move to epoch {clock.epoch + 1}",
             hours_delta=1,
+            disabled=not controls_enabled,
+            disabled_reason="Controls are off" if not controls_enabled else "",
+        ),
+        ClockPresetView(
+            key="plus_8h",
+            label="+8 hours",
+            detail=f"Move to epoch {clock.epoch + 8}",
+            hours_delta=8,
             disabled=not controls_enabled,
             disabled_reason="Controls are off" if not controls_enabled else "",
         ),

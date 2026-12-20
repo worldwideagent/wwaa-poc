@@ -11,10 +11,10 @@ def _clock(offset: int, hours: int) -> list[Step]:
     steps = [Step(f"clock-open-{offset}", "demo", "control", "open", ("Clock",))]
     epoch = offset
     while hours:
-        delta = 24 if hours >= 24 else 1
+        delta = next(step for step in (24, 8, 1) if hours >= step)
         hours -= delta
         epoch += delta
-        label = "+24 hours" if delta == 24 else "+1 hour"
+        label = f"+{delta} hours" if delta > 1 else "+1 hour"
         steps.append(Step(f"clock-to-{epoch}", "demo", "control", "fill_submit", (str(epoch),),
                           button=f"{label} Move to epoch {epoch}"))
     return steps

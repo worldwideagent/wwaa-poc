@@ -295,5 +295,5 @@ def test_tmo05_clock_button_submits_the_rendered_snapshot_epoch() -> None:
         client = TestClient(create_app(port))
         page = client.get("/")
     assert page.status_code == 200
-    assert page.text.count('name="basis_epoch" value="72"') == 4
+    assert page.text.count('name="basis_epoch" value="72"') == 5
     assert 'name="step" value="plus_24h"' in page.text
