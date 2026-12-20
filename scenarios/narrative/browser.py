@@ -189,6 +189,32 @@ class Browser:
         target = self._target(self.page.url, link.href)
         return self._request("GET", target)
 
+    def download(self, label: str) -> bytes:
+        """Accept a private JSON attachment only from a discovered POST form."""
+        form, button = find_form(self.page.document, label)
+        if form.method != "POST" or form.enctype != "application/x-www-form-urlencoded":
+            raise BrowserError("expected an attachment POST")
+        url = self._check_target(self._target(self.page.url, form.action))
+        response = self._client.post(
+            url, headers=self._headers("POST", url, self.page, form.enctype),
+            content=urlencode(successful_controls(form, button, {})).encode("ascii"),
+        )
+        if (response.status_code != 200 or not response.headers.get("content-type", "").startswith("application/json")
+                or not response.headers.get("content-disposition", "").startswith("attachment")
+                or not 0 < len(response.content) <= 16 * 1024 * 1024):
+            raise BrowserError(f"expected private bundle attachment, received HTTP {response.status_code}")
+        return response.content
+
+    def upload(self, label: str, field: str, content: bytes) -> Page:
+        """Attach the original bytes to a visible multipart form."""
+        form, button = find_form(self.page.document, label)
+        if (form.method != "POST" or form.enctype != "multipart/form-data" or
+                not any(f.name == field and f.input_type == "file" and not f.disabled for f in form.fields)):
+            raise BrowserError("expected a file upload")
+        return self._request("POST", self._target(self.page.url, form.action),
+                             controls=successful_controls(form, button, {}), enctype=form.enctype,
+                             attachment=(field, content))
+
     def fill(self, button: str, fields: Mapping[str, str]) -> None:
         """Check that all named edits exist on the selected form."""
         form, _ = find_form(self.page.document, button)
@@ -290,6 +316,7 @@ class Browser:
         *,
         controls: list[tuple[str, str]] | None = None,
         enctype: str = "application/x-www-form-urlencoded",
+        attachment: tuple[str, bytes] | None = None,
     ) -> Page:
         target = self._check_target(url)
         source = self._page
@@ -311,6 +338,8 @@ class Browser:
                 content = urlencode(request_controls or []).encode("ascii")
             elif enctype == "multipart/form-data":
                 files = [(name, (None, value)) for name, value in request_controls or []]
+                if attachment:
+                    files.append((attachment[0], ("transfer.json", attachment[1], "application/json")))
             else:
                 raise BrowserError(f"unsupported form content type {enctype!r}")
             response = self._client.request(
@@ -323,6 +352,9 @@ class Browser:
                 params=params,
             )
             if response.status_code in {301, 302, 303, 307, 308}:
+                if attachment and response.status_code in {307, 308}:
+                    raise BrowserError("refusing to forward a private file")
+                attachment = None
                 location = response.headers.get("location")
                 if not location:
                     raise BrowserError(f"redirect from {target} has no Location header")

@@ -20,6 +20,8 @@ from .browser import Browser, BrowserError, ExpectationError, Page
 
 _DEFAULT_ORIGINS = {
     "guest": "http://guest.localhost:8081",
+    "publisher": "http://publisher.localhost:8085",
+    "nomad": "http://nomad.localhost:8083",
     "host": "http://host.localhost:8082",
     "owner": "http://owner.localhost:8088",
     "control": "http://control.localhost:8084",
@@ -27,14 +29,16 @@ _DEFAULT_ORIGINS = {
 }
 _ENV_NAMES = {
     "guest": "WWAA_GUEST_ORIGIN",
+    "publisher": "WWAA_PUBLISHER_ORIGIN",
+    "nomad": "WWAA_NOMAD_ORIGIN",
     "host": "WWAA_HOST_ORIGIN",
     "owner": "WWAA_OWNER_ORIGIN",
     "control": "WWAA_CONTROL_ORIGIN",
     "inspector": "WWAA_INSPECTOR_ORIGIN",
 }
 # Longer than the apps' 30 s ledger write. A cold mandate approval returns after finality.
-_LEDGER_TIMEOUT = 40.0
-_PAGE_TIMEOUT = 30.0
+_LEDGER_TIMEOUT = 150.0
+_PAGE_TIMEOUT = 190.0
 
 
 @dataclass(frozen=True)
@@ -116,6 +120,15 @@ class NarrativeRunner:
             ),
         }
 
+        if any(step.persona == "nomad" for step in self.steps):
+            self.browsers["nomad"] = Browser(
+                "nomad", (self.origins["nomad"], self.origins["owner"]), transport=transport, timeout=180
+            )
+        if any(step.persona == "maya" for step in self.steps):
+            self.browsers["maya"] = Browser(
+                "maya", (self.origins["publisher"], self.origins["owner"]), transport=transport, timeout=150.0
+            )
+
     def run(self) -> RunReport:
         """Run rows in order, print one timed line per row, and close every client."""
         results: list[StepResult] = []
@@ -167,7 +180,14 @@ class NarrativeRunner:
         finally:
             for browser in self.browsers.values():
                 browser.close()
-        return RunReport("act1", tuple(results))
+        act = "act1"
+        if "maya" in self.browsers:
+            act = "act2"
+        elif any(s.step_id.startswith("a3-") for s in self.steps):
+            act = "act3"
+        elif any(s.step_id == "checks" for s in self.steps):
+            act = "act4"
+        return RunReport(act, tuple(results))
 
     def _execute(self, step: Step, pages: dict[str, Page], page_names: dict[str, str]) -> Page:
         browser = self.browsers[step.persona]
@@ -178,12 +198,22 @@ class NarrativeRunner:
             page = browser.open_entry(self.origins[step.page])
         elif step.action == "click":
             page = page.click(step.label, within=step.within)
-            if step.step_id == "guest-open-quote":
+            if step.step_id.endswith("guest-open-quote"):
                 # Alex's issue response can precede the guest's read view.
                 # Reload only this GET, never the issue or acceptance forms.
                 page = browser.poll(*step.expectation, retry_while="Waiting for the host's quote")
         elif step.action == "fill_submit":
             page = page.submit(step.button, fields=step.fields)
+        elif step.action == "upload":
+            path = Path("/tmp/active-bundle.json")
+            page = browser.upload(step.button, "bundle_file", path.read_bytes())
+            page.expect(*step.expectation)
+            path.unlink()
+        elif step.action == "reconcile":
+            labels = [b.label for f in page.document.forms for b in f.buttons if b.label.startswith("Reconcile ")]
+            if len(labels) != 1:
+                raise BrowserError("expected one pending payment")
+            page = browser.submit(labels[0])
         elif step.action == "expect":
             pass
         elif step.action == "poll":
@@ -223,9 +253,9 @@ def list_steps(steps: Sequence[Step], output: TextIO | None = None) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for the one currently implemented act."""
+    """Build the command-line parser for a single act on a running stack."""
     parser = argparse.ArgumentParser(prog="python -m scenarios.narrative")
-    parser.add_argument("act", choices=("act1",))
+    parser.add_argument("act", choices=("act1", "act2", "exit", "download", "resume", "act4"))
     parser.add_argument("--list", action="store_true", help="print steps without running them")
     parser.add_argument("--report", type=Path, help="write a JSON step report")
     for name in _DEFAULT_ORIGINS:
@@ -238,7 +268,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the requested act and return its process exit status."""
     args = build_parser().parse_args(argv)
-    steps = load_act1_steps(region=args.region, access_code=args.access_code)
+    from .later import download_wallet, load_act2_steps, load_drill_steps, load_exit_steps, load_resume_steps
+
+    if args.act == "download":
+        if args.list:
+            print("Download approved bundle")
+            return 0
+        return download_wallet(args.guest_origin or default_origins()["guest"])
+    phases = {"act2": load_act2_steps, "exit": load_exit_steps, "resume": load_resume_steps, "act4": load_drill_steps}
+    if args.act in phases:
+        steps = phases[args.act]()
+    else:
+        steps = load_act1_steps(region=args.region, access_code=args.access_code)
     if args.list:
         list_steps(steps)
         return 0

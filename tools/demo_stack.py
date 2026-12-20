@@ -1,4 +1,4 @@
-"""Manage disposable Compose projects for Act 1 without resetting the user's web stack.
+"""Manage disposable Compose projects for the demo without resetting the user's web stack.
 
 Only run identifiers and public routing data go into run/<id>.env. The control
 token goes only to Compose during startup. All host code uses Python 3.9 stdlib.
@@ -150,6 +150,26 @@ def start(run_id: str, manifest: dict, hooks: bool = True) -> dict:
     return config
 
 
+def retire_source(config: dict) -> None:
+    """Confirm the source exited on delivery, then close the old app and signer."""
+    def state(name: str) -> str:
+        return subprocess.check_output([
+            "docker", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}",
+            config[PROJECT] + "-" + name + "-1",
+        ], text=True).strip()
+
+    deadline = time.monotonic() + 45
+    while state("sam-node") != "exited 0":
+        if time.monotonic() > deadline:
+            raise RuntimeError("outgoing node did not exit cleanly after delivering the bundle")
+        time.sleep(1)
+    compose(config, "stop", "wwaaa-client-app", "sam-signer")
+    for name in ("sam-node", "sam-signer", "wwaaa-client-app"):
+        if not state(name).startswith("exited "):
+            raise RuntimeError(f"{name} is still running, import stopped")
+    print("PASS outgoing app, node and signer have all stopped before import", flush=True)
+
+
 def narrative(config: dict) -> None:
     started = time.monotonic()
     compose(config, "exec", "-T", "scenario-runner", "python", "-m", "scenarios.narrative",
@@ -218,7 +238,7 @@ def test_stack(manifest: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="demo",
-                        choices=("demo", "demo-web", "demo-down", "demo-act1", "audit", "test-stack"))
+                        choices=("story", "demo", "demo-web", "demo-down", "demo-act1", "audit", "test-stack"))
     parser.add_argument("--run-id", default=os.environ.get("RUN_ID", "demo"))
     args = parser.parse_args(argv)
     run_id = args.run_id
@@ -233,15 +253,24 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "demo-down":
                 remove(run_id, manifest)
             else:
-                if args.action in {"demo", "demo-web"}:
+                if args.action in {"story", "demo", "demo-web"}:
                     print(f"Isolated run {run_id}. To remove it: make demo-down RUN_ID={run_id}", flush=True)
                     config = start(run_id, manifest)
                 else:
                     config = load(run_id, manifest)
-                if args.action in {"demo", "demo-act1"}:
+                if args.action in {"story", "demo", "demo-act1"}:
                     narrative(config)
-                if args.action in {"demo", "audit"}:
+                if args.action in {"story", "demo", "audit"}:
                     check(config, "act1_audit")
+                if args.action == "story":
+                    for phase in ("act2", "exit", "download", "resume", "act4"):
+                        if phase == "resume":
+                            retire_source(config)
+                        started = time.monotonic()
+                        compose(config, "exec", "-T", "scenario-runner", "python", "-m", "scenarios.narrative",
+                                phase, "--report", f"/tmp/{phase}-report.json")
+                        print(f"{phase} took {time.monotonic() - started:.2f} s", flush=True)
+                    check(config, "story_audit")
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"{args.action} failed: {exc}", file=sys.stderr)
         return 1

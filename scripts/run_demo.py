@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run an Act 1 demo from a source checkout."""
+"""Run an isolated demo from a source checkout."""
 import sys
 from pathlib import Path
 
