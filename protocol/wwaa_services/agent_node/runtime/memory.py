@@ -544,7 +544,7 @@ class MemoryManager:
         canonical_bytes = dumps(owner_approval)
         approval_digest = digest_text(record_digest("spine.owner_approval", owner_approval))
         # The console derives its fields from this preimage of the signed subject.
-        # Only public module data can accompany it. Private Episode bodies stay local.
+        # Only public module data can accompany it. Private Episode bodies remain local.
         target_header = {
             **source_rev.header,
             "spine_class": target_cls.value,

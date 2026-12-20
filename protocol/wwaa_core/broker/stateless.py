@@ -428,6 +428,10 @@ def _recheck_gated_send_inner(
                 and payload_type in spec.allowed_payload_types
             ):
                 eff_val = extract_effect_value(spec.action_kind, payload_type, validated_payload)
+                if payload_type in {"dispute.case_intent", "dispute.disposition"}:
+                    slice_cap = leaf_action_caps.get((intent_action_kind, validated_payload["asset_id"]))
+                    if slice_cap is not None and int(validated_payload["held_amount"]) > slice_cap:
+                        _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)
                 if eff_val.amount > 0:
                     val_asset = eff_val.asset_id
                     if val_asset is None:

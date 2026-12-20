@@ -76,7 +76,17 @@ async def _serve_all(engine: AgentNodeEngine) -> None:
         + "\n"
     )
     sys.stdout.flush()
-    await asyncio.gather(*(srv.serve() for srv in servers))
+    async def retire_after_export() -> None:
+        while not engine.export_delivered.is_set():
+            await asyncio.sleep(0.25)
+        # Uvicorn drains the response already in flight before closing.
+        _trigger_shutdown()
+
+    retirement = asyncio.create_task(retire_after_export())
+    try:
+        await asyncio.gather(*(srv.serve() for srv in servers))
+    finally:
+        retirement.cancel()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

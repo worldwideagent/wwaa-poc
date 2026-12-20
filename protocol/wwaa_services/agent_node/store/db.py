@@ -154,6 +154,16 @@ class NodeStore:
 
     # -- idempotency ----------------------------------------------------------
 
+    def draft_key(self, operation_id: str) -> str | None:
+        """Find the original request key when transferring an active operation."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT idem_key FROM idempotency_keys WHERE scope = 'submit_draft' "
+                "AND json_extract(response_json, '$.operation_id') = ? ORDER BY rowid LIMIT 1",
+                (operation_id,),
+            ).fetchone()
+            return str(row["idem_key"]) if row else None
+
     def lookup_idempotency(
         self,
         scope: str,

@@ -121,10 +121,11 @@ class BorderIntake:
 
         ``obs.statement`` is addressed to the genesis ledger issuer so both
         parties' signature blocks verify against the same verifier when
-        submitted as settlement evidence; every other envelope type arriving
+        submitted as settlement evidence. The same applies to a bilateral
+        disposition. Every other envelope type arriving
         at a peer border must name this node's account id.
         """
-        if env_type == "obs.statement":
+        if env_type in {"obs.statement", "dispute.disposition"}:
             return self._engine.genesis.ledger_issuer()
         return self._engine.account_id
 
@@ -421,6 +422,25 @@ class BorderIntake:
                 },
             )
             return rev.revision_id, None
+
+        if env_type == "dispute.disposition":
+            known = self._engine.store.get_known_hold(payload["hold_id"])
+            if (
+                not known
+                or known["term_cid"] != payload["term_cid"]
+                or known["payer_account_id"] != sender_account_id
+                or payload["claimant_authority_id"] != sender_account_id
+                or payload["respondent_authority_id"] != self._engine.account_id
+                or known["payee_account_id"] != self._engine.account_id
+            ):
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.PRINCIPAL_MISMATCH, "disposition does not name the parties of this hold"
+                )
+            from wwaa_core.canonical import dumps
+
+            self._engine.store.set_meta(
+                "disposition:" + payload["term_cid"], dumps(envelope).decode("utf-8")
+            )
 
         if env_type == "obs.statement":
             term_cid = payload["subject_ref"]

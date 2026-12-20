@@ -89,6 +89,7 @@ from wwaa_services.agent_node.runtime.border_intake import (
     compute_terms_previews,
 )
 from wwaa_services.agent_node.runtime.display import display_amount
+from wwaa_services.agent_node.runtime import disputes
 from wwaa_services.agent_node.runtime.rights import lookup_publication, record_id
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
@@ -524,9 +525,13 @@ class GateRunner:
                     "term_cid": term_cid,
                     "terms": dict(pinned_entry.terms),
                 }
+            topic = f"offer-{self._engine.account_id}"
+            # Two offers by the same authority must remain individually addressable.
+            if term_cid:
+                topic = f"{topic[:82]}-{term_cid[5:29]}"
             payload = build_advert_env(
                 revision=1,
-                topic=f"offer-{self._engine.account_id}",
+                topic=topic,
                 coarse_scope=body.purpose,
                 availability_hint="open",
                 app_synopsis=synopsis,
@@ -605,6 +610,11 @@ class GateRunner:
             if pinned_entry is None:
                 return None, "ledger"
             return ProposedEffect("terms", dict(pinned_entry.terms), ledger_issuer), "ledger"
+
+        if kind is ActionKind.DISPUTE_SUBMIT:
+            if pinned_entry is None:
+                return None, "ledger"
+            return disputes.prepare(self._engine, body, pinned_entry.terms, ledger_epoch)
 
         if kind is ActionKind.OBSERVE:
             if term_cid is None:
@@ -1609,7 +1619,10 @@ class GateRunner:
                     "checkpoint_seq": checkpoint_seq,
                 }
             ]
-        if op["action_kind"] == ActionKind.PAY_HOLD.value and op.get("term_cid"):
+        # A carried payment already has the verified frozen ledger row. A
+        # status lookup must not reopen it or move its original carry anchor.
+        if (op["action_kind"] == ActionKind.PAY_HOLD.value and op.get("term_cid")
+                and op_id != self._engine.store.get_meta("transferred_operation")):
             self._record_payer_holds_for_terms(
                 term_cid=op["term_cid"],
                 payee_account_id=str(op.get("target_endpoint") or ""),
@@ -1735,6 +1748,7 @@ class GateRunner:
                 )
             elif (
                 rec_res.outcome is ReconcileOutcome.REDISPATCH
+                and operation_id != self._engine.store.get_meta("transferred_operation")
                 and not ledger_accepted_pending
                 and saved_env is not None
             ):
@@ -1866,6 +1880,13 @@ class GateRunner:
         ledger_epoch: int,
     ) -> Any:
         if target_kind == "ledger":
+            if signed_env["type"] == "dispute.disposition":
+                prior = disputes.received(self._engine, signed_env["payload"])
+                if not prior:
+                    return None
+                signed_env = validate("wwap.envelope", {
+                    **signed_env, "att": [prior, signed_env["att"][0]],
+                })
             return self._engine.ledger.submit_ledger_op(
                 LedgerOpRequest(
                     operation_id=op_id,

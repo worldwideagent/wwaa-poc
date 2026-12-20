@@ -673,6 +673,12 @@ def _evaluate_inner(
                 except (ValueError, CanonicalError):
                     _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
             merged_action_caps = _merge_per_action_caps(body_action_caps, side_action_caps)
+            # A frozen slice is bounded by the owner's action cap. It does
+            # not spend the amount a second time.
+            if action_kind == "DISPUTE_SUBMIT" and validated_effect and "held_amount" in validated_effect:
+                slice_cap = merged_action_caps.get((action_kind, validated_effect["asset_id"]))
+                if slice_cap is not None and parse_amount(validated_effect["held_amount"]) > slice_cap:
+                    _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)
 
             if resolved_amount < 0 or resolved_fee < 0:
                 _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)

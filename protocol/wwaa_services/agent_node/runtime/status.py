@@ -419,6 +419,49 @@ class StatusTracker:
                 if op_id:
                     self._finalize_operation_after_holds(op_id, term_cid, term_holds, ledger_epoch)
 
+    def _posted_figures(
+        self, hold: dict[str, Any], ledger_hold: LedgerHoldResponse,
+    ) -> dict[str, str]:
+        """Read the gross credits across every final payout of this hold.
+
+        The spendable accounts' separate decay debits are unrelated to this
+        purchase. A disposition can follow a partial settlement in a later block.
+        """
+        cursor = None
+        credits: dict[str, int] = {}
+        debited = 0
+        while True:
+            page = self._engine.ledger.get_ledger_journal(after_seq=cursor, limit=200)
+            for row in page.entries:
+                tx = row.transaction
+                if row.checkpoint_seq is None or tx["op"] not in {"HOLD_SETTLE", "HOLD_DISPOSE", "HOLD_RELEASE"}:
+                    continue
+                outflow = sum(parse_amount(p["amount"]) for p in tx["postings"]
+                              if p["account_ref"] == ledger_hold.hold_account and p["direction"] == "DEBIT")
+                if not outflow:
+                    continue
+                debited += outflow
+                for p in tx["postings"]:
+                    ref = p["account_ref"]
+                    if p["direction"] == "CREDIT" and (ref.startswith("spendable:") or ref == "commons:reserve"):
+                        credits[ref] = credits.get(ref, 0) + parse_amount(p["amount"])
+            if not page.has_more:
+                break
+            if not page.next_after_seq or page.next_after_seq == cursor:
+                raise StatusUnavailableError("incomplete hold history")
+            cursor = page.next_after_seq
+        if debited != parse_amount(hold["locked_amount"]) or sum(credits.values()) > debited:
+            raise StatusUnavailableError("unreconciled hold payments")
+        payer_key = "rebate" if ledger_hold.state == "SETTLED" else "returned"
+        figures = {
+            "payee_amount": str(credits.get("spendable:" + hold["payee_account_id"], 0)),
+            payer_key: str(credits.get(ledger_hold.payer_account, 0)),
+            "demurrage": str(debited - sum(credits.values())),
+        }
+        if ledger_hold.bond_lien_released is not None:
+            figures["bond_lien_released"] = ledger_hold.bond_lien_released
+        return figures
+
     def _compute_hold_settlement_figures(
         self,
         hold: dict[str, Any],
@@ -426,6 +469,10 @@ class StatusTracker:
     ) -> dict[str, str]:
         """Derive exact integer settlement/release figures from the hold's opening terms and ref epoch."""
         principal = parse_amount(hold["principal_amount"])
+        pinned = self._engine.store.get_pinned_terms(hold["term_cid"])
+        if ((pinned and pinned["terms"].get("rights_dependencies"))
+                or parse_amount(ledger_hold.principal_amount) != principal):
+            return self._posted_figures(hold, ledger_hold)
         carry = parse_amount(hold["carry_amount"])
         locked = parse_amount(hold["locked_amount"])
         opened_epoch = int(hold["opened_epoch"])
@@ -554,12 +601,14 @@ class StatusTracker:
 
         total_locked = sum(parse_amount(h["locked_amount"]) for h in term_holds)
         total_returned = 0
+        total_payee = 0
         for h in term_holds:
             try:
                 lh = self._engine.ledger.get_ledger_hold(h["hold_id"])
             except Exception:
                 return
             figs = self._compute_hold_settlement_figures(h, lh)
+            total_payee += parse_amount(figs.get("payee_amount", "0"))
             if lh.state == "SETTLED":
                 total_returned += parse_amount(figs["rebate"])
             else:
@@ -650,9 +699,6 @@ class StatusTracker:
             else self._engine.store.get_meta("policy_epoch", "1")
         )
         asset_id = str(term_holds[0]["asset_id"]) if term_holds else FIXTURE_ASSET_ID
-        total_payee = sum(
-            parse_amount(h["principal_amount"]) for h in term_holds if h["state"] == "SETTLED"
-        )
         receipt_payload: dict[str, Any] = {
             "operation_id": operation_id,
             "term_cid": term_cid,

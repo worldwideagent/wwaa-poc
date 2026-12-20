@@ -111,7 +111,8 @@ class ApprovalManager:
         delegate_id = delegate_key_id.removeprefix("s512:")
         audience = body.recipient_rules[0] if len(body.recipient_rules) == 1 else "mesh"
         mandate_id = f"mandate-{secrets.token_hex(6)}"
-        budget_authority_id = body.budget_authority_id or f"budget-{mandate_id}"
+        transferred = self._engine.store.get_meta("transferred_authority")
+        budget_authority_id = body.budget_authority_id or transferred or f"budget-{mandate_id}"
         per_action_limits_payload = [lim.model_dump(mode="json") for lim in body.per_action_limits]
 
         try:
@@ -617,9 +618,14 @@ class ApprovalManager:
         update_digest = digest_text(record_digest(record_type, policy_body))
         new_epoch = parse_index(policy_body["policy_epoch"])
         cur_ledger_epoch = parse_index(status.policy_state["policy_epoch"])
-        already_on_ledger = (
-            cur_ledger_epoch == new_epoch
-            and status.policy_state.get("predecessor_update_digest") == update_digest
+        already_on_ledger = cur_ledger_epoch == new_epoch and (
+            status.policy_state.get("predecessor_update_digest") == update_digest
+            or (
+                record_type == "client.rebind"
+                and status.active_writer_fence == policy_body["writer_fence"]
+                and policy_body["new_delegate_key_id"] in status.keyset["delegate_key_ids"]
+                and policy_body.get("target_kem_key_id") == status.keyset.get("kem_key_id")
+            )
         )
 
         # 1. Commit to the ledger FIRST (skipping if owner-console or a prior retry already finalized it).
@@ -716,7 +722,7 @@ class ApprovalManager:
                 "profile_version": "1",
                 "suite_id": suite_id,
                 "execution_domain_digest": status.execution_domain_digest,
-                "account_id": self._engine.account_id,
+                "account_id": policy_body["account_id"],
                 "policy_epoch": format_index(new_epoch),
                 "authority_id": f"delegate-{self._engine.config.runtime_id}",
                 "purpose": SignPurpose.POLICY_ACK.value,
@@ -733,14 +739,14 @@ class ApprovalManager:
             },
         )
         sign_res = self._engine.signer.apply_policy_update(
-            account_id=self._engine.account_id,
+            account_id=policy_body["account_id"],
             m=ack_ctx,
             policy_update=policy_body,
             cold_root_signature=cold_sig,
         )
         if not sign_res.ok:
             # Idempotent retry: accept if signer is already at new_epoch.
-            stats_res = self._engine.signer.get_stats("delegate", account_id=self._engine.account_id)
+            stats_res = self._engine.signer.get_stats("delegate", account_id=policy_body["account_id"])
             signer_epoch = None if not stats_res.stats else str(stats_res.stats.get("policy_epoch"))
             if signer_epoch != format_index(new_epoch):
                 raise ServiceProblemError.from_reason(
@@ -760,7 +766,7 @@ class ApprovalManager:
             },
             payload={"policy_epoch": new_epoch_str, "record_type": record_type},
         )
-        if record_type == "client.rebind":
+        if record_type == "client.rebind" and self._engine._standby:
             bound_account = policy_body.get("account_id")
             if isinstance(bound_account, str):
                 self._engine.bind_runtime(bound_account)

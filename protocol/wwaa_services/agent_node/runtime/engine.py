@@ -20,7 +20,7 @@ from wwaa_core.actions import ActionKind
 from wwaa_core.broker.budget import BudgetKey, in_flight_for, spent_for
 from wwaa_core.canonical import dumps, format_index, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text, tag_for
-from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
+from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
 from wwaa_core.spine import ChainHead, MemoryClass
 from wwaa_core.spine import Store as SpineStore
 from wwaa_core.types import validate
@@ -85,6 +85,7 @@ from wwaa_services.agent_node.api_contract import (
     SpineRevisionView,
     SpineStatusName,
     TermsDraftRequest,
+    TransferTarget,
     serialize_openapi_schema,
 )
 from wwaa_services.agent_node.border_contract import (
@@ -117,8 +118,7 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerApprovalAck,
     OwnerApprovalSubmission,
 )
-from wwaa_services.agent_node.ports import Port
-from wwaa_services.agent_node.ports import call as call_port
+from wwaa_services.agent_node.runtime import transfer
 from wwaa_services.agent_node.runtime.approvals import ApprovalManager
 from wwaa_services.agent_node.runtime.border_intake import BorderIntake
 from wwaa_services.agent_node.runtime.display import display_amount
@@ -183,8 +183,14 @@ class AgentNodeEngine:
 
         config.data_dir.mkdir(parents=True, exist_ok=True)
         self.store = NodeStore(config.db_path)
+        if self._standby and (bound := self.store.get_meta("imported_account")):
+            self.account_id = bound
+            self._standby = False
+        self.export_delivered = threading.Event()
         self.nonce_store = SQLiteNonceStore(self.store)
-        spine_store = SpineStore(config.spine_db_path, tenant=self.account_id)
+        memory_path = (config.data_dir / "imported-spine.sqlite"
+                       if acct_entry is None and not self._standby else config.spine_db_path)
+        spine_store = SpineStore(memory_path, tenant=self.account_id)
 
         self._app_token = ensure_app_token(config)
         self._app_tokens: dict[str, CallerAuth] = {
@@ -277,6 +283,22 @@ class AgentNodeEngine:
 
     def peer_client_for(self, account_id: str) -> BorderClient | None:
         """Return a blocking ``BorderClient`` for ``account_id`` if known."""
+        status = self.status._cached_status.get(account_id)
+        if status is not None and status.active_writer_fence and account_id not in self._peer_transports:
+            # Only a provisioned destination whose two keys are currently
+            # enrolled can receive deliveries after a change of writer.
+            target = next((
+                rt for rt in self.genesis.runtimes.values()
+                if rt.is_standby and rt.delegate_key_id in status.keyset["delegate_key_ids"]
+                and rt.kem_key.key_id == status.keyset.get("kem_key_id")
+            ), None)
+            if not target or target.node_id not in self.genesis.peers.nodes:
+                return None
+            peer = self.store.get_peer(account_id)
+            if peer is None or peer["node_id"] != target.node_id:
+                endpoint = self.genesis.peers.nodes[target.node_id]
+                self.register_peer(account_id=account_id, node_id=target.node_id,
+                                   base_url=f"http://{endpoint.address}:{endpoint.port}")
         if account_id in self._peer_clients:
             return self._peer_clients[account_id]
         peer = self.store.get_peer(account_id)
@@ -579,6 +601,11 @@ class AgentNodeEngine:
             watermark=str(self.status.current_watermark()),
             mandates=mandate_summaries,
             budgets=budgets,
+            transfer_targets=[
+                TransferTarget(node_id=rt.node_id, delegate_key_id=rt.delegate_key_id)
+                for rt in self.genesis.runtimes.values()
+                if rt.is_standby and rt.node_id != self.node_id
+            ],
         )
 
     def list_peers(self, caller: CallerAuth) -> PeersResponse:
@@ -609,6 +636,10 @@ class AgentNodeEngine:
         if not self._standby or account_id not in self.genesis.accounts:
             return
         previous = self.account_id
+        # Never promote the standby principal's memory into the new owner.
+        imported = SpineStore(self.config.data_dir / "imported-spine.sqlite", tenant=account_id)
+        self.memory.spine.close()
+        self.memory = MemoryManager(self, imported)
         self.account_id = account_id
         self._standby = False
         self._app_tokens = {
@@ -965,17 +996,15 @@ class AgentNodeEngine:
         *,
         idempotency_key: str,
     ) -> BundleResponse:
-        del caller, idempotency_key
-        try:
-            result = call_port(Port.BUNDLE_EXPORT, {"engine": self, "request": body})
-            return BundleResponse.model_validate(result)
-        except DecisionError as exc:
-            return BundleResponse(
-                bundle_id=f"bundle-exp-{secrets.token_hex(6)}",
-                direction="EXPORT",
-                status="REJECTED",
-                reason_codes=list(exc.reasons),
-            )
+        body_id = digest_text(digest(tag_for("bundle.manifest"), dumps(body.model_dump(mode="json"))))
+        cached = self.check_idempotency("bundle_export", idempotency_key, body_id)
+        if cached is not None:
+            return BundleResponse.model_validate(cached)
+        response = transfer.prepare(self, caller, body)
+        self.store.save_idempotency(
+            "bundle_export", idempotency_key, body_id, 200, response.model_dump(mode="json")
+        )
+        return response
 
     def request_bundle_import(
         self,
@@ -984,17 +1013,15 @@ class AgentNodeEngine:
         *,
         idempotency_key: str,
     ) -> BundleResponse:
-        del caller, idempotency_key
-        try:
-            result = call_port(Port.BUNDLE_IMPORT, {"engine": self, "request": body})
-            return BundleResponse.model_validate(result)
-        except DecisionError as exc:
-            return BundleResponse(
-                bundle_id=f"bundle-imp-{secrets.token_hex(6)}",
-                direction="IMPORT",
-                status="REJECTED",
-                reason_codes=list(exc.reasons),
-            )
+        body_id = digest_text(digest(tag_for("bundle.manifest"), dumps(body.model_dump(mode="json"))))
+        cached = self.check_idempotency("bundle_import", idempotency_key, body_id)
+        if cached is not None:
+            return BundleResponse.model_validate(cached)
+        response = transfer.receive(self, body)
+        self.store.save_idempotency(
+            "bundle_import", idempotency_key, body_id, 200, response.model_dump(mode="json")
+        )
+        return response
 
     def list_bundle_imports(
         self,
@@ -1015,7 +1042,7 @@ class AgentNodeEngine:
                     else None
                 ),
                 bundle_b64=row["bundle_b64"],
-                import_report=row["import_report"],
+                import_report=transfer.public_report(row["import_report"], row["verify2_report"]),
                 reason_codes=[ReasonCode(c) for c in row["reason_codes"]],
             )
             for row in rows
@@ -1027,6 +1054,10 @@ class AgentNodeEngine:
         row = self.store.get_bundle(bundle_id)
         if row is None:
             raise ApiProblemError.not_found(f"bundle {bundle_id} not found")
+        if row["direction"] == "EXPORT" and row["status"] == "NEEDS_APPROVAL":
+            transfer.finish(self, row)
+        if row["direction"] == "EXPORT" and row["status"] == "READY":
+            self.export_delivered.set()
         return BundleResponse(
             bundle_id=row["bundle_id"],
             direction=row["direction"],
@@ -1037,7 +1068,7 @@ class AgentNodeEngine:
                 else None
             ),
             bundle_b64=row["bundle_b64"],
-            import_report=row["import_report"],
+            import_report=transfer.public_report(row["import_report"], row["verify2_report"]),
             reason_codes=[ReasonCode(c) for c in row["reason_codes"]],
         )
 
