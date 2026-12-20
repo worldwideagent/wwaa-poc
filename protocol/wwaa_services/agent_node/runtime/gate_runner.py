@@ -89,6 +89,7 @@ from wwaa_services.agent_node.runtime.border_intake import (
     compute_terms_previews,
 )
 from wwaa_services.agent_node.runtime.display import display_amount
+from wwaa_services.agent_node.runtime.rights import lookup_publication, record_id
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
 
@@ -153,6 +154,18 @@ class GateRunner:
             "body": body.app_terms.body,
         }
         proto_wire = body.protocol_terms.model_dump(mode="json")
+        if proto_wire["rights_dependencies"]:
+            publication = lookup_publication(self._engine.genesis, proto_wire["completion_predicate_digest"])
+            if publication is not None and (
+                not publication.matches_terms(proto_wire)
+                or not self._engine.memory.has_validated_procedure(
+                    procedure_digest=proto_wire["completion_predicate_digest"],
+                    bom_revision_digest=publication.policy["bom_revision_digest"],
+                )
+            ):
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.SCHEMA_INVALID, "procedure approval and matching license, BOM and fee required"
+                )
         proto_wire["holds"] = [
             {
                 k: v
@@ -362,6 +375,21 @@ class GateRunner:
                 "app_schema_cid": body.proposed_params.app_terms.app_schema_cid,
                 "body": body.proposed_params.app_terms.body,
             }
+        params = body.proposed_params
+        extension = params.model_dump(
+            mode="json", include={"amount", "hold_id", "evidence_digest", "disposition_digest"},
+            exclude_none=True,
+        )
+        if params.registration is not None:
+            # Include the selector in the operation identity. The gate binds
+            # the actual record and digest separately in the signed intent.
+            if extension or params.in_reply_to is not None:
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.SCHEMA_INVALID, "registration cannot carry a second instruction"
+                )
+            extension["in_reply_to"] = digest_text(digest(
+                tag_for("draft_intent"), dumps({"registration": params.registration, "verdict": params.verdict})
+            ))
         # Node always overwrites source_manifest_digest (apps cannot forge trust tags).
         return validate(
             "draft_intent",
@@ -376,6 +404,7 @@ class GateRunner:
                     "term_cid": body.proposed_params.term_cid,
                     "in_reply_to": body.proposed_params.in_reply_to,
                     "app_terms": app_terms_wire,
+                    **extension,
                 },
                 "expires_at": body.expires_at,
                 "source_manifest_digest": self._source_manifest_digest(app_id),
@@ -452,6 +481,33 @@ class GateRunner:
         kind = body.action_kind
         term_cid = body.proposed_params.term_cid
         ledger_issuer = self._engine.genesis.ledger_issuer()
+
+        registration = body.proposed_params.registration
+        verdict = body.proposed_params.verdict
+        if registration is not None:
+            if pinned_entry is None:
+                return None, "ledger"
+            terms = pinned_entry.terms
+            publication = lookup_publication(self._engine.genesis, terms["completion_predicate_digest"])
+            if publication is None or publication.authority != self._engine.account_id:
+                return None, "ledger"
+            if kind is ActionKind.PUBLISH and verdict is None:
+                records = publication.catalogue
+            elif (
+                kind is ActionKind.ATTEST
+                and verdict is not None
+                and publication.matches_terms(terms)
+                and self._resolve_bond_payee(terms) == body.recipient_authority_id
+                and (verdict == "SATISFIED" or registration == "completion.attestation")
+            ):
+                records = publication.consultation(terms, body.recipient_authority_id, verdict)
+            else:
+                return None, "ledger"
+            if registration not in records:
+                return None, "ledger"
+            return ProposedEffect(registration, records[registration], ledger_issuer), "ledger"
+        if verdict is not None:
+            return None, "ledger"
 
         if kind is ActionKind.DISCOVER:
             payload = build_interest_env(
@@ -564,6 +620,19 @@ class GateRunner:
                 if terms is not None
                 else digest_text(record_digest("draft_intent", self._to_wire_draft(body)))
             )
+            if terms is not None and terms["rights_dependencies"]:
+                publication = lookup_publication(self._engine.genesis, terms["completion_predicate_digest"])
+                payee = self._resolve_bond_payee(terms)
+                if not payee or not publication or not publication.matches_terms(terms):
+                    return None, "border_consultations"
+                receipt = publication.consultation(terms, payee, "SATISFIED")["rights.use_receipt"]
+                expected_meas = record_id("rights.use_receipt", receipt)
+                try:
+                    actual = self._engine.ledger.get_rights_record(expected_meas)
+                except (LedgerClientError, httpx.HTTPError, OSError):
+                    return None, "border_consultations"
+                if actual.body != receipt or actual.account_id != publication.authority:
+                    return None, "border_consultations"
             obs_key = f"{term_cid}:{slot}"
             existing_obs = self._engine.store.get_observation(obs_key)
             reuse_existing = False
@@ -690,7 +759,7 @@ class GateRunner:
                         payee_account_id=self._resolve_bond_payee(row["terms"]),
                         quote_digest=verified_quote_digest,
                     )
-            elif body.action_kind is ActionKind.QUOTE_ACCEPT:
+            elif body.action_kind in {ActionKind.QUOTE_ACCEPT, ActionKind.ATTEST}:
                 # Candidate terms from a verified advert issued by recipient_authority_id (not yet pinned).
                 found = self._find_advert_terms(term_cid, issuer_account_id=body.recipient_authority_id)
                 if found is not None:

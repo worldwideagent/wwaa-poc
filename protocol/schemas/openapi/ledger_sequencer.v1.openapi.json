@@ -1389,6 +1389,75 @@
         "title": "ReasonCode",
         "type": "string"
       },
+      "RightsRecordResponse": {
+        "additionalProperties": false,
+        "description": "One finalised public record and its verified publisher identity.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "body": {
+            "additionalProperties": true,
+            "title": "Body",
+            "type": "object"
+          },
+          "key_id": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "record_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Record Digest",
+            "type": "string"
+          },
+          "record_type": {
+            "enum": [
+              "rights.grant",
+              "rights.license",
+              "royalty_policy",
+              "completion.attestation",
+              "rights.utilization_event",
+              "rights.use_receipt"
+            ],
+            "title": "Record Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_digest",
+          "record_type",
+          "body",
+          "account_id",
+          "key_id"
+        ],
+        "title": "RightsRecordResponse",
+        "type": "object"
+      },
+      "RoyaltyAllocationResponse": {
+        "additionalProperties": false,
+        "description": "A finalised settlement allocation, indexed by its single-use receipt.",
+        "properties": {
+          "allocation": {
+            "description": "Frozen wire record royalty.allocation/1 validated by wwaa_core.types.validate.",
+            "title": "RoyaltyAllocationRecord",
+            "type": "object"
+          },
+          "allocation_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Allocation Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allocation_digest",
+          "allocation"
+        ],
+        "title": "RoyaltyAllocationResponse",
+        "type": "object"
+      },
       "SequencerHealthResponse": {
         "additionalProperties": false,
         "description": "Liveness and chain head summary for ``GET /healthz`` on the sequencer.",
@@ -2220,6 +2289,146 @@
           }
         },
         "summary": "Get Inclusion Proof"
+      }
+    },
+    "/ledger/v1/rights/{record_digest}": {
+      "get": {
+        "operationId": "get_rights_record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Record Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightsRecordResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Rights Record"
+      }
+    },
+    "/ledger/v1/royalties/{use_receipt_digest}": {
+      "get": {
+        "operationId": "get_royalty_allocation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "use_receipt_digest",
+            "required": true,
+            "schema": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "title": "Use Receipt Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoyaltyAllocationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Royalty Allocation"
       }
     },
     "/ledger/v1/status/{account_id}": {

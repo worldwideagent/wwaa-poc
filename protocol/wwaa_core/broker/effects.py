@@ -90,7 +90,12 @@ EFFECT_SPECS: Mapping[ActionKind, EffectSpec] = {
     ),
     ActionKind.PUBLISH: EffectSpec(
         action_kind=ActionKind.PUBLISH,
-        allowed_payload_types=("route.advert",),
+        allowed_payload_types=("route.advert", "rights.grant", "rights.license", "royalty_policy"),
+        payload_audience_overrides={
+            "rights.grant": AudienceRule.LEDGER,
+            "rights.license": AudienceRule.LEDGER,
+            "royalty_policy": AudienceRule.LEDGER,
+        },
         audience_rule=AudienceRule.RECIPIENT,
         carries_value=False,
         sends_outbound=True,
@@ -163,8 +168,8 @@ EFFECT_SPECS: Mapping[ActionKind, EffectSpec] = {
     ),
     ActionKind.ATTEST: EffectSpec(
         action_kind=ActionKind.ATTEST,
-        allowed_payload_types=("completion.attestation",),
-        audience_rule=AudienceRule.RECIPIENT,
+        allowed_payload_types=("completion.attestation", "rights.utilization_event", "rights.use_receipt"),
+        audience_rule=AudienceRule.LEDGER,
         carries_value=False,
         sends_outbound=True,
         requires_pinned_terms=False,
@@ -517,6 +522,34 @@ def _check_effect_fields(
             requested_amount = pp.get("amount")
             if requested_amount is not None and parse_amount(payload["amount"]) != parse_amount(requested_amount):
                 _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        return
+
+    if payload_type in ("rights.grant", "rights.license", "royalty_policy"):
+        if validated_terms is None:
+            _append_unique(reasons, ReasonCode.TERMS_NOT_PINNED)
+        elif payload_type == "royalty_policy":
+            if (payload.get("asset_id"), payload.get("exponent")) != (
+                validated_terms["asset_id"], validated_terms["exponent"]
+            ):
+                _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        elif payload["resource_digest"] != validated_terms["completion_predicate_digest"]:
+            _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        if payload_type == "rights.license" and payload["issuer_authority_id"] != principal_id:
+            _append_unique(reasons, ReasonCode.PRINCIPAL_MISMATCH)
+        return
+
+    if payload_type == "rights.utilization_event":
+        if validated_terms is None:
+            _append_unique(reasons, ReasonCode.TERMS_NOT_PINNED)
+        elif (
+            payload["quantity"] != "1"
+            or payload["action_kind"] != "CONSULT_EXECUTE"
+            or payload["resource_digest"] != validated_terms["completion_predicate_digest"]
+            or not any(d["license_digest"] == payload["license_digest"] for d in validated_terms["rights_dependencies"])
+        ):
+            _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        if payload["actor_authority_id"] != draft["recipient_authority_id"]:
+            _append_unique(reasons, ReasonCode.RECIPIENT_NOT_ALLOWED)
         return
 
     if payload_type == "rights.use_receipt":

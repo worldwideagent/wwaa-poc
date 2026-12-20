@@ -124,6 +124,7 @@ from wwaa_services.agent_node.runtime.border_intake import BorderIntake
 from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.gate_runner import GateRunner
 from wwaa_services.agent_node.runtime.memory import MemoryManager
+from wwaa_services.agent_node.runtime.rights import lookup_publication, record_id
 from wwaa_services.agent_node.runtime.sealed import SealedManager
 from wwaa_services.agent_node.runtime.status import (
     StatusTracker,
@@ -133,7 +134,7 @@ from wwaa_services.agent_node.runtime.status import (
 from wwaa_services.agent_node.store import IdempotencyConflictError, NodeStore, SQLiteNonceStore
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.isolated_signer.client import IsolatedSignerClient
-from wwaa_services.ledger_node.contract import SequencerClient
+from wwaa_services.ledger_node.contract import LedgerClientError, SequencerClient
 
 _OPENAPI_DIGEST: str | None = None
 
@@ -1092,11 +1093,15 @@ class AgentNodeEngine:
         caller: CallerAuth,
         royalty_policy_digest: str,
     ) -> RoyaltyPolicyResponse:
-        """Return a signed royalty policy with per-use shares computed by ``largest_remainder``."""
+        """Resolve a policy by its digest or preview an accepted genesis procedure's schedule."""
         del caller
         row = self.store.get_royalty_policy(royalty_policy_digest)
         if row is None:
-            raise ApiProblemError.not_found(f"royalty policy {royalty_policy_digest} not found")
+            publication = lookup_publication(self.genesis, royalty_policy_digest)
+            if publication is None:
+                raise ApiProblemError.not_found(f"royalty policy {royalty_policy_digest} not found")
+            royalty_policy_digest = publication.policy_digest
+            row = dict(publication.policy, royalty_policy_digest=royalty_policy_digest)
         asset_id = str(row["asset_id"])
         fee_split_raw = list(row["fee_split"])
         pool_split_raw = list(row["pool_split"])
@@ -1160,6 +1165,39 @@ class AgentNodeEngine:
             cascade="NONE",
         )
 
+    def _sync_allocations(self, checkpoint: int) -> None:
+        """Fetch only settled allocations for this node's own signed receipts."""
+        known = {row.get("use_receipt_digest") for row in self.store.list_royalty_allocations()}
+        for op in self.store.list_operations(limit=1000):
+            envelope = op.get("dispatched_envelope") or {}
+            if op["stage"] != Stage.CONFIRMED.value or envelope.get("type") != "rights.use_receipt":
+                continue
+            receipt = envelope["payload"]
+            use_id = record_id("rights.use_receipt", receipt)
+            if use_id in known:
+                continue
+            try:
+                result = self.ledger.get_royalty_allocation(use_id)
+            except (LedgerClientError, httpx.HTTPError, OSError):
+                continue
+            row = result.allocation
+            if (
+                row["use_receipt_digest"] != use_id
+                or row["term_cid"] != op["term_cid"]
+                or row["royalty_policy_digest"] != receipt["royalty_policy_digest"]
+                or row["bom_revision_digest"] != receipt["bom_revision_digest"]
+                or row["utilization_event_digest"] != receipt["utilization_event_digest"]
+                or record_id("royalty.allocation", row) != result.allocation_digest
+                or not row["finalized"]
+                or parse_index(row["checkpoint_seq"]) > checkpoint
+            ):
+                continue
+            self.store.save_royalty_allocation(
+                allocation_digest=result.allocation_digest,
+                allocation=dict(row, allocation_digest=result.allocation_digest),
+                epoch=self.status.current_ledger_epoch(allow_cached=True),
+            )
+
     def get_earnings(self, caller: CallerAuth) -> EarningsResponse:
         """Sum per-payee credits across ledger-final settled allocations at the current watermark."""
         del caller
@@ -1177,6 +1215,8 @@ class AgentNodeEngine:
         asset_id = FIXTURE_ASSET_ID
         exponent = FIXTURE_ASSET_EXPONENT
         commons_demurrage_total = 0
+        allocation_digests: list[str] = []
+        self._sync_allocations(verified_cp_seq)
 
         for row in self.store.list_royalty_allocations():
             if row.get("finalized") is not True:
@@ -1184,6 +1224,8 @@ class AgentNodeEngine:
             cp_raw = row.get("checkpoint_seq")
             if cp_raw is not None and parse_index(str(cp_raw)) > verified_cp_seq:
                 continue
+            if row.get("allocation_digest"):
+                allocation_digests.append(str(row["allocation_digest"]))
             asset_id = str(row.get("asset_id") or asset_id)
             exponent = int(row.get("exponent", exponent))
             legs = list(row.get("legs") or ())
@@ -1229,6 +1271,7 @@ class AgentNodeEngine:
             asset_id=asset_id,
             exponent=exponent,
             payees=payees,
+            allocation_digests=allocation_digests,
             commons_demurrage=commons_dem_str,
             commons_demurrage_display=commons_dem_disp,
         )

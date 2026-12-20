@@ -81,7 +81,7 @@ def _publish(cluster: NodeTestCluster) -> str:
                 proposed_params=DraftProposedParams(term_cid=terms.term_cid, registration=kind), expires_at="168",
             )
             registered = client.submit_draft(draft, idempotency_key=draft.proposal_id)
-            assert registered.stage is Stage.CONFIRMED, registered
+            assert registered.stage is Stage.CONFIRMED, (kind, registered.reason_codes, registered.signer_invoked)
             assert registered.signer_invoked
             assert client.submit_draft(draft, idempotency_key=draft.proposal_id) == registered
         record = cluster.ledger_client.get_rights_record(preview["royalty_policy_digest"])

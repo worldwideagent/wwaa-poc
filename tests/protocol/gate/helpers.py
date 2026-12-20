@@ -393,7 +393,7 @@ def make_effect_for_draft(
                 "authority_id": principal_id,
             },
         )
-        return ProposedEffect(payload_type="completion.attestation", payload=payload, audience=recipient)
+        return ProposedEffect(payload_type="completion.attestation", payload=payload, audience=ledger_issuer)
 
     return None
 
