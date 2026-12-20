@@ -24,7 +24,7 @@ def require(condition, code="UNTYPED_PROPOSAL"):
         raise Refused(code)
 
 
-def typed_digest(name: str, body: dict) -> str:
+def typed_digest(name: str, body) -> str:
     return tagged_digest_text("wwaa-poc/v1/" + name, canonicalize(body))
 
 
