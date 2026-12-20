@@ -1135,7 +1135,9 @@ def compute_terms_previews(
         parse_amount(r["fee"]) for r in validated_terms.get("rights_dependencies", [])
     )
     if holds:
-        all_in_total = locked_total + fee_total
+        # A hold already includes every fee allocated at settlement. This
+        # must agree with protocol_terms_amounts and the signed acceptance.
+        all_in_total = locked_total
     else:
         all_in_total = parse_amount(validated_terms["price"]) + fee_total
     return previews, all_in_total, carry_total
