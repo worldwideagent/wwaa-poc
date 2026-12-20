@@ -96,11 +96,16 @@ def isolated_model(manifest: dict) -> str:
     defaults = manifest["defaults"]
     health = dict(defaults["health"], interval="60s", start_interval="5s", timeout="30s", start_period="150s")
     isolated = {**manifest, "defaults": {**defaults, "health": health}}
+    services = {
+        name: gen_compose.render_service(isolated, name, service)
+        for name, service in isolated["services"].items()
+    }
+    # Parallel projects can take over 20 s to sign one proposal. Budget the
+    # control read for a pending round followed by the requested block.
+    services["ledger-sequencer"]["environment"]["WWAA_QUORUM_TIMEOUT_MS"] = "60000"
+    services["scenario-runner"]["environment"]["WWAA_CONTROL_TIMEOUT_SECONDS"] = "125"
     return json.dumps({
-        "services": {
-            name: gen_compose.render_service(isolated, name, service)
-            for name, service in isolated["services"].items()
-        },
+        "services": services,
         "networks": gen_compose.render_networks(isolated),
         "volumes": gen_compose.render_volumes(isolated),
     })
@@ -235,13 +240,25 @@ def test_stack(manifest: dict) -> None:
             print(f"Deferred {result.name} until the later services are implemented.")
 
 
+def later_acts(config: dict) -> None:
+    """Continue only after the first booking and offline replay have passed."""
+    for phase in ("act2", "exit", "download", "resume", "act4"):
+        if phase == "resume":
+            retire_source(config)
+        started = time.monotonic()
+        compose(config, "exec", "-T", "scenario-runner", "python", "-m", "scenarios.narrative",
+                phase, "--report", f"/tmp/{phase}-report.json")
+        print(f"{phase} took {time.monotonic() - started:.2f} s", flush=True)
+    check(config, "story_audit")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="demo",
                         choices=("story", "demo", "demo-web", "demo-down", "demo-act1", "audit", "test-stack"))
-    parser.add_argument("--run-id", default=os.environ.get("RUN_ID", "demo"))
+    parser.add_argument("--run-id", default=os.environ.get("RUN_ID"))
     args = parser.parse_args(argv)
-    run_id = args.run_id
+    run_id = args.run_id if args.run_id is not None else ("story" if args.action == "story" else "demo")
     if not re.fullmatch("[a-z][a-z0-9-]{0,23}", run_id):
         parser.error("RUN_ID must start with a lowercase letter and use up to 24 lowercase letters, digits or -")
     manifest = manifest_check.load_manifest(str(ROOT))
@@ -263,14 +280,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.action in {"story", "demo", "audit"}:
                     check(config, "act1_audit")
                 if args.action == "story":
-                    for phase in ("act2", "exit", "download", "resume", "act4"):
-                        if phase == "resume":
-                            retire_source(config)
-                        started = time.monotonic()
-                        compose(config, "exec", "-T", "scenario-runner", "python", "-m", "scenarios.narrative",
-                                phase, "--report", f"/tmp/{phase}-report.json")
-                        print(f"{phase} took {time.monotonic() - started:.2f} s", flush=True)
-                    check(config, "story_audit")
+                    later_acts(config)
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"{args.action} failed: {exc}", file=sys.stderr)
         return 1

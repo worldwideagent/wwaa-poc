@@ -53,6 +53,10 @@ class DemoStackTests(unittest.TestCase):
                 default["healthcheck"].update(
                     interval="60s", start_interval="5s", timeout="30s", start_period="150s",
                 )
+            if name == "ledger-sequencer":
+                default["environment"]["WWAA_QUORUM_TIMEOUT_MS"] = "60000"
+            if name == "scenario-runner":
+                default["environment"]["WWAA_CONTROL_TIMEOUT_SECONDS"] = "125"
             self.assertEqual(model["services"][name], default, name)
 
     def test_demo_drives_managed_pages_and_reaudits_without_reset(self):
@@ -157,9 +161,52 @@ class DemoStackTests(unittest.TestCase):
         self.assertIn("down", self.commands[-1][0])
         self.assertFalse(list(self.root.glob("*.env")))
 
+    def test_story_requires_source_shutdown_before_import(self):
+        def observed(*args, **kwargs):
+            command = args[0]
+            self.assertIn("inspect", command)
+            self.assertTrue(command[-1].startswith("wwaa-act1-story-"))
+            return "exited 0"
+
+        self.patch(demo.subprocess, "check_output", observed)
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(demo.main(["story"]), 0)
+        self.assertTrue((self.root / "story.env").exists())
+        self.assertFalse((self.root / "demo.env").exists())
+        lifecycle = []
+        for args, _ in self.commands:
+            if "scenarios.narrative" in args:
+                lifecycle.append(args[args.index("scenarios.narrative") + 1])
+            if "stop" in args:
+                self.assertEqual(args[-2:], ["wwaaa-client-app", "sam-signer"])
+                lifecycle.append("stop")
+        self.assertEqual(lifecycle, ["act1", "act2", "exit", "download", "stop", "resume", "act4"])
+        self.assertIn("tools/story_audit.py", self.commands[-1][0])
+
+    def test_story_aborts_before_import_if_old_signer_is_still_running(self):
+        def observed(command, *, text):
+            self.assertTrue(text)
+            self.assertIn("inspect", command)
+            return "running 0" if command[-1].endswith("-sam-signer-1") else "exited 0"
+
+        self.patch(demo.subprocess, "check_output", observed)
+        self.assertEqual(demo.main(["story", "--run-id", "blocked"]), 1)
+        steps = [args[args.index("scenarios.narrative") + 1]
+                 for args, _ in self.commands if "scenarios.narrative" in args]
+        self.assertEqual(steps, ["act1", "act2", "exit", "download"])
+        self.assertEqual(self.commands[-1][0][-3:], ["stop", "wwaaa-client-app", "sam-signer"])
+        self.assertTrue((self.root / "blocked.env").exists())
+
     def test_only_exact_later_service_gap_is_deferred(self):
+        self.assertFalse(demo.stub_reasons(self.manifest, self.manifest["services"]))
+        self.assertFalse(demo.deferred(demo.Result(14, "hooks.enabled-network", "NOT_RUN", ""), self.manifest))
+        self.manifest["services"]["watchtower"].update(
+            image="wwaa-poc/stub:local", stub_reason="Explicit offline demo fixture",
+        )
         reason = "; ".join(demo.stub_reasons(self.manifest, self.manifest["services"]))
         result = demo.Result(14, "hooks.enabled-network", "NOT_RUN", reason)
         self.assertTrue(demo.deferred(result, self.manifest))
         for status, name in (("FAIL", "hooks.enabled-network"), ("NOT_RUN", "hooks.disabled")):
             self.assertFalse(demo.deferred(demo.Result(14, name, status, reason), self.manifest))
+        self.assertFalse(demo.deferred(demo.Result(14, "hooks.enabled-network", "NOT_RUN", reason + "; timeout"),
+                                       self.manifest))

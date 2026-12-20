@@ -33,7 +33,10 @@ def endpoint(document, service, network):
 
 def test_manifest_is_closed():
     checker = load_checker()
-    assert checker.validate_manifest(manifest()) == []
+    doc = manifest()
+    assert checker.validate_manifest(doc) == []
+    assert all(service["image"] != "wwaa-poc/stub:local" and not service.get("stub_reason")
+               for service in doc["services"].values())
 
 
 def test_duplicate_address_is_rejected():
@@ -202,8 +205,10 @@ def test_no_m0_or_m1_service_uses_stub_and_later_stubs_have_reason():
     assert any("must not use the stub image" in e for e in checker.validate_manifest(doc))
 
     doc2 = manifest()
-    del doc2["services"]["watchtower"]["stub_reason"]
+    doc2["services"]["watchtower"]["image"] = "wwaa-poc/stub:local"
     assert any("without a stub_reason" in e for e in checker.validate_manifest(doc2))
+    doc2["services"]["watchtower"]["stub_reason"] = "Explicit offline topology fixture"
+    assert checker.validate_manifest(doc2) == []
 
 
 def test_no_secret_tokens_in_manifest_environment():
@@ -225,12 +230,13 @@ def test_no_secret_tokens_in_manifest_environment():
         ("ledger-sequencer", "WWAA_HOOKS_TOKEN", "literal-token"),
         ("scenario-runner", "WWAA_CONTROL_TOKEN", "not-allowed"),
         ("scenario-runner", "WWAA_CONTROL_TOKEN", "${WWAA_CONTROL_TOKEN:-}"),
+        ("redteam-actor", "WWAA_CONTROL_TOKEN", "not-allowed"),
     ):
         doc = manifest()
         doc["services"][svc]["environment"][var] = bad_val
         assert any(var in e for e in checker.validate_manifest(doc))
 
-    # Even the exact interpolation string is rejected on any service outside the six allowed.
+    # The exact interpolation string is still rejected outside each token's allowlist.
     for svc, var in (
         ("wwaaa-client-app", "WWAA_HOOKS_TOKEN"),
         ("wwaaa-client-app", "WWAA_CONTROL_TOKEN"),
@@ -241,6 +247,7 @@ def test_no_secret_tokens_in_manifest_environment():
         ("sam-node", "WWAA_CONTROL_TOKEN"),
         ("ledger-sequencer", "WWAA_CONTROL_TOKEN"),
         ("scenario-runner", "WWAA_HOOKS_TOKEN"),
+        ("redteam-actor", "WWAA_HOOKS_TOKEN"),
     ):
         doc = manifest()
         doc["services"][svc]["environment"][var] = "${WWAA_HOOKS_TOKEN:-}"

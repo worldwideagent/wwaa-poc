@@ -238,11 +238,25 @@ def test_real_agent_nodes_apps_and_scenario_runner_rendered_correctly():
 def test_flipping_image_from_stub_switches_to_module_and_self_contained_healthcheck():
     generator = load_generator()
     doc = generator.load_manifest(ROOT)
-    doc["services"]["watchtower"]["image"] = "wwaa-poc/protocol:local"
+    service = doc["services"]["watchtower"]
+    live = generator.render_service(doc, "watchtower", service)
+    assert live["image"] == "wwaa-poc/protocol:local"
+    service["image"] = generator.STUB_IMAGE
+    service["stub_reason"] = "Explicit offline generator fixture"
+    service["command"] = ["python", "-S", "/opt/wwaa-stub/stub.py", "serve"]
+    stub = generator.render_service(doc, "watchtower", service)
+    assert stub["command"] == service["command"]
+    assert stub["environment"]["WWAA_LISTEN"] == "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.7:7310"
+    assert "/opt/wwaa-probe/probe.py" in stub["healthcheck"]["test"]
+
+    # Retain the old stub command to check that the real module takes precedence.
+    service["image"] = live["image"]
+    del service["stub_reason"]
     files = generator.render(doc)
 
     proto = json.loads(files["deploy/compose.protocol.yml"])["services"]
     wt = proto["watchtower"]
+    assert wt == live
     assert wt["command"] == ["python", "-m", "wwaa_services.watchtower"]
     assert "WWAA_LISTEN" not in wt["environment"]
     assert "/opt/wwaa-probe/probe.py" not in " ".join(wt["healthcheck"]["test"])

@@ -35,11 +35,15 @@ def test_clean_hooks_disabled():
 def test_clean_hooks_enabled(name):
     stack = clean_stack(hooks=True)
     result = run_probe(stack, name)
+    assert result.status == "PASS", result.detail
     if name == "hooks.enabled-network":
-        assert result.status == "NOT_RUN"
-        assert "redteam-actor package not yet merged" in result.detail
-    else:
-        assert result.status == "PASS"
+        assert "harness-only reachability cells" in result.detail
+        stack.manifest["services"]["redteam-actor"].update(
+            image="wwaa-poc/stub:local", stub_reason="Explicit offline probe fixture",
+        )
+        unavailable = run_probe(stack, name)
+        assert unavailable.status == "NOT_RUN"
+        assert unavailable.detail == "redteam-actor: Explicit offline probe fixture"
     assert run_probe(stack, "hooks.disabled").status == "NOT_RUN"
 
 
