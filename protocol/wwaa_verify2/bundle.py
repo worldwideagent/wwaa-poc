@@ -130,7 +130,8 @@ def _check_authority(genesis, summary, mandate, rebind, envelope, opening_epoch,
     require(budget and budget["budget_authority_id"] == record["budget_authority_id"]
             and budget["asset_id"] == envelope["payload"]["asset_id"]
             and budget["exponent"] == envelope["payload"]["exponent"]
-            and caps == [int(budget["spent_amount"]) + int(budget["remaining_amount"])], MISMATCH)
+            and caps == [int(budget["spent_amount"]) + int(budget.get("held_amount", "0"))
+                         + int(budget["remaining_amount"])], MISMATCH)
     require(int(record["expires_at"]) >= opening_epoch, "VALIDITY_EXPIRED")
     check_signature(mandate["signature"], root, ROOT, opening_epoch, {
         **base, "authority_id": owner, "purpose": "ROOT_MANDATE",

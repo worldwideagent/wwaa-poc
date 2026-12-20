@@ -51,7 +51,7 @@ def build_bundle(*, chain, summary, terms, mandate, rebind, history, envelope) -
         "items_root": merkle_root_canonical_text(items),
         "writer_fence": _id("active_state.summary", summary),
         "completeness": "COMPLETE",
-        # The owner's root and the runtime's delegate and adjudicator stay in their devices.
+        # The owner's root and the runtime's delegate and adjudicator remain in their devices.
         "excluded": [{"reason": "SIGNING_KEYS", "count": "3"}],
         "summary": summary,
         "unresolved_effects_digest": unresolved_effects_digest(summary["holds"]),
@@ -181,7 +181,8 @@ def _verify_transfer(bundle, genesis):
     _check(budget["budget_authority_id"] == prior["budget_authority_id"]
            and budget["asset_id"] == envelope["payload"]["asset_id"]
            and budget["exponent"] == envelope["payload"]["exponent"]
-           and limits == [int(budget["spent_amount"]) + int(budget["remaining_amount"])], "budget mismatch")
+           and limits == [int(budget["spent_amount"]) + int(budget.get("held_amount", "0"))
+                         + int(budget["remaining_amount"])], "budget mismatch")
     effects = _verify_journal(chain, history, genesis)
     opened = _verify_terms(summary, terms, envelope, effects, owner)
     dispatch = envelope["att"][0]

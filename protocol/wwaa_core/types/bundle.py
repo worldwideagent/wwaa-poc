@@ -82,6 +82,7 @@ _BUDGET = (
     asset("asset_id"),
     integer("exponent", minimum=0, maximum=18),
     amount("spent_amount"),
+    amount("held_amount", optional=True),
     amount("remaining_amount"),
 )
 
