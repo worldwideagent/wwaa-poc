@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Former writer · {{ retired.node_id }}{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>{{ "Draft flow" if active_nav == "flow" else "Memory" }} unavailable</h1></div>
+{% include "_retirement.html" %}
+{% endblock %}

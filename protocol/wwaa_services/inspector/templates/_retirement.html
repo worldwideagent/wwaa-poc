@@ -1,0 +1,13 @@
+<section class="card">
+  <h2>{{ retired.node_id }} · Former writer</h2>
+  <p>The account owner signed a transfer of {{ retired.account_id }} to {{ retired.successor }}.
+    The sequencer reports policy epoch {{ retired.policy_epoch }} at verified
+    <a href="/blocks/{{ retired.checkpoint_seq }}">checkpoint {{ retired.checkpoint_seq }}</a>.</p>
+  <p>The former node is unreachable. Its local records and counters are unavailable.</p>
+  {% if retired.successor in nodes %}
+  <div class="actions">
+    <a class="button" href="/flow/{{ retired.successor }}">Current writer’s draft flow</a>
+    <a class="button secondary" href="/spine/{{ retired.successor }}">Current writer’s memory</a>
+  </div>
+  {% endif %}
+</section>

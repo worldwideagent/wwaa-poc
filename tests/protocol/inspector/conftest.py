@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +101,7 @@ class KeyMaterial:
     cold_device: ColdDevicePublicRecord
     validators: dict[SigningProfile, dict[str, ValidatorPublicRecord]]
     validator_keypairs: dict[SigningProfile, dict[str, KeyPair]]
+    cold_keypairs: dict[str, KeyPair] = field(repr=False)
 
 
 @pytest.fixture(scope="session")
@@ -178,7 +179,7 @@ def key_material() -> KeyMaterial:
             )
         validators[profile] = records
         keypairs[profile] = pairs
-    return KeyMaterial(seed, peers, signers, cold, validators, keypairs)
+    return KeyMaterial(seed, peers, signers, cold, validators, keypairs, cold_pairs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -471,9 +472,8 @@ def production_state(
     )
 
 
-@pytest.fixture(scope="session")
-def live_ledger(key_material: KeyMaterial) -> Iterator[InProcessLedger]:
-    """Run one real sequencer and three validators with a finalised genesis block."""
+def new_ledger(key_material: KeyMaterial) -> InProcessLedger:
+    """Create an isolated sequencer and three validators for a fresh chain."""
     def genesis_factory(pub_dirs: dict[str, Path]) -> Genesis:
         validators = {
             validator_id: read_validator_public_record(
@@ -497,11 +497,17 @@ def live_ledger(key_material: KeyMaterial) -> Iterator[InProcessLedger]:
             signing_profile=SigningProfile.TEST_128F,
         )
 
-    with InProcessLedger(
+    return InProcessLedger(
         genesis_factory=genesis_factory,
         signing_profile=SigningProfile.TEST_128F,
         demo_hooks=True,
-    ) as ledger:
+    )
+
+
+@pytest.fixture(scope="session")
+def live_ledger(key_material: KeyMaterial) -> Iterator[InProcessLedger]:
+    """Run one real sequencer and three validators with a finalised genesis block."""
+    with new_ledger(key_material) as ledger:
         yield ledger
 
 

@@ -23,6 +23,7 @@ class VerificationAnchors:
     node_urls: dict[str, str]
     ledger_url: str
     demo_hooks_enabled: bool
+    genesis: Genesis | None = None
 
     @classmethod
     def from_genesis(cls, genesis: Genesis) -> VerificationAnchors:
@@ -36,6 +37,7 @@ class VerificationAnchors:
             node_urls={node_id: peer.url for node_id, peer in genesis.peers.nodes.items()},
             ledger_url=genesis.peers.sequencer.url,
             demo_hooks_enabled=genesis.demo_flags.hooks_enabled,
+            genesis=genesis,
         )
 
     @classmethod

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as RoutePath
 from fastapi.staticfiles import StaticFiles
@@ -31,7 +32,7 @@ from .journal import (
     scan_journal,
     summarize_journal,
 )
-from .readers import collect_hooks, unavailable_status
+from .readers import RetiredWriter, collect_hooks, unavailable_status, verified_retirement
 from .security import install_security
 from .verification import block_sequence, signature_rows, tampered_checkpoint, tampered_vote, verify_block
 
@@ -122,6 +123,18 @@ def create_app(
             "genesis_digest": anchors.genesis_digest if anchors else None,
             "validator_set_digest": anchors.validator_set_digest if anchors else None,
         }
+
+    def read_node(node: str, call: Any) -> Any:
+        try:
+            return upstream(call)
+        except HTTPException as exc:
+            # A live but invalid reader response must still fail the inspection.
+            if exc.status_code != 503 or not isinstance(exc.__cause__, (httpx.TransportError, OSError)):
+                raise
+            retirement = upstream(lambda: verified_retirement(ledger, anchors, node))
+            if retirement is None:
+                raise
+            return retirement
 
     def common(request: Request, active_nav: str) -> dict[str, Any]:
         return {
@@ -364,7 +377,9 @@ def create_app(
         client = readers.get(node)
         if client is None:
             raise HTTPException(status_code=404, detail="Node reader is not configured")
-        response = upstream(lambda: client.get_inspect_flow(limit=200))
+        response = read_node(node, lambda: client.get_inspect_flow(limit=200))
+        if isinstance(response, RetiredWriter):
+            return render(request, "retired.html", "flow", {"retired": response})
         allow_count = sum(entry.decision is Decision.ALLOW for entry in response.entries)
         connections = parse_index(response.signer_accept_count) + parse_index(
             response.signer_refuse_count
@@ -386,7 +401,9 @@ def create_app(
         client = readers.get(node)
         if client is None:
             raise HTTPException(status_code=404, detail="Node reader is not configured")
-        response = upstream(lambda: client.get_inspect_spine(limit=200))
+        response = read_node(node, lambda: client.get_inspect_spine(limit=200))
+        if isinstance(response, RetiredWriter):
+            return render(request, "retired.html", "spine", {"retired": response})
         classes = sorted({entry.spine_class for entry in response.revisions})
         return render(
             request,
@@ -418,11 +435,14 @@ def create_app(
 
     @app.get("/effects", include_in_schema=False)
     def effects(request: Request) -> Response:
-        responses = {
-            node_id: upstream(client.get_inspect_effects)
-            for node_id, client in sorted(readers.items())
-        }
-        return render(request, "effects.html", "effects", {"responses": responses})
+        responses, retired = {}, []
+        for node_id, client in sorted(readers.items()):
+            record = read_node(node_id, client.get_inspect_effects)
+            if isinstance(record, RetiredWriter):
+                retired.append(record)
+            else:
+                responses[node_id] = record
+        return render(request, "effects.html", "effects", {"responses": responses, "retirements": retired})
 
     @app.get("/imports/{bundle_id}", include_in_schema=False)
     def imports(request: Request, bundle_id: str) -> Response:
