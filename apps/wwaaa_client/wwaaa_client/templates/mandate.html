@@ -27,6 +27,20 @@
   <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
   <button class="btn primary" type="submit">Request mandate</button>
 </form>
+{% if principal.mandate_id and not handoff %}
+<section class="card">
+  <h2>Another booking</h2>
+  <p>Each request opens a separate budget for owner review. Earlier holds stay in force.</p>
+  {% for profile, label in [('consultation', 'Include a verifier fee'), ('portable', 'Allow a dispute and export')] %}
+  <form method="post" action="/mandate">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}-{{ profile }}">
+    <input type="hidden" name="profile" value="{{ profile }}">
+    <button class="btn secondary" type="submit">{{ label }}</button>
+  </form>
+  {% endfor %}
+</section>
+{% endif %}
 {% if handoff %}
   <article class="card">
     <h2>Approval requested</h2>

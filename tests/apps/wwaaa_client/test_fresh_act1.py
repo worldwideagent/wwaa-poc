@@ -377,3 +377,29 @@ def test_fixture_unissued_mandate_is_empty_and_search_conflicts() -> None:
         denied = _post(client, "/search", search.text, region="lakes")
     assert denied.status_code == 409
     assert "Request a mandate first" in denied.text
+
+
+def test_separate_booking_mandates_do_not_share_permissions_or_budget() -> None:
+    for profile in ("consultation", "portable"):
+        stub = build_act1_stub_node(start_mode="fresh", simulate_lost_ack=False)
+        port, recorder = _bind(stub)
+        try:
+            with TestClient(create_app(port, _settings(stub.token))) as client:
+                page = client.get("/mandate")
+                result = _post(client, "/mandate", page.text, profile=profile)
+                assert "Approval requested" in result.text
+                rejected = _post(client, "/mandate", page.text, profile="arbitrary")
+                assert rejected.status_code == 422
+            body = _mandate_body(recorder)
+            assert body.get("budget_authority_id") is None
+            if profile == "consultation":
+                assert body["fee_limits"] == [{"asset_id": ASSET_ID, "max_amount": "10000000"}]
+                assert "DISPUTE_SUBMIT" not in body["allowed_actions"]
+            else:
+                assert not body.get("fee_limits")
+                assert "EXPORT_STATE" in body["allowed_actions"]
+                assert body["per_action_limits"] == [
+                    {"asset_id": ASSET_ID, "action_kind": "DISPUTE_SUBMIT", "max_amount": "50000000"}
+                ]
+        finally:
+            port.close()

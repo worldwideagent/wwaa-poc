@@ -322,6 +322,6 @@ class LocalAgentPort(Protocol):
         """Receipt lines and bill of materials the node has stored for an operation."""
         ...
 
-    def request_mandate(self, *, idempotency_key: str) -> MandateHandoff:
+    def request_mandate(self, *, idempotency_key: str, profile: str = "standard") -> MandateHandoff:
         """``POST /agent/v1/mandates``. Returns the owner's hand-off, not an approval."""
         ...

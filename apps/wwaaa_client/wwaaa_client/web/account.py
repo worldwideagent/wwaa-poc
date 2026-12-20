@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends
 from starlette.requests import Request
 from starlette.responses import Response
 
+from wwaaa_client.web.errors import ClientError
 from wwaaa_client.web.flow import port_of
-from wwaaa_client.web.guards import require_csrf, require_key
+from wwaaa_client.web.guards import form_text, require_csrf, require_key
 from wwaaa_client.web.render import render_page
 
 reads = APIRouter()
@@ -30,7 +31,10 @@ def mandate_request(request: Request) -> Response:
     """Ask the node for a mandate. The hand-off URL is the one the node returns."""
     key = require_key(request)
     port = port_of(request)
-    handoff = port.request_mandate(idempotency_key=key)
+    profile = form_text(request, "profile") or "standard"
+    if profile not in {"standard", "consultation", "portable"}:
+        raise ClientError(422, "Mandate", "Unknown mandate profile")
+    handoff = port.request_mandate(idempotency_key=key, profile=profile)
     return render_page(
         request,
         "mandate.html",

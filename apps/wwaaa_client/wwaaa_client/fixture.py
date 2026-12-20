@@ -485,9 +485,9 @@ class FixturePort:
         self._note("receipt", {"operation_id": operation_id})
         return self.world.receipts.get(operation_id)
 
-    def request_mandate(self, *, idempotency_key: str) -> MandateHandoff:
+    def request_mandate(self, *, idempotency_key: str, profile: str = "standard") -> MandateHandoff:
         """Record the request and issue the sample mandate. The hand-off URL is stored."""
-        self._note("request_mandate", {"idempotency_key": idempotency_key})
+        self._note("request_mandate", {"idempotency_key": idempotency_key, "profile": profile})
         self.world.mandate_issued = True
         return MandateHandoff(
             decision="INDETERMINATE",

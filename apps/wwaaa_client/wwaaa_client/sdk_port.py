@@ -43,7 +43,7 @@ from wwaa_app_sdk.errors import (
     SchemaInvalidError,
     TokenInvalidError,
 )
-from wwaa_app_sdk.models import BomResponse, PinnedTermsResponse
+from wwaa_app_sdk.models import ActionLimitView, BomResponse, PinnedTermsResponse
 
 from wwaaa_client.money import ASSET_ID
 from wwaaa_client.port import (
@@ -665,9 +665,9 @@ class SdkLocalAgentPort:
         with self._guard():
             return self._receipt(operation_id)
 
-    def request_mandate(self, *, idempotency_key: str) -> MandateHandoff:
+    def request_mandate(self, *, idempotency_key: str, profile: str = "standard") -> MandateHandoff:
         with self._guard():
-            return self._request_mandate(idempotency_key)
+            return self._request_mandate(idempotency_key, profile)
 
     def answer_request(self, event: AgentEvent) -> OperationView:
         """Unsigned reply to one ``request.*`` event. Deadline does not choose the action."""
@@ -692,8 +692,16 @@ class SdkLocalAgentPort:
             )
         if not response.budgets:
             raise NodeAccessError(503, "The node returned no budget.")
-        # The page has one limit line. It is the first budget object, not a sum.
-        budget = response.budgets[0]
+        # Match the gate's newest registered mandate to its own budget.
+        budget_index = 0
+        if response.mandates:
+            authority = response.mandates[-1].budget_authority_id
+            budget_index = next(
+                (i for i, row in enumerate(response.budgets) if row.budget_authority_id == authority), -1
+            )
+            if budget_index < 0:
+                raise NodeAccessError(503, "The current mandate has no matching budget.")
+        budget = response.budgets[budget_index]
         route = "GET /agent/v1/principal"
         limit = _copied(
             budget.asset_id,
@@ -701,7 +709,7 @@ class SdkLocalAgentPort:
             budget.limit_amount,
             budget.limit_amount_display,
             route,
-            "/budgets/0/limit_amount_display",
+            f"/budgets/{budget_index}/limit_amount_display",
         )
         remaining = _copied(
             budget.asset_id,
@@ -709,7 +717,7 @@ class SdkLocalAgentPort:
             budget.remaining_amount,
             budget.remaining_amount_display,
             route,
-            "/budgets/0/remaining_amount_display",
+            f"/budgets/{budget_index}/remaining_amount_display",
         )
         if not response.mandates:
             return PrincipalView(
@@ -724,7 +732,7 @@ class SdkLocalAgentPort:
                 ai_training="",
                 recipients=(),
             )
-        mandate = response.mandates[0]
+        mandate = response.mandates[-1]
         actions = tuple(_txt(action) for action in mandate.allowed_actions)
         # The mandate builder leaves AI training out unless the owner added it.
         training = "permitted" if "AI_TRAINING" in actions else "denied"
@@ -1169,9 +1177,9 @@ class SdkLocalAgentPort:
         expires = "0"
         recipient_rule = ""
         if principal.mandates:
-            expires = principal.mandates[0].expires_at
-            if principal.mandates[0].recipient_rules:
-                recipient_rule = principal.mandates[0].recipient_rules[0]
+            expires = principal.mandates[-1].expires_at
+            if principal.mandates[-1].recipient_rules:
+                recipient_rule = principal.mandates[-1].recipient_rules[0]
         params = draft.get("proposed_params")
         if not isinstance(params, dict):
             params = {}
@@ -1270,8 +1278,8 @@ class SdkLocalAgentPort:
         if isinstance(sender, str) and _RECIPIENT.fullmatch(sender):
             return sender
         principal = self._api().get_principal()
-        if principal.mandates and principal.mandates[0].recipient_rules:
-            return principal.mandates[0].recipient_rules[0]
+        if principal.mandates and principal.mandates[-1].recipient_rules:
+            return principal.mandates[-1].recipient_rules[0]
         return None
 
     def _operation(self, operation_id: str) -> OperationView | None:
@@ -1643,7 +1651,7 @@ class SdkLocalAgentPort:
     def _one_mandate_id(self) -> str:
         principal = self._api().get_principal()
         if len(principal.mandates) == 1:
-            return principal.mandates[0].mandate_id
+            return principal.mandates[-1].mandate_id
         return ""
 
     def _bom_view(self, bom: BomResponse, operation: OperationResponse) -> BillOfMaterials:
@@ -1681,7 +1689,7 @@ class SdkLocalAgentPort:
             mandate_id=self._one_mandate_id(),
         )
 
-    def _request_mandate(self, idempotency_key: str) -> MandateHandoff:
+    def _request_mandate(self, idempotency_key: str, profile: str) -> MandateHandoff:
         client = self._api()
         principal = client.get_principal()
         # Peers are account ids. Each later booking gets its own budget, so this
@@ -1690,23 +1698,29 @@ class SdkLocalAgentPort:
         recipients = [peer.account_id for peer in peers.peers if _RECIPIENT.fullmatch(peer.account_id)]
         window = self._mandate_duration_epochs
         expires_at = f"{int(principal.watermark) + int(window)}"
+        actions = [ActionKind.DISCOVER, ActionKind.QUOTE_ACCEPT, ActionKind.PAY_HOLD, ActionKind.OBSERVE]
+        purposes = ["action:discover", "action:quote_accept", "action:pay_hold", "action:observe"]
+        fees: list[AssetLimitView] = []
+        caps: list[ActionLimitView] = []
+        if profile == "consultation":
+            fees.append(AssetLimitView(asset_id=ASSET_ID, max_amount="10000000"))
+        elif profile == "portable":
+            actions.extend([ActionKind.DISPUTE_SUBMIT, ActionKind.EXPORT_STATE])
+            purposes.extend(["action:dispute_submit", "action:export_state"])
+            caps.append(ActionLimitView(
+                action_kind=ActionKind.DISPUTE_SUBMIT, asset_id=ASSET_ID, max_amount="50000000"
+            ))
+        elif profile != "standard":
+            raise NodeAccessError(422, "Unknown mandate profile.")
         response = client.request_mandate(
             MandateRequestInput(
-                allowed_actions=[
-                    ActionKind.DISCOVER,
-                    ActionKind.QUOTE_ACCEPT,
-                    ActionKind.PAY_HOLD,
-                    ActionKind.OBSERVE,
-                ],
+                allowed_actions=actions,
+                fee_limits=fees,
+                per_action_limits=caps,
                 data_scope=["action:unspecified"],
                 expires_at=expires_at,
                 per_asset_limits=[AssetLimitView(asset_id=ASSET_ID, max_amount=self._mandate_limit)],
-                purpose_rules=[
-                    "action:discover",
-                    "action:quote_accept",
-                    "action:pay_hold",
-                    "action:observe",
-                ],
+                purpose_rules=purposes,
                 recipient_rules=recipients,
                 window_epochs=window,
                 budget_authority_id=None,
