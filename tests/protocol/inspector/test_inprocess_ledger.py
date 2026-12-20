@@ -16,7 +16,7 @@ def test_ledger_pages_use_real_finalized_journal_and_block(live_ledger: InProces
         verify = client.get("/blocks/0/verify")
         assert verify.status_code == 200, verify.text
         assert "PASS · checkpoint and chain link verified" in verify.text
-        assert "valid distinct votes; threshold 2" in verify.text
+        assert "3 valid distinct votes; threshold 2" in verify.text
         assert "test-128f" in verify.text
         assert live_ledger.genesis.digest_text in verify.text
         assert live_ledger.genesis.validators.validator_set_digest in verify.text

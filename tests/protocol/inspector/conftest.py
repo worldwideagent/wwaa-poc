@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,7 @@ from wwaa_services.ledger_node.contract import (
     SequencerHealthResponse,
 )
 from wwaa_services.ledger_node.core import InProcessLedger
+from wwaa_services.ledger_node.sequencer import service as sequencer_service
 
 HOSTILE_TEXT = "<script>window.__application_text_executed = true</script><img src=x onerror=alert(1)>"
 EVENT_ID = "utilization-event-2"
@@ -506,8 +508,14 @@ def new_ledger(key_material: KeyMaterial) -> InProcessLedger:
 
 @pytest.fixture(scope="session")
 def live_ledger(key_material: KeyMaterial) -> Iterator[InProcessLedger]:
-    """Run one real sequencer and three validators with a finalised genesis block."""
-    with new_ledger(key_material) as ledger:
+    """Collect all three genesis votes for the inspector's one-rejected-vote case."""
+    with ExitStack() as services:
+        ledger = new_ledger(key_material)
+        # A two-vote block is valid but cannot demonstrate a spare vote. Let
+        # genesis collect the third reply within its existing overall deadline.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(sequencer_service, "THIRD_VOTE_GRACE_MS", ledger.quorum_timeout_ms)
+            services.enter_context(ledger)
         yield ledger
 
 
