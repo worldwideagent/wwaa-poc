@@ -20,8 +20,8 @@ Any finding prints `file:line: RULE-ID explanation` and makes the command fail.
 
 `make test-stack` exercises the live Act 1 flow, audit and runtime probes in isolated Compose
 projects. It runs the clock and approval probes after the audit because they change demo state.
-It checks disabled hooks with a separate genesis. The full `hooks.enabled-network` result
-remains open while the later-act services are stubs.
+It checks disabled hooks with a separate genesis. Check the individual
+`hooks.enabled-network` result for harness reachability to the running services.
 
 ## Plane map
 
@@ -96,7 +96,8 @@ scenarios or tests. No deployed image should contain the co-installed test graph
 
 “Current” means the command and check exist on this branch. Future work carries an explicit
 `(planned; milestone)` marker. The 0C static target currently covers the plane map, distribution
-manifests, 12 import contracts and their 12 canaries, AST/template checks, vocabulary, and htmx.
+manifests, 12 import contracts and their 12 canaries, AST/template checks, vocabulary,
+htmx and guest application independence.
 
 | # | Rule and exact check command | Enforcement |
 |---|---|---|
@@ -105,14 +106,14 @@ manifests, 12 import contracts and their 12 canaries, AST/template checks, vocab
 | 3 | No image contains both planes; forbidden modules and `liboqs*` are absent; no bind mounts or override. Current base-image probe: `make smoke`. Built-image check: `make images-check`. Running bind mounts: `make boundaries-stack RULE=7`. | Current: `make smoke` checks protocol material in `app-base`. `make images-check` checks built-image packages and `liboqs*`. `make boundaries-stack RULE=7` checks mounts on the running project. The override file is prohibited and is not in the repository. |
 | 4 | Applications do not hash, canonicalise, sign, seal or perform money arithmetic. Current AST/template check: `python3 tools/boundary_static.py --only ast`. Node-issued content-id rejection (planned; M1). | Current: AST and template lint over `apps/` and `sdk/`. Node-issued content-ID rejection (planned; M1). |
 | 5 | No application-domain vocabulary in protocol source, strings, comments, schemas, registries, SQL or templates: `python3 tools/boundary_static.py --only vocab`. Second domain on unchanged images (planned; M1). | Current: token lint and frozen core action contracts. The unchanged-image second-domain demonstration (planned; M1). |
-| 6 | Decisions depend only on typed protocol terms; opaque application terms change only their digest. Current gate mutation test: `make wp WP=GATE K=app_terms_mutation`. | Current: gate decisions and signed contexts are mutation-tested. Full signer-request and ledger-posting non-interference (planned; M1). |
+| 6 | Change opaque application terms while keeping protocol terms fixed. Run `make wp WP=GATE K=app_terms_mutation` and `make wp WP=NODE K=app_terms_mutation`. | Current checks require distinct term IDs and compare decisions, hold previews, exposure, selected signer context fields and hold postings in process. Signed bytes include the changed ID. |
 | 7 | Declared closed topology, signer networking, volume holders and loopback publication: `make boundaries-stack RULE=7`. | Current: compose declaration and running-container inspection. |
-| 8 | Runtime TCP/DNS reachability equals the allow-matrix and workloads have no internet: `make boundaries-stack RULE=8`. | Current: probes from every workload. |
+| 8 | Compare runtime TCP and DNS reachability with the allow-matrix using `make boundaries-stack RULE=8`. | Current probes check address pairs and default routes. The external connection attempt is opt-in. |
 | 9 | Local Agent API and WWAP border are separate authenticated listeners with scoped capabilities: `make boundaries-stack RULE=9`. | Current: cross-network and token probes. |
 | 10 | Signer socket accepts only after ALLOW and audit entries join one-to-one: `make boundaries-stack RULE=10`. | Current: runtime counters and the audit join. |
 | 11 | Trusted pages render validated bytes; untrusted text stays data; writes require Origin/CSRF/code: `make boundaries-stack RULE=11`. | Current: hostile-text, same-origin sha384 script, header and write-guard probes against trusted pages. |
-| 12 | Committed schemas are drift-checked with `make contracts-check`. Live OpenAPI route/SDK equality and additive-freeze checks (planned; M1). | Current: generated wire and registry schema bytes are checked. Live route and generated-SDK checks (planned; M1). |
-| 13 | Application layer is replaceable; Nomad completes Act 3 and guest implementations share no code. Current separate roots: `apps/wwaaa_client` and `apps/nomad_client`. Act 3 parity check (planned; M3). | Current: Nomad and the guest application exist. The Act 3 parity check (planned; M3). |
+| 12 | Check schema, service OpenAPI and SDK generation with `make contracts-check`. Compare route tables and committed snapshots in `make test-all`. | Current checks cover registered exports and routes, including `tests/protocol/api_contract/test_openapi_contract.py`. Historical compatibility across changed snapshots requires separate review. |
+| 13 | Compare the guest applications with `python3 tools/boundary_static.py --only guests`. Exercise Nomad's transfer and resolution with `make story RUN_ID=story`. | Current checks compare files and Python function bodies across the guest apps. Act 3 uses Nomad after the original services stop. Act 1 parity on identical protocol image digests remains open. |
 | 14 | Demo controls are governed, authenticated, forward-only, journaled and absent when disabled. Current unit suite: `make ctrl-test`. Runtime check: `make boundaries-stack RULE=14`. | Current: control implementation unit tests, and the hooks listener, journal and disabled-state probes. |
 | 15 | Every amount shown by an app equals its node's API value: `make boundaries-stack RULE=15`. | Current: stack comparison of marked amounts with the node display string. |
 
@@ -204,6 +205,24 @@ For example, a narrowly scoped `host` entry can justify a TCP endpoint hostname.
 unbanned token, a missing/short reason, or an exemption that matches nothing is an error. Keep
 entries path-specific; a global exemption weakens the rule. Lexical matching cannot prove that a
 generic schema is domain-agnostic, so schema review and the second-domain test remain necessary.
+
+## Rule 13 guest application independence
+
+The checker compares file bytes across `apps/wwaaa_client/` and `apps/nomad_client/`
+regardless of filename. It rejects duplicate files (`R13-FILE`), symbolic links, missing
+guest Python sources and unparseable Python (`R13-SOURCE`). It ignores cache directories
+named `__pycache__`, `.pytest_cache` and `.ruff_cache`, and Finder's `.DS_Store` files.
+Each package may ship its copy of `static/vendor/htmx.min.js` only if it matches
+`third_party/htmx/htmx.min.js` byte for byte. Both apps use the common SDK outside these trees.
+
+`R13-BODY` compares Python syntax trees for functions and methods, including nested and
+async definitions. It treats a lambda as a single return. Function names, signatures,
+decorators, leading docstrings, comments and layout do not affect the comparison.
+Only a docstring alone, a lone `pass` or a lone `...` after removing the docstring counts
+as a stub. The file comparison still applies. All returns count, even a one-line constant.
+Changing identifiers inside the body or rewriting equivalent logic can evade this check.
+`tests/boundary/static/test_guest_independence.py` plants a copied template, a renamed
+method and a matching lambda and checks the CLI failure.
 
 ## Adding a package without weakening a rule
 

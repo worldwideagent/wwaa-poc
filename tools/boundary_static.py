@@ -15,7 +15,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence
 
 if __package__:
     from .ast_lint import lint_ast, lint_verify2
@@ -453,6 +453,83 @@ def check_htmx(root: Path) -> List[str]:
     return findings
 
 
+def _guest_bodies(tree: ast.Module) -> Iterable[tuple[int, str]]:
+    """Compare executable syntax, including a lambda as a single return statement."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Lambda):
+            body = [ast.Return(value=node.body)]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body[1:] if ast.get_docstring(node) is not None else node.body
+            if not body or (len(body) == 1 and isinstance(body[0], ast.Pass)):
+                continue
+            first = body[0]
+            if (
+                len(body) == 1
+                and isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and first.value.value is Ellipsis
+            ):
+                continue
+        else:
+            continue
+        yield node.lineno, ast.dump(ast.Module(body=body, type_ignores=[]))
+
+
+def check_guest_independence(root: Path) -> List[str]:
+    """Rule 13 compares original guest files and function bodies against Nomad."""
+    findings: List[str] = []
+    files: dict[bytes, str] = {}
+    bodies: dict[str, str] = {}
+    vendor = root / "third_party/htmx/htmx.min.js"
+    vendor_data = vendor.read_bytes() if vendor.is_file() else None
+    for app in ("wwaaa_client", "nomad_client"):
+        base = root / "apps" / app
+        if base.is_symlink() or not base.is_dir():
+            findings.append(f"apps/{app}:1: R13-SOURCE expected a guest source directory")
+            continue
+        has_python = False
+        for path in sorted(base.rglob("*")):
+            if {"__pycache__", ".pytest_cache", ".ruff_cache"} & set(path.relative_to(base).parts):
+                continue
+            name = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                findings.append(f"{name}:1: R13-SOURCE symbolic link inside guest source")
+                continue
+            if not path.is_file() or path.name == ".DS_Store":
+                continue
+            data = path.read_bytes()
+            if path == base / app / "static/vendor/htmx.min.js":
+                if data != vendor_data:
+                    findings.append(f"{name}:1: R13-SOURCE expected the vendored htmx bytes")
+                continue
+            if data == vendor_data:
+                findings.append(f"{name}:1: R13-FILE htmx copy outside static/vendor/htmx.min.js")
+                continue
+            if app == "wwaaa_client":
+                files.setdefault(data, name)
+            elif data in files:
+                findings.append(f"{name}:1: R13-FILE identical to {files[data]}")
+            if path.suffix != ".py":
+                continue
+            has_python = True
+            try:
+                tree = ast.parse(data, filename=name)
+            except SyntaxError as exc:
+                findings.append(f"{name}:{exc.lineno or 1}: R13-SOURCE {exc.msg}")
+                continue
+            except ValueError as exc:
+                findings.append(f"{name}:1: R13-SOURCE {exc}")
+                continue
+            for line, key in _guest_bodies(tree):
+                if app == "wwaaa_client":
+                    bodies.setdefault(key, f"{name}:{line}")
+                elif key in bodies:
+                    findings.append(f"{name}:{line}: R13-BODY matches function body at {bodies[key]}")
+        if not has_python:
+            findings.append(f"apps/{app}:1: R13-SOURCE guest has no Python files")
+    return findings
+
+
 def run_checks(root: Path, only: str = "all", canaries: bool = True) -> List[str]:
     """Run selected checks and return all findings; Docker is needed only for imports."""
     checks = {
@@ -462,6 +539,7 @@ def run_checks(root: Path, only: str = "all", canaries: bool = True) -> List[str
         "vocab": lambda: [str(finding) for finding in lint_vocabulary(root)],
         "imports": lambda: check_import_contracts(root, canaries=canaries),
         "htmx": lambda: check_htmx(root),
+        "guests": lambda: check_guest_independence(root),
     }
     selected = list(checks) if only == "all" else [only]
     findings: List[str] = []
@@ -477,7 +555,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Run static checks, refresh .importlinter, or print command help."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", nargs="?", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--only", choices=["all", "plane", "dependencies", "ast", "vocab", "imports", "htmx"], default="all")
+    parser.add_argument("--only", choices=["all", "plane", "dependencies", "ast", "vocab", "imports", "htmx", "guests"], default="all")
     parser.add_argument("--write-importlinter", action="store_true")
     parser.add_argument("--no-import-canaries", action="store_true")
     args = parser.parse_args(argv)
@@ -496,7 +574,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if findings:
         print(f"static boundaries FAILED: {len(findings)} finding(s)")
         return 1
-    print("static boundaries ok: plane map, dependencies, imports, AST, vocabulary and htmx")
+    print("static boundaries ok")
     return 0
 
 
