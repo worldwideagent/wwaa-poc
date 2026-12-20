@@ -20,8 +20,11 @@ from fastapi.testclient import TestClient
 from turnover_oracle.app import create_app
 from turnover_oracle.config import AppSettings
 from turnover_oracle.handler import ConsultationHandlerLoop, publish_module_to_node
+from turnover_oracle.models import UnsignedDraftIntent
 from turnover_oracle.port import PublisherDataPort
+from turnover_oracle.predicate import TelemetrySummary, evaluate_turnover_predicate
 from turnover_oracle.sdk_port import SdkPublisherDataPort
+from wwaa_app_sdk import ActionKind
 
 from tests.stubnode import PUBLISHER_PERSONA, StubNode, act1
 
@@ -978,3 +981,50 @@ def test_every_outbound_request_body_in_suite_has_zero_json_floats() -> None:
     for req in _SUITE_RECORDED_REQUESTS:
         if req.json_body is not None:
             _assert_all_json_numbers_are_integers(req.json_body, f"{req.method} {req.path}")
+
+
+@pytest.mark.parametrize(
+    ("kind", "peak", "verdict", "records"),
+    [
+        (ActionKind.PUBLISH, None, None, ["rights.grant", "rights.license", "royalty_policy", None]),
+        (ActionKind.ATTEST, 5900, "SATISFIED", [
+            "completion.attestation", "rights.utilization_event", "rights.use_receipt",
+        ]),
+        (ActionKind.ATTEST, 9000, "NOT_SATISFIED", ["completion.attestation"]),
+    ],
+)
+def test_seeded_registration_order_and_predicate_gate(kind, peak, verdict, records) -> None:
+    stub = _build_publisher_stub()
+    transport = RecordingTransport(stub.transport())
+    port = SdkPublisherDataPort(
+        node_url="http://maya-node:7100", app_token=stub.token, transport=transport, poll_wait_ms=0
+    )
+    app_terms = {}
+    if peak is not None:
+        telemetry = _passing_telemetry_x100()
+        telemetry["acoustic"]["peak_db_x100"] = peak
+        result = evaluate_turnover_predicate(TelemetrySummary.model_validate(telemetry))
+        app_terms["predicate_result"] = result.model_dump(mode="json")
+    purpose = "rights:publish" if kind == ActionKind.PUBLISH else "rights:attest"
+    draft = UnsignedDraftIntent(
+        suggested_action=kind.value, purpose=purpose, data_scope=("app:opaque_terms",), app_terms=app_terms,
+    )
+    for i in range(len(records)):
+        stub.queue_draft_decision({
+            "proposal_id": f"reg-{i}", "operation_id": f"op-{i}", "original_operation_id": f"op-{i}",
+            "stage": "CONFIRMED", "decision": "ALLOW", "reason_codes": [], "signer_invoked": True,
+            "term_cid": act1.ACT1_TERM_CID,
+        })
+    try:
+        port._submit_records(kind, act1.ACT1_TERM_CID, "168", draft)
+    finally:
+        port.close()
+    calls = [r.json_body for r in transport.requests if r.path == "/agent/v1/drafts"]
+    assert [r["proposed_params"].get("registration") for r in calls] == records
+    for row in calls:
+        assert row["purpose"] == purpose and row["action_kind"] == kind.value
+        assert row["recipient_authority_id"] == "alex"
+        assert row["data_scope"] == ["app:opaque_terms"]
+        params = row["proposed_params"]
+        assert params["term_cid"] == act1.ACT1_TERM_CID
+        assert params.get("verdict") == verdict and not params.get("in_reply_to")

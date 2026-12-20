@@ -76,7 +76,7 @@ def quote_for_booking(port: LocalAgentPort, operation: OperationView) -> QuoteVi
             offer_ref = app_terms.get("offer_ref")
             if isinstance(offer_ref, str) and offer_ref:
                 found = port.quote(offer_ref)
-                if found is not None:
+                if found is not None and (operation.term_cid is None or found.term_cid == operation.term_cid):
                     return found
     if operation.term_cid is None:
         return None

@@ -29,6 +29,7 @@ from wwaa_app_sdk import (
     AppSchemaRegisterRequest,
     AppTermsObject,
     AssetLimitView,
+    BundleExportRequest,
     DraftDecisionResponse,
     DraftIntentRequest,
     DraftProposedParams,
@@ -51,6 +52,7 @@ from wwaaa_client.port import (
     BillOfMaterials,
     EventPage,
     EventView,
+    ExportHandoff,
     HoldView,
     LabelledMoney,
     MandateHandoff,
@@ -63,6 +65,7 @@ from wwaaa_client.port import (
     QuoteView,
     ReceiptView,
     SealedView,
+    WalletActions,
 )
 
 # The node refused the call. The page says so and does not switch to sample data.
@@ -75,6 +78,12 @@ _DIGEST = re.compile(r"^s512:[0-9a-f]{128}$")
 _RECIPIENT = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
 _PROPOSAL = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
 _PATH_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+PORTABLE_DISPUTE_LIMIT = "50000000"
+
+
+def _expired(expires_at: str, watermark: str) -> bool:
+    """Only compare the validated epoch indices, independent of budget figures."""
+    return int(expires_at) <= int(watermark)
 
 
 def _aggregate_money(
@@ -513,6 +522,7 @@ class SdkLocalAgentPort:
         self._schema_cid: str | None = None
         self._node_contact_succeeded = False
         self._drafts: dict[str, dict[str, Any]] = {}
+        self._export: ExportHandoff | None = None
         self._opened: dict[str, dict[str, str]] = {}
         self._read: AgentClient | None = None
         self._write: AgentClient | None = None
@@ -617,6 +627,103 @@ class SdkLocalAgentPort:
     def holds(self) -> tuple[HoldView, ...]:
         with self._guard():
             return self._holds()
+
+    def wallet_actions(self, hold: HoldView) -> WalletActions:
+        with self._guard():
+            return self._wallet_actions(hold)
+
+    def _wallet_actions(self, hold: HoldView) -> WalletActions:
+        principal = self._api().get_principal()
+        if hold.frozen:
+            return WalletActions(
+                term_cid=hold.term_cid, targets=tuple(t.node_id for t in principal.transfer_targets),
+                handoff=self._export,
+            )
+        for index, mandate in reversed(list(enumerate(principal.mandates))):
+            if (ActionKind.DISPUTE_SUBMIT not in mandate.allowed_actions
+                    or "alex" not in mandate.recipient_rules
+                    or _expired(mandate.expires_at, principal.watermark)):
+                continue
+            for line, cap in enumerate(mandate.per_action_limits):
+                if cap.action_kind == ActionKind.DISPUTE_SUBMIT and cap.asset_id == hold.amount.asset_id:
+                    return WalletActions(
+                        term_cid=hold.term_cid, expires_at=mandate.expires_at,
+                        dispute_limit=_copied(
+                            cap.asset_id, hold.amount.exponent, cap.max_amount, cap.max_amount_display,
+                            "GET /agent/v1/principal",
+                            f"/mandates/{index}/per_action_limits/{line}/max_amount_display",
+                        ),
+                    )
+            break
+        return WalletActions(term_cid=hold.term_cid)
+
+    def _portable_hold(self, term_cid: str) -> HoldView:
+        hold = next((
+            h for h in self._holds()
+            if h.hold_id == "h4" and h.term_cid == term_cid and h.state in {"OPEN", "FROZEN"}
+        ), None)
+        if hold is None:
+            raise NodeAccessError(409, "This stay is no longer active.")
+        return hold
+
+    def dispute_stay(self, term_cid: str, *, idempotency_key: str) -> OperationView:
+        """Request only the fixed dispute authorized on the portable mandate."""
+        with self._guard():
+            hold = self._portable_hold(term_cid)
+            actions = self._wallet_actions(hold)
+            if (hold.state != "OPEN" or hold.frozen or not actions.dispute_limit
+                    or actions.dispute_limit.amount != PORTABLE_DISPUTE_LIMIT):
+                raise NodeAccessError(409, "The approved dispute is no longer available.")
+            body = DraftIntentRequest(
+                proposal_id="p" + idempotency_key.lower(), action_kind=ActionKind.DISPUTE_SUBMIT,
+                purpose="action:dispute_submit", data_scope=["action:unspecified"],
+                recipient_authority_id="alex", expires_at=actions.expires_at,
+                proposed_params=DraftProposedParams(
+                    term_cid=hold.term_cid, hold_id=hold.hold_id, amount=actions.dispute_limit.amount,
+                ),
+            )
+            try:
+                decision = self._write_api().submit_draft(body, idempotency_key=idempotency_key)
+            except httpx.ReadTimeout as exc:
+                raise DraftStatusUnknown() from exc
+            draft = body.model_dump(mode="json")
+            self._drafts[decision.operation_id] = draft
+            return self._from_decision(decision, draft)
+
+    def request_export(self, term_cid: str, target_node_id: str, *, idempotency_key: str) -> None:
+        """Resolve the displayed destination and its delegate together from the node."""
+        with self._guard():
+            if not self._portable_hold(term_cid).frozen:
+                raise NodeAccessError(409, "A frozen dispute is required for this transfer.")
+            principal = self._api().get_principal()
+            target = next((t for t in principal.transfer_targets if t.node_id == target_node_id), None)
+            if target is None:
+                raise NodeAccessError(409, "The selected destination is unavailable.")
+            result = self._write_api().request_bundle_export(
+                BundleExportRequest(
+                    target_node_id=target.node_id, target_delegate_key_id=target.delegate_key_id,
+                ),
+                idempotency_key=idempotency_key,
+            )
+            self._export = ExportHandoff(
+                result.bundle_id, result.status, result.approval.url if result.approval else None
+            )
+
+    def download_export(self, bundle_id: str) -> str | None:
+        """This explicit read can stop the source node. Never poll it from a page refresh."""
+        with self._guard():
+            if not self._export or bundle_id != self._export.bundle_id:
+                raise NodeAccessError(409, "This export does not match the owner hand-off.")
+            result = self._write_api().get_bundle(bundle_id)
+            if result.direction != "EXPORT" or result.bundle_id != bundle_id:
+                raise NodeAccessError(409, "The node returned a different transfer.")
+            if result.status == "READY" and result.bundle_b64:
+                return result.bundle_b64
+            self._export = ExportHandoff(
+                bundle_id, result.status,
+                result.approval.url if result.approval else self._export.approval_url,
+            )
+            return None
 
     def events(self, cursor: str | None = None) -> EventPage:
         with self._guard():
@@ -801,6 +908,13 @@ class SdkLocalAgentPort:
                     state=row.state,
                     window_label=row.max_hold_epochs,
                     note=row.hold_id,
+                    frozen=tuple(
+                        _copied(
+                            item.asset_id, row.exponent, item.amount, item.amount_display, route,
+                            f"/holds/{index}/frozen_slices/{line}/amount_display",
+                        )
+                        for line, item in enumerate(row.frozen_slices)
+                    ),
                     label=labels.get(row.hold_id, ""),
                     principal=_copied(
                         row.asset_id,
@@ -916,13 +1030,18 @@ class SdkLocalAgentPort:
         }
         found: list[OfferView] = []
         seen: set[str] = set()
+        advertised: set[tuple[str | None, str]] = set()
         for event in self._raw_events(None):
             if str(event.kind) != "episode.captured" or not event.episode_id:
                 continue
             cid = _advert_term(event)
             if cid is not None:
-                offer = self._advert_offer(event, cid, revisions)
+                identity = (event.verification.sender_authority_id, cid)
+                if identity in advertised:
+                    continue
+                offer = self._advert_offer(event, cid, revisions, seen)
                 if offer is not None and offer.offer_id not in seen:
+                    advertised.add(identity)
                     seen.add(offer.offer_id)
                     found.append(offer)
                 continue
@@ -964,12 +1083,13 @@ class SdkLocalAgentPort:
         event: AgentEvent,
         term_cid: str,
         revisions: dict[str, Any],
+        seen: set[str],
     ) -> OfferView | None:
-        """Title and region come from the pinned terms. The id is the advert's object id."""
+        """Use the node's event id when separate terms share an advert topic."""
         revision = revisions.get(event.episode_id or "")
         if revision is None:
             return None
-        object_id = revision.object_id
+        object_id = event.event_id if revision.object_id in seen else revision.object_id
         if not isinstance(object_id, str) or _PATH_ID.fullmatch(object_id) is None:
             return None
         try:
@@ -1718,7 +1838,7 @@ class SdkLocalAgentPort:
             actions.extend([ActionKind.DISPUTE_SUBMIT, ActionKind.EXPORT_STATE])
             purposes.extend(["action:dispute_submit", "action:export_state"])
             caps.append(ActionLimitView(
-                action_kind=ActionKind.DISPUTE_SUBMIT, asset_id=ASSET_ID, max_amount="50000000"
+                action_kind=ActionKind.DISPUTE_SUBMIT, asset_id=ASSET_ID, max_amount=PORTABLE_DISPUTE_LIMIT
             ))
         elif profile != "standard":
             raise NodeAccessError(422, "Unknown mandate profile.")

@@ -1,6 +1,55 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Wallet</h1>
+{% if dispute %}
+<article class="card" role="status">
+  <h2>Dispute submitted</h2>
+  <p>Decision {{ dispute.decision }} · Stage {{ dispute.stage }}</p>
+  {% for reason in dispute.reason_codes %}<p>{{ reason_gloss(reason) }}</p>{% endfor %}
+</article>
+{% endif %}
+{% if actions %}
+<article class="card">
+  <h2>Flexible stay</h2>
+  {% if actions.handoff and actions.handoff.status != "REJECTED" %}
+    <p>Export {{ actions.handoff.status }}</p>
+    {% if actions.handoff.approval_url %}
+      <p>Approve the transfer in the owner console, then return here to download the bundle.</p>
+      <a class="btn secondary touch" href="{{ actions.handoff.approval_url }}">Owner approval hand-off</a>
+    {% endif %}
+    <p>Downloading the approved bundle stops this node. Keep the file private and import it in Nomad.</p>
+    <form method="post" action="/wallet/download">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="bundle_id" value="{{ actions.handoff.bundle_id }}">
+      <button class="btn primary" type="submit">Download approved bundle</button>
+    </form>
+  {% elif actions.targets %}
+    {% if actions.handoff %}<p>Export {{ actions.handoff.status }}</p>{% endif %}
+    <p>Transfer your active stay and its frozen dispute to Nomad. The owner must approve this move.</p>
+    {% for target in actions.targets %}
+    <form method="post" action="/wallet/export">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}-{{ loop.index }}">
+      <input type="hidden" name="term_cid" value="{{ actions.term_cid }}">
+      <input type="hidden" name="target_node_id" value="{{ target }}">
+      <p>Destination {{ target }}</p>
+      <button class="btn primary" type="submit">Request wallet export</button>
+    </form>
+    {% endfor %}
+  {% elif actions.dispute_limit %}
+    {% set cap = actions.dispute_limit %}
+    <p>Ask Alex for a refund of <span data-wwaa-amount="{{ cap.display }}" data-wwaa-node-route="{{ cap.route }}" data-wwaa-node-pointer="{{ cap.pointer }}">{{ cap.display }}</span>. This part of the stay will be frozen while the dispute is open.</p>
+    <form method="post" action="/wallet/dispute">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+      <input type="hidden" name="term_cid" value="{{ actions.term_cid }}">
+      <button class="btn primary" type="submit">Dispute part of the stay</button>
+    </form>
+  {% else %}
+    <p>No wallet actions available. <a href="/wallet">Refresh wallet</a></p>
+  {% endif %}
+</article>
+{% endif %}
 <article class="card">
   <p>Spendable balance, as the node reported it. This app does not recompute it.</p>
   {% for row in balances %}
@@ -18,6 +67,9 @@
     <div class="hold-line">
       <p>{{ hold.note }} <span data-wwaa-amount="{{ hold.amount.display }}" data-wwaa-node-route="{{ hold.amount.route }}" data-wwaa-node-pointer="{{ hold.amount.pointer }}">{{ hold.amount.display }}</span></p>
       <p class="state-chip" data-state="{{ hold.state }}"><span class="mark" aria-hidden="true">{{ state_mark(hold.state) }}</span> {{ hold.state }}</p>
+      {% for slice in hold.frozen %}
+        <p>Frozen for review <span data-wwaa-amount="{{ slice.display }}" data-wwaa-node-route="{{ slice.route }}" data-wwaa-node-pointer="{{ slice.pointer }}">{{ slice.display }}</span></p>
+      {% endfor %}
     </div>
   {% else %}
     <p>The node has no holds.</p>

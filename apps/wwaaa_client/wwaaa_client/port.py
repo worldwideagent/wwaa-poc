@@ -83,6 +83,27 @@ class HoldView:
     label: str = ""
     principal: Money | None = None
     locked: Money | None = None
+    frozen: tuple[Money, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExportHandoff:
+    """Opaque bundle reference and the owner console link returned by the node."""
+
+    bundle_id: str
+    status: str
+    approval_url: str | None
+
+
+@dataclass(frozen=True)
+class WalletActions:
+    """A portable stay's approved dispute cap or the available transfer destinations."""
+
+    term_cid: str
+    dispute_limit: Money | None = None
+    expires_at: str = ""
+    targets: tuple[str, ...] = ()
+    handoff: ExportHandoff | None = None
 
 
 @dataclass(frozen=True)
