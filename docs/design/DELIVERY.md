@@ -82,9 +82,49 @@ packages. Image checks covered all ten locked images and caught both planted vio
 Static checks caught all twelve invalid import samples. These are local checks under the
 [documented trust assumptions](../../SECURITY.md).
 
+## Work and elapsed time after the boundary changes
+
+A fresh four-act run on 20 December 2026 completed all 158 steps without intervention.
+The machine was an older Intel Mac running other jobs and three existing demo projects.
+Compose started one service at a time. Startup took 226.33 seconds. On the ready stack,
+Act 1 took 76.87 seconds and all four acts took **444.41 seconds**. The first and last
+audits took 21.46 and 53.17 seconds separately. Service image builds are excluded.
+
+| Measure | Earlier three runs | Fresh run |
+|---|---:|---:|
+| Four acts on a ready stack | 605.88 s median | 444.41 s |
+| Later clock advances | 7 | 4 |
+| Owner approvals | 8 | 9 |
+| Booking checkpoints | 32 | 30 |
+| Verified validator votes | 96 | 90 |
+| Transactions | 267 | 267 |
+| Postings | 71 | 71 |
+| Final logical hour | 248 | 248 |
+
+This run took 26.7% less time than the earlier median. Variable load and the single
+new sample limit what can be inferred about repeatable speed. The original targets of
+60 seconds, nine blocks and six approvals remain open.
+
+* Combining adjacent advances saved three signed rounds while preserving the hourly
+  ledger transitions. The separate verifier grant added one signed round. The final
+  replay checked the signed recipients, all three bookings, royalties and the transfer.
+* The six isolated drills took 58.02 seconds. Three independent voters can sign in
+  parallel after replay. Each vote is still verified. The booking ledger uses its
+  existing separate validator services.
+* A two-offer test with a duplicate advert counted one episode query, one event
+  feed read and one fetch of each distinct term per request. A second request fetched
+  fresh data. The guest inbox can now wait a second for events and back off on errors.
+* A hold list reuses the matching response from the same synchronization pass.
+  Background synchronization skips a terminal hold after its event has been delivered.
+  A direct list still checks the ledger and omits mismatched records.
+
+The follow-up read-only mobile check covered 36 pages, 549 controls and 131 local
+requests at 375 × 812 in Chromium. There were no layout, request or script failures.
+The retired guest and transient approval forms were outside this final-state check.
+
 ## Three consecutive four-act runs
 
-On 20 December 2026 each fresh `make story` run completed all 158 scripted page steps,
+Before the boundary changes on 20 December 2026, each fresh `make story` run completed all 158 scripted page steps,
 including the six control results, with no intervention. The two existing demo projects
 remained online. Each run used separate volumes and ports. Times are in seconds.
 
