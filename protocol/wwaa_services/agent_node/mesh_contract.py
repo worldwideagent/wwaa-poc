@@ -118,6 +118,18 @@ WireSpineBom = Annotated[
     ),
 ]
 
+WireSpineRevision = Annotated[
+    dict[str, Any],
+    AfterValidator(_make_wire_validator("spine.revision")),
+    WithJsonSchema(
+        {
+            "type": "object",
+            "title": "SpineRevisionRecord",
+            "description": "Frozen wire record spine.revision/1 validated by wwaa_core.types.validate.",
+        }
+    ),
+]
+
 
 class AssetLimitSummary(_StrictServiceModel):
     """Exact integer per-asset limit rendered on an owner approval card."""
@@ -211,6 +223,8 @@ class ApprovalRequestCardResponse(_StrictServiceModel):
     canonical_payload_digest: DigestStr
     mandate_card: MandateApprovalCard | None = None
     promotion_card: PromotionApprovalCard | None = None
+    promotion_target: WireSpineRevision | None = None
+    promotion_payload: dict[str, Any] | None = None
     policy_card: PolicyUpdateApprovalCard | None = None
     action_card: ActionApprovalCard | None = None
     untrusted_app_label: str | None = Field(default=None, max_length=256)

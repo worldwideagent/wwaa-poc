@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import secrets
+import threading
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.actions import ActionKind
@@ -25,6 +26,7 @@ from wwaa_core.mandates import (
     mandate_digest,
     verify_signature_block,
 )
+from wwaa_core.spine import HeadConflict
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 
@@ -70,6 +72,7 @@ class ApprovalManager:
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
+        self._resolution_lock = threading.Lock()
 
     def request_mandate(
         self,
@@ -309,6 +312,8 @@ class ApprovalManager:
             canonical_payload_digest=row["canonical_payload_digest"],
             mandate_card=MandateApprovalCard.model_validate(card) if kind == "MANDATE_ISSUE" else None,
             promotion_card=None,
+            promotion_target=card.get("target") if kind == "PROMOTION_APPROVAL" else None,
+            promotion_payload=card.get("payload") if kind == "PROMOTION_APPROVAL" else None,
             policy_card=(
                 PolicyUpdateApprovalCard.model_validate(card)
                 if kind in {"EPOCH_BUMP", "CLIENT_REBIND"}
@@ -325,6 +330,12 @@ class ApprovalManager:
         idempotency_key: str,
     ) -> OwnerApprovalAck:
         """Verify a cold-root-signed approval result against attested keys and apply it."""
+        # One writer per node. Serialize the pending check with the potentially
+        # slow adjudicator call so a parallel rejection cannot win after commit.
+        with self._resolution_lock:
+            return self._resolve(body, idempotency_key=idempotency_key)
+
+    def _resolve(self, body: OwnerApprovalSubmission, *, idempotency_key: str) -> OwnerApprovalAck:
         body_digest = digest_text(digest(tag_for("app_schema"), dumps(body.model_dump(mode="json"))))
         cached = self._engine.check_service_idempotency("owner_approval", idempotency_key, body_digest)
         if cached is not None:
@@ -379,6 +390,11 @@ class ApprovalManager:
                     title="Approval Already Resolved",
                     detail=f"approval request {body.approval_request_digest} is no longer PENDING",
                 )
+            if body.kind == "PROMOTION_APPROVAL":
+                prop = self._engine.store.find_promotion_by_approval(body.approval_request_digest)
+                if prop is not None:
+                    prop.update(status="REJECTED", reason_codes=[])
+                    self._engine.store.save_promotion_proposal(prop)
             self._emit_approval_resolved(body.approval_request_digest, "REJECTED")
             ack = OwnerApprovalAck(
                 approval_request_digest=body.approval_request_digest,
@@ -458,13 +474,26 @@ class ApprovalManager:
                 status,
                 epoch,
             )
-        elif body.signed_record_type == "spine.owner_approval":
-            self._engine.memory.commit_owner_approved_promotion(
-                approval_request_digest=body.approval_request_digest,
-                owner_approval=body.signed_record,
-                owner_signature=body.signature,
-                ledger_epoch=epoch,
-            )
+        elif body.signed_record_type == "spine.owner_approval" and body.kind == "PROMOTION_APPROVAL":
+            try:
+                self._engine.memory.commit_owner_approved_promotion(
+                    approval_request_digest=body.approval_request_digest,
+                    owner_approval=body.signed_record,
+                    owner_signature=body.signature,
+                    ledger_epoch=epoch,
+                )
+            except HeadConflict as exc:
+                # SPINE has recorded the conflict and consumed this approval.
+                self._engine.store.resolve_approval(
+                    approval_request_digest=body.approval_request_digest,
+                    status="REJECTED",
+                    rejection_note="REVISION_CONFLICT",
+                )
+                self._emit_approval_resolved(body.approval_request_digest, "REJECTED")
+                raise ServiceProblemError(
+                    code="REVISION_CONFLICT", status=409,
+                    title="Promotion conflict", detail="the target head changed before approval",
+                ) from exc
 
         updated = self._engine.store.resolve_approval(
             approval_request_digest=body.approval_request_digest,

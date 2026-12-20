@@ -25,11 +25,13 @@ from wwaa_core.errors import ApiErrorCode, ReasonCode
 from wwaa_core.merkle import merkle_root_text
 from wwaa_core.spine import (
     CapabilityError,
+    HeadConflict,
     MemoryClass,
     PromotionError,
     Revision,
     RevisionNotFound,
     RevisionStatus,
+    SignatureRejected,
     Store,
     decision_body,
 )
@@ -62,10 +64,12 @@ from wwaa_services.agent_node.api_contract import (
     SpineRevisionView,
     SpineStatusName,
 )
+from wwaa_services.agent_node.border_contract import ServiceProblemError
 from wwaa_services.agent_node.mesh_contract import (
     InspectSpineEntry,
     InspectSpineResponse,
 )
+from wwaa_services.agent_node.runtime import procedures
 from wwaa_services.agent_node.runtime.state_facts import (
     ALLOWED_NODE_STATE_FACTS,
     NodeVerifiedStateFact,
@@ -74,6 +78,7 @@ from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
+    from wwaa_services.bootstrap.genesis import SeededProcedure
 
 _SOURCE_APP = "app:ingested_unverified"
 _SOURCE_MESH = "mesh:external_unverified"
@@ -132,62 +137,66 @@ class MemoryManager:
                 seed_index=idx,
             )
             inserted = self.spine.position > before_pos
-            bom_body = sp.bom
-            api_deps = [
-                BomDependency(
-                    ordinal=dep["ordinal"],
-                    ref=BomRevisionRef(
-                        issuer=dep["ref"]["issuer"],
-                        revision_id=_safe_ident(dep["ref"]["revision_id"], "rev"),
-                        digest=dep["ref"]["digest"],
-                    ),
-                    edge_type=dep["edge_type"],
-                    materiality=dep["materiality"],
-                    rights=BomRights.model_validate(dep["rights"]),
-                    royalty=BomRoyalty.model_validate(dep["royalty"]),
-                )
-                for dep in bom_body.get("dependencies", [])
-            ]
-            art = bom_body["artifact"]
-            bom_view = BomResponse(
-                bom_revision_digest=sp.bom_revision_digest,
-                tenant=bom_body["tenant"],
-                bom_id=bom_body["bom_id"],
-                bom_revision=bom_body["bom_revision"],
-                supersedes_manifest_digest=bom_body.get("supersedes_manifest_digest"),
-                artifact=BomArtifact(
-                    kind=art["kind"],
-                    object_id=art["object_id"],
-                    revision_id=_safe_ident(art["revision_id"], "art"),
-                    digest=art["digest"],
-                ),
-                observer_policy_digest=bom_body["observer_policy_digest"],
-                evidence_graph_root=bom_body["evidence_graph_root"],
-                evidence_as_of_position=bom_body["evidence_as_of_position"],
-                evidence_at=bom_body["evidence_at"],
-                limits=BomLimits.model_validate(bom_body["limits"]),
-                dependencies=api_deps,
-                unknown_dependencies=[
-                    BomUnknownDependency.model_validate(u)
-                    for u in bom_body.get("unknown_dependencies", [])
-                ],
-                revoked_dependencies=[
-                    BomRevokedDependency.model_validate(r)
-                    for r in bom_body.get("revoked_dependencies", [])
-                ],
-                completeness_label=bom_body["completeness_label"],
-                royalty_policy_digest=None,
-                use_receipt_digests=[],
-            )
-            self._engine.store.save_bom(
-                bom_revision_digest=sp.bom_revision_digest,
-                bom_record=bom_body,
-                api_view=bom_view.model_dump(mode="json"),
-                epoch=0,
-            )
+            self._save_procedure_bom(sp, epoch=0)
             if inserted:
                 loaded += 1
         return loaded
+
+    def _save_procedure_bom(self, sp: SeededProcedure, *, epoch: int) -> None:
+        """Keep the same verified manifest and API view at publisher and recipient."""
+        bom_body = sp.bom
+        api_deps = [
+            BomDependency(
+                ordinal=dep["ordinal"],
+                ref=BomRevisionRef(
+                    issuer=dep["ref"]["issuer"],
+                    revision_id=_safe_ident(dep["ref"]["revision_id"], "rev"),
+                    digest=dep["ref"]["digest"],
+                ),
+                edge_type=dep["edge_type"],
+                materiality=dep["materiality"],
+                rights=BomRights.model_validate(dep["rights"]),
+                royalty=BomRoyalty.model_validate(dep["royalty"]),
+            )
+            for dep in bom_body.get("dependencies", [])
+        ]
+        art = bom_body["artifact"]
+        bom_view = BomResponse(
+            bom_revision_digest=sp.bom_revision_digest,
+            tenant=bom_body["tenant"],
+            bom_id=bom_body["bom_id"],
+            bom_revision=bom_body["bom_revision"],
+            supersedes_manifest_digest=bom_body.get("supersedes_manifest_digest"),
+            artifact=BomArtifact(
+                kind=art["kind"],
+                object_id=art["object_id"],
+                revision_id=_safe_ident(art["revision_id"], "art"),
+                digest=art["digest"],
+            ),
+            observer_policy_digest=bom_body["observer_policy_digest"],
+            evidence_graph_root=bom_body["evidence_graph_root"],
+            evidence_as_of_position=bom_body["evidence_as_of_position"],
+            evidence_at=bom_body["evidence_at"],
+            limits=BomLimits.model_validate(bom_body["limits"]),
+            dependencies=api_deps,
+            unknown_dependencies=[
+                BomUnknownDependency.model_validate(u)
+                for u in bom_body.get("unknown_dependencies", [])
+            ],
+            revoked_dependencies=[
+                BomRevokedDependency.model_validate(r)
+                for r in bom_body.get("revoked_dependencies", [])
+            ],
+            completeness_label=bom_body["completeness_label"],
+            royalty_policy_digest=None,
+            use_receipt_digests=[],
+        )
+        self._engine.store.save_bom(
+            bom_revision_digest=sp.bom_revision_digest,
+            bom_record=bom_body,
+            api_view=bom_view.model_dump(mode="json"),
+            epoch=epoch,
+        )
 
     def _source_label_for(self, revision: Revision) -> str:
         if revision.status is RevisionStatus.GENESIS_SEEDED:
@@ -282,9 +291,28 @@ class MemoryManager:
                 f"app_schema_cid {body.app_schema_cid} is not registered on this node",
             )
 
+        payload = body.payload
+        if body.purpose == procedures.VALIDATION_PURPOSE:
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.SCHEMA_INVALID, "procedure validation receipts are issued by the node"
+            )
+        if body.purpose == procedures.MODULE_PURPOSE:
+            if (
+                set(payload) != {"publication_episode_digest", "procedure_digest"}
+                or body.valid_from is not None
+                or body.valid_to is not None
+            ):
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.SCHEMA_INVALID,
+                    "select a published module using only its publication Episode and procedure digests",
+                )
+            seed = procedures.resolve_publication(self._engine, body.object_id, **payload)
+            self._save_procedure_bom(seed, epoch=self._engine.status.current_ledger_epoch(allow_cached=True))
+            payload = {**seed.revision_payload, **payload}
+
         rev = self.spine.capture(
             body.object_id,
-            body.payload,
+            payload,
             capabilities=caller.capabilities,
             author_principal=caller.app_id,
             purpose=body.purpose,
@@ -318,6 +346,12 @@ class MemoryManager:
             "ingest_episode", idempotency_key, body_digest, 201, resp.model_dump(mode="json")
         )
         return resp
+
+    def has_validated_procedure(self, *, procedure_digest: str, bom_revision_digest: str) -> bool:
+        """A pending approval or an unrelated promoted object cannot enable a procedure."""
+        return procedures.has_validated_procedure(
+            self._engine, procedure_digest=procedure_digest, bom_revision_digest=bom_revision_digest
+        )
 
     def promote_own_state_record(
         self,
@@ -469,6 +503,14 @@ class MemoryManager:
                 f"expected head {body.expected_head_digest!r} does not match current head {actual_head!r}",
             )
 
+        module = source_rev.header["purpose"] == procedures.MODULE_PURPOSE
+        if module:
+            if target_cls is not MemoryClass.PROCEDURES:
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.SCHEMA_INVALID, "published procedures may enter PROCEDURES only"
+                )
+            procedures.evaluate_procedure(self._engine, source_rev, body.bom_revision_digest)
+
         proposal_id = f"prop-{secrets.token_hex(8)}"
         try:
             # Pass caller's actual capabilities, never hardcoded ("ingest",) (Finding #20).
@@ -501,14 +543,21 @@ class MemoryManager:
         )
         canonical_bytes = dumps(owner_approval)
         approval_digest = digest_text(record_digest("spine.owner_approval", owner_approval))
-        # Owner console refuses unbound promotion_card fields not covered by spine.owner_approval bytes.
+        # The console derives its fields from this preimage of the signed subject.
+        # Only public module data can accompany it. Private Episode bodies stay local.
+        target_header = {
+            **source_rev.header,
+            "spine_class": target_cls.value,
+            "supersedes": prom_req.expected_head,
+            "source_episode_digest": prom_req.source_revision_id,
+        }
         self._engine.store.save_approval_request(
             approval_request_digest=approval_digest,
             kind="PROMOTION_APPROVAL",
             subject_digest=prom_req.target_revision_id,
             status="PENDING",
             expires_at=expires_at,
-            card={},
+            card={"target": target_header, "payload": source_rev.payload if module else None},
             canonical_payload_b64=base64.b64encode(canonical_bytes).decode("ascii"),
             canonical_payload_digest=approval_digest,
             epoch=epoch,
@@ -564,9 +613,18 @@ class MemoryManager:
         """Commit a pending promotion after verifying cold-root approval."""
         prop = self._engine.store.find_promotion_by_approval(approval_request_digest)
         if prop is None:
-            return
+            raise ServiceProblemError.not_found("owner approval has no promotion proposal")
         prom_req = self.spine.request(prop["proposal_id"])
-        key_snap = self._engine.status.get_spine_key_snapshot()
+        if owner_approval["subject_digest"] != prom_req.target_revision_id:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.PAYLOAD_DIGEST_MISMATCH, "owner approval names a different promotion target"
+            )
+        try:
+            key_snap = self._engine.status.get_spine_key_snapshot()
+        except StatusUnavailableError as exc:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.VERIFICATION_UNAVAILABLE, "cannot verify promotion keys"
+            ) from exc
         dec_body = decision_body(prom_req, owner_approval=owner_approval, outcome="PROMOTE")
         sig_block = self._sign_spine_decision(
             decision=dec_body,
@@ -576,18 +634,31 @@ class MemoryManager:
             owner_approval_signature=owner_signature,
         )
         if sig_block is None:
-            prop["status"] = "REJECTED"
+            # Leave the owner request pending. A failed signing attempt must
+            # never acknowledge a promotion or consume the unused approval.
+            raise ServiceProblemError.from_reason(
+                ReasonCode.VERIFICATION_UNAVAILABLE, "no adjudicator signature for this promotion"
+            )
+        try:
+            self.spine.commit_promotion(
+                dec_body,
+                sig_block,
+                key_snap,
+                ledger_epoch=ledger_epoch,
+                owner_approval=owner_approval,
+                owner_signature=owner_signature,
+            )
+        except HeadConflict:
+            prop["status"] = "CONFLICT"
+            prop["reason_codes"] = []
             self._engine.store.save_promotion_proposal(prop)
-            return
-        self.spine.commit_promotion(
-            dec_body,
-            sig_block,
-            key_snap,
-            ledger_epoch=ledger_epoch,
-            owner_approval=owner_approval,
-            owner_signature=owner_signature,
-        )
+            raise
+        except SignatureRejected as exc:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.EVIDENCE_SIGNATURE_INVALID, "invalid promotion signature"
+            ) from exc
         prop["status"] = "COMMITTED"
+        prop["reason_codes"] = []
         self._engine.store.save_promotion_proposal(prop)
         self._engine.emit_event(
             kind="spine.status_changed",

@@ -222,28 +222,38 @@
       <dl class="kv-list">
         <div>
           <dt>Target class</dt>
-          <dd><code><bdi>{{ card.promotion.target_spine_class or "PROCEDURES" }}</bdi></code></dd>
+          <dd><code><bdi>{{ card.promotion.target_spine_class }}</bdi></code></dd>
         </div>
         <div>
-          <dt>Proposal ID</dt>
-          <dd><code><bdi>{{ card.promotion.proposal_id or "none" }}</bdi></code></dd>
+          <dt>Purpose</dt>
+          <dd><code><bdi>{{ card.promotion.purpose }}</bdi></code></dd>
         </div>
         <div>
           <dt>Target object ID</dt>
-          <dd><code><bdi>{{ card.promotion.target_object_id or "none" }}</bdi></code></dd>
+          <dd><code><bdi>{{ card.promotion.target_object_id }}</bdi></code></dd>
         </div>
         <div>
           <dt>Source revision digest</dt>
-          <dd><code><bdi>{{ card.promotion.source_revision_digest or card.subject_digest }}</bdi></code></dd>
+          <dd><code><bdi>{{ card.promotion.source_revision_digest }}</bdi></code></dd>
         </div>
         <div>
           <dt>Expected head digest</dt>
           <dd><code><bdi>{{ card.promotion.expected_head_digest or "none" }}</bdi></code></dd>
         </div>
-        <div>
-          <dt>SPINE-BOM revision digest</dt>
-          <dd><code><bdi>{{ card.promotion.bom_revision_digest or "none" }}</bdi></code></dd>
-        </div>
+        {% if card.promotion.procedure_digest %}
+          <div>
+            <dt>Publisher authority</dt>
+            <dd><code><bdi>{{ card.promotion.publisher }}</bdi></code></dd>
+          </div>
+          <div>
+            <dt>Procedure digest</dt>
+            <dd><code><bdi>{{ card.promotion.procedure_digest }}</bdi></code></dd>
+          </div>
+          <div>
+            <dt>SPINE-BOM revision digest</dt>
+            <dd><code><bdi>{{ card.promotion.bom_revision_digest }}</bdi></code></dd>
+          </div>
+        {% endif %}
       </dl>
     </div>
   {% endif %}

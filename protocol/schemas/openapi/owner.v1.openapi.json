@@ -154,6 +154,31 @@
               }
             ]
           },
+          "promotion_payload": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promotion Payload"
+          },
+          "promotion_target": {
+            "anyOf": [
+              {
+                "description": "Frozen wire record spine.revision/1 validated by wwaa_core.types.validate.",
+                "title": "SpineRevisionRecord",
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promotion Target"
+          },
           "status": {
             "enum": [
               "PENDING",

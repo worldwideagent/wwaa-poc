@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
-from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text, parse_digest_text
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text, parse_digest_text, tag_for
 from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import DEFAULT_DENIED_RIGHTS_ACTIONS
 from wwaa_core.types import SchemaError, record_digest, validate
@@ -51,7 +51,7 @@ _BIDI_CONTROLS: frozenset[int] = frozenset(
 
 KIND_TITLES: dict[str, str] = {
     "MANDATE_ISSUE": "Issue Root Mandate",
-    "PROMOTION_APPROVAL": "Approve SPINE Procedures Promotion",
+    "PROMOTION_APPROVAL": "Approve SPINE Promotion",
     "CLIENT_REBIND": "Rebind Owner Client & Writer Fence",
     "EPOCH_BUMP": "Advance Policy Epoch",
     "ACTION_APPROVAL": "Approve Exact Action Intent",
@@ -183,14 +183,16 @@ class PolicyTransitionView:
 
 @dataclass(frozen=True, slots=True)
 class PromotionView:
-    """Typed promotion details for ``PROMOTION_APPROVAL``."""
+    """Only details committed by the signed target revision digest."""
 
-    proposal_id: str | None
-    source_revision_digest: str | None
-    target_object_id: str | None
-    target_spine_class: str | None
+    source_revision_digest: str
+    target_object_id: str
+    target_spine_class: str
+    purpose: str
     expected_head_digest: str | None
-    bom_revision_digest: str | None
+    publisher: str | None = None
+    procedure_digest: str | None = None
+    bom_revision_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +363,12 @@ def _cross_check_limits(
 
 def _reject_foreign_summaries(resp: ApprovalRequestCardResponse) -> None:
     """Refuse any node summary block that does not match ``resp.kind``."""
+    if resp.kind != "PROMOTION_APPROVAL" and (
+        resp.promotion_target is not None or resp.promotion_payload is not None
+    ):
+        raise CardVerificationError(
+            "unexpected promotion evidence", reason_code=ReasonCode.UNTYPED_PROPOSAL
+        )
     allowed_by_kind: dict[str, str | None] = {
         "MANDATE_ISSUE": "mandate_card",
         "PROMOTION_APPROVAL": "promotion_card",
@@ -503,6 +511,58 @@ def _verify_owner_approval_payload(
             "spine.owner_approval subject_digest does not match response subject_digest",
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
+
+
+def _promotion_view(resp: ApprovalRequestCardResponse) -> PromotionView | None:
+    """Verify the preimage of the signed target and, for published procedures, its BOM."""
+    if resp.promotion_target is None and resp.promotion_payload is None:
+        return None  # Older requests commit only the digest. Never guess a target class.
+    try:
+        header = validate("spine.revision", resp.promotion_target)
+        if (
+            digest_text(record_digest("spine.revision", header)) != resp.subject_digest
+            or header["spine_class"] == "EPISODES"
+            or header["source_episode_digest"] is None
+        ):
+            raise ValueError("invalid promotion target")
+        payload = resp.promotion_payload
+        procedure_digest = publisher = bom_digest = None
+        if header["purpose"] == "rights:module-procedure":
+            if payload is None or header["spine_class"] != "PROCEDURES":
+                raise ValueError("missing published procedure")
+            procedure = validate("module.procedure", payload["procedure"])
+            bom = validate("spine.bom", payload["bom"])
+            procedure_digest = digest_text(record_digest("module.procedure", procedure))
+            bom_digest = digest_text(record_digest("spine.bom", bom))
+            publisher = procedure["publisher_authority_id"]
+            if (
+                digest_text(digest(tag_for("spine.payload"), dumps(payload))) != header["payload_digest"]
+                or procedure_digest != payload["procedure_digest"]
+                or procedure["procedure_id"] != header["object_id"]
+                or procedure["bom_revision_digest"] != bom_digest
+                or bom["tenant"] != publisher
+                or bom["artifact"]["object_id"] != header["object_id"]
+                or bom["artifact"]["digest"] != procedure["code_digest"]
+                or digest_text(digest(tag_for("app_schema"), dumps(payload["content"]))) != procedure["code_digest"]
+            ):
+                raise ValueError("published procedure does not match its target or BOM")
+        elif payload is not None:
+            raise ValueError("unexpected promotion payload")
+    except (CanonicalError, SchemaError, TypeError, KeyError, ValueError) as exc:
+        raise CardVerificationError(
+            "promotion evidence does not match the verified approval",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        ) from exc
+    return PromotionView(
+        target_object_id=header["object_id"],
+        target_spine_class=header["spine_class"],
+        purpose=header["purpose"],
+        expected_head_digest=header["supersedes"],
+        source_revision_digest=header["source_episode_digest"],
+        publisher=publisher,
+        procedure_digest=procedure_digest,
+        bom_revision_digest=bom_digest,
+    )
 
 
 def verify_and_build_card(
@@ -824,7 +884,10 @@ def verify_and_build_card(
                 "by verified spine.owner_approval bytes",
                 reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
-        actions_granted = ["SPINE_PROMOTE_PROCEDURES"]
+        promotion = _promotion_view(resp)
+        actions_granted = [
+            f"SPINE_PROMOTE_{promotion.target_spine_class}" if promotion else "SPINE_PROMOTE"
+        ]
         key_fps.append(
             KeyFingerprintView(
                 role="Subject revision digest",
