@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 AttackId = Literal["rt1", "rt2", "rt3", "rt4", "rt5", "rt6"]
-AttackStatus = Literal["not_run", "passed", "failed"]
+AttackStatus = Literal["not_run", "passed", "failed", "unavailable"]
 ClockStepKey = Literal["plus_1h", "plus_24h", "to_checkout", "to_hold_limit"]
 FaultTarget = Literal["sam-node", "alex-node"]
 FaultKind = Literal["drop_ack_once"]
@@ -142,7 +142,7 @@ class AttackResult(BaseModel):
 
 
 class JournalEntry(BaseModel):
-    """One recorded control-page action, mirrored to the ledger's journal (Rule 14)."""
+    """One control action, with a journal reference only when supplied by the service."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -153,7 +153,7 @@ class JournalEntry(BaseModel):
     parameters: str
     result: str
     ok: bool = True
-    ledger_journal_ref: str
+    ledger_journal_ref: str | None
     # Set only for a clock advance that names a ledger block. The page shows
     # the block number and keeps this id (``sys:clock:`` on the real ledger)
     # inside a disclosure. Absent for fixture refs and for other hook kinds.
@@ -171,4 +171,6 @@ class ControlSnapshot(BaseModel):
     faults: FaultState
     exit_drill: ExitDrillState
     attacks: dict[AttackId, AttackResult]
+    attacks_available: bool = True
+    live: bool = False
     journal: tuple[JournalEntry, ...] = ()

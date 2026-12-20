@@ -1654,7 +1654,7 @@
       }
     },
     "watchtower": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "10003",
         "wwaa.intended-image": "wwaa-poc/protocol:local",
@@ -1690,9 +1690,10 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_BIND_ADDRESS": "${WWAA_SUBNET_PREFIX:-10.213.77}.7",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.7:7310/healthz",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.7:7310",
+        "WWAA_LEDGER_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200",
+        "WWAA_PORT": "7310",
         "WWAA_SERVICE": "watchtower",
         "WWAA_UID": "10003"
       },
@@ -1711,17 +1712,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.watchtower"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",

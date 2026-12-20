@@ -91,6 +91,8 @@ class ControlSettings:
     endpoints: ControlEndpoints = ControlEndpoints()
     fixture_state: str = DEFAULT_FIXTURE_STATE
     http_timeout_seconds: float = CLOCK_READ_TIMEOUT_SECONDS
+    guest_origin: str | None = None
+    nomad_origin: str | None = None
 
     @property
     def bind_host(self) -> str:
@@ -149,7 +151,21 @@ class ControlSettings:
             endpoints=endpoints,
             fixture_state=fixture_state,
             http_timeout_seconds=timeout,
+            guest_origin=_local_app_origin(source.get("WWAA_GUEST_ORIGIN"), "guest"),
+            nomad_origin=_local_app_origin(source.get("WWAA_NOMAD_ORIGIN"), "nomad"),
         )
+
+
+def _local_app_origin(raw: str | None, app: str) -> str | None:
+    """Restrict browser hand-offs to the matching local UI, with no embedded credentials."""
+    if not raw:
+        return None
+    origin = normalize_origin(raw)
+    parsed = urlsplit(origin)
+    if (parsed.hostname not in {"127.0.0.1", "localhost", f"{app}.localhost"}
+            or parsed.username is not None or parsed.password is not None or not parsed.port):
+        return None
+    return origin
 
 
 def _clean_optional_url(raw: str | None) -> str | None:

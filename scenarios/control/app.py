@@ -43,6 +43,7 @@ from scenarios.control.fixture_port import InMemoryControlPort
 from scenarios.control.http_port import HttpControlPort
 from scenarios.control.models import (
     AttackId,
+    AttackResult,
     ClockState,
     ClockStepKey,
     ControlDisabledError,
@@ -96,12 +97,16 @@ _STATIC_NOTICES: dict[str, tuple[str, str]] = {
         "ok",
         "First client fenced and bundle exported; the fenced node exits by itself.",
     ),
-    "attack_passed": ("ok", "Red-team attack completed and matched expected invariants (PASS)."),
-    "attack_failed": (
-        "error",
-        "Red-team attack completed with an unexpected outcome (FAIL). Review the card below.",
-    ),
 }
+
+
+def _drill_notice(result: AttackResult) -> tuple[str, str]:
+    spec = ATTACK_SPECS[result.attack_id]
+    if result.status == "unavailable":
+        return "error", f"{spec.code} · No result. {result.observed_outcome}"
+    if result.status == "passed":
+        return "ok", f"{spec.code} · PASS · {result.verdict}"
+    return "error", f"{spec.code} · FAIL · {result.verdict}"
 
 
 def format_clock_advance_notice(previous: int, current: int, clock: ClockState) -> str:
@@ -168,7 +173,8 @@ def _notice_location(notice_key: str, extra: dict[str, str] | None = None) -> st
     pairs = [("notice", notice_key)]
     if extra:
         pairs.extend(extra.items())
-    return "/?" + urlencode(pairs)
+    anchor = f"#{notice_key}" if notice_key in ATTACK_ORDER else ""
+    return "/?" + urlencode(pairs) + anchor
 
 
 def _build_jinja_env() -> Environment:
@@ -234,7 +240,12 @@ def create_app(
     ) -> dict[str, Any]:
         snapshot = resolved_port.get_snapshot()
         if notice_text is None and notice:
-            notice_kind, notice_text = _resolve_notice(notice, epoch_from, epoch_to, snapshot.clock)
+            if notice in ATTACK_ORDER:
+                result = snapshot.attacks[notice]
+                if result.status != "not_run":
+                    notice_kind, notice_text = _drill_notice(result)
+            elif not (notice == "exit_drill_started" and snapshot.live):
+                notice_kind, notice_text = _resolve_notice(notice, epoch_from, epoch_to, snapshot.clock)
         attack_cards = [
             {
                 "spec": ATTACK_SPECS[attack_id],
@@ -250,6 +261,9 @@ def create_app(
             "snapshot": snapshot,
             "clock_presets": clock_presets,
             "attack_cards": attack_cards,
+            "guest_origin": resolved_settings.guest_origin,
+            "nomad_origin": resolved_settings.nomad_origin,
+            "passed_count": sum(r.status == "passed" for r in snapshot.attacks.values()),
             "csrf_token": csrf_token,
             "csrf_field_name": CSRF_FIELD_NAME,
             "htmx_integrity": HTMX_INTEGRITY,
@@ -457,17 +471,13 @@ def create_app(
         except ControlPortError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-        spec = ATTACK_SPECS[attack_id]
-        passed = result.status == "passed"
+        kind, message = _drill_notice(result)
         return _post_response(
             request,
             csrf_token=csrf_token,
-            notice_key="attack_passed" if passed else "attack_failed",
-            notice_kind="ok" if passed else "error",
-            notice_text=(
-                f"{spec.code} ({spec.title}): "
-                f"{'PASS' if passed else 'FAIL'} — {result.verdict}."
-            ),
+            notice_key=attack_id,
+            notice_kind=kind,
+            notice_text=message,
         )
 
     return app

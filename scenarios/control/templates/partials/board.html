@@ -11,8 +11,11 @@
       <span class="mode-tag"><bdi hx-disable>{{ snapshot.mode_label }}</bdi></span>
     </div>
     <p class="banner-copy">
-      Demo controls are active on this harness page. Every action below sends an authenticated
-      POST, updates the session journal, and is also recorded in the ledger's journal.
+      {% if snapshot.live %}
+        The clock and drills use the demo harness. Transfers require separate approval in the owner console.
+      {% else %}
+        Fixture preview. The controls use sample results saved in memory.
+      {% endif %}
     </p>
   </section>
   {% else %}
@@ -27,6 +30,13 @@
     </p>
   </section>
   {% endif %}
+
+  <nav class="control-links" aria-label="Control sections">
+    <a href="#clock-heading">Clock</a>
+    <a href="#drill-heading">Transfer</a>
+    <a href="#attacks-heading">Six drills</a>
+    <a href="#journal-heading">Journal</a>
+  </nav>
 
   {% if notice_text %}
   <div
@@ -136,6 +146,19 @@
         </form>
       </section>
 
+      {% if snapshot.live %}
+      <section class="panel panel-drill" aria-labelledby="drill-heading">
+        <h2 id="drill-heading">Exit Drill (Act 3)</h2>
+        <p class="panel-copy">Open the dispute in Sam’s wallet. Once the amount is frozen, request a wallet export and approve the transfer in the owner console.</p>
+        <p class="panel-copy">Return to the wallet to download the approved bundle. The first node exits by itself. Import the file in Nomad to continue the stay.</p>
+        {% if snapshot.controls_enabled and guest_origin %}
+          <a href="{{ guest_origin }}/wallet" class="btn btn-primary btn-block" rel="noreferrer">Open wallet for export</a>
+        {% endif %}
+        {% if snapshot.controls_enabled and nomad_origin %}
+          <a href="{{ nomad_origin }}/import" class="btn btn-secondary btn-block" rel="noreferrer">Import in Nomad</a>
+        {% endif %}
+      </section>
+      {% else %}
       <section class="panel panel-drill" aria-labelledby="drill-heading" data-drill-status="{{ snapshot.exit_drill.status }}">
         <div class="panel-header">
           <h2 id="drill-heading">Exit Drill (Act 3)</h2>
@@ -189,22 +212,33 @@
           </button>
         </form>
       </section>
+      {% endif %}
     </div>
   </div>
 
   <section class="section-attacks" aria-labelledby="attacks-heading">
     <div class="section-head">
       <h2 id="attacks-heading">Red-Team Attacks (Act 4)</h2>
-      <p class="section-copy">
-        Six adversarial scenarios run by the harness. Each card compares the observed outcome
-        next to the expected invariant with an explicit PASS or FAIL mark.
-      </p>
+      <p class="section-copy" role="status" data-testid="drill-score">{{ passed_count }} of {{ attack_cards|length }} passed</p>
+      {% if snapshot.live and not snapshot.attacks_available %}
+        <p class="section-copy">The drill service is not configured for this run.</p>
+      {% elif snapshot.live %}
+        <p class="section-copy">Each drill runs on isolated test accounts with fresh keys. Live balances are unchanged. A pass means the safeguard held.</p>
+      {% else %}
+        <p class="section-copy">Choose a drill to compare its expected and observed outcomes. A pass means the safeguard held.</p>
+      {% endif %}
+      <nav class="drill-links" aria-label="Jump to drill">
+        {% for card in attack_cards %}
+          <a href="#{{ card.spec.attack_id }}" class="jump-{{ card.result.status }}" aria-label="{{ card.spec.code }} · {{ card.result.status|replace('_', ' ') }}">{{ card.spec.code }}</a>
+        {% endfor %}
+      </nav>
     </div>
     <div class="attacks-grid">
       {% for card in attack_cards %}
       {% set spec = card.spec %}
       {% set res = card.result %}
       <article
+        id="{{ spec.attack_id }}"
         class="attack-card status-{{ res.status }}"
         data-attack-id="{{ spec.attack_id }}"
         data-attack-status="{{ res.status }}"
@@ -218,6 +252,8 @@
           <span class="pill pill-pass" aria-label="Result: PASS">PASS</span>
           {% elif res.status == 'failed' %}
           <span class="pill pill-fail" aria-label="Result: FAIL">FAIL</span>
+          {% elif res.status == 'unavailable' %}
+          <span class="pill pill-warn" aria-label="Result unavailable">NO RESULT</span>
           {% else %}
           <span class="pill pill-neutral" aria-label="Result: NOT RUN">NOT RUN</span>
           {% endif %}
@@ -236,7 +272,7 @@
           </div>
         </div>
 
-        {% if res.status != 'not_run' %}
+        {% if res.status in ('passed', 'failed') %}
         <dl class="kv-list kv-compact">
           <dt>Verdict</dt>
           <dd><bdi hx-disable>{{ res.verdict }}</bdi></dd>
@@ -253,7 +289,7 @@
           </dd>
           {% endif %}
           {% if res.signer_calls_before is not none and res.signer_calls_after is not none %}
-          <dt>Signer calls</dt>
+          <dt>Signer calls during refusals</dt>
           <dd>{{ res.signer_calls_before }} &rarr; {{ res.signer_calls_after }}</dd>
           {% endif %}
           {% if res.block_height is not none %}
@@ -267,14 +303,19 @@
         </dl>
         {% endif %}
 
-        <p class="honesty-note">{{ spec.honesty_note }}</p>
+        <details class="drill-note">
+          <summary>What this checks</summary>
+          <p class="honesty-note">{{ spec.honesty_note }}</p>
+        </details>
 
         <form
           method="post"
           action="/v1/redteam/{{ spec.attack_id }}"
           hx-post="/v1/redteam/{{ spec.attack_id }}"
           hx-target="#control-board"
-          hx-swap="outerHTML"
+          hx-swap="outerHTML show:#{{ spec.attack_id }}:top"
+          hx-sync="#control-board:drop"
+          hx-disabled-elt=".attack-form button"
           class="attack-form"
         >
           <input type="hidden" name="{{ csrf_field_name }}" value="{{ csrf_token }}">
@@ -282,10 +323,11 @@
             type="submit"
             class="btn btn-secondary btn-block"
             data-testid="run-{{ spec.attack_id }}-btn"
-            {% if not snapshot.controls_enabled %}disabled aria-disabled="true"{% endif %}
+            {% if not snapshot.controls_enabled or not snapshot.attacks_available %}disabled aria-disabled="true"{% endif %}
           >
             Run {{ spec.code }}
           </button>
+          <span class="drill-progress" role="status">Waiting for {{ spec.code }} results…</span>
         </form>
       </article>
       {% endfor %}
@@ -298,8 +340,11 @@
       <span class="pill pill-neutral">{{ snapshot.journal|length }} entry(ies)</span>
     </div>
     <p class="panel-copy">
-      Every control used in this session is listed below with its time and result.
-      <strong>Each use is also recorded in the ledger's journal</strong> (Boundary Rule 14).
+      {% if snapshot.live %}
+        This session lists the results the harness received. Journal references appear only when the service returned one.
+      {% else %}
+        These sample entries illustrate the demo rule “Each use is also recorded in the ledger's journal”.
+      {% endif %}
     </p>
     {% if snapshot.journal %}
     <div class="journal-list" role="region" aria-label="Control session journal">
@@ -316,7 +361,7 @@
             <summary class="journal-ref">{{ entry.ledger_journal_ref }}</summary>
             <code><bdi hx-disable>{{ entry.ledger_tx_id }}</bdi></code>
           </details>
-          {% else %}
+          {% elif entry.ledger_journal_ref %}
           <code class="journal-ref"><bdi hx-disable>{{ entry.ledger_journal_ref }}</bdi></code>
           {% endif %}
         </div>

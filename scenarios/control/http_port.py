@@ -31,10 +31,11 @@ hooks apps over ASGI without opening a socket. This adapter holds only
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from scenarios.control.catalog import ATTACK_ORDER, ATTACK_SPECS
 from scenarios.control.config import CLOCK_READ_TIMEOUT_SECONDS, ControlEndpoints
@@ -60,6 +61,23 @@ _INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]{0,19})$")
 _IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
 # Closed clock-step names are plus_1h, plus_24h, to_checkout, to_hold_limit.
 _CLOCK_STEP_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+class _DrillEvidence(BaseModel):
+    """The actor supplies observations. The expected outcome always comes from the catalog."""
+
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True)
+    attack_id: AttackId | None = None
+    status: Literal["passed", "failed"]
+    observed_outcome: str = Field(min_length=1)
+    verdict: str = Field(min_length=1)
+    reason_codes: list[str]
+    rejecting_component: str = ""
+    signer_calls_before: int | None = Field(default=None, ge=0)
+    signer_calls_after: int | None = Field(default=None, ge=0)
+    block_height: int | None = Field(default=None, ge=0)
+    ran_at: str | None = None
+    ledger_journal_ref: str | None = None
 
 
 def clock_post_timeout(configured_seconds: float) -> httpx.Timeout:
@@ -234,7 +252,7 @@ class HttpControlPort:
         result: str,
         ok: bool,
         recorded_at: str,
-        ledger_journal_ref: str,
+        ledger_journal_ref: str | None,
         ledger_tx_id: str | None = None,
     ) -> None:
         self._seq += 1
@@ -301,6 +319,8 @@ class HttpControlPort:
             faults=self._faults,
             exit_drill=self._exit_drill,
             attacks=dict(self._attacks),
+            attacks_available=bool(self._endpoints.redteam_url),
+            live=True,
             journal=tuple(self._journal),
         )
 
@@ -511,32 +531,40 @@ class HttpControlPort:
         """POST ``/v1/redteam/{attack_id}`` to ``redteam-actor`` on the harness network."""
         if attack_id not in ATTACK_SPECS:
             raise ValueError(f"Unknown attack id: {attack_id!r}")
+        if not self.get_snapshot().controls_enabled:
+            raise ControlDisabledError("Demo controls are off.")
         rt_url = self._require_endpoint(self._endpoints.redteam_url, "WWAA_REDTEAM_URL")
-        resp = self._client.post(
-            f"{rt_url}/v1/redteam/{attack_id}",
-            headers=self._hook_headers(),
-        )
-        data = self._handle_response(resp, action=f"redteam.{attack_id}")
         spec = ATTACK_SPECS[attack_id]
-        raw_status = str(data.get("status", "failed"))
-        status = "passed" if raw_status == "passed" else "failed"
-        recorded_at = str(data.get("ran_at", f"epoch {self._clock.epoch}"))
-        ledger_ref = str(data.get("ledger_journal_ref", f"ledger:redteam-{attack_id}"))
-        reason_codes_raw = data.get("reason_codes", ())
-        reason_codes = tuple(str(c) for c in reason_codes_raw) if isinstance(reason_codes_raw, list) else ()
-        result = AttackResult(
-            attack_id=attack_id,
-            status=status,
-            expected_outcome=str(data.get("expected_outcome", spec.expected_outcome)),
-            observed_outcome=str(data.get("observed_outcome", "")),
-            verdict=str(data.get("verdict", status.upper())),
-            reason_codes=reason_codes,
-            rejecting_component=str(data.get("rejecting_component", "")),
-            signer_calls_before=data.get("signer_calls_before"),
-            signer_calls_after=data.get("signer_calls_after"),
-            block_height=data.get("block_height"),
-            ran_at=recorded_at,
-        )
+        ledger_ref = None
+        try:
+            # A drill can span several signed blocks. Do not repeat a POST on timeout.
+            resp = self._client.post(
+                f"{rt_url}/v1/redteam/{attack_id}",
+                headers=self._mutation_headers(f"drill-{attack_id}"),
+                timeout=clock_post_timeout(max(self._clock_timeout.read or 0, 180)),
+            )
+            resp.raise_for_status()
+            evidence = _DrillEvidence.model_validate_json(resp.content)
+            if evidence.attack_id not in {None, attack_id}:
+                raise ControlPortError("Response belongs to a different drill.")
+            ledger_ref = evidence.ledger_journal_ref
+            result = AttackResult(
+                attack_id=attack_id, expected_outcome=spec.expected_outcome,
+                **evidence.model_dump(exclude={"attack_id", "ledger_journal_ref"}),
+            )
+        except (httpx.HTTPError, ValidationError, ControlPortError) as exc:
+            # Replace an earlier PASS with an explicit missing result. Never expose
+            # the actor URL, response content or credentials in an error message.
+            if isinstance(exc, httpx.HTTPStatusError):
+                detail = f"The drill service returned HTTP {exc.response.status_code}."
+            elif isinstance(exc, httpx.HTTPError):
+                detail = "The drill service did not respond. Check the run before trying again."
+            else:
+                detail = "The drill service returned incomplete or mismatched evidence."
+            result = AttackResult(
+                attack_id=attack_id, expected_outcome=spec.expected_outcome,
+                status="unavailable", verdict="NO RESULT", observed_outcome=detail,
+            )
         self._attacks[attack_id] = result
         self._append_journal(
             action=f"ATTACK_{spec.code}",
@@ -544,7 +572,7 @@ class HttpControlPort:
             parameters=f"attack_id={attack_id}",
             result=f"{result.status.upper()} ({result.verdict})",
             ok=result.status == "passed",
-            recorded_at=recorded_at,
+            recorded_at=result.ran_at or f"epoch {self._clock.epoch}",
             ledger_journal_ref=ledger_ref,
         )
         return result

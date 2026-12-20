@@ -228,7 +228,7 @@ def _listen_and_health(manifest, service):
                 derived["WWAA_UI_BIND"] = bind
             elif name == "sequencer":
                 derived["WWAA_SEQUENCER_BIND"] = bind
-            elif name == "ledger":
+            elif name in {"ledger", "actor", "watch"}:
                 derived["WWAA_BIND_ADDRESS"] = ip
                 derived["WWAA_PORT"] = port
     for sock in service.get("sockets") or []:

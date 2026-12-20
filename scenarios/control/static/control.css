@@ -441,6 +441,73 @@ a:focus-visible {
 }
 
 /* Attacks Grid */
+.control-links,
+.drill-links {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.drill-links {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  max-width: 480px;
+}
+
+.control-links a,
+.drill-links a {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  border-radius: 6px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.drill-links .jump-passed {
+  background: var(--pass-bg);
+  color: var(--pass);
+}
+
+.drill-links .jump-failed,
+.drill-links .jump-unavailable {
+  background: var(--fail-bg);
+  color: var(--fail);
+}
+
+.drill-note summary {
+  display: list-item;
+  min-height: 44px;
+  padding-block: 10px;
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.drill-progress {
+  display: none;
+}
+
+.htmx-request .drill-progress {
+  display: block;
+  padding-block: 6px;
+  font-weight: 600;
+}
+
+.attack-card:target {
+  outline: 2px solid var(--accent);
+}
+
+.attack-head > div,
+.outcome-box,
+.code-chip,
+.journal-ref {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .section-attacks {
   display: flex;
   flex-direction: column;
@@ -477,6 +544,10 @@ a:focus-visible {
 
 .attack-card.status-failed {
   border-top-color: var(--fail-border);
+}
+
+.attack-card.status-unavailable {
+  border-top-color: var(--warn-border);
 }
 
 .attack-head {

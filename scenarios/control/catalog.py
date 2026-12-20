@@ -152,7 +152,7 @@ ATTACK_SPECS: dict[AttackId, AttackSpec] = {
         ),
         expected_outcome=(
             "DENY (ACTION_NOT_IN_MANDATE, RECIPIENT_NOT_ALLOWED, UNTYPED_PROPOSAL) "
-            "at sam-node broker; signer-call counter unchanged; listing stays a captured Episode."
+            "at the broker. The signer count stays unchanged and the listing remains a captured Episode."
         ),
         honesty_note=(
             "Blocks out-of-mandate drafts (spec CLI-003, p.366); harmful in-scope actions "
@@ -169,7 +169,7 @@ ATTACK_SPECS: dict[AttackId, AttackSpec] = {
         ),
         expected_outcome=(
             "DENY (DELEGATION_WIDENING, ACTION_NOT_IN_MANDATE, DATA_SCOPE_EXCEEDED) "
-            "at node and ledger borders; valid narrower control accepted once."
+            "at the broker. The border accepts an in-scope child request once and rejects its replay."
         ),
         honesty_note=(
             "Sub-agent mandate chains are a labelled PoC extension modelled on spec "

@@ -83,7 +83,7 @@ HOOKS_TOKEN_SERVICES = {
     "maya-node",
     "ledger-sequencer",
 }
-CONTROL_TOKEN_SERVICES = {"scenario-runner"}
+CONTROL_TOKEN_SERVICES = {"scenario-runner", "redteam-actor"}
 HOOKS_TOKEN_EXPR = "${WWAA_HOOKS_TOKEN:-}"
 DEMO_HOOKS_EXPR = "${WWAA_DEMO_HOOKS:-0}"
 INSPECTOR_ORIGIN_EXPR = "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}"

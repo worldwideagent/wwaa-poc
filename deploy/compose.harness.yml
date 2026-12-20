@@ -1,10 +1,10 @@
 {
   "services": {
     "redteam-actor": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "labels": {
         "wwaa.gid": "30003",
-        "wwaa.intended-image": "wwaa-poc/redteam:local",
+        "wwaa.intended-image": "wwaa-poc/protocol:local",
         "wwaa.milestone": "M4",
         "wwaa.oneshot": "false",
         "wwaa.plane": "harness",
@@ -40,10 +40,12 @@
         "HOME": "/tmp",
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
+        "WWAA_BIND_ADDRESS": "${WWAA_SUBNET_PREFIX:-10.213.77}.124",
+        "WWAA_CONTROL_TOKEN": "${WWAA_HOOKS_TOKEN:-}",
+        "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.124:7700/healthz",
         "WWAA_KEYS_DIR": "/var/lib/wwaa/keys",
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200",
-        "WWAA_LISTEN": "tcp:${WWAA_SUBNET_PREFIX:-10.213.77}.124:7700",
+        "WWAA_PORT": "7700",
         "WWAA_PUB_DIR": "/var/lib/wwaa/pub",
         "WWAA_SERVICE": "redteam-actor",
         "WWAA_UID": "30003"
@@ -68,17 +70,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.drills"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, urllib.parse, urllib.request; urls = [u for u in os.environ.get('WWAA_HEALTH', '').split(',') if u]; assert urls, 'WWAA_HEALTH empty'; po = os.environ.get('WWAA_PUBLIC_ORIGIN', ''); hdrs = {'Host': urllib.parse.urlsplit(po).netloc} if po else {}; [urllib.request.urlopen(urllib.request.Request(u, headers=hdrs), timeout=5).status == 200 or (_ for _ in ()).throw(OSError(u)) for u in urls]"
         ],
         "interval": "15s",
         "timeout": "10s",
@@ -150,8 +151,11 @@
         "WWAA_HEALTH": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.107:${WWAA_PORT_CONTROL:-8084}/healthz",
         "WWAA_HOST_ORIGIN": "http://host.localhost:${WWAA_PORT_HOST:-8082}",
         "WWAA_INSPECTOR_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}",
+        "WWAA_NOMAD_ORIGIN": "http://nomad.localhost:${WWAA_PORT_NOMAD:-8083}",
         "WWAA_OWNER_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
+        "WWAA_PUBLISHER_ORIGIN": "http://publisher.localhost:${WWAA_PORT_PUBLISHER:-8085}",
+        "WWAA_REDTEAM_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.124:7700",
         "WWAA_SAM_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
         "WWAA_SEQUENCER_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
         "WWAA_SERVICE": "scenario-runner",

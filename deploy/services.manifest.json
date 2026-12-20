@@ -10,7 +10,7 @@
     "brief": "PLAN.md Architecture containers table; boundary rules 7, 8, 9 and 14.",
     "simplifications": [
       "All M0 and M1 services, plus M2/M3 agent nodes and applications (sam-node, alex-node, nomad-node, maya-node, wwaaa-client-app, openstay-host-app, nomad-client-app, turnover-oracle-app, inspector, owner-console, ledger-sequencer, validator-1..3, signers, cold-device, bootstrap, scenario-runner, edge-proxy), run their real images and commands.",
-      "Later-milestone services whose code is not yet merged (watchtower, redteam-actor) stay on wwaa-poc/stub:local with a stub_reason; profiled M5 relays (edge-lan, ollama-gateway) use wwaa-poc/edge:local.",
+      "Watchtower reads production checkpoints. Redteam-actor runs fixed isolated drills with ephemeral test keys. Neither fixture balances nor test validator decisions affect the booking ledger.",
       "redteam-actor is optional in deploy/seed/seed.v1.json and is excluded from M0/M1 depends_on so M1 starts without any M4 service.",
       "Demo hooks default to OFF (${WWAA_DEMO_HOOKS:-0}, empty ${WWAA_HOOKS_TOKEN:-}); `make web` passes WWAA_DEMO_HOOKS=1 and a per-run random WWAA_HOOKS_TOKEN via host environment interpolation to ledger-sequencer, the four agent nodes, and scenario-runner (visible to host docker inspect; ruling 22). Switching hooks on/off requires fresh volumes (`make down VOLUMES=1`) because genesis records demo_flags.hooks_enabled. Plain `make up` keeps hooks off and scenario-runner fail-closed with WWAA_DEMO_FIXTURE_STATE=off.",
       "vol-init chowns key, data, public, genesis and app-token volumes (uid 0, CAP_CHOWN, CAP_FOWNER and CAP_FSETID only; FSETID is needed for setgid 2750 on token volumes).",
@@ -1490,8 +1490,8 @@
       "plane": "harness",
       "milestone": "M4",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
-      "intended_image": "wwaa-poc/redteam:local",
+      "image": "wwaa-poc/protocol:local",
+      "intended_image": "wwaa-poc/protocol:local",
       "uid": 30003,
       "gid": 30003,
       "mem_limit": "192m",
@@ -1538,16 +1538,15 @@
         }
       ],
       "environment": {
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200"
+        "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
+        "WWAA_CONTROL_TOKEN": "${WWAA_HOOKS_TOKEN:-}"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.drills"
       ],
-      "module": "scenarios.redteam",
-      "stub_reason": "Milestone M4 service; redteam-actor package not yet merged."
+      "module": "wwaa_services.drills"
     },
     "bootstrap": {
       "plane": "protocol",
@@ -2175,7 +2174,7 @@
       "plane": "protocol",
       "milestone": "M4",
       "oneshot": false,
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/protocol:local",
       "intended_image": "wwaa-poc/protocol:local",
       "uid": 10003,
       "gid": 10003,
@@ -2214,16 +2213,14 @@
         }
       ],
       "environment": {
-        "WWAA_LEDGER_URL": "http://ledger-sequencer:7200"
+        "WWAA_LEDGER_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.6:7200"
       },
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_services.watchtower"
       ],
-      "module": "wwaa_services.watchtower",
-      "stub_reason": "Milestone M4 service; watchtower package not yet merged."
+      "module": "wwaa_services.watchtower"
     },
     "owner-console": {
       "plane": "protocol",
@@ -2400,6 +2397,8 @@
         "WWAA_ALEX_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
         "WWAA_CONTROL_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
         "WWAA_GUEST_ORIGIN": "http://guest.localhost:${WWAA_PORT_GUEST:-8081}",
+        "WWAA_NOMAD_ORIGIN": "http://nomad.localhost:${WWAA_PORT_NOMAD:-8083}",
+        "WWAA_PUBLISHER_ORIGIN": "http://publisher.localhost:${WWAA_PORT_PUBLISHER:-8085}",
         "WWAA_HOST_ORIGIN": "http://host.localhost:${WWAA_PORT_HOST:-8082}",
         "WWAA_INSPECTOR_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}",
         "WWAA_OWNER_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
@@ -2407,7 +2406,8 @@
         "WWAA_DEMO_FIXTURE_STATE": "off",
         "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
         "WWAA_SAM_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.20:7900",
-        "WWAA_SEQUENCER_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900"
+        "WWAA_SEQUENCER_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.19:7900",
+        "WWAA_REDTEAM_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.124:7700"
       },
       "command": [
         "python",
