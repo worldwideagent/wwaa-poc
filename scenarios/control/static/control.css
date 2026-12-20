@@ -48,6 +48,11 @@ body {
   overflow-x: hidden;
 }
 
+.transfer-address {
+  -webkit-user-select: all;
+  user-select: all;
+}
+
 code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.9em;

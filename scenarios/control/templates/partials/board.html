@@ -149,13 +149,13 @@
       {% if snapshot.live %}
       <section class="panel panel-drill" aria-labelledby="drill-heading">
         <h2 id="drill-heading">Exit Drill (Act 3)</h2>
-        <p class="panel-copy">Open the dispute in Sam’s wallet. Once the amount is frozen, request a wallet export and approve the transfer in the owner console.</p>
-        <p class="panel-copy">Return to the wallet to download the approved bundle. The first node exits by itself. Import the file in Nomad to continue the stay.</p>
+        <p class="panel-copy">In Sam’s wallet, open the dispute. Once the amount is frozen, request an export and approve the transfer in the owner console.</p>
         {% if snapshot.controls_enabled and guest_origin %}
-          <a href="{{ guest_origin }}/wallet" class="btn btn-primary btn-block" rel="noreferrer">Open wallet for export</a>
+          <p class="panel-copy">Copy the wallet address into a new tab.<br><code class="transfer-address">{{ guest_origin }}/wallet</code></p>
         {% endif %}
+        <p class="panel-copy">Return to the wallet to download the approved bundle. The first node exits by itself. Import the file in Nomad to continue the stay.</p>
         {% if snapshot.controls_enabled and nomad_origin %}
-          <a href="{{ nomad_origin }}/import" class="btn btn-secondary btn-block" rel="noreferrer">Import in Nomad</a>
+          <p class="panel-copy">Copy the Nomad address into a new tab.<br><code class="transfer-address">{{ nomad_origin }}/import</code></p>
         {% endif %}
       </section>
       {% else %}

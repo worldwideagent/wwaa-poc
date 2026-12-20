@@ -4,9 +4,9 @@ Open the **Control** address printed by the managed demo. On a phone, **Six dril
 
 ## Move an active stay
 
-In the live **Transfer** section, choose **Open wallet for export**. In Sam’s wallet, dispute part of the flexible stay. After the wallet shows the frozen slice, request an export and follow the owner approval link. Return to the wallet and choose **Download approved bundle**. This deliberate read releases the bundle and stops the first node. Keep the file private. Choose **Import in Nomad** and upload the downloaded JSON unchanged.
+In **Exit Drill (Act 3)**, copy the wallet address into a new tab. In Sam’s wallet, dispute part of the flexible stay. After the wallet shows the frozen slice, request an export and follow the owner approval link. Return to the wallet and choose **Download approved bundle**. This deliberate read releases the bundle and stops the first node. Keep the file private. Open the Nomad address in a new tab and upload the downloaded JSON unchanged.
 
-The control server links to the two local browser pages. It has no application credentials and cannot approve the move. Refreshing the board reads the sequencer clock without contacting the outgoing node.
+The board displays the addresses as selectable text so it stays on its own origin. It has no application credentials and cannot approve the move. Refreshing the board reads the sequencer clock without contacting the outgoing node.
 
 ## Run the six drills
 

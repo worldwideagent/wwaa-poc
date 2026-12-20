@@ -52,8 +52,9 @@ def test_all_six_controls_call_only_the_actor_and_display_the_matching_result() 
     page = client.get("/?notice=attack_passed").text
     assert "0 of 6 passed" in page and "· PASS ·" not in page
     assert "isolated test accounts" in page and "Live balances are unchanged" in page
-    assert 'href="http://guest.localhost:18081/wallet"' in page
-    assert 'href="http://nomad.localhost:18083/import"' in page
+    for address in ("http://guest.localhost:18081/wallet", "http://nomad.localhost:18083/import"):
+        assert f'<code class="transfer-address">{address}</code>' in page
+        assert page.count(address) == 1
     assert "/v1/drills/exit" not in page
     for number, attack_id in enumerate(ATTACK_ORDER, start=1):
         route = f"/v1/redteam/{attack_id}"
