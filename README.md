@@ -6,7 +6,7 @@ wwaa-poc is a working concept of an implementation of the WWAA v5.3 protocol, wr
 
 The milestone labels come from `docs/design/PLAN.md`. They describe the intended scope. The table below separates implemented features from the remaining review and test work.
 
-**Act 1 runs end to end on the stack.** All three bookings passed the automated stack audit. Sam books Alex's flat, Maya earns a fee for a licensed procedure, and Sam transfers a disputed stay to Nomad. The original guest app, node and signer stop before Nomad takes over. A separate control page runs six isolated drills. The [delivery map](docs/design/DELIVERY.md) records the evidence and which checks are still open. Use disposable demo data only.
+**Act 1 runs end to end on the stack.** The four-act story also passed all 158 page steps and the automated stack audit of all three bookings. Sam books Alex's flat, Maya earns a fee for a licensed procedure, and Sam transfers a disputed stay to Nomad. The original guest app, node and signer stop before Nomad takes over. A separate control page runs six isolated drills. The [delivery map](docs/design/DELIVERY.md) records the evidence and which checks are still open. Use disposable demo data only.
 
 ## Run the demo
 
@@ -93,7 +93,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make up` starts the node-connected compose stack from built images with demo hooks **off** (the control page fails closed with an empty token); `make down` stops it.
 - `make down VOLUMES=1 && make web` starts the demo-ready stack with hooks **on** and a random per-run bearer token passed as container environment (visible to `docker inspect` on the host; switching hooks mode or resetting the demo needs `make down VOLUMES=1` because genesis records the switch — see `LIMITATIONS_AND_RECONCILIATION.md` and `SECURITY.md`).
 - `make boundaries-stack` checks a running stack. The 18 December 2026 Act 1 measurement covered 25 probes with demo controls on and `hooks.disabled` with them off. It omitted the full hooks network check.
-- `make test` runs the measured fast tier. On 19 December 2026 the 1,762 selected tests had no failures or errors, but the command failed its 60-second limit at 563.76 seconds. See [test tiers](docs/design/TEST-TIERS.md) for the full-suite results and reruns.
+- `make test` runs the measured fast tier. On 20 December 2026 all 1,953 selected tests passed. The command exceeded its 60-second limit at 394.16 seconds and returned a failure. The full tier includes 893 additional tests. See [test tiers](docs/design/TEST-TIERS.md) for the full-suite results and reruns.
 - `make bench` measures the real primitives in `wwaa-poc/protocol-base:local`; it does not start the application stack.
 - `make wp WP=P1` checks the crypto package in a read-only, network-less test container.
 - `make wp WP=Y1` checks the independent verifier and its known-answer vectors.

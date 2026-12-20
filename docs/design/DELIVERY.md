@@ -50,7 +50,20 @@ Runtime source names below are relative to `tools/stack_probe/`.
 | 14 | `hooks.py` | Listener scope, token, closed commands, journaled forward clock, banner and disabled state. |
 | 15 | `amounts.py` | Compare marked amounts on crawled pages with the node's exact display strings. Unmarked values and unreached states remain outside the comparison. |
 
-## Local verification on 19–20 December 2026
+## Timing and test results
+
+On 20 December 2026, `make test` selected 1,953 tests across 32 packages. The final run
+reported zero test failures, errors, stale selections or unknown counts. It took 394.16
+seconds, so the command failed the 60-second limit. The other 893 tests belong to the
+full tier. The complete full tier was outside this measurement.
+
+Three earlier timed runs took 378.25, 390.28 and 396.88 seconds. They exposed a settlement
+lookup that needed the ledger's terms ID, unused vocabulary exceptions and an inspector
+test that assumed all three votes would always arrive within the normal quorum window.
+The test fixture now waits for all three genuine signatures when setting up that case.
+The deployed sequencer still requires two valid votes out of three.
+
+## Initial integration on 19–20 December 2026
 
 The isolated run kept the original booking available. The first replay verified 8 checkpoints,
 24 validator votes, 108 transactions and 33 postings in 32.11 seconds. Each transaction
