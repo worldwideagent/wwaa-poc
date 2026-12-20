@@ -8,43 +8,32 @@ The three-state gate follows spec pp.110-111 and the app/node split follows p.36
 validator chain, carry buffers, decaying holds, module split, watchtower and demo hooks are PoC/design
 brief constructs. Decaying held and disputed value departs from spec pp.158-159.
 
-## Merge-wide gaps
-
-- **GAP-SVC — node and ledger execution.** The Local Agent API router and `NodeBackend` exist, but the
-  real backend, WWAP border, owner/inspect routes, sequencer routes, hooks and journal handlers are not
-  merged. Implement those services against the existing routes and wire types; every row below inherits
-  this gap. The stub is recorded data, not protocol execution or cryptography.
-- **GAP-BLOCKS — C6 still describes ten post-genesis blocks.** RULINGS caps the narrative at nine and
-  six cold-root signatures. Fold booking 3's `HOLD_OPEN` into Act 2's closing checkpoint, then use
-  B1-B2, B3-B4(with J6), B5 dispute, B6 rebind, B7 Act 3 close, B8 evidence/freeze, B9 Act 4 close.
-- **GAP-AUDIT — no merged stack audit adapter.** Implement the `Act1Stack` fixture contract in
-  `tests/e2e/stack_api.py`, sourcing checkpoints and signer/cold-root counters from real services.
-- **GAP-CLOCK — whole-hour hook versus one-step payload.** `ledger.payload.clock_advance` requires
-  `to_epoch = from_epoch + 1`. Implement `advance_clock(hours)` as `hours` successive `CLOCK_ADVANCE`
-  transactions, never a multi-hour payload.
-- **GAP-FIXTURE-IDS — story hold ids do not match the frozen identifier grammar.** H1/H2/H3/H4,
-  H_r and H_syb contain uppercase characters. Use the lowercase recorded ids in wire calls and retain
-  the story ids only as display aliases, or migrate the fixtures to lowercase.
-
 ## Act 1 — book, stay, clear
 
-| C6 step | Artefact that carries it | Gap and smallest proposed fix |
-|---|---|---|
-| 1. Alex publishes offer; two holds and 24 h claim window | `POST /agent/v1/terms-drafts` → `terms`; `PUBLISH` and `QUOTE_OFFER` through `POST /drafts`; `route.advert`, `commerce.quote`; `spine.revision` plus `spine.promotion_decision` for State; `SIGN_WWAP_ENVELOPE`, adjudicator `SIGN_SPINE_DECISION`; seed bond with `BOND_POST`. Gate checks `pinned_terms_and_amounts`. | No step-specific contract gap. The release-rule digest must name an app-registered, node-validated 24 h rule; the 24 h value itself is not a typed field beyond that digest. |
-| 2. Sam approves M1 | `POST /mandate-requests` → `ApprovalHandoff(kind=MANDATE_ISSUE)`; owner `SIGN_ROOT_MANDATE`; `auth.mandate`; gate `mandate_chain`, `action_kind`, `rights`. Four allowed actions, cap and expiry come from fixtures; omitted `AI_TRAINING` is default-denied by the mandate builder. | **GAP-OBSERVE-CAP:** LAA cannot express the fixture's zero-value per-action OBSERVE limit. Add an optional per-action asset-limit map to `MandateRequestInput` and `MandateSummary`, feeding the gate's existing `per_action_limits`. |
-| 3. Coarse discovery, quote request, signed Q1; captured memories | `DISCOVER` draft → `route.interest(coarse_scope,max_results)`; host `QUOTE_OFFER` → `commerce.quote`; `GET /events`, `GET /spine/query`; captured `spine.revision` and `spine.memory_event`; `terms` gives `term_cid`. | No separate `commerce.quote_request` type is frozen. Correlate a second `route.interest` using the draft's `in_reply_to`, or add that wire type if a distinct quote-request record is required. |
-| 4. `op-1` accept + pay; gate ALLOW; two holds and two liens | `draft_intent` → `action_intent`, `authorization`, `dispatch.envelope`, `gate.decision`; fixed `CHECK_ORDER`; `SIGN_DISPATCH`; `vouch.instruction`; `HOLD_OPEN`; `vouch.open_hold` computes both carry/lien pairs. | **GAP-COMPOSITE:** one draft has one `action_kind`, and one `HOLD_OPEN` payload has one `hold_id`. Freeze a composite accept/pay operation containing both hold payloads and one idempotency identity, or change the story/test to two operation ids and two HOLD_OPEN transactions in B1. |
-| 5. Dropped acknowledgement; UNKNOWN; reconcile once | Node fault hook (GAP-SVC); `GET /operations/{id}` with `Stage.UNKNOWN`, `Decision.INDETERMINATE`, `SubState.PENDING`, `EFFECT_UNKNOWN`; `POST /operations/{id}/reconcile`; ledger lookup by original operation id; idempotent replay/409 at the API and ledger. | No contract gap. Reconciliation must not call `SIGN_DISPATCH`, reserve again, post again, or release on timeout. |
-| 6. Sealed delivery after B1; only Sam opens | `POST /sealed` → `access.release`; delegate `SIGN_WWAP_ENVELOPE`; recipient `POST /sealed/{id}/open` → KEM socket `KEM_DECAPSULATE`; node performs KDF/AEAD; ciphertext-only captured `spine.revision`; `sealed.received` carries an id. | **GAP-RECIPIENT-ERROR:** recipient enforcement is backend behaviour with no named refusal. Specify a 404 `NOT_FOUND` for the wrong node, while the payer receives `Cache-Control: no-store`; never return plaintext in events or logs. |
-| 7. +72 h co-signed observation and primary settlement | Both apps submit `OBSERVE`; `obs.statement` and `obs.cosigned` carry at least two `signature.block`s; `completion.attestation(result=SATISFIED)`; `vouch.instruction(op=HOLD_SETTLE)`; `HOLD_SETTLE`; `vouch.holds.settle` produces Alex, collector, Sam and lien-release legs. | **GAP-SETTLE-TRIGGER:** no action kind or draft parameter explicitly requests HOLD_SETTLE. Freeze the provider-node rule that a complete pinned observation/attestation emits this instruction, including operation id and basis digest. |
-| 8. +96 h secondary release | Sam's node (not the app) emits `vouch.instruction(op=HOLD_RELEASE)` under the pinned release rule; ledger `HOLD_RELEASE`; `vouch.holds.release`; repeated `CLOCK_ADVANCE`; B1/B2 `ledger.checkpoint`, `validator.signature`, 2-of-3 quorum. | **GAP-RELEASE-DRIVE:** M1 does not grant HOLD_RELEASE, so an app draft would be denied; freeze the node-side schedule at the observed +96 h boundary. **GAP-HOLD-SELECT:** if explicit instructions remain supported, add typed `hold_id`/`amount` proposed params because `term_cid` alone cannot select H2. |
-| Receipt and BOM | Operation `receipt.final` and `vouch.receipt`; `POST /spine/bom-drafts`, `GET /spine/boms/{digest}`; `spine.bom` artifact names `term_cid`, dependencies name offer/quote `spine.revision` digests. | **GAP-BOM-MANDATE:** no mandate digest is exposed by `MandateSummary`. Emit the mandate as an essential BOM dependency and add its digest to the mandate read model so the receipt can verify, rather than merely display, that edge. |
-| Final balances and budget | `GET /balances`, `/holds`, `/principal`; `BudgetBreakdown.spent_amount/remaining_amount`; hold events and receipts name fixture amounts. | Commons and journal conservation are not app-readable. Expose them through the planned read-only inspector/ledger GETs and assert every transaction's balanced postings there. |
+Rulings 22 and 23 supersede the initial C6 walk. The executable order is in
+`scenarios/narrative/act1.json`. The offline SDK cases in `tests/e2e/` use a recording.
+Run `make test-stack` for the real owner ceremonies, app clients, signers and ledger.
+The application clients run inside their own containers. The scenario runner drives
+the web pages and has no Local Agent API token.
 
-Act 1's executable coverage is `test_act1_acceptance.py`, with focused lost-ack and injection cases in
-`test_unknown.py` and `test_denied_draft.py`. The service parametrisation is non-strict xfail until
-GAP-SVC closes. The stub executes SDK control flow but does not prove signatures, checkpoints,
-recipient isolation, intermediate hold states, liens, or real owner approval.
+| Step | Evidence |
+|---|---|
+| Alex requests a provider mandate and publishes. Sam requests a 600 KNC mandate. | The owner console confirms each request with its displayed code. Cold-device records show both owner signatures. |
+| Sam searches. Alex replies with pinned terms. Sam accepts. | The accepted terms name the same offer. The listing and quote are Episodes. An out-of-scope transfer produces a denial without a dispatch or budget change. |
+| The control page drops the acknowledgement immediately before payment. | The allowed draft was signed. The unknown result reconciles by original id to one booking, two holds and one reservation. Reconciliation causes no second payment or dispatch signature. |
+| Alex sends the sealed access code. | Sam opens it. An attempt by Alex to open the delivery fails. |
+| At epoch 72 Sam checks out and Alex co-signs. | The stay hold settles for 400 KNC. The refundable hold remains open. |
+| At epoch 96 Alex releases the second hold. | The return is 100.033558 KNC. The final receipt shows net cost 400.179054 KNC, the checkpoint, terms and bill of materials. |
+| The inspector verifies the signed block. | An altered body fails verification. The audit checks every recorded vote in the original run, even when a quorum alone would suffice for finality. |
+
+The node issues content and operation identifiers. The ledger records clock advances,
+registrations and settlements. Count actual blocks and report on-stage cold-root signatures
+separately from bootstrap. Full runtime hook isolation remains open for later-act stubs.
+
+## Historical gap analysis for later acts
+
+The remaining tables record the original design review. Their Act 1 dependencies are
+superseded by the live checks above. They do not establish implementation of later acts.
 
 ## Act 2 — module, rights fee, instant checkout
 
@@ -153,15 +142,12 @@ Act 3 rebind. Raw attackers use their own enrolled red-team keys, never an app's
   **GAP-ROYALTY-READ:** expose royalty debt/zero-posting evidence in the inspector and depend on
   GAP-RIGHTS-WIRE/GAP-UTILIZATION for the grant and event being cited.
 
-## First-gate closure list
+## Original design review checklist
 
 The contract changes requiring owner action are GAP-OBSERVE-CAP, GAP-COMPOSITE,
 GAP-BOM-MANDATE, GAP-HOLD-SELECT, GAP-RIGHTS-WIRE, GAP-MAYA-PROCEDURE, GAP-UTILIZATION, GAP-FREEZE-ZERO,
 GAP-EXPORT-CONTENTS, GAP-REBIND-KEYS, GAP-REBIND-LEDGER, GAP-VERIFY2-IPC, GAP-RESEAL,
 GAP-DISPUTE-EVIDENCE, GAP-DISPOSITION-CALL, GAP-UNTYPED-RECORD, GAP-OBS-COORD,
 GAP-OBS-EVIDENCE, GAP-SIGNER-COORD, GAP-SHORTFALL, GAP-UNRESOLVED and GAP-RIGHTS-CODE.
-The implementation-only closures are GAP-SVC, GAP-AUDIT, GAP-CLOCK, GAP-FIXTURE-IDS,
-GAP-RECIPIENT-ERROR, GAP-RELEASE-DRIVE,
-GAP-SETTLE-TRIGGER, GAP-BORDER, GAP-CONTROL-PAIR and GAP-ROYALTY-READ. GAP-BLOCKS also needs an
-explicit nine-block narrative schedule. These are PoC integration decisions, not claims of WWAA v5.3
-conformance.
+For implementation status use the current README and rulings. The original nine-block
+estimate is a planning target. The stack reports actual counts.

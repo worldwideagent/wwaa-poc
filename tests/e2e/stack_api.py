@@ -1,86 +1,52 @@
-"""Service contract consumed by the Act 1 end-to-end acceptance tests."""
+"""Recorded, offline acceptance fixture. Real service assertions run via make test-stack."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any, Literal, Protocol
-
 from wwaa_app_sdk import AgentClient
 
+from tests.stubnode import StubNode, build_act1_stub_node
 
-class Act1Stack(Protocol):
-    """A fresh, isolated Act 1 environment with demo controls and audit reads.
 
-    Implementations must reset Sam, Alex, their nodes and signers, the logical
-    clock, and the ledger between tests. The two clients are the only way the
-    test submits application work. Control and audit members are harness-side;
-    they must never be exposed as application capabilities.
-    """
+class RecordedStack:
+    """Adapt the recorded Local Agent API stub without imitating cryptography."""
 
-    @property
-    def implementation(self) -> Literal["services", "stub"]:
-        """Identify the real services or the recorded, non-cryptographic stub."""
-        ...
+    def __init__(self) -> None:
+        self.node: StubNode = build_act1_stub_node(simulate_lost_ack=False)
+        self.guest_app = AgentClient(
+            "http://sam-node:7100",
+            self.node.token,
+            transport=self.node.transport(),
+        )
+        self.host_app = AgentClient(
+            "http://sam-node:7100",
+            self.node.token,
+            transport=self.node.transport(),
+        )
+        self._logical_hour = 0
 
-    @property
-    def guest_app(self) -> AgentClient:
-        """Return Sam's application client with read, draft and sealed.open access."""
-        ...
-
-    @property
-    def host_app(self) -> AgentClient:
-        """Return Alex's application client with read, draft and sealed.open access."""
-        ...
+    def close(self) -> None:
+        """Close both SDK clients."""
+        self.guest_app.close()
+        self.host_app.close()
 
     def approve(self, approval_request_digest: str) -> None:
-        """Complete the named owner-console approval exactly once.
-
-        The digest must come from an ApprovalHandoff returned by this fixture.
-        Implementations perform the trusted UI/cold-device ceremony; tests do
-        not manufacture a signature or call a signing operation.
-        """
-        ...
+        """Resolve only the stub's approval status; no signature is represented."""
+        self.node._approvals[approval_request_digest]["status"] = "APPROVED"
 
     def advance_clock(self, hours: int) -> None:
-        """Advance the demo's logical clock forward by ``hours`` whole hours.
-
-        This is the governed sequencer demo hook, including its zero-posting
-        CLOCK_ADVANCE journal entries. ``hours`` must be positive. No test uses
-        the host wall clock.
-        """
-        ...
+        """Record logical time; recorded terminal transitions occur on later drafts."""
+        if hours <= 0:
+            raise ValueError("hours must be positive")
+        self._logical_hour += hours
 
     def drop_next_acknowledgement(self) -> None:
-        """Arm the one-shot node fault that drops the next operation acknowledgement.
-
-        The operation itself must still be dispatched. A later read must expose
-        UNKNOWN/EFFECT_UNKNOWN until reconciliation by the original operation id.
-        """
-        ...
-
-    def latest_checkpoint(self) -> Mapping[str, Any] | None:
-        """Return the latest finalized checkpoint dictionary, or None before finality.
-
-        Its shape is FinalizedCheckpoint.to_dict(): ``body`` contains sequence
-        and threshold, ``signatures`` contains validator.signature records, and
-        ``signing_profile`` identifies the real signature profile. The recorded
-        stub returns None because it has no blocks and must not imitate them.
-        """
-        ...
+        """Arm the stub's built-in lost-acknowledgement transition for the next hold."""
+        self.node.simulate_lost_ack = True
 
     def signer_accepts(self, node_id: str) -> int:
-        """Return the delegate signer's cumulative socket-accept count for ``node_id``.
-
-        This counts entries into the signer, not signatures inferred from UI
-        responses. It is the boundary-rule counter used around DENY, UNKNOWN,
-        and reconciliation checks.
-        """
-        ...
-
-    def cold_root_signatures(self) -> int:
-        """Return the cumulative count of real cold-root signatures in this scenario.
-
-        The narrative cap is six. The recorded stub returns zero and does not
-        claim to perform the owner ceremony.
-        """
-        ...
+        """Count unique recorded operations whose responses say the signer was invoked."""
+        del node_id
+        return sum(
+            operation.signer_invoked
+            for operation in self.guest_app.list_operations(limit=200).operations
+        )

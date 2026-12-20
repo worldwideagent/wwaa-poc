@@ -8,9 +8,9 @@
 <div class="table-wrap"><table>
   <thead><tr><th>Account</th><th>Asset</th><th>DEBIT</th><th>CREDIT</th><th>Balance (credit − debit)</th></tr></thead>
   <tbody>{% for row in summary.accounts %}<tr>
-    <td class="mono">{{ row.account_ref }}</td><td>{{ row.asset_id }} · exponent {{ row.exponent }}</td>
-    <td class="number">{{ money(row.debit, row.exponent) }}</td><td class="number">{{ money(row.credit, row.exponent) }}</td>
-    <td class="number">{{ money(row.balance, row.exponent) }}</td>
+    <td data-label="Account" class="mono">{{ row.account_ref }}</td><td data-label="Asset">{{ row.asset_id }} · exponent {{ row.exponent }}</td>
+    <td data-label="DEBIT" class="number">{{ money(row.debit, row.exponent) }}</td><td data-label="CREDIT" class="number">{{ money(row.credit, row.exponent) }}</td>
+    <td data-label="Balance (credit − debit)" class="number">{{ money(row.balance, row.exponent) }}</td>
   </tr>{% else %}<tr><td colspan="5">No postings in these journal rows.</td></tr>{% endfor %}</tbody>
 </table></div>
 <section class="card"><h2>Journal rows included</h2><ul class="compact">{% for entry in page.entries %}<li><a href="/ledger/journal?after_seq={{ entry.seq }}">{{ entry.seq }} · {{ entry.transaction.tx_id }} · {{ entry.transaction.op }}</a></li>{% else %}<li>No journal rows.</li>{% endfor %}</ul></section>

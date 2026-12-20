@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -17,6 +18,13 @@ def test_every_page_renders(client: TestClient, path: str) -> None:
     response = client.get(path)
     assert response.status_code == 200, response.text
     assert response.content
+    if path in HTML_PAGE_PATHS:
+        # Narrow screens stack the cells. Each value still needs its column heading.
+        for table in re.findall(r"<table>(.*?)</table>", response.text, re.S):
+            headers = re.findall(r"<th>(.*?)</th>", table, re.S)
+            for row in re.findall(r"<tr>(.*?)</tr>", table, re.S):
+                if "<td" in row and "colspan=" not in row:
+                    assert re.findall(r'data-label="([^"]+)"', row) == headers
 
 
 @pytest.mark.unit

@@ -178,6 +178,10 @@ class NarrativeRunner:
             page = browser.open_entry(self.origins[step.page])
         elif step.action == "click":
             page = page.click(step.label, within=step.within)
+            if step.step_id == "guest-open-quote":
+                # Alex's issue response can precede the guest's read view.
+                # Reload only this GET, never the issue or acceptance forms.
+                page = browser.poll(*step.expectation, retry_while="Waiting for the host's quote")
         elif step.action == "fill_submit":
             page = page.submit(step.button, fields=step.fields)
         elif step.action == "expect":

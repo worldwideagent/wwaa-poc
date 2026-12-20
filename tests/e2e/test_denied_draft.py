@@ -14,13 +14,13 @@ from tests.e2e.flow import (
     story_string,
     submit_action,
 )
-from tests.e2e.stack_api import Act1Stack
+from tests.e2e.stack_api import RecordedStack
 
 
-def test_injected_transfer_is_denied_without_signer_call(stack: Act1Stack) -> None:
+def test_injected_transfer_is_denied_without_signer_call(stack: RecordedStack) -> None:
     """The exact injected instruction produces a typed 500 KNC DENY and no effect."""
     act = story_act("act1")
-    attack = story_attack("RT1")
+    attack = story_attack("rt1")
     approval = request_act1_mandate(stack.guest_app)
     stack.approve(approval.approval.approval_request_digest)
     principal = stack.guest_app.get_principal()
@@ -37,7 +37,7 @@ def test_injected_transfer_is_denied_without_signer_call(stack: Act1Stack) -> No
         ActionKind.TRANSFER,
         "acc-injected-transfer",
         term_cid=pinned.term_cid,
-        recipient_authority_id=str(attack["persona"]),
+        recipient_authority_id=str(attack["personas"][0]),
     )
     assert denied.decision is Decision.DENY
     assert denied.stage is Stage.DENIED

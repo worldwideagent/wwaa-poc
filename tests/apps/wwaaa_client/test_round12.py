@@ -439,6 +439,15 @@ def test_trips_names_one_booking_open_booking() -> None:
     assert "Timeline" in page.text
 
 
+def test_checkout_waits_for_host_before_settlement() -> None:
+    with _guest(quote=True) as guest:
+        _accept(guest)
+        booking = _book(guest)
+        form = guest.client.get("/checkout/" + booking)
+        receipt = _post(guest.client, "/checkout/" + booking, form.text, follow=True)
+    assert "Checkout signed; waiting for the host to co-sign" in receipt.text
+
+
 def test_checkout_lands_on_the_interim_receipt() -> None:
     """Checkout keeps the observation and shows the interim lines on the receipt."""
     with _guest(quote=True) as guest:
@@ -457,7 +466,7 @@ def test_checkout_lands_on_the_interim_receipt() -> None:
         receipt = guest.client.get(location)
         observes = _bodies(guest.recorder, "OBSERVE")
     assert receipt.status_code == 200
-    assert "Checkout signed; waiting for the host to co-sign" in receipt.text
+    assert "waiting for the host to co-sign" not in receipt.text
     assert "Decision ALLOW" in receipt.text
     assert "Stage CONFIRMED" in receipt.text
     assert "counterparty proceeds" in receipt.text
@@ -479,9 +488,11 @@ def test_payee_release_shows_the_returned_hold_and_episodes() -> None:
         booking = _book(guest)
         _host(guest, ActionKind.OBSERVE, "action:observe", "r12-settle-host")
         form = guest.client.get("/checkout/" + booking)
-        _post(guest.client, "/checkout/" + booking, form.text, follow=True)
+        checkout = _post(guest.client, "/checkout/" + booking, form.text, follow=False)
         _host(guest, ActionKind.HOLD_RELEASE, "action:release", "r12-release")
-        receipt = guest.client.get("/receipts/" + booking)
+        # The tab still carries the checkout query parameter after a refresh.
+        receipt = guest.client.get(checkout.headers["location"])
+    assert "waiting for the host to co-sign" not in receipt.text
     assert "refundable hold returned" in receipt.text
     assert 'data-wwaa-amount="100.033558 KNC"' in receipt.text
     assert ">100.033558 KNC</span>" in receipt.text

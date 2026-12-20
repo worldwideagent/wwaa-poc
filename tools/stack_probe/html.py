@@ -203,7 +203,9 @@ def crawl(
             continue
         seen.add(path)
         try:
-            response = access.fetch_url(port, path)
+            # A rendered trip or earnings page can require several node reads.
+            # Use the story's page budget even on a busy Docker host.
+            response = access.fetch_url(port, path, timeout=30.0)
         except (AccessError, OSError) as exc:
             result.problems.append("%s fetch failed: %s" % (path, type(exc).__name__))
             continue

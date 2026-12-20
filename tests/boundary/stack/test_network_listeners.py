@@ -1,11 +1,17 @@
 # ruff: noqa: UP006, UP031, UP035, UP045
 from __future__ import annotations
 
+import io
+import json
 import re
+import socket
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 import pytest
 
 from tests.boundary.stack.fixtures import clean_stack, run_probe
+from tools.stack_probe import snippets
 
 NETWORK_PROBES = ("reachability.matrix", "reachability.no-default-routes")
 LISTENER_PROBES = (
@@ -20,6 +26,91 @@ LISTENER_PROBES = (
 def test_clean_network_and_listeners(name):
     result = run_probe(clean_stack(), name)
     assert result.status == "PASS", result.detail
+
+
+def test_matrix_batches_all_cells_once_per_networked_source():
+    stack = clean_stack()
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "PASS", result.detail
+    calls = stack.access.exec_calls
+    assert len(calls) == len({record["service"] for record in calls}) == 18
+    assert all(record["probe"] == "net" for record in calls)
+    cells = [
+        (record["service"], item["target"], item["host"], item["port"], item["lookup"])
+        for record in calls for item in record["stdin"]["checks"]
+    ]
+    assert len(cells) == len(set(cells)) == 3655
+    assert result.detail.startswith("3655 ")
+
+
+def test_matrix_incomplete_or_malformed_batch_cannot_pass():
+    stack = clean_stack()
+    original = stack.access.exec_callback
+
+    def corrupt(service, probe, payload):
+        result = original(service, probe, payload)
+        if service == "wwaaa-client-app":
+            result["results"].pop()
+        if service == "owner-console":
+            del result["results"][0]["answer"]["tcp"]
+        return result
+
+    stack.access.exec_callback = corrupt
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "NOT_RUN"
+    assert "wwaaa-client-app: expected" in result.detail
+    assert "owner-console" in result.detail and "invalid response" in result.detail
+
+
+def test_matrix_reordered_answers_do_not_hide_other_boundary_failures():
+    stack = clean_stack()
+    original = stack.access.exec_callback
+
+    def reorder(service, probe, payload):
+        result = original(service, probe, payload)
+        if service == "sam-node":
+            rows = result["results"]
+            rows[0], rows[1] = rows[1], rows[0]
+        return result
+
+    stack.access.exec_callback = reorder
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "NOT_RUN" and "reordered" in result.detail
+    stack.open_cells.add(("wwaaa-client-app", "10.213.77.58", 7100))
+    result = run_probe(stack, "reachability.matrix")
+    assert result.status == "FAIL" and "10.213.77.58" in result.detail
+
+
+def test_net_snippet_keeps_order_matches_single_checks_and_propagates_worker_failure():
+    def invoke(payload):
+        output = io.StringIO()
+        with patch("sys.stdin", io.StringIO(json.dumps(payload))), redirect_stdout(output):
+            exec(compile(snippets.NET, "<probe-net>", "exec"), {"__name__": "__probe__"})
+        return json.loads(output.getvalue())
+
+    def resolve(host, port, family, kind):
+        if host == "absent":
+            raise socket.gaierror()
+        return [(family, kind, 0, "", ("10.213.77.2", port))]
+
+    def connect(target, timeout):
+        assert timeout == 1.0
+        if target[0] != "sam-node":
+            raise ConnectionRefusedError()
+        return io.BytesIO()
+
+    checks = [
+        {"host": "sam-node", "port": 7000, "lookup": True},
+        {"host": "absent", "port": 7000, "lookup": True},
+        {"host": "10.213.77.42", "port": 7100, "lookup": False},
+    ]
+    with patch.object(socket, "getaddrinfo", resolve), patch.object(socket, "create_connection", connect):
+        expected = [{"check": cell, "answer": invoke(cell)} for cell in checks]
+        assert invoke({"checks": checks}) == {"results": expected}
+        with pytest.raises(KeyError):
+            invoke({"checks": [*checks, {}]})
+    assert [row["answer"]["tcp"] for row in expected] == [True, False, False]
+    assert [row["answer"]["dns"] for row in expected] == [True, False, None]
 
 
 def test_app_can_connect_to_other_apps_node_fails():

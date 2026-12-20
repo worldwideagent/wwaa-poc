@@ -216,8 +216,9 @@ class Browser:
         attempts: int = 8,
         interval: float = 0.25,
         timeout: float = 5.0,
+        retry_while: str | None = None,
     ) -> Page:
-        """Reload a page until all text appears, within attempt and sleep bounds."""
+        """Reload with GET, optionally only while the page shows a known waiting state."""
         if attempts < 1:
             raise ValueError("poll attempts must be at least one")
         if interval < 0 or timeout < 0:
@@ -228,6 +229,8 @@ class Browser:
             try:
                 return page.expect(*expected)
             except ExpectationError:
+                if retry_while is not None and retry_while not in page.text:
+                    raise
                 if attempt + 1 == attempts:
                     raise
                 if interval > 0:

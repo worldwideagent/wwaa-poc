@@ -390,6 +390,11 @@ class FakeStack:
 
     def _exec(self, service: str, probe: str, payload: Dict) -> Dict:
         if probe == "net":
+            if "checks" in payload:
+                return {"results": [
+                    {"check": check, "answer": self._exec(service, probe, check)}
+                    for check in payload["checks"]
+                ]}
             host = payload["host"]
             port = int(payload["port"])
             lookup = payload.get("lookup", True)

@@ -532,6 +532,23 @@ _HONEST_ACT1 = (
 )
 
 
+def test_installed_demo_commands_require_current_instructions_and_mobile_evidence(document_repo: Path) -> None:
+    _act1_script(document_repo)
+    append(document_repo / "Makefile", "\ndemo audit test-stack:\n\t@true\n")
+    readme = document_repo / "README.md"
+    append(readme, _HONEST_ACT1)
+    report = docs_check.check_repository(document_repo)
+    assert any("command described as planned" in error for error in report.errors)
+    assert any("ACT1-MOBILE" in error for error in report.errors)
+
+    mobile = document_repo / docs_check.MOBILE_REPORT
+    mobile.parent.mkdir(parents=True, exist_ok=True)
+    mobile.write_text("Act 1 at 375 × 812\n", encoding="utf-8")
+    readme.write_text(readme.read_text(encoding="utf-8").replace(" (still planned)", ""), encoding="utf-8")
+    append(readme, "[Mobile report](docs/design/ACT1-MOBILE.md)\n")
+    assert docs_check.check_repository(document_repo).ok
+
+
 def test_act1_script_rejects_the_old_not_yet_passed_claim(document_repo: Path) -> None:
     _act1_script(document_repo)
     append(document_repo / "README.md", _HONEST_ACT1)

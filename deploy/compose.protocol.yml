@@ -928,6 +928,7 @@
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
         "WWAA_GENESIS_DIR": "/etc/wwaa/genesis",
+        "WWAA_PEERS": "${WWAA_PEERS:-}",
         "WWAA_PEERS_FILE": "/etc/wwaa/seed/peers.v1.json",
         "WWAA_PUB_DIRS": "/pub/alex-signer,/pub/cold-device,/pub/maya-signer,/pub/nomad-signer,/pub/redteam-actor,/pub/sam-signer,/pub/validator-1,/pub/validator-2,/pub/validator-3",
         "WWAA_SEED_FILE": "/etc/wwaa/seed/seed.v1.json",

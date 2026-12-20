@@ -614,6 +614,8 @@ a:focus-visible {
 }
 
 .journal-tx summary {
+  min-height: 44px;
+  padding-block: 12px;
   cursor: pointer;
 }
 

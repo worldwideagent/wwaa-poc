@@ -109,8 +109,23 @@ their meaning.
 
 ## Measurements
 
-Measurements on this shared machine are inflated and noisy; their relative ranking drives the
-slow list. The planner's LPT result is the quiet-machine model to be refreshed by the integrator.
+On 19 December 2026 the Act 1 refresh added ACC, DEMO and AUDIT to the offline suite.
+The 31 packages contain 2,764 test IDs. The planner selected 1,762 fast and 1,002 slow
+using the 40-second target on four slots. These estimates retain the 18 December startup
+and unchanged test timings and use new measurements for added cases and the changed guest
+receipt tests. The timings were collected on a shared machine, so the prediction can differ
+substantially from elapsed time. The live SDK checks and two disposable projects in
+`make test-stack` run separately.
+
+The 19 December `make test` run measured **563.76 seconds** with two local demos running.
+All 31 packages completed. Pytest reported 1,762 cases run, zero failures, zero errors,
+1,002 deselections and no stale packages. The Make wrapper failed the 60-second time limit.
+
+The full-suite run overlapped the edits. Seven failures involved local Finder metadata,
+two ledger cases, three inspector startup cases and one guest receipt fixture. The affected
+cases passed on rerun. The 25 journal tests that the ledger package skipped after its first
+failing command ran separately. Two pre-existing standalone story cases remain marked as
+expected failures. The live 50-step story succeeded on the isolated stack.
 
 - 18 December 2026 re-measurement, after the PROBE package was added (the committed plan predated
   it, so `make test` stopped with "tests/tiers.json is stale"): 28 runnable packages, 2,723 tests,
@@ -122,7 +137,7 @@ slow list. The planner's LPT result is the quiet-machine model to be refreshed b
   demoting other packages' tests without lowering the prediction, 715 of them measured at zero
   seconds, until it dropped the rule. The restore pass and the zero-second skip described above
   correct this.
-- Committed plan: 1,827 fast and 900 slow test IDs, predicted at **39.983 seconds** on four slots,
+- The 18 December plan selected 1,827 fast and 900 slow test IDs, predicted at **39.983 seconds** on four slots,
   counting both container starts per package.
 - `TIER_NO_TIMEBOX=1 make test` with that plan: **253.5 seconds** measured by Make on the loaded
   machine; 28 packages ok, 1,827 run, 0 failed, 0 errors, 900 deselected, 0 stale, 0 count unknown.

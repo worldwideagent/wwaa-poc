@@ -77,6 +77,21 @@ def test_hooks_reachable_outside_harness_network_fails():
     assert "wwaaa-client-app" in result.detail and "7900" in result.detail
 
 
+def test_incomplete_hook_listener_batch_is_not_a_stub_deferral():
+    stack = clean_stack(hooks=True)
+    original = stack.access.exec_callback
+
+    def incomplete(service, probe, payload):
+        result = original(service, probe, payload)
+        if service == "wwaaa-client-app" and probe == "net":
+            result["results"].pop()
+        return result
+
+    stack.access.exec_callback = incomplete
+    result = run_probe(stack, "hooks.enabled-network")
+    assert result.status == "NOT_RUN" and "incomplete hook listener results" in result.detail
+
+
 def test_runner_cannot_reach_enabled_hooks_fails():
     stack = clean_stack(hooks=True)
 

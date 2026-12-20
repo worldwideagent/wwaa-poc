@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from tools.boundary_static import generate_importlinter
+from tools.docs_check import MAKE_TARGET_RE
 from tools.plane_map import TOP_LEVEL_PLANES
 
 REPOSITORY = Path(__file__).parents[3]
@@ -51,7 +52,7 @@ def _make_targets() -> set[str]:
     text = (REPOSITORY / "Makefile").read_text(encoding="utf-8")
     for path in sorted((REPOSITORY / "mk").glob("*.mk")):
         text += "\n" + path.read_text(encoding="utf-8")
-    return set(re.findall(r"^([A-Za-z0-9_.-]+):", text, flags=re.MULTILINE))
+    return {name for match in MAKE_TARGET_RE.finditer(text) for name in match[1].split()}
 
 
 def _runtime_rules() -> tuple[int, ...]:
@@ -66,11 +67,11 @@ def test_documented_make_commands_are_real_targets() -> None:
     """DOC-11: BOUNDARIES must not send a reviewer to a make target that does not exist."""
     makefile = (REPOSITORY / "Makefile").read_text(encoding="utf-8")
     assert "test-stack" in makefile
-    assert re.search(r"^test-stack:", makefile, flags=re.MULTILINE) is None
+    assert "test-stack" in _make_targets()
     named = set(re.findall(r"`make ([A-Za-z0-9_.-]+)", DOCUMENT))
     missing = sorted(named - _make_targets())
     assert missing == []
-    assert "test-stack" not in DOCUMENT
+    assert "`make test-stack`" in DOCUMENT
     assert "test-protocol" not in DOCUMENT
 
 
@@ -110,7 +111,7 @@ def test_present_artefacts_are_not_marked_planned() -> None:
     assert manifests == ["nomad_client", "openstay_host", "turnover_oracle", "wwaaa_client"]
     assert not (REPOSITORY / "protocol/pyproject.toml").exists()
     assert (REPOSITORY / "scenarios/narrative").is_dir()
-    assert not (REPOSITORY / "scripts").exists()
+    assert (REPOSITORY / "scripts/run_demo.py").is_file()
     contracts = generate_importlinter(REPOSITORY)
     assert "rule2-harness-narrative" in contracts
     assert "rule2-harness-control" in contracts
@@ -118,7 +119,7 @@ def test_present_artefacts_are_not_marked_planned() -> None:
     ast_source = (REPOSITORY / "tools/ast_lint.py").read_text(encoding="utf-8")
     assert 'for plane_dir in ("apps", "sdk")' in ast_source
 
-    for cell in (".env.example", "docker-compose.yml", "sdk/", "apps/", "wwaa_app_sdk", "wwaaa_client"):
+    for cell in (".env.example", "docker-compose.yml", "scripts/", "sdk/", "apps/", "wwaa_app_sdk", "wwaaa_client"):
         assert "(planned;" not in _table_row(DOCUMENT, cell), cell
     assert "four application roots" in _table_row(DOCUMENT, "apps/")
     assert "three application" not in DOCUMENT

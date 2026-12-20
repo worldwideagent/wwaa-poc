@@ -14,6 +14,17 @@ def test_current_protocol_tree_passes() -> None:
     assert lint_vocabulary(REPOSITORY) == []
 
 
+def test_finder_metadata_is_ignored_but_other_binary_files_still_fail(tmp_path: Path) -> None:
+    directory = tmp_path / "protocol"
+    directory.mkdir()
+    allowlist = tmp_path / "allowlist.txt"
+    allowlist.write_text("", encoding="utf-8")
+    (directory / ".DS_Store").write_bytes(b"\xff")
+    (directory / "schema.json").write_bytes(b"\xff")
+    findings = lint_vocabulary(tmp_path, allowlist)
+    assert [(item.path, item.rule) for item in findings] == [("protocol/schema.json", "R5-ENCODING")]
+
+
 def test_clean_fixture_uses_only_justified_networking_exemption() -> None:
     root = CANARIES / "vocab/clean"
     assert lint_vocabulary(root, root / "allowlist.txt") == []

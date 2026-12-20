@@ -6,7 +6,35 @@ wwaa-poc is a working concept of an implementation of the WWAA v5.3 protocol, wr
 
 “Exists” means the named files and tests are on this branch. The Node-connected Act 1 row also records that the scripted and hand walks run; that row does not mean the M1 gate has passed. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
 
-**Status note (18 December 2026).** The compose stack runs on this branch: four node-connected applications (`apps/`), the generated SDK (`sdk/wwaa_app_sdk/`), the demo control page (`scenarios/control/`), four agent nodes with deterministic gate (`protocol/wwaa_services/agent_node/`), isolated signers (`protocol/wwaa_services/isolated_signer/`), the simulated cold device (`protocol/wwaa_services/cold_device/`), owner console (`protocol/wwaa_services/owner_console/`), inspector (`protocol/wwaa_services/inspector/`), and the keyless ledger sequencer with three SLH-DSA-SHAKE-128s validators (`protocol/wwaa_services/ledger_node/`). Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. The integrator verified both on 18 December 2026 on a 4-core Mac, including a hand walk at 375 × 812. These M1 gate items are still open: the automated stack audit (the `tests/e2e` services adapter that re-verifies every signature and the zero-sum journal); `make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 × 812 audit of every page. Later-milestone containers (`watchtower`, `nomad-verify2`, `redteam-actor`) remain stubbed, and nothing here may hold anything of value.
+**Act 1 runs end to end on the stack.** Sam books Alex's flat, receives the access code and checks out. Alex co-signs checkout and releases the refundable hold. The inspector shows the signed checkpoint and rejects an altered copy. The automated stack audit checks the signatures and journal. The full M1 gate is still open because the network probe for all demo hooks depends on three later services. `watchtower`, `nomad-verify2` and `redteam-actor` are stubs. Do not use this demo for anything of value.
+
+## Run the demo
+
+Use Docker with Compose, Make, and Python 3.9 or later. From this directory, run `make setup` once to build and check the pinned images and measure the cryptographic primitives. This step needs Internet access. After setup, run the story offline with one command.
+
+```sh
+make demo
+```
+
+The command starts an isolated Compose project, prints seven local URLs, runs the 50 steps through the web pages, then checks the stored evidence. It leaves the completed booking open for review. Use the printed URLs in Chrome or Firefox. Startup, story and verification use separate timings.
+
+On 19 December 2026, with another demo running, startup took **118.91 s**, the story **76.98 s** and the audit **18.05 s**. The story exceeded the 60-second target. Eight checkpoints included 24 validator votes. The audit also verified two bootstrap signatures, two owner mandates, 11 delegate signatures and three SPINE signatures. All 108 transactions balanced, and the 33 postings reproduced the account balances.
+
+| Command | Purpose |
+|---|---|
+| `make audit` | Check the same run again without changing it. A missing record, invalid signature or difference from journal replay fails the command. |
+| `make test-stack` | Exercise the real app SDKs, owner approvals, rejected draft, lost acknowledgement, settlement and boundary probes in temporary projects. |
+| `make demo-web RUN_ID=walk` | Start with empty pages for the [manual walk](#walk-act-1-yourself). Use the printed URLs. |
+| `make demo-act1 RUN_ID=walk` | Drive the script on that fresh stack. Use this before making any manual changes. |
+| `make demo-down` | Remove the default managed demo and its volumes. Add `RUN_ID=walk` to remove the manual run instead. |
+
+**Run isolation.** Starting `make demo` or `make demo-web` replaces only the managed run of the same name (default `demo`). A different `RUN_ID` preserves the previous run. Each has a separate subnet, fresh volumes and free loopback ports. Its local selector is under `run/`. The ordinary `make web` project and its data stay in place. Run the checks sequentially on a resource-constrained machine. Rebuild service images with `make images` after local source changes.
+
+The same day, `make test-stack` passed all nine live SDK checks and 26 runtime probes across the two hook modes. The command reports `hooks.enabled-network` as deferred because three services are still stubs. Any other incomplete or failed probe fails the command.
+
+Browsers share cookies between ports on the same hostname. Use a separate browser profile or private window for a second run to keep forms and approvals independent.
+
+## Implementation status
 
 | Milestone | State | Scope |
 |---|---|---|
@@ -17,16 +45,16 @@ wwaa-poc is a working concept of an implementation of the WWAA v5.3 protocol, wr
 | M0 | Exists | Core record types, canonical JSON, digest tags, closed registries, wire schemas, and signer and ledger contracts described in `docs/design/CONTRACTS.md` |
 | M0 | Exists | Static plane-map, dependency, import, AST, vocabulary, and htmx checks with canaries and `BOUNDARIES.md` |
 | M0 | Exists | Immutable story fixtures and the exact scenario-string checker |
-| M0 | Exists | Compose topology (`docker-compose.yml`, `deploy/`), per-plane service images (`deploy/images/`), and executable Act 1 acceptance suite (`tests/e2e/test_act1_acceptance.py`) |
+| M0 | Exists | Compose topology (`docker-compose.yml`, `deploy/`), per-plane service images and recorded-stub SDK tests in `tests/e2e/` |
 | M1 | Exists | Guest app (`apps/wwaaa_client/`) and OpenStay Host (`apps/openstay_host/`) wired to their owner nodes through `sdk/wwaa_app_sdk/`, with standalone sample-data ports for local/unit use |
 | M1 | Exists | Demo control page (`scenarios/control/`) wired to live node and sequencer hooks under `make web` (fails closed under plain `make up`), with an in-memory port for local/unit tests |
-| M1 | Exists | Node-connected Act 1: agent nodes, owner console, gate, isolated signers, cold device, SPINE memory, sealed delivery, SQLite journal, and 2-of-3 checkpoint blocks run in compose. Act 1 runs end to end on the stack, scripted (`make act1`) and by hand. These M1 gate items are still open: the automated stack audit (the `tests/e2e` services adapter that re-verifies every signature and the zero-sum journal); `make demo`, `make test-stack` and `make audit` (still planned); a recorded 375 × 812 audit of every page; the runtime boundary probe `hooks.enabled-network`, which cannot run until the M3 and M4 services (`nomad-verify2`, `watchtower`, `redteam-actor`) exist |
+| M1 | Exists | Node-connected Act 1, signed settlement, offline journal replay and live SDK checks. The 375 × 812 browser evidence is in [the mobile report](docs/design/ACT1-MOBILE.md). The full `hooks.enabled-network` result awaits M3/M4 services. |
 | M2 | Exists in part | Turnover Oracle (`apps/turnover_oracle/`) screens wired to `sdk/wwaa_app_sdk/`; Act 2 module promotion, SPINE-BOM rights binding, and illustrative fee settlement on the stack remain planned |
 | M3 | Exists in part | Nomad (`apps/nomad_client/`) screens wired to `sdk/wwaa_app_sdk/`; Act 3 active-state export, writer fence, rebind, and dual-verifier import (`nomad-verify2` is stubbed) remain planned |
 | M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery (`watchtower` and `redteam-actor` are stubbed) |
 | M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; four-act timing, a recorded mobile audit of every page, honesty audits, and optional LAN and Ollama profiles remain planned |
 
-## Run what exists today
+## Individual build and test commands
 
 The base images need Docker. `make base` builds all five base images and uses the network for the pinned source and package downloads; later commands use the local images without network access.
 
@@ -35,6 +63,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make up` starts the node-connected compose stack from built images with demo hooks **off** (the control page fails closed with an empty token); `make down` stops it.
 - `make down VOLUMES=1 && make web` starts the demo-ready stack with hooks **on** and a random per-run bearer token passed as container environment (visible to `docker inspect` on the host; switching hooks mode or resetting the demo needs `make down VOLUMES=1` because genesis records the switch — see `LIMITATIONS_AND_RECONCILIATION.md` and `SECURITY.md`).
 - `make boundaries-stack` runs the runtime boundary probes against a running stack. On 18 December 2026, after Act 1, 25 probes passed and none failed with demo controls on (`make web`); `hooks.disabled` passed with them off (`make up`); `hooks.enabled-network` did not run because its M3 and M4 services do not exist yet.
+- `make test` runs the measured fast tier. On 19 December 2026 the 1,762 selected tests had no failures or errors, but the command failed its 60-second limit at 563.76 seconds. See [test tiers](docs/design/TEST-TIERS.md) for the full-suite results and reruns.
 - `make bench` measures the real primitives in `wwaa-poc/protocol-base:local`; it does not start the application stack.
 - `make wp WP=P1` checks the crypto package in a read-only, network-less test container.
 - `make wp WP=Y1` checks the independent verifier and its known-answer vectors.
@@ -52,11 +81,11 @@ When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` p
 
 ## Walk Act 1 yourself
 
-`make down VOLUMES=1 && make web` starts a fresh stack with demo controls on. Then run `make act1`, or follow the five beats below by hand.
+Start an isolated run with `make demo-web RUN_ID=walk`. Follow the five beats below by hand, including the lost acknowledgement, and run `make audit RUN_ID=walk` after the inspector check. The original `make act1` command also remains available on a fresh `make web` stack.
 
 `make act1` drives 50 scripted steps through the same pages over HTTP. It measured 39 s on a freshly built stack and 142 s earlier the same day under heavy machine load (18 December 2026, 4-core Mac).
 
-The pages are:
+The following URLs use the default ports for the ordinary stack. For a managed demo, use the addresses printed at startup.
 
 - Inspector: http://inspector.localhost:8080
 - Guest: http://guest.localhost:8081
@@ -89,7 +118,7 @@ These are one development machine's results: Intel Core i5-8259U, portable C bui
 | 128f verification | about 3.5 ms | — |
 | FrodoKEM-640-SHAKE key generation, encapsulation, decapsulation | about 2 ms each | public key 9,616 bytes; ciphertext 9,752 bytes; shared secret 16 bytes |
 
-On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). Scripted Act 1 (`make act1`) measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026. A four-act run has not been timed. The planned sixty-second target applies only to the fast test tier and the narrative on an already running stack, not builds or startup, and that figure is not an accepted gate (POC-DEC-27).
+On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). Scripted Act 1 (`make act1`) measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026. A four-act run has not been timed. The sixty-second target applies to the fast tier and the narrative on a ready stack. It remains open (POC-DEC-27).
 
 ## Code planes and the one bridge
 
@@ -125,7 +154,7 @@ Project documents:
 - `LIMITATIONS_AND_RECONCILIATION.md`: departures, weaknesses, and unmet requirements.
 - `SECURITY.md`: threat model, current test evidence, and planned checks.
 - `docs/register/POC-DEC.md`: generated decision register; edit `docs/register/poc-dec.v1.json` instead.
-- `docs/design/PLAN.md` and `docs/design/notes/`: planning-era records, kept as written.
+- `docs/design/PLAN.md` and `docs/design/notes/`: planning records with dated authorship corrections.
 - `docs/design/RULINGS.md` (binding conventions), `docs/design/CONTRACTS.md`, `docs/design/SERVICE-CONTRACTS.md` and the other files in `docs/design/`: maintained during the build.
 - `BOUNDARIES.md`: existing static plane checks and the planned runtime boundary gates.
 

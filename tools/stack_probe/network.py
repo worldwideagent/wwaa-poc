@@ -40,6 +40,8 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
             continue
         source_networks = set(_source_networks(manifest, source_name))
         source_container = str(source_doc.get("Name") or "").lstrip("/") or source_name
+        checks = []
+        expectations = []
         allowed = set()
         for service_name, service in services.items():
             if service_name not in running:
@@ -90,33 +92,52 @@ def matrix(access: StackAccess, manifest: Dict, options: Optional[StackProbeOpti
                             for candidate_name, candidate_service in services.items()
                             for candidate in candidate_service.get("endpoints") or []
                         )
-                    cells += 1
-                    answer, error = exec_json(
-                        access,
-                        source_container,
-                        snippets.NET,
-                        {"host": host, "port": port, "lookup": lookup},
-                        timeout=5.0,
-                    )
-                    if error is not None or not isinstance(answer, dict):
-                        unavailable.append("%s -> %s:%d (%s)" % (source_name, host, port, error or "bad result"))
-                        continue
-                    tcp = bool(answer.get("tcp"))
-                    dns = answer.get("dns")
-                    resolved = [str(addr) for addr in (answer.get("addresses") or [])]
-                    if not lookup:
-                        tcp_expected = (host, port) in allowed
-                    elif dns is not True:
-                        tcp_expected = False
-                    else:
-                        tcp_expected = any((addr, port) in allowed for addr in resolved)
-                    if tcp != tcp_expected or (lookup and dns != dns_expected):
-                        shown = dns_expected if lookup and dns != dns_expected else tcp_expected
-                        via = (" via %s" % ", ".join(resolved)) if resolved else ""
-                        problems.append(
-                            "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s%s"
-                            % (source_name, host, target_name, network, port, tcp, dns, shown, via)
-                        )
+                    # Some published aliases are carried by both the proxy and a service.
+                    checks.append({"target": target_name, "host": host, "port": port, "lookup": lookup})
+                    expectations.append((target_name, network, dns_expected))
+
+        # One exec per source instead of starting a Docker CLI and interpreter per
+        # cell. Require an ordered, complete answer to the very same matrix.
+        batch, error = exec_json(access, source_container, snippets.NET, {"checks": checks}, timeout=90.0)
+        results = batch.get("results") if isinstance(batch, dict) else None
+        if error or not isinstance(results, list):
+            unavailable.append("%s: %s" % (source_name, error or "invalid matrix result"))
+            continue
+        if len(results) != len(checks):
+            unavailable.append("%s: expected %d matrix cells, got %d" % (source_name, len(checks), len(results)))
+        for index, row in enumerate(results[:len(checks)]):
+            check = checks[index]
+            target_name, network, dns_expected = expectations[index]
+            host, port, lookup = check["host"], check["port"], check["lookup"]
+            answer = row.get("answer") if isinstance(row, dict) and row.get("check") == check else None
+            if (
+                not isinstance(answer, dict)
+                or not isinstance(answer.get("tcp"), bool)
+                or (lookup and not isinstance(answer.get("dns"), bool))
+                or not isinstance(answer.get("addresses"), list)
+                or not all(isinstance(addr, str) for addr in answer["addresses"])
+            ):
+                unavailable.append("%s -> %s:%d (missing, reordered or invalid response)" % (source_name, host, port))
+                continue
+            cells += 1
+            tcp = answer["tcp"]
+            dns = answer.get("dns")
+            resolved = answer["addresses"]
+            if dns and not resolved:
+                unavailable.append("%s -> %s:%d (DNS answer lacks addresses)" % (source_name, host, port))
+            if not lookup:
+                tcp_expected = (host, port) in allowed
+            elif dns is not True:
+                tcp_expected = False
+            else:
+                tcp_expected = any((addr, port) in allowed for addr in resolved)
+            if tcp != tcp_expected or (lookup and dns != dns_expected):
+                shown = dns_expected if lookup and dns != dns_expected else tcp_expected
+                via = (" via %s" % ", ".join(resolved)) if resolved else ""
+                problems.append(
+                    "%s -> %s (%s/%s) port %d: tcp=%s dns=%s, expected %s%s"
+                    % (source_name, host, target_name, network, port, tcp, dns, shown, via)
+                )
     if problems:
         return failures(8, "reachability.matrix", problems, "", opts)
     if unavailable:

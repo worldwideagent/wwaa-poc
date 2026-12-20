@@ -18,6 +18,11 @@ import-linter clean fixture and every planted import violation offline in
 `wwaa-poc/protocol-test:local`. The unit and non-Docker canary suite is `make wp WP=0C`.
 Any finding prints `file:line: RULE-ID explanation` and makes the command fail.
 
+`make test-stack` exercises the live Act 1 flow, audit and runtime probes in isolated Compose
+projects. It runs the clock and approval probes after the audit because they change demo state.
+It checks disabled hooks with a separate genesis. The full `hooks.enabled-network` result
+remains open while the later-act services are stubs.
+
 ## Plane map
 
 `tools/plane_map.py` is authoritative. `protocol` is domain-agnostic; `sdk` is the only application
@@ -60,9 +65,9 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `docs/` | docs | present |
 | `protocol/` | protocol | present |
 | `pyproject.toml` | tooling | root tool configuration |
-| `run/` | deployment | optional local sockets (not in repository) |
+| `run/` | deployment | local run metadata and reports (ignored) |
 | `scenarios/` | harness | control and fixture code present |
-| `scripts/` | tooling | demo shim (planned; M1) |
+| `scripts/` | tooling | demo command entry point |
 | `sdk/` | bridge | present |
 | `tests/` | test | per-plane tests and fixtures |
 | `third_party/` | tooling | vendored browser asset |

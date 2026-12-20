@@ -23,7 +23,8 @@ DOCUMENT_PATHS = (
     "SECURITY.md",
     "docs/register/POC-DEC.md",
 )
-OPTIONAL_DOCUMENT_PATHS = ("LICENSE", "BOUNDARIES.md", "CONTRIBUTING.md", "NOTICE", "TRADEMARKS.md")
+MOBILE_REPORT = "docs/design/ACT1-MOBILE.md"
+OPTIONAL_DOCUMENT_PATHS = ("LICENSE", "BOUNDARIES.md", "CONTRIBUTING.md", "NOTICE", "TRADEMARKS.md", MOBILE_REPORT)
 REGISTER_JSON = "docs/register/poc-dec.v1.json"
 REGISTER_MARKDOWN = "docs/register/POC-DEC.md"
 REQUIRED_ENTRY_FIELDS = (
@@ -580,6 +581,7 @@ _BOUNDARY_HELD_RE = re.compile(
     re.IGNORECASE,
 )
 _ACT1_REVIEW_DOCS = (
+    MOBILE_REPORT,
     "README.md",
     "ARCHITECTURE.md",
     "LIMITATIONS_AND_RECONCILIATION.md",
@@ -609,8 +611,16 @@ def _boundaries_result_claim(sentence: str) -> bool:
 
 def _check_act1_claims(documents: Mapping[str, str], root: Path, errors: List[str]) -> None:
     """Once the scripted Act 1 exists, forbid denying that run or closing the M1 gate."""
-    if "act1" not in _make_targets(root) or not (root / "scenarios/narrative/act1.json").is_file():
+    targets = _make_targets(root)
+    if "act1" not in targets or not (root / "scenarios/narrative/act1.json").is_file():
         return
+    demo_targets = {"demo", "audit", "test-stack"}
+    if demo_targets <= targets:
+        if not documents.get(MOBILE_REPORT, "").strip() or MOBILE_REPORT not in documents.get("README.md", ""):
+            errors.append("README.md: link to a recorded Act 1 mobile check in %s" % MOBILE_REPORT)
+        for line in documents.get("README.md", "").splitlines():
+            if PLANNED_RE.search(line) and demo_targets.intersection(MAKE_RE.findall(line)):
+                errors.append("README.md: installed Act 1 command described as planned")
     for name in _ACT1_REVIEW_DOCS:
         text = documents.get(name)
         if text is None:

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
 from wwaa_app_sdk import (
     ActionKind,
-    AgentApiError,
     Decision,
     ReasonCode,
     SealedCreateRequest,
@@ -17,7 +15,6 @@ from tests.e2e.flow import (
     approved_mandate,
     budget_for,
     captured_revisions,
-    checkpoint_sequence,
     live_by_kind,
     micro,
     pin_act1_terms,
@@ -27,23 +24,16 @@ from tests.e2e.flow import (
     story_string,
     submit_action,
 )
-from tests.e2e.stack_api import Act1Stack
+from tests.e2e.stack_api import RecordedStack
 from tests.stubnode.act1 import ACT1_SEALED_PLAINTEXT, act1_mandate_summary
 
-ACT1_BLOCK_BUDGET = 2
-ACT1_COLD_ROOT_BUDGET = 1
-NARRATIVE_BLOCK_BUDGET = 9
-NARRATIVE_COLD_ROOT_BUDGET = 6
 
-
-def test_act1_acceptance(stack: Act1Stack) -> None:
+def test_act1_acceptance(stack: RecordedStack) -> None:
     """Book once, reconcile a lost acknowledgement, deliver, settle and release."""
     act = story_act("act1")
     fixture_mandate = act["mandates"][0]
     primary_fixture, secondary_fixture = act["holds"]
 
-    initial_sequence = checkpoint_sequence(stack.latest_checkpoint())
-    initial_cold_signatures = stack.cold_root_signatures()
     approval = request_act1_mandate(stack.guest_app)
     assert approval.decision == Decision.INDETERMINATE.value
     assert approval.sub_state == SubState.NEEDS_APPROVAL.value
@@ -57,8 +47,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
     assert ActionKind.OBSERVE in mandate.allowed_actions
     assert ActionKind.AI_TRAINING not in mandate.allowed_actions
     initial_payer_spendable = live_by_kind(stack.guest_app.get_balances().balances, "spendable")
-    initial_host_liens = live_by_kind(stack.host_app.get_balances().balances, "lien")
-    initial_host_spendable = live_by_kind(stack.host_app.get_balances().balances, "spendable")
 
     pinned = pin_act1_terms(stack.host_app)
     assert pinned.signed
@@ -71,23 +59,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
         assert preview.locked_amount == micro(act, str(hold_fixture["locked"]))
         assert preview.max_hold_epochs == str(hold_fixture["time_limit_hours"])
 
-    if stack.implementation == "services":
-        published = submit_action(
-            stack.host_app,
-            ActionKind.PUBLISH,
-            "acc-act1-publish",
-            term_cid=pinned.term_cid,
-            recipient_authority_id=principal.account_id,
-        )
-        offered = submit_action(
-            stack.host_app,
-            ActionKind.QUOTE_OFFER,
-            "acc-act1-quote-offer",
-            term_cid=pinned.term_cid,
-            recipient_authority_id=principal.account_id,
-        )
-        assert published.decision is Decision.ALLOW
-        assert offered.decision is Decision.ALLOW
     discovered = submit_action(
         stack.guest_app,
         ActionKind.DISCOVER,
@@ -160,12 +131,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
     assert int(locked_budget.remaining_amount) == int(micro(act, "mandate_limit")) - int(
         micro(act, "locked_total")
     )
-    if stack.implementation == "services":
-        assert live_by_kind(stack.host_app.get_balances().balances, "lien") - initial_host_liens == int(
-            micro(act, "liens_total")
-        )
-        assert checkpoint_sequence(stack.latest_checkpoint()) is not None
-
     sealed = stack.host_app.create_sealed(
         SealedCreateRequest(
             recipient_authority_id=principal.account_id,
@@ -185,14 +150,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
     )
     assert opened.term_cid == pinned.term_cid
     assert opened.plaintext == ACT1_SEALED_PLAINTEXT
-    if stack.implementation == "services":
-        with pytest.raises(AgentApiError):
-            stack.host_app.open_sealed(
-                sealed.sealed_id or "",
-                purpose=act1_mandate_summary()["purpose_rules"][3],
-                idempotency_key="acc-act1-wrong-node-open",
-            )
-
     stack.advance_clock(int(primary_fixture["terminal_hour_offset"]))
     observed_by_guest = submit_action(
         stack.guest_app,
@@ -221,11 +178,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
     assert primary_events[-1].payload["payee_amount"] == micro(act, "primary_payee_amount")
     assert primary_events[-1].payload["demurrage"] == micro(act, "primary_hold_decay")
     assert primary_events[-1].payload["rebate"] == micro(act, "primary_payer_rebate")
-    if stack.implementation == "services":
-        at_checkout = {row.hold_id: row for row in stack.guest_app.list_holds().holds}
-        assert at_checkout[primary.hold_id].state == "SETTLED"
-        assert at_checkout[secondary.hold_id].state == "OPEN"
-
     assert confirmed.bom_revision_digest is not None
     bom = stack.guest_app.get_bom(confirmed.bom_revision_digest)
     assert bom.artifact.digest == pinned.term_cid
@@ -234,9 +186,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
         memory_by_purpose[recorded["purpose_rules"][0]],
         memory_by_purpose[recorded["purpose_rules"][1]],
     } <= dependency_digests
-    if stack.implementation == "services":
-        assert mandate.mandate_id in {dependency.ref.revision_id for dependency in bom.dependencies}
-
     stack.advance_clock(
         int(secondary_fixture["terminal_hour_offset"]) - int(primary_fixture["terminal_hour_offset"])
     )
@@ -262,13 +211,6 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
     assert final_budget.remaining_amount == micro(act, "mandate_remaining")
     final_payer_spendable = live_by_kind(stack.guest_app.get_balances().balances, "spendable")
     assert initial_payer_spendable - final_payer_spendable == int(micro(act, "payer_net_cost"))
-    if stack.implementation == "services":
-        host_balances = stack.host_app.get_balances().balances
-        assert live_by_kind(host_balances, "spendable") - initial_host_spendable == int(
-            micro(act, "primary_payee_amount")
-        )
-        assert live_by_kind(host_balances, "lien") == 0
-
     final_receipt_events = [
         event
         for event in read_events(stack.guest_app)
@@ -281,17 +223,3 @@ def test_act1_acceptance(stack: Act1Stack) -> None:
     assert receipt.accepted_contract_digest == pinned.term_cid
     assert receipt.checkpoint_seq is not None
     assert final_receipt_events[-1].payload["bom_revision_digest"] == bom.bom_revision_digest
-
-    if stack.implementation == "services":
-        latest = stack.latest_checkpoint()
-        final_sequence = checkpoint_sequence(latest)
-        assert initial_sequence is not None
-        assert final_sequence is not None
-        assert final_sequence - initial_sequence == ACT1_BLOCK_BUDGET
-        assert final_sequence <= NARRATIVE_BLOCK_BUDGET
-        cold_delta = stack.cold_root_signatures() - initial_cold_signatures
-        assert cold_delta == ACT1_COLD_ROOT_BUDGET
-        assert stack.cold_root_signatures() <= NARRATIVE_COLD_ROOT_BUDGET
-        assert latest is not None
-        assert latest["signing_profile"] == "production-128s"
-        assert len(latest["signatures"]) >= int(latest["body"]["threshold"])

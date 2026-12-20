@@ -55,6 +55,19 @@ a {
   color: var(--clay);
 }
 
+main a:not(.btn) {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+summary {
+  min-height: 44px;
+  padding-block: 0.65rem;
+  cursor: pointer;
+}
+
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;

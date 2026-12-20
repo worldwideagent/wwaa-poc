@@ -3,10 +3,21 @@
 import io
 from contextlib import redirect_stdout
 
-# Third-party import chatter would break the process's one-line-per-event stdout contract.
-with redirect_stdout(io.StringIO()):
-    from .anchors import VerificationAnchors  # noqa: E402
-    from .app import create_app  # noqa: E402
-    from .config import Settings  # noqa: E402
+from .config import Settings
 
 __all__ = ["Settings", "VerificationAnchors", "create_app"]
+
+
+def __getattr__(name: str):
+    """Allow the CLI to check its configuration before loading the protocol and web stack."""
+    # Keep third-party import chatter out of the one-line startup diagnostics.
+    with redirect_stdout(io.StringIO()):
+        if name == "VerificationAnchors":
+            from .anchors import VerificationAnchors
+
+            return VerificationAnchors
+        if name == "create_app":
+            from .app import create_app
+
+            return create_app
+    raise AttributeError(name)

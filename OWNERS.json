@@ -244,28 +244,66 @@
       ]
     },
     "ACC": {
-      "title": "Executable Act 1 acceptance test (expected to fail until M1) and a read-only walk of the four acts against the contracts",
+      "title": "Act 1 acceptance using the recorded stub offline and live SDK clients on an isolated stack",
       "plane": "test",
       "owns": [
         "tests/e2e/",
+        "tools/live_acceptance.py",
         "docs/design/ACT-WALK.md",
         "mk/ACC.mk"
       ],
       "checks": [
         {
-          "image": "protocol-test",
+          "image": "app-test",
           "mounts": [
-            "."
+            "sdk",
+            "scenarios",
+            "tests/e2e",
+            "tests/stubnode",
+            "tools/live_acceptance.py",
+            "tools/stack_probe",
+            "pyproject.toml"
           ],
           "pythonpath": [
-            "protocol",
-            ".",
-            "sdk"
+            "sdk",
+            "."
           ],
           "pytest": [
-            "tests/e2e",
-            "--collect-only"
+            "tests/e2e"
           ]
+        }
+      ]
+    },
+    "DEMO": {
+      "title": "Isolated Compose lifecycle and Act 1 commands",
+      "plane": "tooling",
+      "owns": [
+        "scripts/run_demo.py",
+        "tools/demo_stack.py",
+        "tests/tools/demo/"
+      ],
+      "checks": [
+        {
+          "image": "app-test",
+          "mounts": ["tools", "scripts", "tests/tools/demo", "deploy"],
+          "pythonpath": ["."],
+          "pytest": ["tests/tools/demo"]
+        }
+      ]
+    },
+    "AUDIT": {
+      "title": "Read-only Act 1 evidence collection and offline verification",
+      "plane": "test",
+      "owns": [
+        "tools/act1_audit.py",
+        "tests/protocol/act1_audit/"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": ["tools", "protocol", "tests/protocol/act1_audit", "tests/fixtures/contract", "tests/protocol/chain/fixtures"],
+          "pythonpath": ["protocol", "."],
+          "pytest": ["tests/protocol/act1_audit"]
         }
       ]
     },
@@ -396,6 +434,7 @@
         "NOTICE",
         "TRADEMARKS.md",
         "docs/register/",
+        "docs/design/ACT1-MOBILE.md",
         "tools/docs_check.py",
         "tests/docs/",
         "mk/DOCS.mk"

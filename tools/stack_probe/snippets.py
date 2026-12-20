@@ -4,25 +4,37 @@ from __future__ import annotations
 
 NET = r'''# probe: net
 import json, socket, sys
-request = json.load(sys.stdin)
-host = request["host"]
-port = int(request["port"])
-answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None, "addresses": []}
-if request.get("lookup", True):
+
+def probe(request):
+    host = request["host"]
+    port = int(request["port"])
+    answer = {"dns": None, "tcp": False, "dns_error": None, "tcp_error": None, "addresses": []}
+    if request.get("lookup", True):
+        try:
+            infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+            answer["dns"] = True
+            answer["addresses"] = sorted({info[4][0] for info in infos})
+        except OSError as exc:
+            answer["dns"] = False
+            answer["dns_error"] = type(exc).__name__
     try:
-        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
-        answer["dns"] = True
-        answer["addresses"] = sorted({info[4][0] for info in infos})
+        connection = socket.create_connection((host, port), timeout=1.0)
+        connection.close()
+        answer["tcp"] = True
     except OSError as exc:
-        answer["dns"] = False
-        answer["dns_error"] = type(exc).__name__
-try:
-    connection = socket.create_connection((host, port), timeout=1.0)
-    connection.close()
-    answer["tcp"] = True
-except OSError as exc:
-    answer["tcp_error"] = type(exc).__name__
-print(json.dumps(answer, sort_keys=True))
+        answer["tcp_error"] = type(exc).__name__
+    return answer
+
+request = json.load(sys.stdin)
+if "checks" in request:
+    from concurrent.futures import ThreadPoolExecutor
+    def measure(check):
+        return {"check": check, "answer": probe(check)}
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        result = {"results": list(workers.map(measure, request["checks"]))}
+else:
+    result = probe(request)
+print(json.dumps(result, sort_keys=True))
 '''
 
 ROUTES = r'''# probe: routes

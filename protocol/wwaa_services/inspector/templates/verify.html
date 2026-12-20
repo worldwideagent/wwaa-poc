@@ -7,10 +7,10 @@
   <h2>{{ 'PASS · checkpoint and chain link verified' if report.valid else 'FAIL · at least one named check failed' }}</h2>
   <p>Declared block profile: <strong>{{ report.profile }}</strong>. Each signature below retains its own parameter-set label.</p>
   <div class="table-wrap"><table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody>
-  {% for item in report.checks %}<tr><td>{{ item.name }}</td><td class="{{ 'pass-text' if item.passed else 'fail-text' }}">{{ 'PASS' if item.passed else 'FAIL' }}</td><td>{{ item.detail }}</td></tr>{% endfor %}
+  {% for item in report.checks %}<tr><td data-label="Check">{{ item.name }}</td><td data-label="Result" class="{{ 'pass-text' if item.passed else 'fail-text' }}">{{ 'PASS' if item.passed else 'FAIL' }}</td><td data-label="Detail">{{ item.detail }}</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 {% if report.rejected_votes %}<p class="rejected-votes">{{ report.rejected_votes|length }} vote{{ 's' if report.rejected_votes|length != 1 else '' }} rejected: {{ report.rejected_votes|join('; ') }}</p>{% endif %}
-<section class="card"><h2>Signature metadata</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Bytes</th><th>Vote profile marker</th></tr></thead><tbody>{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }}</td><td>{{ sig.profile_marker }}</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="card"><h2>Signature metadata</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Bytes</th><th>Vote profile marker</th></tr></thead><tbody>{% for sig in signatures %}<tr><td data-label="Validator">{{ sig.validator_id }}</td><td data-label="Parameter set">{{ sig.algorithm }}</td><td data-label="Bytes">{{ sig.size }}</td><td data-label="Vote profile marker">{{ sig.profile_marker }}</td></tr>{% endfor %}</tbody></table></div></section>
 <div class="actions"><a class="button secondary" href="/blocks/{{ block.body.sequence }}">Block details</a>{% if report.tampered %}<a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify original</a>{% else %}<a class="button danger" href="/blocks/{{ block.body.sequence }}/verify?tampered=true&mode=body">Tamper the checkpoint body</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true&mode=vote">Corrupt one vote</a>{% endif %}</div>
 {% endblock %}

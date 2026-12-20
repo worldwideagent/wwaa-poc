@@ -1656,6 +1656,7 @@
       "module": "wwaa_services.bootstrap",
       "environment": {
         "WWAA_DEMO_HOOKS": "${WWAA_DEMO_HOOKS:-0}",
+        "WWAA_PEERS": "${WWAA_PEERS:-}",
         "WWAA_PEERS_FILE": "/etc/wwaa/seed/peers.v1.json",
         "WWAA_SEED_FILE": "/etc/wwaa/seed/seed.v1.json",
         "WWAA_SIGNING_PROFILE": "production-128s"
@@ -2398,6 +2399,11 @@
       ],
       "environment": {
         "WWAA_ALEX_HOOK_URL": "http://${WWAA_SUBNET_PREFIX:-10.213.77}.22:7900",
+        "WWAA_CONTROL_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",
+        "WWAA_GUEST_ORIGIN": "http://guest.localhost:${WWAA_PORT_GUEST:-8081}",
+        "WWAA_HOST_ORIGIN": "http://host.localhost:${WWAA_PORT_HOST:-8082}",
+        "WWAA_INSPECTOR_ORIGIN": "http://inspector.localhost:${WWAA_PORT_INSPECTOR:-8080}",
+        "WWAA_OWNER_ORIGIN": "http://owner.localhost:${WWAA_PORT_OWNER:-8088}",
         "WWAA_CONTROL_TOKEN": "${WWAA_HOOKS_TOKEN:-}",
         "WWAA_DEMO_FIXTURE_STATE": "off",
         "WWAA_PUBLIC_ORIGIN": "http://control.localhost:${WWAA_PORT_CONTROL:-8084}",

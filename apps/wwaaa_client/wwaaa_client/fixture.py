@@ -827,6 +827,7 @@ def _receipt_checked_out() -> ReceiptView:
         net_cost=None,
         bom=_bom(),
         interim=True,
+        awaiting_host=True,
     )
 
 

@@ -113,11 +113,36 @@ td.number { text-align: right; font-variant-numeric: tabular-nums; white-space: 
 .op-counts { display: inline-flex; flex-wrap: wrap; gap: 0.3rem; }
 footer { width: min(100% - 3rem, 1380px); margin: auto; padding: 1.3rem 0 2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
 @media (max-width: 850px) {
-  .grid.two { grid-template-columns: 1fr; }
-  .metrics { grid-template-columns: 1fr; }
+  .grid.two, .metrics, .verification { grid-template-columns: minmax(0, 1fr); }
   .topbar-inner, main, .primary, .chain-head, .trust-head, .banner, footer { width: min(100% - 2rem, 1380px); }
   .topbar-inner { align-items: start; flex-direction: column; padding: 0.8rem 0; }
   dl div { grid-template-columns: 1fr; gap: 0.15rem; }
+  body { overflow-wrap: anywhere; }
+  .primary, .section-heading, .link-list li { flex-wrap: wrap; }
+  .primary a { flex: 1 0 auto; justify-content: center; padding-inline: 0.65rem; }
+  a:not(.skip-link) {
+    display: inline-flex;
+    align-items: center;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
+  }
+  summary { min-height: 44px; padding-block: 0.65rem; }
+  .link-list li { gap: 0.15rem; }
+  .section-heading .badge { max-width: 100%; }
+  /* Keep the column names available to assistive technology and show them beside each value. */
+  thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  table, tbody, tr, td, td.digest { display: block; }
+  tr { padding: 0.5rem 0.75rem; }
+  tr + tr { border-top: 2px solid var(--line); }
+  td, td.number { white-space: normal; text-align: left; padding: 0.4rem 0; border: 0; }
+  td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font: 600 0.78rem/1.5 system-ui, sans-serif;
+  }
+  td.untrusted { padding-left: 0.5rem; }
 }
 @media (max-width: 480px) {
   .topbar-inner, main, .primary, .chain-head, .trust-head, .banner, footer { width: min(100% - 1.25rem, 1380px); }

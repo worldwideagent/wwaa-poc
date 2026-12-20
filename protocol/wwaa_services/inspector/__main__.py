@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import io
 import signal
 import sys
 from collections.abc import Sequence
+from contextlib import redirect_stdout
+from pathlib import Path
 
-import uvicorn
-
-from wwaa_services.agent_node.mesh_contract import InspectClient
-from wwaa_services.ledger_node.contract import SequencerClient
-
-from .anchors import VerificationAnchors
-from .app import create_app
 from .config import Settings, parse_node_urls
 
 
@@ -48,7 +44,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         configured = Settings(**values)
         address, port = configured.listener()
-        anchors = VerificationAnchors.load(configured.genesis_path)
+        # Fail before importing the server if the public bootstrap file is
+        # unavailable. Validate exactly the bytes we read, with the same
+        # strict validator as bootstrap.load.
+        path = Path(configured.genesis_path)
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"cannot read genesis file {path}: {exc}") from exc
+
+        with redirect_stdout(io.StringIO()):
+            import uvicorn
+
+            from wwaa_services.agent_node.mesh_contract import InspectClient
+            from wwaa_services.bootstrap import validate_genesis
+            from wwaa_services.ledger_node.contract import SequencerClient
+
+            from . import VerificationAnchors, create_app
+
+        anchors = VerificationAnchors.from_genesis(validate_genesis(raw))
         ledger_endpoint = configured.ledger_url or anchors.ledger_url
         node_endpoints = configured.node_urls if configured.node_urls is not None else anchors.node_urls
         ledger = SequencerClient(ledger_endpoint, timeout=configured.timeout)

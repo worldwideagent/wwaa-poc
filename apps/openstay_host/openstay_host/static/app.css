@@ -20,6 +20,7 @@ button, input, textarea, select { font: inherit; }
 button, input, select, .button-link { min-height: 44px; }
 textarea { min-height: 110px; }
 a { color: var(--brand-dark); text-underline-offset: 0.2em; }
+.app-header a, main a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 a, button { touch-action: manipulation; }
 a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible {
   outline: 3px solid var(--focus);

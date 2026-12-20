@@ -62,7 +62,7 @@
   {% endif %}
 </section>
 <section class="card"><h2>Detached validator signatures</h2><div class="table-wrap"><table><thead><tr><th>Validator</th><th>Parameter set</th><th>Size</th><th>Vote profile marker</th><th>Key id</th></tr></thead><tbody>
-{% for sig in signatures %}<tr><td>{{ sig.validator_id }}</td><td>{{ sig.algorithm }}</td><td>{{ sig.size }} bytes</td><td>{{ sig.profile_marker }}</td><td class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
+{% for sig in signatures %}<tr><td data-label="Validator">{{ sig.validator_id }}</td><td data-label="Parameter set">{{ sig.algorithm }}</td><td data-label="Size">{{ sig.size }} bytes</td><td data-label="Vote profile marker">{{ sig.profile_marker }}</td><td data-label="Key id" class="mono digest">{{ sig.key_id }}</td></tr>{% endfor %}
 </tbody></table></div></section>
 <div class="actions"><a class="button" href="/blocks/{{ block.body.sequence }}/verify">Verify server-side</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true&mode=body">Check an altered copy (one byte of the body changed)</a><a class="button secondary" href="/blocks/{{ block.body.sequence }}/verify?tampered=true&mode=vote">Check a copy with one vote corrupted</a></div>
 {% endblock %}

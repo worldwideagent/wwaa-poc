@@ -182,7 +182,7 @@ def lint_vocabulary(root: Path, allowlist_path: Optional[Path] = None) -> List[V
     protocol = root / "protocol"
     files = sorted(path for path in protocol.rglob("*") if path.is_file()) if protocol.is_dir() else []
     for path in files:
-        if "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
+        if path.name == ".DS_Store" or "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
             continue
         relative = path.relative_to(root).as_posix()
         try:

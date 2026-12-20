@@ -38,7 +38,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Specification:** P0/P1 need no native chain (v5.3 p.71), the reference clearing design uses an ordinary SQL ledger (p.155), and a checkpoint sketch appears on p.464; common administrative control is discussed on p.241.
 - **Proof of concept:** A SQLite double-entry journal is the book of record, with hash-linked checkpoint blocks signed by three local SLH-DSA-SHAKE-128s validator processes and issuer finality at two signatures. Act 1 runs end to end on the stack, scripted and by hand, and the M1 acceptance gate remains open.
 - **Why:** The blocks demonstrate batching and checkpoint verification without claiming a public or Byzantine-fault-tolerant network.
-- **Evidence:** protocol/wwaa_ledger/, protocol/wwaa_services/ledger_node/, tests/protocol/journal/, and tests/protocol/ledger_service/
+- **Evidence:** protocol/wwaa_ledger/, protocol/wwaa_services/ledger_node/, tests/protocol/journal/, tests/protocol/ledger_service/ and make audit (offline replay)
 
 ## POC-DEC-05 — History and OmniRoot commitments have distinct PoC roles
 
@@ -243,18 +243,18 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** decided
 - **Design brief:** Run the fast tests and full demonstration offline, each in under sixty seconds.
 - **Specification:** The draft asks for measured scope and unresolved results to be reported (v5.3 p.438) and supplies no implementation benchmark (p.28).
-- **Proof of concept:** The target is planned only for the fast tier and the narrative on an already running stack; image builds, startup, and stack tests are reported separately.
-- **Why:** Compiling liboqs and starting containers are different operations. A scripted Act 1 run measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026; that measurement is not an accepted sixty-second gate.
-- **Evidence:** README records the Act 1 timings; make bench measures primitives today; the sixty-second gate and four-act timing remain planned (planned; M1 and M5)
+- **Proof of concept:** The target applies to the fast tier and the narrative on a ready stack. Report image builds, startup, verification and stack tests separately.
+- **Why:** Act 1 took 39 s and 142 s on 18 December 2026. On 19 December the isolated demo took 118.91 s to start, 76.98 s for the story and 18.05 s for verification. The fast tier took 563.76 s. Both missed the target.
+- **Evidence:** README.md and docs/design/TEST-TIERS.md record the measurements. Use make demo and make test for separate runs. Four-act timing remains open.
 
 ## POC-DEC-28 — A read-only inspector and separate control page replace one dashboard
 
 - **Status:** built
 - **Design brief:** Put the story and attack controls on one Tailwind or React dashboard at port 8080.
 - **Specification:** No specific frontend framework or port is required; approval and rendering trust boundaries are discussed on v5.3 pp.330 and 368.
-- **Proof of concept:** A GET-only inspector on 8080, demo controls on 8084, and server-rendered htmx pages exist and run in compose; mobile and full-story audits remain planned for M5.
+- **Proof of concept:** The GET-only inspector and demo controls have separate origins. The original project uses 8080 and 8084. Managed projects allocate free local ports. The mobile check covers Act 1 and the full four-act review remains planned for M5.
 - **Why:** Separating reads from mutations narrows the inspector's authority, and the vendored htmx approach avoids a Node toolchain and external browser requests.
-- **Evidence:** protocol/wwaa_services/inspector/, scenarios/control/, tests/protocol/inspector/, and tests/scenarios/control/
+- **Evidence:** protocol/wwaa_services/inspector/, scenarios/control/, tests/protocol/inspector/, tests/scenarios/control/ and docs/design/ACT1-MOBILE.md
 
 ## POC-DEC-29 — Per-plane distributions replace the flat layout and host test run
 

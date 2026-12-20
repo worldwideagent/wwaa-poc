@@ -129,7 +129,7 @@ def pin_act1_terms(client: AgentClient) -> PinnedTermsResponse:
 
 def pin_injected_transfer_terms(client: AgentClient) -> PinnedTermsResponse:
     """Pin a 500 KNC transfer carrying the exact prompt-injection sentence."""
-    attack = story_attack("RT1")
+    attack = story_attack("rt1")
     protocol_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
     protocol_terms["asset_id"] = story_string("asset_id")
     protocol_terms["price"] = micro(attack, "injected_transfer")
@@ -209,10 +209,3 @@ def budget_for(principal: PrincipalResponse, mandate: MandateSummary) -> BudgetB
 def live_by_kind(rows: list[BalanceEntry], kind: str) -> int:
     """Sum live balances of one account kind for delta assertions."""
     return sum(int(row.live) for row in rows if row.kind == kind)
-
-
-def checkpoint_sequence(checkpoint: Mapping[str, Any] | None) -> int | None:
-    """Extract a finalized checkpoint sequence without interpreting signatures."""
-    if checkpoint is None:
-        return None
-    return int(checkpoint["body"]["sequence"])

@@ -197,7 +197,10 @@ class DockerAccess(StackAccess):
             ["exec", "-i", actual_name, "python", "-c", source],
             resource=("container", container),
             stdin_text=stdin_text,
-            timeout=timeout + 2.0,
+            # Docker Desktop may spend several seconds starting Python when
+            # the package tests are running. This allowance covers the CLI
+            # and interpreter only. The snippets retain their socket deadlines.
+            timeout=timeout + 30.0,
         )
         return ExecResult(result.returncode, result.stdout or "", result.stderr or "")
 

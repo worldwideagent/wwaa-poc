@@ -7,7 +7,7 @@ export PY_IMAGE LIBOQS_VERSION LIBOQS_COMMIT IMAGE_PREFIX
 BASE_TARGETS := protocol-base protocol-svc protocol-test app-base app-test
 DOCKER_RUN_OFFLINE := docker run --rm --network none --read-only --tmpfs /tmp:exec,mode=1777
 
-.PHONY: help lock base smoke bench wp g0 test test-all boundaries
+.PHONY: help lock base smoke bench wp g0 test test-all boundaries setup demo demo-web demo-act1 demo-down audit test-stack
 help:
 	@echo "Exists now:  doctor lock base smoke bench | g0 test test-all boundaries | wp WP=<ID>"
 	@echo "             contracts-check golden-check vectors-check strings-check docs-check"
@@ -17,7 +17,23 @@ help:
 	@echo "             web (the stack with demo controls on and a per-run hooks token; switching needs down VOLUMES=1)"
 	@echo "             boundaries-stack (runtime boundary probes against the running stack)"
 	@echo "             act1 (the scripted Act 1 story through the real pages; needs a fresh make web stack)"
-	@echo "Planned:     setup demo test-stack audit (milestone M1)"
+	@echo "             setup (build, check and benchmark the images)"
+	@echo "             demo (fresh isolated Act 1 + audit), test-stack (isolated live tests and probes)"
+	@echo "             demo-web (fresh isolated web), demo-act1 (story only), audit (read-only), demo-down"
+	@echo "             RUN_ID=demo selects the managed run, independent of make web"
+
+## setup: networked build from committed pins followed by offline checks and timings
+setup:
+	@$(MAKE) --no-print-directory base
+	@$(MAKE) --no-print-directory smoke
+	@$(MAKE) --no-print-directory images
+	@$(MAKE) --no-print-directory images-check
+	@$(MAKE) --no-print-directory bench
+
+RUN_ID ?= demo
+export RUN_ID
+demo demo-web demo-act1 demo-down audit test-stack:
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/run_demo.py $@
 
 ## lock: resolve and hash-pin Python dependencies (network; part of setup)
 lock:

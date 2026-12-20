@@ -107,12 +107,18 @@ def enabled_network(access: StackAccess, manifest: Dict, options: Optional[Stack
         if "hooks" in source_networks or not (document.get("NetworkSettings") or {}).get("Networks"):
             continue
         container = str(document.get("Name") or "").lstrip("/")
-        for target, address, port in listeners:
-            answer, error = exec_json(
-                access, container, snippets.NET, {"host": address, "port": port, "lookup": False}, timeout=5.0
-            )
-            if error or not isinstance(answer, dict):
-                return outcome(14, "hooks.enabled-network", NOT_RUN, "%s -> %s: %s" % (source, target, error), opts)
+        checks = [{"host": address, "port": port, "lookup": False} for _, address, port in listeners]
+        batch, error = exec_json(access, container, snippets.NET, {"checks": checks})
+        rows = batch.get("results") if isinstance(batch, dict) else None
+        if error or not isinstance(rows, list) or len(rows) != len(checks):
+            unavailable.append("%s: %s" % (source, error or "incomplete hook listener results"))
+            continue
+        for index, (target, address, port) in enumerate(listeners):
+            row = rows[index]
+            answer = row.get("answer") if isinstance(row, dict) and row.get("check") == checks[index] else None
+            if not isinstance(answer, dict) or not isinstance(answer.get("tcp"), bool):
+                unavailable.append("%s -> %s: invalid hook listener result" % (source, target))
+                continue
             checked += 1
             if answer.get("tcp"):
                 problems.append("%s outside hooks network reaches %s:%d on %s" % (source, address, port, target))

@@ -242,6 +242,7 @@ class ReceiptView:
     verified_block: str = ""
     interim: bool = False
     detail_lines: tuple[LabelledMoney, ...] = ()
+    awaiting_host: bool = False
 
 
 @dataclass(frozen=True)

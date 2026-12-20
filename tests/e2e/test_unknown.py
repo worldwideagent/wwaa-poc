@@ -12,10 +12,10 @@ from tests.e2e.flow import (
     story_act,
     submit_action,
 )
-from tests.e2e.stack_api import Act1Stack
+from tests.e2e.stack_api import RecordedStack
 
 
-def test_unknown_reconciles_without_redispatch(stack: Act1Stack) -> None:
+def test_unknown_reconciles_without_redispatch(stack: RecordedStack) -> None:
     """A lost acknowledgement leaves one operation and one pair of holds."""
     act = story_act("act1")
     approval = request_act1_mandate(stack.guest_app)

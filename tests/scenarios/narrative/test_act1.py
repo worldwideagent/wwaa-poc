@@ -8,6 +8,7 @@ import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import httpx
 import pytest
 from openstay_host import FixtureState, InMemoryHostDataPort
 from openstay_host import create_app as create_host_app
@@ -99,6 +100,43 @@ def test_standalone_host_publish_and_bond() -> None:
     assert world.host.get_listing().title == title
     assert world.host.get_listing().coarse_region == "lakes"
     assert world.host.draft_requests[-1][0].action_kind == "PUBLISH"
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_reads", "success"),
+    [("delayed", 2, True), ("waiting", 8, False), ("wrong-amount", 2, False)],
+)
+def test_quote_refreshes_only_while_waiting(monkeypatch, state, expected_reads, success) -> None:
+    """An eventually visible quote gets one acceptance. A stale or wrong quote gets none."""
+    monkeypatch.setattr("scenarios.narrative.browser.time.sleep", lambda _: None)
+    steps = [s for s in load_act1_steps() if s.step_id in {"guest-open-quote", "guest-accept-quote"}]
+    requests = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests.append((request.method, path))
+        if path == "/":
+            body = '<a href="/quote">See the quote</a>'
+        elif path == "/quote":
+            if state == "waiting" or len(requests) == 2:
+                body = "<p>Waiting for the host's quote</p>"
+            elif state == "wrong-amount":
+                body = "<p>Pinned quote Price 999.000000</p>"
+            else:
+                body = " ".join(steps[0].expectation)
+                body += '<form method="post" action="/accept"><button>Accept quote</button></form>'
+        else:
+            body = " ".join(steps[1].expectation)
+        return httpx.Response(200, text=f"<html><body>{body}</body></html>", headers={"Content-Type": "text/html"})
+
+    report = NarrativeRunner(_ORIGINS, steps=steps, transport=httpx.MockTransport(serve)).run()
+    assert report.ok is success
+    expected = [("GET", "/")] + [("GET", "/quote")] * expected_reads
+    if success:
+        expected.append(("POST", "/accept"))
+    else:
+        assert report.steps[-1].step == "guest-open-quote"
+    assert requests == expected
 
 
 def test_standalone_guest_book_reconcile_access_checkout_and_receipt() -> None:

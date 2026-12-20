@@ -1458,6 +1458,7 @@ class SdkLocalAgentPort:
             verified_block=verified,
             interim=final is None,
             detail_lines=tuple(detail),
+            awaiting_host=not settled and final is None,
         )
 
     def _story_amounts(
