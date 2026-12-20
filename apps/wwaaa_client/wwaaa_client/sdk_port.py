@@ -14,12 +14,12 @@ deadline is present.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import re
 import secrets
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -509,13 +509,13 @@ class NodeInbox:
                 return
 
 
-@dataclass
+@dataclasses.dataclass
 class _OfferBatch:
     """Read each pinned term once while rendering a single set of results."""
 
     revisions: dict[str, Any]
     events: tuple[AgentEvent, ...]
-    terms: dict[str, PinnedTermsResponse | None] = field(default_factory=dict)
+    terms: dict[str, PinnedTermsResponse | None] = dataclasses.field(default_factory=dict)
 
     def get_terms(self, client: AgentClient, cid: str) -> PinnedTermsResponse | None:
         if cid not in self.terms:

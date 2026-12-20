@@ -22,7 +22,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
-from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text, parse_digest_text, tag_for
+from wwaa_core.dst import (
+    FIXTURE_ASSET_EXPONENT,
+    FIXTURE_ASSET_ID,
+    digest,
+    digest_text,
+    parse_digest_text,
+    tag_for,
+)
 from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates import DEFAULT_DENIED_RIGHTS_ACTIONS
 from wwaa_core.types import SchemaError, record_digest, validate

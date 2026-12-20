@@ -7,8 +7,8 @@ from threading import Lock
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
-
 from wwaa_ledger.quorum import SigningProfile, verify_quorum
+
 from wwaa_services.bootstrap.genesis import load
 from wwaa_services.ledger_node.contract import SequencerClient
 

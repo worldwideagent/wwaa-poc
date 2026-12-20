@@ -4,7 +4,7 @@ from __future__ import annotations
 import hmac
 import os
 from collections import OrderedDict
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from threading import Lock
 from typing import Any
 

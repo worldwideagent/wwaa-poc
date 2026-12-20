@@ -18,6 +18,7 @@ from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
 from wwaa_ledger.checkpoint import verify_chain
 from wwaa_ledger.quorum import SigningProfile
+
 from wwaa_services.bootstrap.genesis import Genesis
 
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024

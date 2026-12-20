@@ -36,7 +36,7 @@ def test_phone_profile_publishes_only_the_three_matching_origins():
     assert relay["ports"] == [f"{ip}:{p}:{p}" for p in (9081, 9082, 9083)]
     assert len(routes(relay)) == 3
     apps = ("wwaaa-client-app", "openstay-host-app", "nomad-client-app")
-    for port, app, (bind, backend) in zip((9081, 9082, 9083), apps, routes(relay)):
+    for port, app, (bind, backend) in zip((9081, 9082, 9083), apps, routes(relay), strict=True):
         env = services[app]["environment"]
         assert bind == ("10.213.77.139", port)
         assert env["WWAA_PUBLIC_ORIGIN"] == f"http://{ip}:{port}"
