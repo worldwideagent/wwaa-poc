@@ -36,6 +36,9 @@ class Settings:
     mandate_duration_epochs: str = "168"
     # Optional inspector origin. Empty hides the block link.
     inspector_origin: str = ""
+    ollama_base_url: str = ""
+    ollama_model: str = ""
+    ollama_timeout: str = "45"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -62,6 +65,9 @@ class Settings:
             mandate_limit=limit or "600000000",
             mandate_duration_epochs=window or "168",
             inspector_origin=os.environ.get("WWAA_INSPECTOR_ORIGIN", "").strip(),
+            ollama_base_url=os.environ.get("OLLAMA_BASE_URL", "").strip(),
+            ollama_model=os.environ.get("OLLAMA_MODEL", "").strip(),
+            ollama_timeout=os.environ.get("OLLAMA_TIMEOUT_S", "45").strip(),
         )
 
     def node_label(self) -> str:

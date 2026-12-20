@@ -25,6 +25,7 @@ from starlette.staticfiles import StaticFiles
 from wwaaa_client.fixture import FixturePort
 from wwaaa_client.port import LocalAgentPort, PortConflict, RawDraftRejected
 from wwaaa_client.proposer import ScriptedProposer
+from wwaaa_client.proposer.live import LiveProposer, LiveProposerNotEnabled
 from wwaaa_client.sdk_port import MISSING_CONFIG, DraftStatusUnknown, NodeAccessError, SdkLocalAgentPort
 from wwaaa_client.settings import Settings
 from wwaaa_client.web import account, browse, journey
@@ -94,7 +95,12 @@ def create_app(port: LocalAgentPort, settings: Settings | None = None) -> FastAP
     )
     app.state.port = port
     app.state.settings = chosen
-    app.state.proposer = ScriptedProposer()
+    if chosen.ollama_base_url:
+        if not chosen.node_url or not chosen.app_token:
+            raise LiveProposerNotEnabled("The live proposer requires a node-connected guest app.")
+        app.state.proposer = LiveProposer(chosen.ollama_base_url, chosen.ollama_model, chosen.ollama_timeout)
+    else:
+        app.state.proposer = ScriptedProposer()
     app.state.csrf_token = secrets.token_urlsafe(32)
     app.state.inbox = getattr(port, "inbox", None)
 

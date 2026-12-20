@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block body %}
 <h1>Agent</h1>
-<p class="lede">Scripted proposer (simulates an injected model). Not an AI.</p>
+{% if not live_model %}<p class="lede">Scripted proposer (simulates an injected model). Not an AI.</p>{% endif %}
 {% if standalone %}
   <section class="card catalogue-card" aria-labelledby="catalogue-title">
     <h2 id="catalogue-title">Scripted gate cases</h2>

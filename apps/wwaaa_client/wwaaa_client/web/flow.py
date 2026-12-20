@@ -30,7 +30,7 @@ def port_of(request: Request) -> LocalAgentPort:
 
 
 def proposer_of(request: Request) -> Proposer:
-    """The proposer bound to this process. The screens use the scripted one."""
+    """The configured proposer. Only a manually selected profile uses a model."""
     return request.app.state.proposer
 
 

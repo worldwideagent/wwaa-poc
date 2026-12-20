@@ -350,7 +350,8 @@ def checkout_post(request: Request, operation_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Checkout", f"No draft was submitted. {detail}")
-    observed = submit_prepared(port, pin_quote_refs(result.draft, quote), key)
+    draft = result.draft if result.mode == "live" else pin_quote_refs(result.draft, quote)
+    observed = submit_prepared(port, draft, key)
     if not valid_id(observed.operation_id):
         return _missing(request, "Checkout", "The node returned an operation id this app will not open.")
     return redirect_local(f"/receipts/{operation.operation_id}?checkout={observed.operation_id}")

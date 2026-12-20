@@ -36,7 +36,7 @@
       <p class="total">Total to be locked <span data-wwaa-amount="{{ quote.total_to_lock.display }}" data-wwaa-node-route="{{ quote.total_to_lock.route }}" data-wwaa-node-pointer="{{ quote.total_to_lock.pointer }}">{{ quote.total_to_lock.display }}</span></p>
     </div>
   </article>
-  <p class="meta">Scripted proposer (simulates an injected model). Not an AI.</p>
+  {% if not live_model %}<p class="meta">Scripted proposer (simulates an injected model). Not an AI.</p>{% endif %}
   {% if operation %}
     {% include "operation_panel.html" %}
   {% endif %}

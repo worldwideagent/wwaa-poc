@@ -76,7 +76,7 @@ def search_post(request: Request) -> Response:
         raise ClientError(409, "Search", "Request a mandate first")
     result = proposer_of(request).propose(Goal("discover", chosen), ())
     if result.draft is None:
-        return _search_page(request, region=chosen, cards=[], error="No draft was submitted.")
+        return _search_page(request, region=chosen, cards=[], error=f"No draft was submitted. {result.error or ''}".strip())
     if principal.recipients:
         for recipient in principal.recipients:
             submit_prepared(port, _with_recipient(result.draft, recipient), f"{key}:{recipient}")
@@ -159,7 +159,8 @@ def accept_quote(request: Request, offer_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Agent", f"No draft was submitted. {detail}")
-    operation = submit_prepared(port, pin_quote_refs(result.draft, quote), key)
+    draft = result.draft if result.mode == "live" else pin_quote_refs(result.draft, quote)
+    operation = submit_prepared(port, draft, key)
     if not valid_id(operation.operation_id):
         return _missing(request, "Agent", "The node returned an operation id this app will not open.")
     return redirect_local(f"/quotes/{offer_id}?accept={operation.operation_id}")
@@ -191,7 +192,8 @@ def book(request: Request, offer_id: str) -> Response:
     if result.draft is None:
         detail = result.error or "missing"
         return _missing(request, "Agent", f"No draft was submitted. {detail}")
-    operation = submit_prepared(port, pin_quote_refs(result.draft, quote), key)
+    draft = result.draft if result.mode == "live" else pin_quote_refs(result.draft, quote)
+    operation = submit_prepared(port, draft, key)
     if not valid_id(operation.operation_id):
         return _missing(request, "Agent", "The node returned an operation id this app will not open.")
     return redirect_local(f"/agent?op={operation.operation_id}")

@@ -22,6 +22,9 @@
         <p class="banner" role="status">standalone</p>
       {% endif %}
     </header>
+    {% if live_model %}
+      <p class="live-model" role="status"><strong>LIVE MODEL {{ live_model }}</strong><br>Search goals, listing text and quote summaries go to this model on your Mac.</p>
+    {% endif %}
     <main id="content">
       {% block body %}{% endblock %}
     </main>

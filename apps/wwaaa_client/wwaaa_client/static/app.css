@@ -595,3 +595,17 @@ pre {
     font-size: 0.875rem;
   }
 }
+
+.live-model {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: 0;
+  padding: .6rem 1rem;
+  background: #ffebbd;
+  border-bottom: 1px solid #bf861a;
+  color: #492a02;
+  font-size: .9rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}

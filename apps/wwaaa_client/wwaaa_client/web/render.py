@@ -169,6 +169,7 @@ def render_page(
     # The banner is the fixture mode. Any configured node URL or token is node mode.
     payload["standalone"] = settings.node_url == "" and settings.app_token == ""
     payload["node_label"] = settings.node_label()
+    payload["live_model"] = settings.ollama_model if settings.ollama_base_url else ""
     payload["section"] = _section(request.url.path)
     html = ENV.get_template(template).render(**payload)
     return HTMLResponse(html, status_code=status_code, headers=headers)
