@@ -134,9 +134,7 @@ class Books:
     def post_pair(self, account_ref: str, amount: int) -> None:
         """Post equal debit and credit on one account. Booked and ref do not change.
 
-        ``HOLD_FREEZE_SLICE`` is a posting operation in the frozen registry, but
-        ``vouch.holds.freeze_slice`` moves no value (appendix V.6). The pair keeps
-        the transaction balanced without re-anchoring the hold.
+        Reproduce legacy ``HOLD_FREEZE_SLICE`` rows without re-anchoring the hold.
         """
         if amount <= 0:
             raise JournalError("a freeze pair needs a positive amount")

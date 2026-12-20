@@ -677,6 +677,7 @@ def sign_cold_policy_update(
         keyset_commitment=keyset_commitment,
         payload_type=record_type,
         payload=body,
+        writer_fence=body.get("writer_fence"),
         purpose=SignPurpose.POLICY_UPDATE.value,
     )
     binding_kind = "CLIENT_REBIND" if record_type == "client.rebind" else "EPOCH_BUMP"
@@ -717,6 +718,8 @@ def register_account_mandate(
     max_amount: int = 2_000_000_000,
     mandate_id: str = "mandate-default-1",
     operation_id: str = "op-reg-mandate-default-1",
+    budget_authority_id: str | None = None,
+    allowed_actions: list[str] | None = None,
     expires_at: int = 10_000,
     wait_ms: int = 0,
 ) -> str:
@@ -736,7 +739,10 @@ def register_account_mandate(
             "delegate_key_id": delegate_kid,
             "audience": payee_id,
             "policy_digest": st.policy_state["active_policy_root"],
-            "allowed_actions": [ActionKind.PAY_HOLD.value, ActionKind.OBSERVE.value],
+            "allowed_actions": (
+                [ActionKind.PAY_HOLD.value, ActionKind.OBSERVE.value]
+                if allowed_actions is None else allowed_actions
+            ),
             "recipient_rules": [payee_id],
             "purpose_rules": ["poc:commerce"],
             "data_scope": ["poc:summary"],
@@ -746,7 +752,7 @@ def register_account_mandate(
             "per_asset_limits": [{"asset_id": FIXTURE_ASSET_ID, "max_amount": str(max_amount)}],
             "fee_limits": [{"asset_id": FIXTURE_ASSET_ID, "max_amount": "50000000"}],
             "budget_window_and_refund_rule": {"window_epochs": "168", "refund_rule_digest": None},
-            "budget_authority_id": f"budget-{account_id}-{mandate_id}",
+            "budget_authority_id": budget_authority_id or f"budget-{account_id}-{mandate_id}",
             "challenge_policy": None,
             "expires_at": str(expires_at),
             "status_reference": st.checkpoint_digest,
@@ -771,6 +777,7 @@ def register_account_mandate(
         keyset_commitment=st.policy_state["keyset_commitment"],
         payload_type="auth.mandate",
         payload=mandate_body,
+        writer_fence=st.active_writer_fence,
         purpose=SignPurpose.ROOT_MANDATE.value,
     )
     code = f"CODE-{secrets.token_hex(6).upper()}"

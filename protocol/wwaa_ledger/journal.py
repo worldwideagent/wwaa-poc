@@ -628,6 +628,10 @@ class Journal:
         kinds: dict[str, str] = {}
         for operation in self.operations():
             rows = self.postings_for(operation.tx_id)
+            # A slice freeze is a state change. Existing balanced pairs still
+            # go through the double-entry checks below during replay.
+            if operation.op == "HOLD_FREEZE_SLICE" and not rows:
+                continue
             if operation.op in _ZERO_POSTING:
                 if rows:
                     raise JournalError(f"{operation.tx_id} is a zero-posting operation with postings")

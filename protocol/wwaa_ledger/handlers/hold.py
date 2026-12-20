@@ -4,9 +4,8 @@ Every amount comes from ``wwaa_core.vouch``. The journal does not recompute
 carry, decay, or the fee offset. Holds and liens are re-anchored only inside
 a payout or a terminal operation (plan departure from SYS-009, pp. 158-159).
 
-``HOLD_FREEZE_SLICE`` moves no value (appendix V.6). The frozen registry still
-requires postings, so the handler emits an equal debit and credit on the hold
-account. That pair is a PoC accommodation.
+``HOLD_FREEZE_SLICE`` moves no value (appendix V.6). Earlier blocks used a
+balanced pair on the hold account. New freezes carry no postings.
 
 The fee split is part of the settlement transaction. Weights travel in the
 supplement because the frozen payload names one payee and one amount.
@@ -736,7 +735,7 @@ def apply_refund(payload: Mapping[str, Any]) -> Effect:
 
 
 def apply_freeze(payload: Mapping[str, Any]) -> Effect:
-    """Flag a slice. Booked and ref do not move; the posting pair nets to zero."""
+    """Flag a slice without moving the booked amount or its reference epoch."""
     current = frame()
     books = current.books
     row = _load(current.journal, str(payload["hold_id"]))
@@ -750,7 +749,8 @@ def apply_freeze(payload: Mapping[str, Any]) -> Effect:
         updated = freeze_slice(_as_hold(row), amount)
     except ValueError as exc:
         raise JournalError(str(exc)) from exc
-    books.post_pair(row.hold_account, amount)
+    if current.legacy_freeze_pair:
+        books.post_pair(row.hold_account, amount)
     draft = HoldDraft(
         hold_id=row.hold_id,
         asset_id=row.asset_id,

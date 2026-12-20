@@ -77,6 +77,7 @@ def _seed_funded_hold_with_full_freeze(
         {"bond_account": "bond_free:alex", "default_action": default_action},
     )
     _assert_postings_conserve(r_o.postings)
+    before = script.journal.account(f"hold:{hold_id}")
     r_f = script.apply(
         "HOLD_FREEZE_SLICE",
         {
@@ -87,7 +88,9 @@ def _seed_funded_hold_with_full_freeze(
             "amount": amount(principal),
         },
     )
-    _assert_postings_conserve(r_f.postings)
+    assert not r_f.postings
+    assert script.journal.account(f"hold:{hold_id}") == before
+    script.journal.verify_conservation()
     return script
 
 

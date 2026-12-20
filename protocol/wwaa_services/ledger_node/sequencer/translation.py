@@ -41,7 +41,7 @@ from wwaa_core.canonical import (
     parse_hex,
     parse_index,
 )
-from wwaa_core.crypto_pq import SIG_SUITES
+from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128F
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import digest, digest_text, parse_digest_text, tag_for
@@ -62,9 +62,11 @@ from wwaa_core.wwap import (
     verify_envelope,
 )
 from wwaa_ledger.apply import ApplyResult
+from wwaa_ledger.apply import apply as apply_operation
 from wwaa_ledger.checkpoint import canonical_leaf_bytes
 from wwaa_ledger.evidence import verify_equivocation_evidence
 from wwaa_ledger.handlers.books import kind_of
+from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_ledger.sql.effects import HoldDraft
@@ -1557,19 +1559,16 @@ def _verify_inbound_wwap_envelope(
             authenticated=False,
         )
     active_fence = meta.writer_fences.get(account_id)
-    if active_fence is not None and ctx["validity_and_fence"]["writer_fence"] != active_fence:
-        raise TranslationRejected(
-            ReasonCode.WRITER_FENCED,
-            "envelope writer_fence does not match active writer fence",
-            authenticated=False,
-        )
+    fenced = active_fence is not None and ctx["validity_and_fence"]["writer_fence"] != active_fence
 
+    # Check the attested epoch and delegate before the writer fence (Act 4 RT3).
+    # A fenced envelope may never consume a nonce, even with a valid signature.
     border = verify_envelope(
         validated_env,
         snapshot=snapshot,
         audience=genesis.ledger.issuer,
         ledger_epoch=journal.clock(),
-        nonce_store=meta.nonce_store() if record_nonce else MemoryNonceStore(),
+        nonce_store=meta.nonce_store() if record_nonce and not fenced else MemoryNonceStore(),
     )
     if border.decision is Decision.INDETERMINATE:
         raise TranslationIndeterminate(
@@ -1580,6 +1579,12 @@ def _verify_inbound_wwap_envelope(
         raise TranslationRejected(
             _reason_from_border(border.reason_code),
             f"envelope rejected by border check: {border.reason_code}",
+            authenticated=False,
+        )
+    if fenced:
+        raise TranslationRejected(
+            ReasonCode.WRITER_FENCED,
+            "envelope writer_fence does not match active writer fence",
             authenticated=False,
         )
     return border.envelope, ctx, account_id
@@ -1692,6 +1697,8 @@ def _verify_cosigned_observation(
                 ReasonCode.WRITER_FENCED,
                 f"co-signer {acct_id!r} writer_fence does not match active writer fence",
             )
+        if ctx["keyset_commitment"] != ps["keyset_commitment"]:
+            raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "co-signer keyset commitment mismatch")
         if kid not in ks["delegate_key_ids"] or kid not in acct_keys:
             raise TranslationRejected(
                 ReasonCode.KEY_NOT_IN_KEYSET,
@@ -1881,8 +1888,13 @@ def _verify_mandate_registration(
             "mandate signed under stale policy epoch",
             authenticated=False,
         )
+    if ctx["keyset_commitment"] != ps["keyset_commitment"]:
+        raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "mandate keyset commitment mismatch")
     epoch = journal.clock()
     win = ctx["validity_and_fence"]
+    active_fence = meta.writer_fences.get(account_id)
+    if active_fence is not None and win["writer_fence"] != active_fence:
+        raise TranslationRejected(ReasonCode.WRITER_FENCED, "mandate writer_fence mismatch")
     if epoch < parse_index(win["not_before"]):
         raise TranslationRejected(
             ReasonCode.NOT_YET_VALID,
@@ -1990,14 +2002,14 @@ def _plan_dispute_disposition(
             authenticated=False,
         )
     for block in blocks:
-        blk_op_id = str(block["ctx"]["operation_id"])
-        validate_caller_operation_id(blk_op_id)
-        if operation_id is not None and blk_op_id != operation_id:
-            raise TranslationRejected(
-                ReasonCode.OPERATION_ID_MISMATCH,
-                f"disposition signature operation_id {blk_op_id!r} does not match wrapper {operation_id!r}",
-                authenticated=False,
-            )
+        validate_caller_operation_id(str(block["ctx"]["operation_id"]))
+    # Each participant independently signs its own proposal id over the same disposition.
+    if operation_id is not None and blocks[-1]["ctx"]["operation_id"] != operation_id:
+        raise TranslationRejected(
+            ReasonCode.OPERATION_ID_MISMATCH,
+            "final disposition signature operation_id does not match wrapper",
+            authenticated=False,
+        )
     payload = validate("dispute.disposition", dict(env["payload"]))
     hold_id = str(payload["hold_id"])
     hold_row = journal.hold(hold_id)
@@ -2018,6 +2030,14 @@ def _plan_dispute_disposition(
             ReasonCode.UNTYPED_PROPOSAL,
             "disposition held_amount does not match frozen slice",
         )
+    if derive_line_id("slice", str(payload["case_id"])) != hold_row.slice_id:
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, "disposition does not identify the frozen case")
+    if {payload["claimant_authority_id"], payload["respondent_authority_id"]} != {
+        pinned.payer_id, pinned.payee_id
+    }:
+        raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "disposition parties differ from the hold")
+    if any(payload[field] != pinned.terms[field] for field in ("asset_id", "exponent")):
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, "disposition asset differs from the hold")
     if parse_amount(payload["case_cost"]) != 0:
         raise TranslationRejected(
             ReasonCode.UNTYPED_PROPOSAL,
@@ -2031,7 +2051,6 @@ def _plan_dispute_disposition(
 
     for block in blocks:
         ctx = block["ctx"]
-        validate_caller_operation_id(str(ctx["operation_id"]))
         acct_id = str(ctx["account_id"])
         kid = str(block["key_id"])
         if ctx["execution_domain_digest"] != genesis.ledger.execution_domain_digest:
@@ -2061,6 +2080,8 @@ def _plan_dispute_disposition(
         active_fence = meta.writer_fences.get(acct_id)
         if active_fence is not None and win["writer_fence"] != active_fence:
             raise TranslationRejected(ReasonCode.WRITER_FENCED, "disposition writer_fence mismatch")
+        if ctx["keyset_commitment"] != ps["keyset_commitment"]:
+            raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "disposition keyset commitment mismatch")
         if kid not in ks["delegate_key_ids"] or kid not in acct_keys:
             raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "disposition key not in keyset")
         key_rec = acct_keys[kid]
@@ -2409,6 +2430,31 @@ def _register_rights_record(
 def _mandate_storage_key(account_id: str, mandate_digest: str) -> str:
     """Account-scoped storage key for registered mandates (Ruling 18 R4)."""
     return f"{account_id}:{mandate_digest}"
+
+
+def _budget_mandate_digest(
+    meta: ReplicaMetadata, journal: Journal, account_id: str, mandate_digest: str,
+) -> str:
+    """Keep the original account-scoped budget when a writer reissues its mandate.
+
+    A new key requires a new mandate and digest. A signed continuation of the
+    same budget authority still spends from the original row, including amounts
+    locked in earlier holds. Never select a budget by an unscoped label.
+    """
+    if meta.writer_fences.get(account_id) is None:
+        return mandate_digest
+    current = meta.registered_mandates[_mandate_storage_key(account_id, mandate_digest)]
+    anchors = set()
+    for registered in meta.registered_mandates.values():
+        if (registered["principal_id"] != account_id
+                or registered["budget_authority_id"] != current["budget_authority_id"]):
+            continue
+        candidate = digest_text(record_digest("auth.mandate", registered))
+        if journal.budget_for(account_id, candidate) is not None:
+            anchors.add(candidate)
+    if len(anchors) > 1:
+        raise TranslationRejected(ReasonCode.BUDGET_EXCEEDED, "ambiguous prior budget for reissued mandate")
+    return next(iter(anchors), mandate_digest)
 
 
 def _verify_mandate_for_terms(
@@ -2825,10 +2871,11 @@ def verify_and_plan_envelope(
         meta.registered_mandates[_mandate_storage_key(principal_id, mandate_digest)] = copy.deepcopy(
             mandate
         )
+        budget_digest = _budget_mandate_digest(meta, journal, principal_id, mandate_digest)
         for lim in mandate.get("per_asset_limits", []):
             journal.register_budget(
                 principal_id,
-                mandate_digest,
+                budget_digest,
                 str(lim["asset_id"]),
                 parse_amount(lim["max_amount"]),
             )
@@ -3002,7 +3049,8 @@ def _dispatch_authenticated_envelope(
             total_fee = sum(parse_amount(f["amount"]) for f in payload["fees"]) + fee_bearing * total_dep_fee
             if len(fee_limits) != 1 or total_fee > fee_limits[0]:
                 raise TranslationRejected(ReasonCode.FEE_LIMIT_EXCEEDED, "fees exceed the mandate fee limit")
-        journal.register_budget(signer_id, mandate_digest, str(payload["asset_id"]), asset_cap)
+        budget_digest = _budget_mandate_digest(meta, journal, signer_id, mandate_digest)
+        journal.register_budget(signer_id, budget_digest, str(payload["asset_id"]), asset_cap)
 
         term_cid = digest_text(record_digest("terms", payload))
         dispatch_digest = digest_text(record_digest("wwap.envelope", validated_env))
@@ -3039,7 +3087,7 @@ def _dispatch_authenticated_envelope(
                     "schema": "wwaa-poc/ledger.supplement.hold_open/1",
                     "bond_account": bond_account,
                     "default_action": default_action,
-                    "budget_authority_id": mandate_digest,
+                    "budget_authority_id": budget_digest,
                 },
             )
             tx_id = derive_caller_tx_id(signer_id, "hold_open", operation_id, hid)
@@ -3562,6 +3610,12 @@ def _plan_dispute_freeze(
             ReasonCode.PRINCIPAL_MISMATCH,
             "dispute freeze claimant_authority_id must match signer",
         )
+    if {signer_id, payload["respondent_authority_id"]} != {pinned.payer_id, pinned.payee_id}:
+        raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "dispute respondent is not the counterparty")
+    if any(payload[field] != pinned.terms[field] for field in ("asset_id", "exponent")):
+        raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, "dispute asset differs from the hold")
+    if parse_index(payload["opened_at"]) > journal.clock():
+        raise TranslationRejected(ReasonCode.NOT_YET_VALID, "dispute opening time is in the future")
     # Ruling 20 (S4): on a settleable line whose rights fee has not yet been charged, refuse a
     # partial freeze that would leave less than the line's pinned fee undisputed.
     hold_line = _hold_line_for(pinned, hold_id)
@@ -3879,6 +3933,21 @@ def verify_and_plan_policy_update(
             ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
             f"expected policy epoch {expected_epoch}, current is {current_epoch}",
         )
+    if parse_index(ctx["policy_epoch"]) != current_epoch:
+        raise TranslationRejected(ReasonCode.POLICY_EPOCH_CAS_CONFLICT, "cold signer policy epoch is stale")
+    if ctx["keyset_commitment"] != cur_ps["keyset_commitment"]:
+        raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "cold signer keyset commitment mismatch")
+    if ctx["authority_id"] != account_id:
+        raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "cold signer authority mismatch")
+    effects = validated_body.get("unresolved_effects_digest")
+    effects_field = {}
+    if effects is not None:
+        if effects != unresolved_effects_digest(journal):
+            raise TranslationRejected(
+                ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
+                "unresolved holds have changed since the owner approved the update",
+            )
+        effects_field["unresolved_effects_digest"] = effects
 
     stored_journal_policy = journal.policy(account_id)
     stored_update_digest = (
@@ -3967,27 +4036,42 @@ def verify_and_plan_policy_update(
                 )
             resolved_ks = copy.deepcopy(cur_ks)
         active_policy_root = str(validated_body["active_policy_root"])
-        journal_policy_body = validate(
-            "auth.policy_update",
-            {
-                "schema": "wwaa-poc/auth.policy_update/1",
-                "account_id": account_id,
-                "expected_policy_epoch": validated_body["expected_policy_epoch"],
-                "policy_epoch": validated_body["policy_epoch"],
-                "active_policy_root": active_policy_root,
-                "predecessor_update_digest": stored_update_digest,
-                "keyset_commitment": target_kset_commit,
-            },
-        )
     else:
-        # client.rebind (Ruling 12, finding 19): changes ONLY delegate key and writer_fence;
-        # refuse any unsigned caller new_keyset and always construct the keyset inside the ledger.
+        # Ruling 12: never take a keyset from the submitter. A delegate-only rebind
+        # leaves the KEM and adjudicator unchanged. For a signed target KEM, all
+        # three hot keys must come from the same standby runtime in genesis.
         if new_keyset is not None:
             raise TranslationRejected(
                 ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
                 "client.rebind does not accept an unsigned caller new_keyset",
             )
         new_del_kid = str(validated_body["new_delegate_key_id"])
+        updated_fence = str(validated_body["writer_fence"])
+        target_kem = validated_body.get("target_kem_key_id")
+        if (target_kem is not None or effects is not None or win["writer_fence"] is not None) and (
+            win["writer_fence"] != updated_fence
+        ):
+            raise TranslationRejected(ReasonCode.WRITER_FENCED, "rebind context and body fences differ")
+        if updated_fence == meta.writer_fences.get(account_id):
+            raise TranslationRejected(ReasonCode.WRITER_FENCED, "rebind must install a new writer fence")
+        if any(new_del_kid in enrolled for enrolled in meta.account_keys.values()):
+            raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "rebind key is already enrolled")
+        targets = [
+            rt for rt in genesis.runtimes.values() if rt.is_standby and rt.delegate_key_id == new_del_kid
+        ]
+        standby = targets[0] if len(targets) == 1 else None
+        if new_del_kid in runtime_keys and standby is None:
+            raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "rebind requires a standby delegate")
+        adjudicators = list(cur_ks["adjudicator_key_ids"])
+        updated_bindings = {account_id: [new_del_kid], f"delegate-{account_id}": [new_del_kid]}
+        if target_kem is not None:
+            if standby is None or standby.kem_key.key_id != target_kem:
+                raise TranslationRejected(
+                    ReasonCode.KEY_NOT_IN_KEYSET, "rebind delegate and KEM must identify one standby runtime"
+                )
+            adjudicators = [standby.adjudicator_key.key_id]
+            for binding in (standby.runtime_id, f"delegate-{standby.runtime_id}", standby.node_id):
+                updated_bindings[binding] = [new_del_kid]
         if new_del_kid not in merged_keys:
             if new_del_kid in runtime_keys:
                 merged_keys[new_del_kid] = runtime_keys[new_del_kid]
@@ -3996,6 +4080,8 @@ def verify_and_plan_policy_update(
                     ReasonCode.KEY_NOT_IN_KEYSET,
                     f"rebind new_delegate_key_id {new_del_kid} not found in new_keys or genesis",
                 )
+        if merged_keys[new_del_kid]["suite_id"] != SUITE_SLH_DSA_128F:
+            raise TranslationRejected(ReasonCode.KEY_NOT_IN_KEYSET, "rebind requires a delegate signing key")
         resolved_ks = validate(
             "keyset",
             {
@@ -4003,32 +4089,32 @@ def verify_and_plan_policy_update(
                 "account_id": account_id,
                 "policy_epoch": validated_body["policy_epoch"],
                 "delegate_key_ids": [new_del_kid],
-                "adjudicator_key_ids": list(cur_ks["adjudicator_key_ids"]),
-                "kem_key_id": cur_ks["kem_key_id"],
+                "adjudicator_key_ids": adjudicators,
+                "kem_key_id": target_kem or cur_ks["kem_key_id"],
                 "cold_root_key_id": cold_kid,
             },
         )
         target_kset_commit = digest_text(record_digest("keyset", resolved_ks))
-        updated_fence = str(validated_body["writer_fence"])
-        updated_bindings = {account_id: [new_del_kid], f"delegate-{account_id}": [new_del_kid]}
         active_policy_root = digest_text(
             digest(
                 tag_for("client.rebind"),
                 dumps({"rebind_digest": body_digest, "keyset_commitment": target_kset_commit}),
             )
         )
-        journal_policy_body = validate(
-            "auth.policy_update",
-            {
-                "schema": "wwaa-poc/auth.policy_update/1",
-                "account_id": account_id,
-                "expected_policy_epoch": validated_body["expected_policy_epoch"],
-                "policy_epoch": validated_body["policy_epoch"],
-                "active_policy_root": active_policy_root,
-                "predecessor_update_digest": stored_update_digest,
-                "keyset_commitment": target_kset_commit,
-            },
-        )
+
+    journal_policy_body = validate(
+        "auth.policy_update",
+        {
+            "schema": "wwaa-poc/auth.policy_update/1",
+            "account_id": account_id,
+            "expected_policy_epoch": validated_body["expected_policy_epoch"],
+            "policy_epoch": validated_body["policy_epoch"],
+            "active_policy_root": active_policy_root,
+            "predecessor_update_digest": stored_update_digest,
+            "keyset_commitment": target_kset_commit,
+            **effects_field,
+        },
+    )
 
     # Ensure every key referenced by resolved_ks is present in merged_keys.
     referenced_kids = (
@@ -4055,6 +4141,7 @@ def verify_and_plan_policy_update(
         {
             "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.POLICY_UPDATE]}/1",
             "policy_update_digest": j_upd_digest,
+            **effects_field,
         },
     )
     tx_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.POLICY_UPDATE], tx_payload))
@@ -4081,6 +4168,7 @@ def verify_and_plan_policy_update(
             "schema": "wwaa-poc/ledger.supplement.policy_update/1",
             "policy_update": journal_policy_body,
             "checkpoint_digest": checkpoint_anchor,
+            **effects_field,
         },
     )
 
@@ -4476,7 +4564,14 @@ def _apply_and_verify_txs(
                 f"tx principal_id mismatch for {prop['tx_id']}",
             )
         try:
-            result = journal.apply(item.tx_header, item.payload, item.supplement)
+            if item.tx_header["op"] == LedgerOp.HOLD_FREEZE_SLICE.value and prop.get("postings"):
+                # Old proposals used an empty input header and produced a balanced
+                # pair. Recreate the original input digest and both postings.
+                result = apply_operation(
+                    journal, item.tx_header, item.payload, item.supplement, legacy_freeze_pair=True,
+                )
+            else:
+                result = journal.apply(item.tx_header, item.payload, item.supplement)
         except JournalError as exc:
             reason = exc.reason if exc.reason is not None else ReasonCode.EFFECT_UNKNOWN
             raise TranslationRejected(reason, str(exc)) from exc

@@ -48,6 +48,7 @@ from wwaa_ledger.checkpoint import (
     canonical_leaf_bytes,
     finalize_checkpoint,
 )
+from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import ClockRejected, JournalError
 from wwaa_ledger.quorum import QuorumError, checkpoint_slot_id, verify_validator_vote
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, LedgerOp, is_exempt
@@ -104,6 +105,7 @@ from wwaa_services.ledger_node.sequencer.translation import (
     ReplicaMetadata,
     TranslationIndeterminate,
     TranslationRejected,
+    _budget_mandate_digest,
     apply_policy_plan_metadata,
     build_wire_tx,
     clone_journal_in_memory,
@@ -974,7 +976,7 @@ class SequencerService:
                             for lim in m_rec.get("per_asset_limits", []):
                                 commit_journal.register_budget(
                                     acct_id,
-                                    m_digest,
+                                    _budget_mandate_digest(new_meta, commit_journal, acct_id, m_digest),
                                     str(lim["asset_id"]),
                                     parse_amount(lim["max_amount"]),
                                 )
@@ -1995,18 +1997,7 @@ class SequencerService:
                             "tx": wire,
                         }
                     )
-                    unresolved = digest_text(
-                        digest(
-                            tag_for("ledger.transaction"),
-                            dumps(
-                                [
-                                    h.hold_id
-                                    for h in staged_journal.holds()
-                                    if h.status == "open"
-                                ]
-                            ),
-                        )
-                    )
+                    unresolved = unresolved_effects_digest(staged_journal)
                     block_policy_items.append(
                         {
                             "account_id": pol_plan.account_id,
@@ -2436,18 +2427,17 @@ class SequencerService:
             # touching the operation store so a mismatched request can never poison or collide.
             # Ruling 20 (S7): cold-root-signed auth.mandate is submitted by the owner's node
             # under its own registration op id and keyed by record digest, so it is exempt.
+            # Each party proposes a disposition independently. The final signer submits it.
             if (len(raw_att) == 1 and raw_type != "auth.mandate") or raw_type == "dispute.disposition":
-                for sig_blk in raw_att:
-                    if isinstance(sig_blk, Mapping):
-                        blk_ctx = sig_blk.get("ctx")
-                        if isinstance(blk_ctx, Mapping) and "operation_id" in blk_ctx:
-                            if str(blk_ctx["operation_id"]) != body.operation_id:
-                                return LedgerOpResponse(
-                                    operation_id=body.operation_id,
-                                    status="REJECTED",
-                                    reason_codes=[ReasonCode.OPERATION_ID_MISMATCH],
-                                    replayed=False,
-                                )
+                final = raw_att[-1]
+                ctx = final.get("ctx") if isinstance(final, Mapping) else None
+                if isinstance(ctx, Mapping) and str(ctx.get("operation_id")) != body.operation_id:
+                    return LedgerOpResponse(
+                        operation_id=body.operation_id,
+                        status="REJECTED",
+                        reason_codes=[ReasonCode.OPERATION_ID_MISMATCH],
+                        replayed=False,
+                    )
 
         for sig_blk in _evidence_sig_blocks(body.evidence):
             blk_ctx = sig_blk.get("ctx")
