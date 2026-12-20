@@ -95,7 +95,8 @@ def check_rows(journal, ledger, expected_index):
                 "journal index transaction mismatch")
 
 
-def replay(data, genesis, sizes):
+def replay_chain(data, genesis, sizes, check_history):
+    """Replay every block before checking the requested scenario's final state."""
     ledger = data["ledger-sequencer"]
     require(ledger["blocks"] and not ledger["pending"], "missing chain or pending proposal")
     blocks = [json.loads(row[2]) for row in ledger["blocks"]]
@@ -137,10 +138,17 @@ def replay(data, genesis, sizes):
             index.extend((height, tx) for tx in txs)
             envelopes.extend(proposal.envelopes)
         check_rows(journal, ledger, index)
+        check_history(journal, meta, index, envelopes)
+    return votes, envelopes
+
+
+def replay(data, genesis, sizes):
+    def check_act1(journal, meta, index, envelopes):
         counts = Counter(tx["op"] for _, tx in index)
         require(journal.clock() == 96 and counts["HOLD_OPEN"] == 2 and counts["HOLD_SETTLE"] == 1
                 and counts["HOLD_RELEASE"] == 1, "expected one completed Act 1")
-    return votes, envelopes
+
+    return replay_chain(data, genesis, sizes, check_act1)
 
 
 def log_entries(raw):
