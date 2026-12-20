@@ -141,8 +141,8 @@ class StatusTracker:
         self._cached_checkpoint_digest = verified_cp.body_digest
         if account_id == self._engine.account_id:
             self._engine.store.set_meta("policy_epoch", str(resp.policy_state["policy_epoch"]))
-            if resp.active_writer_fence is not None:
-                self._engine.store.set_meta("writer_fence", resp.active_writer_fence)
+            # The local writer marker comes only from a verified import.
+            # Reading a peer's new epoch must never enroll this process.
         return resp
 
     def get_account_status(
@@ -188,7 +188,9 @@ class StatusTracker:
             policy_state=raw_state.policy_state,
             keyset=raw_state.keyset,
             keys=raw_state.keys,
-            delegate_bindings=self._engine.genesis.delegate_keys_by_label(self._engine.account_id),
+            delegate_bindings=(raw_state.delegate_bindings if raw_state.active_writer_fence
+                               else self._engine.genesis.delegate_keys_by_label(self._engine.account_id)),
+            active_writer_fence=raw_state.active_writer_fence,
         )
         if self.is_follower_paused:
             raw_obs = self._engine.store.get_meta("paused_observed_epoch")
