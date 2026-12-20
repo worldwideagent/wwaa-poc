@@ -809,7 +809,7 @@
       }
     },
     "nomad-verify2": {
-      "image": "wwaa-poc/stub:local",
+      "image": "wwaa-poc/verify2:local",
       "labels": {
         "wwaa.gid": "10022",
         "wwaa.intended-image": "wwaa-poc/verify2:local",
@@ -829,7 +829,7 @@
       "init": true,
       "pull_policy": "never",
       "restart": "no",
-      "mem_limit": "128m",
+      "mem_limit": "256m",
       "pids_limit": 64,
       "cpus": "0.5",
       "stop_grace_period": "2s",
@@ -842,8 +842,6 @@
         "PYTHONDONTWRITEBYTECODE": "1",
         "SQLITE_TMPDIR": "/tmp",
         "WWAA_HEALTH": "unix:/run/wwaa-verify2/verify2.sock",
-        "WWAA_LISTEN": "unix:/run/wwaa-verify2/verify2.sock",
-        "WWAA_PEER_UID": "10002",
         "WWAA_SERVICE": "nomad-verify2",
         "WWAA_UID": "10007"
       },
@@ -862,17 +860,16 @@
       ],
       "command": [
         "python",
-        "-S",
-        "/opt/wwaa-stub/stub.py",
-        "serve"
+        "-m",
+        "wwaa_verify2"
       ],
       "healthcheck": {
         "test": [
           "CMD",
           "python",
           "-S",
-          "/opt/wwaa-probe/probe.py",
-          "health"
+          "-c",
+          "import os, socket; paths = [u[5:] for u in os.environ.get('WWAA_HEALTH', '').split(',') if u.startswith('unix:')]; assert paths, 'WWAA_HEALTH empty'; [(lambda s: (s.settimeout(2), s.connect(p), s.close()))(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) for p in paths]"
         ],
         "interval": "15s",
         "timeout": "10s",
