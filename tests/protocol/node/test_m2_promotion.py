@@ -7,7 +7,7 @@ import secrets
 import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.dst import FIXTURE_ASSET_ID
-from wwaa_core.errors import Decision
+from wwaa_core.errors import Decision, Stage
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
     AppTermsObject,
@@ -71,6 +71,22 @@ def _publish(cluster: NodeTestCluster) -> str:
             ),
             idempotency_key="pub-terms",
         )
+        preview = client._req("GET", "/agent/v1/royalty-policies/" + seed.payload["procedure_digest"])
+        assert preview["bom_revision_digest"] == seed.payload["procedure"]["bom_revision_digest"]
+        assert [row["per_use_amount"] for row in preview["fee_split"]] == ["7000000", "2800000", "200000"]
+        for kind in ("rights.grant", "rights.license", "royalty_policy"):
+            draft = DraftIntentRequest(
+                proposal_id="publish-" + kind, action_kind=ActionKind.PUBLISH,
+                recipient_authority_id="alex", purpose="rights:publish", data_scope=["app:opaque_terms"],
+                proposed_params=DraftProposedParams(term_cid=terms.term_cid, registration=kind), expires_at="168",
+            )
+            registered = client.submit_draft(draft, idempotency_key=draft.proposal_id)
+            assert registered.stage is Stage.CONFIRMED, registered
+            assert registered.signer_invoked
+            assert client.submit_draft(draft, idempotency_key=draft.proposal_id) == registered
+        record = cluster.ledger_client.get_rights_record(preview["royalty_policy_digest"])
+        assert record.account_id == "maya"
+        assert record.body["license_digest"] == preview["license_digest"]
         sent = client.submit_draft(
             DraftIntentRequest(
                 proposal_id="pub-proposal", action_kind=ActionKind.PUBLISH,
