@@ -573,7 +573,7 @@ class SdkLocalAgentPort:
             transport.close()
 
     @contextmanager
-    def _guard(self) -> Iterator[None]:
+    def _guard(self, *, raw_draft: bool = False) -> Iterator[None]:
         """One lock around a node call, and no silent fall-back to sample data."""
         if self._unconfigured:
             raise NodeAccessError(503, self._unconfigured)
@@ -591,9 +591,13 @@ class SdkLocalAgentPort:
                 raise NodeAccessError(403, REFUSED_APP) from exc
             except DraftStatusUnknown:
                 raise
-            except SchemaInvalidError:
-                # The strict parser's 400 is the result. It is not an outage.
-                raise
+            except SchemaInvalidError as exc:
+                # Only the raw-draft probe consumes the parser's full problem record.
+                # A screen needs a safe, fixed message even when the node echoes input.
+                self._node_contact_succeeded = True
+                if raw_draft:
+                    raise
+                raise NodeAccessError(400, "The node rejected this request (SCHEMA_INVALID).") from exc
             except IdempotencyKeyReusedError as exc:
                 self._node_contact_succeeded = False
                 raise PortConflict(exc.detail) from exc
@@ -746,7 +750,7 @@ class SdkLocalAgentPort:
 
     def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
         """Pass raw draft bytes to the SDK when its pending raw-submission method exists."""
-        with self._guard():
+        with self._guard(raw_draft=True):
             try:
                 return self._submit_raw(raw, idempotency_key)
             except httpx.ReadTimeout as exc:

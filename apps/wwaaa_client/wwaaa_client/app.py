@@ -155,6 +155,9 @@ def _install_handlers(app: FastAPI) -> None:
         # or a traceback, and it does not switch to sample data.
         path = request.url.path
         retry = path if path.startswith("/") and not path.startswith("//") else "/search"
+        if path.startswith("/wallet/"):
+            # Wallet actions are POST-only. Let the user review current state first.
+            retry = "/wallet"
         return render_page(
             request,
             "error.html",

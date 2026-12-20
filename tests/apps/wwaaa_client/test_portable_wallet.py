@@ -37,7 +37,7 @@ def test_two_offers_on_one_topic_keep_separate_terms_and_ignore_repeat_deliverie
         port.close()
 
 
-def _wallet():
+def _wallet(*, reject_export=False):
     stub = build_act1_stub_node()
     mandate = stub._mandates[0]
     mandate["allowed_actions"].extend(["DISPUTE_SUBMIT", "EXPORT_STATE"])
@@ -52,6 +52,10 @@ def _wallet():
     source = stub.transport()
 
     def with_destination(request: httpx.Request) -> httpx.Response:
+        if reject_export and request.url.path == "/agent/v1/bundles/export-requests":
+            return httpx.Response(400, json={
+                "code": "SCHEMA_INVALID", "detail": "private diagnostic " + stub.token,
+            })
         response = source.handle_request(request)
         if request.url.path == "/agent/v1/principal":
             return httpx.Response(200, json={**response.json(), "transfer_targets": [TARGET]})
@@ -119,3 +123,20 @@ def test_destination_is_pinned_and_only_explicit_download_reads_the_bundle() -> 
     assert downloaded.content == raw and downloaded.headers["cache-control"] == "no-store"
     assert 'filename="wwaa-bundle.json"' in downloaded.headers["content-disposition"]
     assert recorder.calls[-1][:2] == ("GET", f"/agent/v1/bundles/{bid}")
+
+
+def test_rejected_export_shows_safe_400_and_returns_to_wallet_without_retrying() -> None:
+    stub, recorder, client = _wallet(reject_export=True)
+    _freeze(stub)
+    page = client.get("/wallet").text
+    result = _post(
+        client, "/wallet/export", page, term_cid=_field(page, "term_cid"),
+        target_node_id=_field(page, "target_node_id"),
+    )
+    assert result.status_code == 400 and "SCHEMA_INVALID" in result.text
+    assert "private diagnostic" not in result.text and stub.token not in result.text
+    assert 'href="/wallet">Try again' in result.text and 'href="/wallet/export"' not in result.text
+    assert "Owner approval hand-off" not in result.text
+    refreshed = client.get("/wallet")
+    assert "Request wallet export" in refreshed.text and "Download approved bundle" not in refreshed.text
+    assert sum(path == "/agent/v1/bundles/export-requests" for _, path, _ in recorder.calls) == 1
