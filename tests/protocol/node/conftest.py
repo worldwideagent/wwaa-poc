@@ -9,6 +9,7 @@ assertions are made.
 
 from __future__ import annotations
 
+import copy
 import os
 import secrets
 import shutil
@@ -97,6 +98,7 @@ from wwaa_services.owner_console.directory import GenesisDirectory
 from wwaa_services.owner_console.service import OwnerConsoleService
 
 from tests.protocol.node.fake_ledger import FakeLedgerSequencer, LocalApiError
+from tests.stubnode.act1 import ACT1_DEFAULT_PROTOCOL_TERMS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SEED_PATH = REPO_ROOT / "deploy" / "seed" / "seed.v1.json"
@@ -573,6 +575,21 @@ class LocalApiClient:
                 idempotency_key=idempotency_key,
             )
         )
+
+    def registered_act1_terms(self) -> dict[str, Any]:
+        """Replace the offline recording's example digests with this node's registrations."""
+        def register(kind: str, ref: str) -> str:
+            return self.register_app_schema(
+                AppSchemaRegisterRequest(schema_document={"kind": kind, "id": ref}),
+                idempotency_key=f"act1-{kind}-{ref}",
+            ).app_schema_cid
+
+        protocol = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+        for line in protocol["holds"]:
+            line["release_rule_digest"] = register("release_rule", line["hold_id"])
+        protocol["completion_predicate_digest"] = register("completion_predicate", "checkout")
+        protocol["dispute_policy_digest"] = register("dispute_policy", "stay")
+        return protocol
 
     def submit_terms_draft(
         self, body: TermsDraftRequest, *, idempotency_key: str

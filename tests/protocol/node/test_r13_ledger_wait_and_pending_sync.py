@@ -28,7 +28,7 @@ from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
 from wwaa_services.owner_console.service import ConsoleProblemError
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster, _stop_proc
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
 def _setup_accepted_terms(
@@ -49,7 +49,7 @@ def _setup_accepted_terms(
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     proto["holds"][0]["hold_id"] = f"hold-stay-{suffix}"

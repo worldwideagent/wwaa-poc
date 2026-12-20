@@ -36,7 +36,6 @@ from tests.protocol.node.conftest import (
 )
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
-    ACT1_DEFAULT_PROTOCOL_TERMS,
     ACT1_SEALED_PLAINTEXT,
 )
 
@@ -148,7 +147,7 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         )
         app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
         app_terms["app_schema_cid"] = schema.app_schema_cid
-        proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+        proto_terms = cluster.alex.app_client.registered_act1_terms()
         proto_terms["bond_ref"] = None
         proto_terms["holds"][0]["default_action"] = "settle"
         proto_terms["holds"][0]["settle_slot"] = "openstay:checkout_v1"

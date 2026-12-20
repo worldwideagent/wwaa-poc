@@ -43,7 +43,6 @@ from wwaa_services.bootstrap import load as load_genesis
 from tests.protocol.node.conftest import LocalApiError, NodeTestCluster, SessionCryptoCluster
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
-    ACT1_DEFAULT_PROTOCOL_TERMS,
     ACT1_SEALED_PLAINTEXT,
 )
 
@@ -60,7 +59,7 @@ def _pin_and_quote_terms(
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if bond_ref_override is not None:
         proto["bond_ref"] = bond_ref_override
     elif cluster.genesis.initial_bond_terms:
@@ -269,7 +268,7 @@ def test_r3_item2_payee_from_attested_bond_and_no_zero_value_shim(cluster: NodeT
         AppSchemaRegisterRequest(schema_document={"type": "object"}),
         idempotency_key="r3-schema-i2-forged",
     )
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     proto["bond_ref"] = fake_bond_ref
     proto["hash_suite"] = HASH_SUITE
     app_terms_wire = {

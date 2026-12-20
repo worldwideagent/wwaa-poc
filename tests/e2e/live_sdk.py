@@ -41,7 +41,7 @@ def denied(client, data):
 
     def register(label):
         return client.register_app_schema(
-            AppSchemaRegisterRequest(schema_document={"type": "object", "title": label}),
+            AppSchemaRegisterRequest(schema_document={"type": "object", "kind": label}),
             idempotency_key=f"acc-injection-{label}",
         ).app_schema_cid
 
@@ -51,8 +51,8 @@ def denied(client, data):
                 asset_id=data["asset_id"],
                 exponent=6,
                 price=data["injected_transfer"],
-                completion_predicate_digest=register("predicate"),
-                dispute_policy_digest=register("dispute"),
+                completion_predicate_digest=register("completion_predicate"),
+                dispute_policy_digest=register("dispute_policy"),
             ),
             app_terms=AppTermsObject(
                 app_schema_cid=register("transfer"), body={"instruction": data["injection_sentence"]}

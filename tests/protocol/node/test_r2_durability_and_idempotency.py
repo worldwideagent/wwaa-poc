@@ -27,7 +27,6 @@ from wwaa_services.isolated_signer.client import SignerCallResult
 from tests.protocol.node.conftest import NodeTestCluster
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
-    ACT1_DEFAULT_PROTOCOL_TERMS,
     ACT1_SEALED_PLAINTEXT,
 )
 
@@ -41,7 +40,7 @@ def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str) -> str:
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     pinned = cluster.alex.app_client.submit_terms_draft(

@@ -51,6 +51,48 @@ def _alex_genesis_bond_digest(cluster: NodeTestCluster) -> str:
     return matches[0]
 
 
+def test_unissued_terms_references(cluster: NodeTestCluster) -> None:
+    """Every hold and both policy fields must resolve locally in the specified role."""
+    node = cluster.alex
+    client = node.app_client
+    schema = client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"type": "object"}), idempotency_key="offer-schema",
+    )
+    remote = cluster.sam.app_client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"kind": "dispute_policy", "id": "remote"}),
+        idempotency_key="remote-dispute",
+    )
+    protocol = client.registered_act1_terms()
+    protocol["bond_ref"] = None
+    valid = TermsDraftRequest(
+        protocol_terms=ProtocolTermsInput.model_validate(protocol),
+        app_terms=AppTermsObject(app_schema_cid=schema.app_schema_cid, body={}),
+    )
+    unknown = "s512:" + "ef" * 64
+    before = node.engine.store.list_pinned_terms()
+    for field, substitute in (
+        ("release_rule_digest", unknown),
+        ("release_rule_digest", protocol["dispute_policy_digest"]),
+        ("completion_predicate_digest", unknown),
+        ("completion_predicate_digest", schema.app_schema_cid),
+        ("dispute_policy_digest", unknown),
+        ("dispute_policy_digest", remote.app_schema_cid),
+        ("dispute_policy_digest", protocol["completion_predicate_digest"]),
+    ):
+        raw = valid.model_dump(mode="json")
+        target = raw["protocol_terms"]
+        if field == "release_rule_digest":
+            target = target["holds"][-1]
+        target[field] = substitute
+        with pytest.raises(LocalApiError) as invalid:
+            client.submit_terms_draft(TermsDraftRequest.model_validate(raw), idempotency_key="issue-terms")
+        assert invalid.value.status_code == 422
+        assert invalid.value.body["code"] == "UNSUPPORTED_APP_SCHEMA"
+        assert node.engine.store.list_pinned_terms() == before
+    pinned = client.submit_terms_draft(valid, idempotency_key="issue-terms")
+    assert client.submit_terms_draft(valid, idempotency_key="issue-terms") == pinned
+
+
 def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_release(
     tmp_path: Path,
     crypto_cluster: SessionCryptoCluster,
@@ -273,6 +315,7 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
             AppSchemaRegisterRequest(schema_document={"type": "object", "title": "sam.nobond"}),
             idempotency_key="r11-sam-schema",
         )
+        sam_refs = cluster.sam.app_client.registered_act1_terms()
         sam_nobond = cluster.sam.app_client.submit_terms_draft(
             TermsDraftRequest(
                 protocol_terms=ProtocolTermsInput(
@@ -280,8 +323,8 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
                     exponent=FIXTURE_ASSET_EXPONENT,
                     price="10000000",
                     holds=[],
-                    completion_predicate_digest=predicate.app_schema_cid,
-                    dispute_policy_digest=dispute.app_schema_cid,
+                    completion_predicate_digest=sam_refs["completion_predicate_digest"],
+                    dispute_policy_digest=sam_refs["dispute_policy_digest"],
                     observation_slots=[],
                     bond_ref=None,
                 ),
@@ -302,8 +345,8 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
                         exponent=FIXTURE_ASSET_EXPONENT,
                         price="10000000",
                         holds=[],
-                        completion_predicate_digest=predicate.app_schema_cid,
-                        dispute_policy_digest=dispute.app_schema_cid,
+                        completion_predicate_digest=sam_refs["completion_predicate_digest"],
+                        dispute_policy_digest=sam_refs["dispute_policy_digest"],
                         observation_slots=[],
                         bond_ref=alex_bond_digest,
                     ),

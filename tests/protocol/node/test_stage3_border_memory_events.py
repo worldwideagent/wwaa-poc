@@ -32,7 +32,7 @@ from tests.protocol.node.conftest import (
     SessionCryptoCluster,
     _stop_proc,
 )
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
 def _setup_sam_mandate(cluster: NodeTestCluster, *, idem_key: str) -> None:
@@ -70,7 +70,7 @@ def _pin_terms_on_alex(cluster: NodeTestCluster, *, suffix: str) -> Any:
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto_terms = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     return cluster.alex.app_client.submit_terms_draft(

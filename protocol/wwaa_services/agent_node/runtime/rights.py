@@ -5,12 +5,13 @@ replacement policy, beneficiaries, authority, fee or result binding.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from wwaa_core.dst import digest_text
 from wwaa_core.types import record_digest
+
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.rights import build_catalogue, build_use
 
@@ -65,8 +66,8 @@ class Publication:
         )
 
 
-def lookup_publication(genesis: Genesis, key: str) -> Publication | None:
-    """Look up the consented genesis schedule by procedure or policy digest."""
+def _publications(genesis: Genesis) -> Iterator[Publication]:
+    """Resolve the public catalogues from signed genesis acceptances only."""
     for acceptance in genesis.initial_acceptances:
         ref = acceptance.royalty_policy_ref
         if not acceptance.signed:
@@ -84,7 +85,27 @@ def lookup_publication(genesis: Genesis, key: str) -> Publication | None:
                 pool_account_id=ref["pool_account_id"],
                 pool_split=[dict(row) for row in ref["pool_split"]],
             )
-            publication = Publication(records, str(ref["fee_amount"]))
-            if key in {seed.procedure_digest, publication.policy_digest}:
-                return publication
+            yield Publication(records, str(ref["fee_amount"]))
+
+
+def lookup_publication(genesis: Genesis, key: str) -> Publication | None:
+    """Look up the consented genesis schedule by procedure or policy digest."""
+    return next((
+        item for item in _publications(genesis)
+        if key in {item.catalogue["rights.license"]["resource_digest"], item.policy_digest}
+    ), None)
+
+
+def terms_publication(genesis: Genesis, terms: Mapping[str, Any]) -> Publication | None:
+    """A known licence, grant, BOM or policy also requires a matching procedure."""
+    references = {terms["completion_predicate_digest"]}
+    for item in terms["rights_dependencies"]:
+        references.update((item["license_digest"], item["royalty_policy_digest"], item["bom_revision_digest"]))
+    for publication in _publications(genesis):
+        license_record = publication.catalogue["rights.license"]
+        if references.intersection({
+            license_record["resource_digest"], license_record["grant_digest"],
+            publication.policy["license_digest"], publication.policy["bom_revision_digest"], publication.policy_digest,
+        }):
+            return publication
     return None

@@ -21,6 +21,7 @@ from wwaa_services.agent_node.api_contract import (
     TermsDraftRequest,
 )
 from wwaa_services.agent_node.mesh_contract import OwnerApprovalSubmission
+from wwaa_services.agent_node.runtime.rights import lookup_publication
 
 from tests.protocol.node.conftest import LocalApiError, NodeTestCluster
 
@@ -60,12 +61,16 @@ def _publish(cluster: NodeTestCluster) -> str:
         schema = client.register_app_schema(
             AppSchemaRegisterRequest(schema_document={"type": "object"}), idempotency_key="pub-schema"
         )
+        dispute = client.register_app_schema(
+            AppSchemaRegisterRequest(schema_document={"kind": "dispute_policy", "id": "module-offer-v1"}),
+            idempotency_key="pub-dispute",
+        )
         terms = client.submit_terms_draft(
             TermsDraftRequest(
                 protocol_terms=ProtocolTermsInput(
                     asset_id=FIXTURE_ASSET_ID, exponent=6, price="10000000",
                     completion_predicate_digest=seed.payload["procedure_digest"],
-                    dispute_policy_digest=seed.payload["procedure"]["bom_revision_digest"],
+                    dispute_policy_digest=dispute.app_schema_cid,
                 ),
                 app_terms=AppTermsObject(app_schema_cid=schema.app_schema_cid, body={"title": "opaque"}),
             ),
@@ -115,6 +120,43 @@ def test_published_procedure_needs_validation_and_cold_approval(real_cluster: No
     schema = client.register_app_schema(
         AppSchemaRegisterRequest(schema_document={"type": "object"}), idempotency_key="provider-schema"
     )
+    catalogue = lookup_publication(real_cluster.genesis, seed.procedure_digest)
+    assert catalogue is not None
+    protocol = client.registered_act1_terms()
+    protocol["bond_ref"] = None
+    policy = catalogue.policy
+    dependency = {
+        "license_digest": policy["license_digest"], "royalty_policy_digest": catalogue.policy_digest,
+        "bom_revision_digest": seed.bom_revision_digest, "fee": catalogue.fee, "payer_account_id": "sam",
+    }
+
+    def offer(**fields):
+        return client.submit_terms_draft(
+            TermsDraftRequest(
+                protocol_terms=ProtocolTermsInput.model_validate({**protocol, **fields}),
+                app_terms=AppTermsObject(app_schema_cid=schema.app_schema_cid, body={"title": "opaque"}),
+            ),
+            idempotency_key="procedure-offer",
+        )
+
+    def refuse(**fields):
+        with pytest.raises(LocalApiError) as exc:
+            offer(**fields)
+        assert exc.value.body["code"] == "SCHEMA_INVALID"
+
+    # The provider cannot use the publisher's hold-free exception or attach
+    # a known catalogue dependency to an ordinary locally registered predicate.
+    refuse(completion_predicate_digest=seed.procedure_digest, price=catalogue.fee, holds=[])
+    refuse(completion_predicate_digest=catalogue.policy_digest, rights_dependencies=[dependency])
+    unrecognized = {key: "s512:" + ("ee" * 64) for key in ("license_digest", "royalty_policy_digest", "bom_revision_digest")}
+    for key, known in (
+        ("license_digest", policy["license_digest"]),
+        ("license_digest", catalogue.catalogue["rights.license"]["grant_digest"]),
+        ("royalty_policy_digest", catalogue.policy_digest),
+        ("bom_revision_digest", seed.bom_revision_digest),
+    ):
+        refuse(rights_dependencies=[{**dependency, **unrecognized, key: known}])
+    refuse(completion_predicate_digest=seed.procedure_digest, rights_dependencies=[dependency])
     before = alex.adjudicator_sign_count()
 
     def ingest(procedure_digest: str) -> str:
@@ -168,6 +210,9 @@ def test_published_procedure_needs_validation_and_cold_approval(real_cluster: No
     assert not alex.engine.memory.has_validated_procedure(
         procedure_digest=seed.procedure_digest, bom_revision_digest=seed.code_digest
     )
+    refuse(completion_predicate_digest=seed.procedure_digest, rights_dependencies=[{**dependency, "fee": "1"}])
+    authorized = offer(completion_predicate_digest=seed.procedure_digest, rights_dependencies=[dependency])
+    assert authorized.protocol_terms.completion_predicate_digest == seed.procedure_digest
     assert real_cluster.restart_node("alex").engine.memory.has_validated_procedure(**selector)
 
 

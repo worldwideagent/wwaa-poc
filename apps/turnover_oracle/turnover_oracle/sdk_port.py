@@ -653,16 +653,16 @@ class SdkPublisherDataPort:
         idempotency_key: str,
     ) -> TermsDraftReceipt:
         app_schema_cid = self.ensure_app_schema_cid()
-        policy_digest = self._node_policy_digest()
-        predicate_digest = (
-            _valid_digest(draft.protocol_terms.get("bom_revision_digest"))
-            or self._last_bom_digest
-            or self._last_artifact_digest
-            or policy_digest
-        )
+
+        def register(kind: str) -> str:
+            return self._call(lambda: self._client.register_app_schema(
+                AppSchemaRegisterRequest(schema_document={"kind": kind, "id": "module-offer-v1"}),
+                idempotency_key=f"module-offer-{kind}-v1",
+            )).app_schema_cid
+
+        policy_digest = register("dispute_policy")
         seed = self._seeded_procedure()
-        if seed:
-            predicate_digest = seed.payload["procedure_digest"]
+        predicate_digest = seed.payload["procedure_digest"] if seed else register("completion_predicate")
         raw_fee = draft.protocol_terms.get("fee_amount")
         fee_units = raw_fee if isinstance(raw_fee, str) and raw_fee else "10000000"
 

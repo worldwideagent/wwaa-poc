@@ -19,6 +19,7 @@ from typing import Any
 
 from wwaa_core.broker.budget import BudgetKey, BudgetLedger, BudgetReservation
 from wwaa_core.canonical import dumps, loads_strict
+from wwaa_core.dst import digest, digest_text, tag_for
 
 from wwaa_services.agent_node.store.schema import ALL_TABLES, NODE_SCHEMA_SQL
 
@@ -258,13 +259,19 @@ class NodeStore:
                 (app_schema_cid, dumps(dict(schema_doc)), epoch),
             )
 
-    def has_app_schema(self, app_schema_cid: str) -> bool:
+    def has_app_schema(self, app_schema_cid: str, *, kind: str | None = None) -> bool:
+        """Resolve only local registrations, including the document's declared role when requested."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT 1 FROM app_schemas WHERE app_schema_cid = ?",
+                "SELECT schema_jcs FROM app_schemas WHERE app_schema_cid = ?",
                 (app_schema_cid,),
             ).fetchone()
-            return row is not None
+            if row is None:
+                return False
+            raw = bytes(row["schema_jcs"])
+        if digest_text(digest(tag_for("app_schema"), raw)) != app_schema_cid:
+            return False
+        return kind is None or loads_strict(raw, reject_noncanonical=True).get("kind") == kind
 
     def save_pinned_terms(
         self,

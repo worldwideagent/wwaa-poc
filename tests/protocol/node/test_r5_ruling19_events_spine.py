@@ -48,7 +48,6 @@ from wwaa_services.ledger_node.contract import (
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster, SignerHandle
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
-    ACT1_DEFAULT_PROTOCOL_TERMS,
     ACT1_PRIMARY_BOND_LIEN_RELEASED,
 )
 
@@ -128,7 +127,7 @@ def _setup_open_act1_holds(cluster: NodeTestCluster, *, suffix: str) -> Any:
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     # Ruling 18 (R11): real ledger settles a hold line by observation only when settle_slot is declared.

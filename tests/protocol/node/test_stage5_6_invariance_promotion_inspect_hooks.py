@@ -32,7 +32,7 @@ from wwaa_services.agent_node.api_contract import (
 from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
 def _setup_sam_mandate(cluster: NodeTestCluster, *, idem_key: str) -> str:
@@ -92,7 +92,7 @@ def _run_pay_hold_with_app_body(
             AppSchemaRegisterRequest(schema_document={"type": "object"}),
             idempotency_key=f"inv-schema-{tag}",
         )
-        proto_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+        proto_terms = cluster.alex.app_client.registered_act1_terms()
         if cluster.genesis.initial_bond_terms:
             proto_terms["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
         pinned = cluster.alex.app_client.submit_terms_draft(
@@ -241,7 +241,7 @@ def test_stage5_spine_state_and_procedures_promotion_and_bom(cluster: NodeTestCl
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto_s5 = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto_s5 = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto_s5["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     pinned = cluster.alex.app_client.submit_terms_draft(
@@ -388,7 +388,7 @@ def test_stage5_procedures_commit_via_real_owner_console(cluster: NodeTestCluste
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     proto["bond_ref"] = None
     pinned = cluster.alex.app_client.submit_terms_draft(
         TermsDraftRequest(

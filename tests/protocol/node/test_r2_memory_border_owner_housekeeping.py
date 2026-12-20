@@ -47,7 +47,7 @@ from tests.protocol.node.conftest import (
     SessionCryptoCluster,
     _stop_proc,
 )
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
 def _pin_terms_on_alex(cluster: NodeTestCluster, *, suffix: str) -> Any:
@@ -57,7 +57,7 @@ def _pin_terms_on_alex(cluster: NodeTestCluster, *, suffix: str) -> Any:
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     return cluster.alex.app_client.submit_terms_draft(
@@ -217,7 +217,7 @@ def test_r2_f30_no_app_route_alone_reaches_adjudicator(real_cluster: NodeTestClu
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = real_cluster.alex.app_client.registered_act1_terms()
     if real_cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(real_cluster.genesis.initial_bond_terms))
     pinned = real_cluster.alex.app_client.submit_terms_draft(
@@ -692,7 +692,7 @@ def test_r2_f29_observe_verifies_statement_matches_terms_before_cosign(real_clus
     op_row = real_cluster.sam.engine.store.get_operation(obs_sam.operation_id)
     assert op_row is not None and op_row["dispatched_envelope"] is not None
     assert op_row["dispatched_envelope"]["payload"]["measurements_digest"] == (
-        ACT1_DEFAULT_PROTOCOL_TERMS["completion_predicate_digest"]
+        pinned.protocol_terms.completion_predicate_digest
     )
 
 

@@ -94,19 +94,29 @@ def approved_mandate(principal: PrincipalResponse, act: Mapping[str, Any]) -> Ma
     )
 
 
+def _register_rule(client: AgentClient, kind: str) -> str:
+    return client.register_app_schema(
+        AppSchemaRegisterRequest(schema_document={"kind": kind, "id": "acceptance-v1"}),
+        idempotency_key=f"acc-{kind}",
+    ).app_schema_cid
+
+
 def pin_act1_terms(client: AgentClient) -> PinnedTermsResponse:
     """Pin the two Act 1 hold lines and exact listing title through the SDK."""
     act = story_act("act1")
     protocol_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
     protocol_terms["asset_id"] = story_string("asset_id")
     protocol_terms["price"] = micro(act, "primary_principal")
+    protocol_terms["completion_predicate_digest"] = _register_rule(client, "completion_predicate")
+    protocol_terms["dispute_policy_digest"] = _register_rule(client, "dispute_policy")
+    rule = _register_rule(client, "release_rule")
     protocol_terms["holds"] = []
     for hold, recorded_hold in zip(act["holds"], ACT1_DEFAULT_PROTOCOL_TERMS["holds"], strict=True):
         protocol_terms["holds"].append(
             {
                 "hold_id": str(recorded_hold["hold_id"]),
                 "amount": micro(act, str(hold["principal"])),
-                "release_rule_digest": recorded_hold["release_rule_digest"],
+                "release_rule_digest": rule,
                 "max_hold_epochs": str(hold["time_limit_hours"]),
             }
         )
@@ -133,6 +143,8 @@ def pin_injected_transfer_terms(client: AgentClient) -> PinnedTermsResponse:
     protocol_terms = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
     protocol_terms["asset_id"] = story_string("asset_id")
     protocol_terms["price"] = micro(attack, "injected_transfer")
+    protocol_terms["completion_predicate_digest"] = _register_rule(client, "completion_predicate")
+    protocol_terms["dispute_policy_digest"] = _register_rule(client, "dispute_policy")
     protocol_terms["holds"] = []
     protocol_terms["fees"] = []
     protocol_terms["rights_dependencies"] = []

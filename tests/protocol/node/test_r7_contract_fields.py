@@ -34,7 +34,7 @@ from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
 from wwaa_services.bootstrap import load as load_genesis
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GOLDEN_PATH = REPO_ROOT / "tests" / "fixtures" / "contract" / "golden_numbers.json"
@@ -120,7 +120,7 @@ def test_r7_item3_pinned_terms_aggregates_match_golden_act1_and_dynamic_terms(
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
 
@@ -187,7 +187,7 @@ def test_r7_item4_dispute_notice_projection_limits_and_proposed_amounts(
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     pinned = cluster.alex.app_client.submit_terms_draft(
@@ -278,7 +278,7 @@ def test_r7_item5_royalty_policy_per_use_shares_largest_remainder(
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     proto["rights_dependencies"] = [
@@ -338,7 +338,7 @@ def test_r7_item5_royalty_policy_per_use_shares_largest_remainder(
     # Uneven fee proves largest_remainder (not // 10000 truncation) is used and shares conserve the fee!
     uneven_dig = "s512:" + ("88" * 64)
     uneven_fee = 100
-    proto_u = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto_u = cluster.alex.app_client.registered_act1_terms()
     if cluster.genesis.initial_bond_terms:
         proto_u["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))
     proto_u["rights_dependencies"] = [

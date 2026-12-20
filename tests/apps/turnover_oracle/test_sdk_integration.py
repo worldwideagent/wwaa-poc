@@ -916,6 +916,11 @@ def test_unmodified_stub_node_publisher_persona_allows_maya_publish_and_attest()
         outcome = publish_module_to_node(port, operation_key="pub-unmodified-publisher-stub")
         assert outcome.draft_result.decision == "ALLOW"
         assert outcome.draft_result.stage == "CONFIRMED"
+        roles = {
+            req.json_body["schema_document"].get("kind")
+            for req in rec_transport.requests if req.path == "/agent/v1/app-schemas"
+        }
+        assert {"completion_predicate", "dispute_policy"} <= roles
 
         stub.push_event(
             "request.evaluation",

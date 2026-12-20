@@ -22,7 +22,7 @@ from wwaa_services.agent_node.api_contract import (
 from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
 
 from tests.protocol.node.conftest import NodeTestCluster
-from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS, ACT1_DEFAULT_PROTOCOL_TERMS
+from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
 def _pin_and_quote_act1_terms(cluster: NodeTestCluster, *, suffix: str) -> Any:
@@ -32,7 +32,7 @@ def _pin_and_quote_act1_terms(cluster: NodeTestCluster, *, suffix: str) -> Any:
     )
     app_terms = copy.deepcopy(ACT1_DEFAULT_APP_TERMS)
     app_terms["app_schema_cid"] = schema.app_schema_cid
-    proto = copy.deepcopy(ACT1_DEFAULT_PROTOCOL_TERMS)
+    proto = cluster.alex.app_client.registered_act1_terms()
     # Set real posted bond_ref from genesis so real InProcessLedger accepts PAY_HOLD.
     if cluster.genesis.initial_bond_terms:
         proto["bond_ref"] = next(iter(cluster.genesis.initial_bond_terms))

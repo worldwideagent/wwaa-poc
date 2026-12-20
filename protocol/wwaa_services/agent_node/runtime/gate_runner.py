@@ -84,13 +84,13 @@ from wwaa_services.agent_node.api_contract import (
     TermsRightsDependencyView,
 )
 from wwaa_services.agent_node.border_contract import ServiceClientError
+from wwaa_services.agent_node.runtime import disputes
 from wwaa_services.agent_node.runtime.border_intake import (
     compute_terms_aggregates,
     compute_terms_previews,
 )
 from wwaa_services.agent_node.runtime.display import display_amount
-from wwaa_services.agent_node.runtime import disputes
-from wwaa_services.agent_node.runtime.rights import lookup_publication, record_id
+from wwaa_services.agent_node.runtime.rights import lookup_publication, record_id, terms_publication
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import LedgerClientError, LedgerOpRequest
 
@@ -130,6 +130,40 @@ class GateRunner:
         )
         return resp
 
+    def _check_terms_references(self, terms: dict[str, Any]) -> None:
+        """Resolve content IDs on the authoring node before pinning any state."""
+        def require_document(cid: str, kind: str) -> None:
+            if not self._engine.store.has_app_schema(cid, kind=kind):
+                raise ApiProblemError.from_api_error(
+                    ApiErrorCode.UNSUPPORTED_APP_SCHEMA, f"{kind} is not registered for this role on this node"
+                )
+
+        for hold in terms["holds"]:
+            require_document(hold["release_rule_digest"], "release_rule")
+        require_document(terms["dispute_policy_digest"], "dispute_policy")
+        predicate = terms["completion_predicate_digest"]
+        publication = terms_publication(self._engine.genesis, terms)
+        if publication is None:
+            require_document(predicate, "completion_predicate")
+            return
+
+        # Publishers advertise the exact seeded procedure before a consumer
+        # can approve it. That advertisement carries no hold, fee line or use.
+        if (
+            self._engine.account_id == publication.authority
+            and predicate == publication.catalogue["rights.license"]["resource_digest"]
+            and not terms["holds"] and not terms["fees"] and not terms["rights_dependencies"]
+            and terms["price"] == publication.fee and terms["asset_id"] == publication.policy["asset_id"]
+            and terms["exponent"] == publication.policy["exponent"]
+        ):
+            return
+        if not publication.matches_terms(terms) or not self._engine.memory.has_validated_procedure(
+            procedure_digest=predicate, bom_revision_digest=publication.policy["bom_revision_digest"],
+        ):
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.SCHEMA_INVALID, "procedure approval and matching license, BOM and fee required"
+            )
+
     def submit_terms_draft(
         self,
         caller: CallerAuth,
@@ -155,18 +189,7 @@ class GateRunner:
             "body": body.app_terms.body,
         }
         proto_wire = body.protocol_terms.model_dump(mode="json")
-        if proto_wire["rights_dependencies"]:
-            publication = lookup_publication(self._engine.genesis, proto_wire["completion_predicate_digest"])
-            if publication is not None and (
-                not publication.matches_terms(proto_wire)
-                or not self._engine.memory.has_validated_procedure(
-                    procedure_digest=proto_wire["completion_predicate_digest"],
-                    bom_revision_digest=publication.policy["bom_revision_digest"],
-                )
-            ):
-                raise ApiProblemError.from_api_error(
-                    ApiErrorCode.SCHEMA_INVALID, "procedure approval and matching license, BOM and fee required"
-                )
+        self._check_terms_references(proto_wire)
         proto_wire["holds"] = [
             {
                 k: v
