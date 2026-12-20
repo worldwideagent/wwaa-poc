@@ -15,6 +15,28 @@ from tests.protocol.story_audit import verify
 from tools import act1_audit, story_audit
 
 
+def test_each_signed_mandate_has_one_peer_and_consultation_cannot_spend():
+    def grant(owner, peer, **scope):
+        return {"type": "auth.mandate", "payload": {
+            "principal_id": owner, "audience": peer, "recipient_rules": [peer], **scope,
+        }}
+
+    verifier = grant("alex", "maya", allowed_actions=["PUBLISH"], purpose_rules=["rights:consult"],
+                     data_scope=["app:opaque_terms"], per_asset_limits=[{"max_amount": "0"}], fee_limits=[])
+    ordinary = [grant("alex", "sam"), grant("maya", "alex"), *(grant("sam", "alex") for _ in range(4))]
+    verify.check_recipients([*ordinary, verifier])
+    for change in (
+        {"recipient_rules": ["sam", "maya"]}, {"audience": "sam"},
+        {"per_asset_limits": [{"max_amount": "1"}]}, {"allowed_actions": ["PUBLISH", "OBSERVE"]},
+        {"purpose_rules": ["app:draft"]}, {"fee_limits": [{"max_amount": "1"}]},
+    ):
+        altered = {**verifier, "payload": {**verifier["payload"], **change}}
+        with pytest.raises(verify.AuditFailure):
+            verify.check_recipients([*ordinary, altered])
+    with pytest.raises(verify.AuditFailure):
+        verify.check_recipients(ordinary)
+
+
 def test_holds_bonds_and_budget_rows_must_match():
     with closing(Journal.open()) as journal:
         journal.register_budget("sam", "digest", "fixture", 600_000_000)
@@ -114,7 +136,8 @@ def test_stopped_reader_requires_retirement_and_only_mounts_data(monkeypatch):
     assert args[args.index("--mount") + 1] == (
         f"type=volume,src={volume},dst=/var/lib/wwaa/data,readonly,volume-nocopy"
     )
-    for expected in (f"exited 1 volume {volume}", f"running 0 volume {volume}", "exited 0 volume other"):
+    for invalid_state in (f"exited 1 volume {volume}", f"running 0 volume {volume}", "exited 0 volume other"):
+        expected = invalid_state
         with pytest.raises(act1_audit.AuditError, match="original data"):
             act1_audit.stopped_reader(project, ids["sam-node"])
 

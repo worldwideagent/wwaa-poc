@@ -62,6 +62,27 @@ def check_credit(tx, account, expected):
     require(credits == [expected], f"unexpected {account} credit")
 
 
+def check_recipients(envelopes):
+    """Check the signed grants independently of the choices shown in the apps."""
+    routes = Counter()
+    for envelope in envelopes:
+        if envelope["type"] != "auth.mandate":
+            continue
+        grant = envelope["payload"]
+        recipient = grant["audience"]
+        require(grant["recipient_rules"] == [recipient], "mandate must name only its intended recipient")
+        route = (grant["principal_id"], recipient)
+        routes[route] += 1
+        if route == ("alex", "maya"):
+            limits = grant["per_asset_limits"]
+            require(grant["allowed_actions"] == ["PUBLISH"] and grant["purpose_rules"] == ["rights:consult"]
+                    and grant["data_scope"] == ["app:opaque_terms"] and not grant["fee_limits"]
+                    and len(limits) == 1 and limits[0]["max_amount"] == "0",
+                    "unexpected verifier permissions")
+    require(routes == {("alex", "sam"): 1, ("sam", "alex"): 4, ("maya", "alex"): 1, ("alex", "maya"): 1},
+            "unexpected mandate recipients in the story")
+
+
 def check_bookings(journal, index, envelopes, golden):
     """Identify each hold from the signed original operation, never its position in a UI."""
     payments = [e for e in envelopes if e["type"] == "terms"]
@@ -187,6 +208,7 @@ def audit(data):
     def history(journal, meta, index, envelopes):
         compare_state(journal, ledger)
         require(journal.clock() == 248, "unexpected final clock")
+        check_recipients(envelopes)
         payments = check_bookings(journal, index, envelopes, golden)
         receipt = only((e["payload"] for e in envelopes if e["type"] == "rights.use_receipt"),
                        "expected one signed use receipt")
@@ -197,7 +219,7 @@ def audit(data):
     votes, _ = replay_chain(data, genesis, Counter(), history)
     return (f"Story audit PASS – {len(ledger['blocks'])} booking checkpoints, {votes} validator votes, "
             f"{len(ledger['transactions'])} transactions and {len(ledger['postings'])} postings. "
-            "All three bookings, signed ledger inputs, royalty credits, budget anchors, "
+            "All three bookings, signed ledger inputs, recipient scopes, royalty credits, budget anchors, "
             "dual import reports and original payment reconciliation verified. Drill fixtures excluded.")
 
 
