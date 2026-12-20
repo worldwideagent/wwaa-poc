@@ -249,16 +249,16 @@ def later_acts(config: dict) -> None:
         compose(config, "exec", "-T", "scenario-runner", "python", "-m", "scenarios.narrative",
                 phase, "--report", f"/tmp/{phase}-report.json")
         print(f"{phase} took {time.monotonic() - started:.2f} s", flush=True)
-    check(config, "story_audit")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="demo",
-                        choices=("story", "demo", "demo-web", "demo-down", "demo-act1", "audit", "test-stack"))
+                        choices=("story", "story-audit", "demo", "demo-web", "demo-down", "demo-act1", "audit", "test-stack"))
     parser.add_argument("--run-id", default=os.environ.get("RUN_ID"))
     args = parser.parse_args(argv)
-    run_id = args.run_id if args.run_id is not None else ("story" if args.action == "story" else "demo")
+    story = args.action in {"story", "story-audit"}
+    run_id = args.run_id if args.run_id is not None else ("story" if story else "demo")
     if not re.fullmatch("[a-z][a-z0-9-]{0,23}", run_id):
         parser.error("RUN_ID must start with a lowercase letter and use up to 24 lowercase letters, digits or -")
     manifest = manifest_check.load_manifest(str(ROOT))
@@ -275,12 +275,19 @@ def main(argv: list[str] | None = None) -> int:
                     config = start(run_id, manifest)
                 else:
                     config = load(run_id, manifest)
+                ready = time.monotonic()
                 if args.action in {"story", "demo", "demo-act1"}:
                     narrative(config)
+                first_act = time.monotonic() - ready
                 if args.action in {"story", "demo", "audit"}:
                     check(config, "act1_audit")
                 if args.action == "story":
+                    resumed = time.monotonic()
                     later_acts(config)
+                    elapsed = first_act + time.monotonic() - resumed
+                    print(f"Four acts on the ready stack, excluding audits and build time, took {elapsed:.2f} s", flush=True)
+                if story:
+                    check(config, "story_audit")
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"{args.action} failed: {exc}", file=sys.stderr)
         return 1

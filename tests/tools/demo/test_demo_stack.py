@@ -182,6 +182,11 @@ class DemoStackTests(unittest.TestCase):
                 lifecycle.append("stop")
         self.assertEqual(lifecycle, ["act1", "act2", "exit", "download", "stop", "resume", "act4"])
         self.assertIn("tools/story_audit.py", self.commands[-1][0])
+        self.commands.clear()
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(demo.main(["story-audit"]), 0)
+        self.assertEqual(len(self.commands), 1)
+        self.assertIn("tools/story_audit.py", self.commands[0][0])
 
     def test_story_aborts_before_import_if_old_signer_is_still_running(self):
         def observed(command, *, text):
