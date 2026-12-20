@@ -680,14 +680,16 @@ class AgentNodeEngine:
 
     def list_holds(self, caller: CallerAuth) -> HoldsResponse:
         del caller
-        self.status.sync_holds_and_clock()
+        observed = self.status.sync_holds_and_clock()
         known = self.store.list_known_holds()
         entries: list[HoldEntry] = []
         for row in known:
             frozen_slices: list[FrozenSliceView] = []
             try:
                 # Ruling 21: a failed read is never a default. Omit the row until the ledger reports it.
-                lh = self.ledger.get_ledger_hold(row["hold_id"])
+                lh = observed.get(row["hold_id"]) or self.ledger.get_ledger_hold(row["hold_id"])
+                if lh.hold_id != row["hold_id"] or lh.term_cid != row["term_cid"]:
+                    continue
                 state = lh.state
                 live_amount = lh.live_amount
                 frozen_slices = [

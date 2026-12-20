@@ -360,7 +360,7 @@ class StatusTracker:
                         ledger_registration_reasons=[ReasonCode.POLICY_EPOCH_CAS_CONFLICT.value],
                     )
 
-    def sync_holds_and_clock(self) -> None:
+    def sync_holds_and_clock(self) -> dict[str, LedgerHoldResponse]:
         """Read-only synchronization of pending registrations and known holds against the ledger (Ruling 15).
 
         Re-checks pending mandate and policy-update registrations, refreshes hold
@@ -369,31 +369,41 @@ class StatusTracker:
         operation are terminal. Never signs or submits ledger operations (a hold
         is released only by a gated ``HOLD_RELEASE`` draft or by the ledger itself
         at its time limit per Ruling 12). No-op while ``pause_status_follower``
-        is active.
+        is active. Return only matching ledger responses from this call so
+        list_holds can render the same observation without a second round trip.
         """
         if self.is_follower_paused:
-            return
+            return {}
         try:
             ledger_epoch = self.current_ledger_epoch(allow_cached=False)
         except StatusUnavailableError:
-            return
+            return {}
 
         self.sync_pending_registrations()
 
         holds = self._engine.store.list_known_holds()
         if not holds:
-            return
+            return {}
 
-        # 1. Refresh each known hold from the ledger and detect SETTLED/RELEASED transitions.
+        # A delivered terminal event can never transition again. Keep it in
+        # the group so that a later release still completes the whole payment.
         by_term: dict[str, list[dict[str, Any]]] = {}
+        observed: dict[str, LedgerHoldResponse] = {}
         for hold in holds:
             updated = dict(hold)
+            if hold["state"] in {"SETTLED", "RELEASED"} and hold.get("last_event_state") == hold["state"]:
+                by_term.setdefault(hold["term_cid"], []).append(updated)
+                continue
             try:
                 ledger_hold = self._engine.ledger.get_ledger_hold(hold["hold_id"])
             except Exception:
                 by_term.setdefault(hold["term_cid"], []).append(updated)
                 continue
 
+            if ledger_hold.hold_id != hold["hold_id"] or ledger_hold.term_cid != hold["term_cid"]:
+                by_term.setdefault(hold["term_cid"], []).append(updated)
+                continue
+            observed[hold["hold_id"]] = ledger_hold
             new_state = ledger_hold.state
             if new_state != hold["state"] or new_state != hold.get("last_event_state"):
                 updated["state"] = new_state
@@ -419,7 +429,8 @@ class StatusTracker:
             if all(h["state"] in {"SETTLED", "RELEASED"} for h in term_holds):
                 op_id = term_holds[0].get("operation_id")
                 if op_id:
-                    self._finalize_operation_after_holds(op_id, term_cid, term_holds, ledger_epoch)
+                    self._finalize_operation_after_holds(op_id, term_cid, term_holds, ledger_epoch, observed)
+        return observed
 
     def _posted_figures(
         self, hold: dict[str, Any], ledger_hold: LedgerHoldResponse,
@@ -596,6 +607,7 @@ class StatusTracker:
         term_cid: str,
         term_holds: list[dict[str, Any]],
         ledger_epoch: int,
+        observed: dict[str, LedgerHoldResponse],
     ) -> None:
         op = self._engine.store.get_operation(operation_id)
         if op is None or op["stage"] == "SETTLED":
@@ -606,8 +618,10 @@ class StatusTracker:
         total_payee = 0
         for h in term_holds:
             try:
-                lh = self._engine.ledger.get_ledger_hold(h["hold_id"])
+                lh = observed.get(h["hold_id"]) or self._engine.ledger.get_ledger_hold(h["hold_id"])
             except Exception:
+                return
+            if lh.hold_id != h["hold_id"] or lh.term_cid != term_cid or lh.state != h["state"]:
                 return
             figs = self._compute_hold_settlement_figures(h, lh)
             total_payee += parse_amount(figs.get("payee_amount", "0"))

@@ -123,14 +123,31 @@ def test_r14_list_holds_omits_row_when_ledger_read_fails(cluster: NodeTestCluste
         cluster.sam.engine.ledger.get_ledger_hold = original  # type: ignore[method-assign]
     # Once the ledger answers, the same row is listed.
     reported = _ledger_hold(state="OPEN").model_copy(update={"hold_id": "hold-r14-unread"})
+    reads = []
 
     def _report(hold_id: str) -> LedgerHoldResponse:
         assert hold_id == "hold-r14-unread"
+        reads.append(hold_id)
         return reported
 
     cluster.sam.engine.ledger.get_ledger_hold = _report  # type: ignore[method-assign]
     try:
         listed = cluster.sam.app_client.list_holds().holds
+        assert reads == ["hold-r14-unread"]
+        reported = reported.model_copy(update={"term_cid": "s512:" + "cd" * 64, "state": "SETTLED"})
+        assert cluster.sam.app_client.list_holds().holds == []
+        row = cluster.sam.engine.store.get_known_hold("hold-r14-unread")
+        assert row and row["state"] == "OPEN"
+        reported = reported.model_copy(update={"term_cid": _TERM, "hold_id": "different-hold"})
+        assert cluster.sam.app_client.list_holds().holds == []
+        # Repeated event reads need no ledger lookup for a delivered terminal event.
+        cluster.sam.engine.store.upsert_known_hold({**row, "state": "SETTLED", "last_event_state": "SETTLED"})
+        reads.clear()
+        cluster.sam.engine.status.sync_holds_and_clock()
+        assert reads == []
+        # A direct list still needs a current response matching the recorded hold.
+        assert cluster.sam.app_client.list_holds().holds == []
+        assert reads == ["hold-r14-unread"]
     finally:
         cluster.sam.engine.ledger.get_ledger_hold = original  # type: ignore[method-assign]
     assert [h.hold_id for h in listed] == ["hold-r14-unread"]
