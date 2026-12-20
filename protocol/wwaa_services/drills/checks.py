@@ -45,6 +45,7 @@ from wwaa_core.wwap import (
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import Journal
 from wwaa_ledger.quorum import SigningProfile
+
 from wwaa_services.drills.decisions import UNIT, Actor, FixtureLedger, open_contract, record_id, reference
 from wwaa_services.ledger_node.sequencer import translation
 

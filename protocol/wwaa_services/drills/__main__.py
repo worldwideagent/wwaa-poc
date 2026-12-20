@@ -4,7 +4,7 @@ from __future__ import annotations
 import hmac
 import os
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from threading import Lock
 from typing import Any
 
@@ -53,7 +53,7 @@ def build_app(enabled: bool, token: str) -> FastAPI:
                     raise HTTPException(409)
                 return completed[key]
             result = run_check(name)
-            completed[key] = {**result, "attack_id": name, "ran_at": datetime.now(timezone.utc).isoformat()}
+            completed[key] = {**result, "attack_id": name, "ran_at": datetime.now(UTC).isoformat()}
             if len(completed) > 128:
                 completed.popitem(last=False)
             return completed[key]

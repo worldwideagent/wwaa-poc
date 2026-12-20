@@ -104,6 +104,8 @@ def isolated_model(manifest: dict) -> str:
     # control read for a pending round followed by the requested block.
     services["ledger-sequencer"]["environment"]["WWAA_QUORUM_TIMEOUT_MS"] = "60000"
     services["scenario-runner"]["environment"]["WWAA_CONTROL_TIMEOUT_SECONDS"] = "125"
+    # Isolated drills run three independent voters in a single service.
+    services["redteam-actor"]["cpus"] = "3.0"
     return json.dumps({
         "services": services,
         "networks": gen_compose.render_networks(isolated),

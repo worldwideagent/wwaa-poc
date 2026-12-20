@@ -7,6 +7,7 @@ keys. Nothing in this module connects to a participant or a deployed sequencer.
 from __future__ import annotations
 
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +44,7 @@ from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, build_validator_set, create_validator_vote
 from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import PAYLOAD_TYPE, ZERO_POSTING_OPS, LedgerOp
+
 from wwaa_services.ledger_node.sequencer import translation
 from wwaa_services.watchtower import capture_decision, verify_observation_pair
 
@@ -186,14 +188,20 @@ class FixtureLedger:
             substate_roots=roots, validator_set=validators, epoch=self.journal.clock(),
             issued_at=self.journal.clock(), prior_events=self._history,
         )
-        votes = []
-        for validator in self.validators:
-            if verify_replica is not None:
+        # Keep every journal replay on its owning thread. No voter signs until
+        # all replicas agree. Only independent keys and the proposal go to workers.
+        if verify_replica is not None:
+            for _ in self.validators:
                 verify_replica(roots)
-            votes.append(create_validator_vote(
+
+        def vote(validator: Actor):
+            return create_validator_vote(
                 proposal.body, validator_id=validator.name, key_record=validator.key, sign_fn=validator.sign,
                 execution_domain_digest=domain, signing_profile=self.profile,
-            ))
+            )
+
+        with ThreadPoolExecutor(max_workers=len(self.validators)) as pool:
+            votes = list(pool.map(vote, self.validators))
         block = finalize_checkpoint(
             proposal, votes, validator_set=validators, key_records=keys,
             expected_execution_domain_digest=domain, signing_profile=self.profile,

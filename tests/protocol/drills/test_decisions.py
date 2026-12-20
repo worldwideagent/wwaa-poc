@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from wwaa_core.errors import ReasonCode
@@ -15,6 +16,13 @@ from wwaa_services.drills import control_pair, decisions
 def test_watchtower_and_bond_restitution(monkeypatch):
     replays = []
     replay = decisions.translation.execute_verified_envelopes
+    voters = Barrier(3, timeout=30)
+    vote = decisions.create_validator_vote
+
+    def observe_vote(*args, **kwargs):
+        # All three voters must be active together for every signed checkpoint.
+        voters.wait()
+        return vote(*args, **kwargs)
 
     def observe_replay(**kwargs):
         rows = replay(**kwargs)
@@ -22,6 +30,7 @@ def test_watchtower_and_bond_restitution(monkeypatch):
         return rows
 
     monkeypatch.setattr(decisions.translation, "execute_verified_envelopes", observe_replay)
+    monkeypatch.setattr(decisions, "create_validator_vote", observe_vote)
     result = decisions.check(profile=SigningProfile.TEST_128F)
     assert result["status"] == "passed", result
     # Three voters independently derive each block, for both levels of cover.

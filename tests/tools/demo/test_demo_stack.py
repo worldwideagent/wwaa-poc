@@ -48,6 +48,8 @@ class DemoStackTests(unittest.TestCase):
         self.assertEqual(model["services"].keys(), self.manifest["services"].keys())
         for name, service in self.manifest["services"].items():
             default = demo.gen_compose.render_service(self.manifest, name, service)
+            if name == "redteam-actor":
+                default["cpus"] = "3.0"
             if not service.get("oneshot"):
                 self.assertEqual(default["healthcheck"]["interval"], "15s")
                 default["healthcheck"].update(

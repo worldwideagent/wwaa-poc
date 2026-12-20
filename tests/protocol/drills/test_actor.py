@@ -1,7 +1,6 @@
 """The demo listener is closed by default and serializes fixed local drills."""
 
 from fastapi.testclient import TestClient
-
 from wwaa_services.drills import __main__ as actor
 
 
