@@ -1,0 +1,103 @@
+# Delivery and verification map
+
+This map follows the [plan](PLAN.md), [rulings](RULINGS.md) and [original test matrix](notes/reference-C5-test-matrix-and-how-each-milestone-is-verified.md).
+Paths start at the repository root. The checks below describe what a run can establish.
+See the [limitations](../../LIMITATIONS_AND_RECONCILIATION.md) for departures from the design and [security notes](../../SECURITY.md) for trust assumptions.
+
+## Milestones
+
+Start with `make setup` to build and check images. Use `make demo` for the first booking
+or `make story RUN_ID=story` for all four acts. Each starts a fresh isolated project.
+`tools/demo_stack.py` runs the exact Act 1 audit before continuing the story.
+The standalone `make audit` expects a history ending at Act 1.
+
+| Milestone | Implementation | What to verify and where coverage ends |
+|---|---|---|
+| M1 · Booking | `scenarios/narrative/act1.json` drives the guest and host through approval, quote, hold, sealed access and checkout. The apps reach the node through `sdk/wwaa_app_sdk/`. | `make test-stack` adds SDK checks in `tools/live_acceptance.py`, including denial and lost-acknowledgement recovery. `tests/protocol/act1_audit/verify.py` checks signatures, postings and recipient records. The access code and payments are simulated. |
+| M2 · Licensed procedure | `apps/turnover_oracle/` publishes Maya's module and bill of materials. `protocol/wwaa_services/agent_node/runtime/procedures.py` handles promotion. `protocol/wwaa_services/ledger_node/rights.py` validates signed rights and use records. | `tests/protocol/node/test_m2_promotion.py` and `tests/protocol/ledger_service/test_act2_royalty.py` cover approval and a single-block 70/28/2 allocation of 10 KNC, including the labs' 60/40 split. The story uses one configured procedure. |
+| M3 · Transfer | `scenarios/narrative/later.py` freezes 50 of 400 KNC. The runner stops the old guest, node and signer before Nomad imports. `protocol/wwaa_services/agent_node/runtime/transfer.py` and `protocol/wwaa_verify2/bundle.py` check the transfer. | `tests/protocol/ledger_service/test_act3_rebind.py` and `tests/verify2/test_import.py` cover fencing and verification. The story requires matching reports, reconciliation, a 350 KNC payment and a jointly authorised refund of the live remainder. It uses a preconfigured destination and does not exercise fresh access delivery to Nomad. The export contains readable private data. |
+| M4 · Six drills | `scenarios/control/` invokes `protocol/wwaa_services/drills/`. The watchtower checks contradictory signed observations. The paired simulation compares a sham refund with an idle control. | `tests/protocol/drills/` covers the checks. The story requests each result through the control page. A passing result can mean an accepted but unprofitable transaction. The drills use isolated fixtures, including test-profile validators for local journals. |
+| M5 · Hardening | See [test tiers](TEST-TIERS.md), [Act 1 mobile checks](ACT1-MOBILE.md), `tools/mobile_audit.cjs` and `deploy/edge/profiles.py`. | `make test` times the fast tier. `make test-all` runs the full offline suite. The browser check samples the six remaining interfaces after transfer. `tests/boundary/topology/test_profiles.py` and `tests/apps/wwaaa_client/test_live_adapter.py` cover configuration and simulated responses. Physical phones, live models, all UI states and repeated timing targets need separate evidence. |
+
+The final `tools/story_audit.py` uses `tests/protocol/story_audit/verify.py` to check
+the three bookings against signed checkpoints, postings, the original hold and budget
+references. Count authorisations, rights registrations, clock advances and settlements
+on that ledger. Drill journals have separate histories. Ruling 22 treats nine blocks
+as a target. Measure startup, ready-stack narrative and audit time separately.
+
+## Boundary rules
+
+`make boundaries` runs static, manifest, Compose rendering and image checks.
+Use `make test-stack` for isolated runtime probes after the first audit and a separate
+hooks-off check. The [boundary register](../../BOUNDARIES.md) gives individual commands.
+Runtime source names below are relative to `tools/stack_probe/`.
+
+| Rule | Check | Scope |
+|---|---|---|
+| 1 | `tools/boundary_static.py` and `make images-check` | Distribution allowlists and installed packages and import names against image locks. |
+| 2 | Import contracts and `tests/boundary/canaries/` | Project dependencies, SDK isolation, secret operations and harness imports. |
+| 3 | `make smoke`, `make images-check`, `topology.py` | Base and deployed image contents, forbidden libraries and running mounts. |
+| 4 | `tools/ast_lint.py` and the node's `gate_runner.py` | App and SDK cryptography, money and template restrictions. Node-issued identifier checks cover selected fields. |
+| 5 | `tools/vocab_lint.py` and `tests/protocol/contracts/` | Protocol vocabulary and generic actions. Other-domain payload tests leave a full second-domain deployment untested. |
+| 6 | `tests/protocol/gate/test_properties.py` and `tests/protocol/node/test_stage5_6_invariance_promotion_inspect_hooks.py` | Mutate application terms and compare decisions, signer context and postings in process. Content identifiers change. |
+| 7 | `deploy/services.manifest.json` and `topology.py` | Declared services, hardening, network membership, volume holders and default loopback publication. |
+| 8 | `network.py` | DNS, TCP matrix and default routes. The external connect probe is opt-in. |
+| 9 | `listeners.py` | API and border separation, token isolation, runner access and exposed capabilities. |
+| 10 | `signer.py` and `tests/protocol/node/test_stage2_mandate_gate_counters.py` | Match envelope signatures to ALLOW decisions by intent. Check counter changes in denial fixtures. |
+| 11 | `pages.py` | Script policies, origin, CSRF and approval code enforcement, inspector methods and unchanged checkpoint on reads. |
+| 12 | `make contracts-check` and `tests/protocol/api_contract/test_openapi_contract.py` | SDK and schema regeneration, registered routes and snapshots. Historical additive compatibility needs separate review. |
+| 13 | `python3 tools/boundary_static.py --only guests` and the Act 3 walk | Compare files and Python bodies across the guest apps. They share the SDK, node implementation and vendored htmx. The walk does not replay Act 1 through both against identical image digests. |
+| 14 | `hooks.py` | Listener scope, token, closed commands, journaled forward clock, banner and disabled state. |
+| 15 | `amounts.py` | Compare marked amounts on crawled pages with the node's exact display strings. Unmarked values and unreached states remain outside the comparison. |
+
+## Local verification on 19–20 December 2026
+
+The isolated run kept the original booking available. The first replay verified 8 checkpoints,
+24 validator votes, 108 transactions and 33 postings in 32.11 seconds. Each transaction
+balanced per asset. The inspector rejected an altered block.
+
+The second act took 223.62 seconds. Maya's page showed 7.000000 KNC for the publisher,
+1.680000 and 1.120000 for the suppliers and 0.062350 for the reserve. Sam then disputed
+50 KNC of a 400 KNC stay. The script checked that the old app, node and signer had stopped
+before Nomad imported the wallet. The two verifiers agreed. Nomad reconciled the original
+payment, requested narrower authority, checked out and requested a refund. Alex co-signed.
+
+The first three-booking replay took 53.20 seconds. It verified 39 checkpoints, 117 votes,
+267 transactions and 71 postings, including the original payment, transferred budget,
+royalty and dispute. Repeat this read-only check with `make story-audit RUN_ID=story`.
+The initial run continued from two verified points after a clock timeout and a slow quote
+lookup. The eight-hour wait in that run used eight signed advances. Current code uses one.
+The checkpoint count and timings describe that run only.
+
+All six control buttons returned the expected outcomes. The running actor used disposable
+128s validator keys. Its contradictory-observation cases went through the sequencer's
+evidence and reserve calculation. A second replay after the drills took 41.75 seconds
+and found the same 39 checkpoints, 117 votes, 267 transactions and 71 postings.
+
+The static checks kept all 16 import contracts and caught all 12 planted import
+violations. Both optional profile renderings passed `docker compose config --quiet`.
+The profile checks used a simulated model and left the LAN relay off.
+
+### Mobile evidence after the transfer
+
+On 20 December, Chromium 161.0.8219.4 used a 375 × 812 CSS pixel viewport with touch
+emulation. The browser made 129 requests, all local. Across 36 page states and 586
+visible controls it reported no horizontal overflow, undersized tap targets, blocked
+requests, HTTP errors or page exceptions. The inspector showed why Sam's retired node
+was unavailable. It rejected a changed body and flagged a changed vote, then accepted
+the unchanged checkpoint.
+
+| Surface | States | Coverage |
+|---|---:|---|
+| Nomad | 9 | Import, authority, search, stay, access, checkout, dispute, receipt and home |
+| Host | 5 | Listings, calendar, stays, procedures and earnings |
+| Publisher, owner and control | 3 | Publisher home, owner inbox and control page |
+| Inspector | 19 | Journal, accounts, blocks, effects, hooks, royalty, node views and verification |
+
+To repeat the read-only checks, run `node tools/mobile_audit.cjs story` with
+`playwright-core` available to Node and a local Chromium installation. Set
+`WWAA_CHROMIUM` to the executable path if needed. The tool blocks writes and traffic
+outside the selected run's local origins. The guest is offline after transfer.
+See the [first booking walk](ACT1-MOBILE.md) for the original guest and approval forms.
+The later audit covers final states and excludes temporary forms shown only during a
+transfer, physical phones and assistive technology.

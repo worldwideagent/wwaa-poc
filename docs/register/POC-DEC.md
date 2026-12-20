@@ -18,9 +18,9 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Seal the access code with FrodoKEM-640-SHAKE, a SHAKE256 KDF, and an authenticated cipher.
 - **Specification:** The draft names an admitted ML-KEM parameter set as an example, calls for sender authentication, and discusses transport requirements (v5.3 p.444, CRY-015 to CRY-018).
-- **Proof of concept:** A fresh FrodoKEM encapsulation feeds a SHAKE256 KDF and one ChaCha20-Poly1305 encryption bound to caller-supplied context; the enclosing sender signature is planned separately.
+- **Proof of concept:** Each sealed delivery uses fresh FrodoKEM encapsulation, a SHAKE256 KDF and ChaCha20-Poly1305 with binding context. The sender signs an enclosing envelope.
 - **Why:** This follows the brief with primitives available in pinned liboqs 0.17.0; the composition itself has had no independent review.
-- **Evidence:** protocol/wwaa_core/crypto_pq/sealed.py and tests/protocol/crypto/test_sealed.py
+- **Evidence:** protocol/wwaa_services/agent_node/runtime/sealed.py, tests/protocol/crypto/test_sealed.py and tools/act1_audit.py
 
 ## POC-DEC-03 — Tagged 64-byte SHAKE256 digests identify objects
 
@@ -63,63 +63,63 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Apply demurrage to private balances, escrow-like holds, bonds, and carry liens.
 - **Specification:** SYS-009 excludes customer escrow, disputed funds, beneficiary payables, and warranty or circularity reserves from its accrual rule (v5.3 p.158; fixtures p.526).
-- **Proof of concept:** The pure hold and bond arithmetic decays these amounts as the brief asks; the planned demo ledger therefore contravenes SYS-009, while the separate draft function does not.
+- **Proof of concept:** The hold and bond arithmetic and the demo ledger decay these amounts as the brief asks. This contravenes SYS-009. A separate function implements the draft rule.
 - **Why:** The carry buffer and lien demonstrate the brief's finite-cover scenario, but this is an intentional departure rather than an implementation of SYS-009.
-- **Evidence:** protocol/wwaa_core/vouch/holds.py, protocol/wwaa_core/vouch/bond.py, and tests/protocol/money/
+- **Evidence:** protocol/wwaa_core/demurrage_q64.py, protocol/wwaa_ledger/ and tests/protocol/money/
 
 ## POC-DEC-08 — A commons share needs accepted tariff terms
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Route two percent automatically to a commons reserve.
 - **Specification:** The proposed split assigns two percent to audit or clearing by default (v5.3 pp.127 and 143), and a commons share requires separate tariff acceptance (p.135; DEC-10 p.49).
-- **Proof of concept:** The planned terms must explicitly accept a tariff before a commons posting; current code implements only fee-offset arithmetic.
+- **Proof of concept:** A signed royalty policy must match the accepted tariff. The pinned terms identify that policy. Hold decay reduces the commons reserve posting.
 - **Why:** A fixture label alone must not create an obligation that the parties did not accept.
-- **Evidence:** protocol/wwaa_core/vouch/royalty.py exists; accepted-tariff gate tests (planned; M2)
+- **Evidence:** protocol/wwaa_services/ledger_node/rights.py and tests/protocol/ledger_service/test_act2_royalty.py
 
 ## POC-DEC-09 — The 70/28/2 fee split is illustrative policy data
 
 - **Status:** built
 - **Design brief:** Treat 70/28/2 as the WWAA revenue split and charge it once without cascading.
 - **Specification:** The draft presents 70/28/2 as a proposed policy template (v5.3 p.127), with funded-pool and utilization conditions (CORE-20 p.40).
-- **Proof of concept:** The largest-remainder allocator accepts the weights as data; golden numbers exercise the illustrative ten-KNC split, and settlement integration is planned.
+- **Proof of concept:** The illustrative ten-KNC settlement applies the accepted 70/28/2 split. Largest-remainder allocation divides the 28 percent pool in a 60/40 ratio for the two upstream payees.
 - **Why:** Keeping weights outside the algorithm makes clear that they are scenario terms, not protocol constants.
-- **Evidence:** protocol/wwaa_core/vouch/royalty.py and tests/protocol/money/test_golden_numbers.py
+- **Evidence:** protocol/wwaa_core/vouch/royalty.py and tests/protocol/ledger_service/test_act2_royalty.py
 
 ## POC-DEC-10 — The 60/40 upstream split requires accepted BOM-bound terms
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Pay upstream contributors sixty and forty percent by following lineage or citation edges.
 - **Specification:** The draft ties rights to accepted terms and use evidence (v5.3 pp.224 and 416; RGT-008 p.108); the brief's 60/40 weights are not a v5.3 rule.
-- **Proof of concept:** Nested integer allocation exists, but signed policy binding to a use receipt and immutable SPINE-BOM revision is planned; a BOM edge alone will not create a posting.
+- **Proof of concept:** The signed policy binds the bill of materials. A consultation needs a signed utilisation event and a matching use receipt. Citing a dependency alone cannot trigger a fee.
 - **Why:** Consent and an actual funded use must precede any royalty allocation.
-- **Evidence:** protocol/wwaa_core/vouch/royalty.py exists; SPINE-BOM and rights integration tests (planned; M2)
+- **Evidence:** protocol/wwaa_services/ledger_node/rights.py and tests/protocol/ledger_service/test_act2_royalty.py
 
 ## POC-DEC-11 — Bond recovery follows a recorded finding, not watchtower fiat
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Let a watchtower automatically slash a counterparty using a superlinear schedule.
 - **Specification:** The draft has no watchtower, rejects immediate slashing (v5.3 DEC-114 and DEC-118 p.63), requires decision authority and a response path (SYS-020 and SYS-021 p.163), and limits recovery to accepted responsibility scope (p.591).
-- **Proof of concept:** The planned watchtower submits only evidence of contradictory signatures; validators record a finding before freezing and later forfeiting under pre-accepted quadratic terms, capped at free cover.
+- **Proof of concept:** An isolated drill verifies two signed bodies for the same observation slot, records a finding and freezes live cover. A second checkpoint applies the capped forfeiture after the response window. No drill can debit a narrative account.
 - **Why:** A mechanical equivocation predicate is narrower than a physical-world judgement and keeps the sequence of evidence, finding, and posting explicit.
-- **Evidence:** protocol/wwaa_core/vouch/bond.py and tests/protocol/money/test_bond_properties.py exist; watchtower and checkpoint integration (planned; M4)
+- **Evidence:** protocol/wwaa_services/watchtower/, protocol/wwaa_services/drills/decisions.py and tests/protocol/drills/test_decisions.py
 
 ## POC-DEC-12 — Epoch bumps are owner-scoped policy changes
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Provide an epoch kill switch for a leaked hot key.
 - **Specification:** Policy epoch comparison is owner-scoped (v5.3 p.447, CRY-026), and a network-wide kill switch is prohibited (p.449, CRY-032 to CRY-034).
-- **Proof of concept:** A cold-root-signed monotonic compare-and-swap is planned for one account; earlier holds remain binding and a stale watermark yields INDETERMINATE.
+- **Proof of concept:** The owner signs a monotonic change for one account. A stale delegate loses authority while the earlier hold remains binding. A separate drill exercises an unavailable current policy check.
 - **Why:** Revoking one owner's delegate authority must not interrupt unrelated owners or erase existing liabilities.
-- **Evidence:** policy-epoch border and stack tests (planned; M4)
+- **Evidence:** tests/protocol/ledger_service/test_act3_rebind.py and tests/protocol/drills/test_checks.py
 
 ## POC-DEC-13 — Attenuated child mandates are an extension
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Let a sub-agent receive only a narrower budget, expiry, action set, and counterparty set.
 - **Specification:** The nineteen-field mandate sketch has no parent field (v5.3 p.555); rights attenuation vocabulary is related but does not supply this chain (RGT-005 p.109).
-- **Proof of concept:** A depth-one, intersection-only child-mandate extension is planned, with widening rejected before signing.
+- **Proof of concept:** Depth-one mandates may narrow the parent scope. The drill checks that a widened child cannot obtain a signing authorisation and that replay of a valid narrower child fails.
 - **Why:** The red-team scenario needs explicit delegation limits, and the extension must be visible as new PoC design work.
-- **Evidence:** child-mandate and delegation-widening tests (planned; M4)
+- **Evidence:** protocol/wwaa_core/mandates/ and tests/protocol/drills/test_checks.py
 
 ## POC-DEC-14 — The deterministic gate has three outcomes
 
@@ -135,18 +135,18 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Use State, Procedures, Invariants, Notes, and Episodes, marking inbound records believed=false.
 - **Specification:** The five classes and adjudicator-only promotion appear on v5.3 pp.85-87; Private, Mesh, and Public-advisory compartments are distinct (p.329), and the draft has no believed flag (p.47).
-- **Proof of concept:** Immutable revisions, event-derived status, Episode-only ingress, and adjudicator promotion exist in the SPINE store; Procedures promotion additionally needs cold-root approval, and Act 2 stack workflows remain planned.
+- **Proof of concept:** The SPINE store derives status from events over immutable revisions. The seeded procedure enters through Episodes. Promotion requires validation, cold-root approval and an adjudicator signature.
 - **Why:** Derived status and separate visibility terms avoid inventing a boolean the draft does not define.
-- **Evidence:** protocol/wwaa_core/spine/ and tests/protocol/spine/; Act 2 promotion workflows (planned; M2)
+- **Evidence:** protocol/wwaa_core/spine/, tests/protocol/spine/ and tests/protocol/node/test_m2_promotion.py
 
 ## POC-DEC-16 — Mandates bound prompt-injection effects but do not solve injection
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Show injected text being blocked by the agent pipeline.
 - **Specification:** The draft separates proposal from authorisation (v5.3 p.366) and explicitly leaves harmful in-scope actions possible (DEC-110 p.62).
-- **Proof of concept:** The planned attack denies an out-of-mandate transfer before the signer; an attractive but harmful choice inside a broad mandate remains possible.
+- **Proof of concept:** The injection drill tests a fixed proposal for 500 KNC and related variants. The gate rejects them without issuing a signing authorisation. An attractive but harmful choice inside a broad mandate remains possible.
 - **Why:** The demonstration tests policy enforcement on typed drafts, not the proposer's judgement or language-model behaviour.
-- **Evidence:** red-team injection and zero-signer-call tests (planned; M4)
+- **Evidence:** protocol/wwaa_services/drills/checks.py and tests/protocol/drills/test_checks.py
 
 ## POC-DEC-17 — Key holders are isolated processes on one shared host
 
@@ -159,21 +159,21 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-18 — The rival app demonstrates portability, not runtime independence
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Move a live operation to an independent rival client and prove interoperability.
 - **Specification:** CLI-020 and CLI-024 require independent implementation evidence rather than a reader alone (v5.3 pp.370-371).
-- **Proof of concept:** The standalone Nomad app uses built-in sample data; its node-connected version will share the protocol runtime and SDK. Verify-only primitives exist, and real bundle verification is planned.
+- **Proof of concept:** Nomad shares the SDK and node implementation. A separate standard-library verifier checks the checkpoint chain and one disputed-stay export. The two canonical reports must agree before restoration. CLI-020 and CLI-024 remain unmet.
 - **Why:** Separate application code can demonstrate export, writer fencing, and rebind while leaving the independent-runtime requirements unmet.
-- **Evidence:** protocol/wwaa_verify2/ and tests/verify2/ exist; exit-drill and dual-report stack tests (planned; M3)
+- **Evidence:** protocol/wwaa_services/agent_node/runtime/transfer.py, protocol/wwaa_verify2/bundle.py, tests/verify2/test_checkpoints.py and tests/verify2/test_import.py
 
 ## POC-DEC-19 — Devices, sensors, networking, and value are simulations
 
 - **Status:** decided
 - **Design brief:** Demonstrate a lock, telemetry sensors, a cold device, a mesh, and KNC balances.
 - **Specification:** The hospitality composition is illustrative and static access codes are not person-bound (v5.3 p.279); migration is described on pp.370-371 and transport requirements on p.444.
-- **Proof of concept:** All physical devices and the multi-party setting are planned simulations on one Docker host; no real asset or external network is involved.
+- **Proof of concept:** The physical devices, accounts, operators and multi-party setting are simulated on one Docker host. The six drills use isolated fixtures.
 - **Why:** Local simulations make the workflows repeatable without claiming physical evidence, independent operators, or real value transfer.
-- **Evidence:** simulation labels in scenario receipts and screens (planned; M1 to M4)
+- **Evidence:** docker-compose.yml, scenarios/narrative/ and protocol/wwaa_services/drills/
 
 ## POC-DEC-20 — KNC is a qualified non-redeemable fixture credit
 
@@ -204,21 +204,21 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-23 — Each booking receives its own nineteen-field mandate
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Use one 600-KNC mandate with nine fields and three actions across the story.
 - **Specification:** The mandate record is a nineteen-field sketch (v5.3 p.555), not a completed wire profile.
-- **Proof of concept:** Per-booking mandates with the sketch's fields and a brief-name alias table are planned; the first adds a zero-value observation action and the third includes dispute and export.
+- **Proof of concept:** Each booking has its own mandate. The third permits a dispute and export. A post-transfer mandate can continue the existing budget authority without refreshing the spent amount.
 - **Why:** The original 600-KNC cap cannot fund the first lock and the later 410-KNC booking, and the story needs explicitly listed actions.
-- **Evidence:** mandate schemas and budget tests (planned; M1 and M3)
+- **Evidence:** protocol/wwaa_core/mandates/, tests/protocol/node/test_r11_act1_app_shapes.py and tests/protocol/ledger_service/test_act3_rebind.py
 
 ## POC-DEC-24 — Upstream labs are payee accounts without agent runtimes
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Give each of five principals a cold root and short-lived hot key.
 - **Specification:** No five-principal demo topology is prescribed; funded rights and payee accounting are discussed on v5.3 pp.127 and 143.
-- **Proof of concept:** The two upstream labs are planned as cold-root-keyed payee accounts that sign seed acceptance but run no agent node or hot delegate.
+- **Proof of concept:** The two upstream labs receive settlement credits in seeded accounts with cold roots. Neither runs an agent or hot delegate.
 - **Why:** The scenario needs their accounting and consent, not two additional interactive owners.
-- **Evidence:** genesis and royalty-policy tests (planned; M2)
+- **Evidence:** protocol/wwaa_services/bootstrap/ and tests/protocol/ledger_service/test_act2_royalty.py
 
 ## POC-DEC-25 — Three typed signer sockets replace one brief socket
 
@@ -267,12 +267,12 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 
 ## POC-DEC-30 — A static access code is not person-bound access
 
-- **Status:** planned
+- **Status:** built
 - **Design brief:** Seal a keypad code to the booked guest and present it as access for that person.
 - **Specification:** A shared static code cannot support a person-bound access claim (v5.3 p.279).
-- **Proof of concept:** Sealed-box primitives exist, but the planned simulated lock uses a static code with the exact label 'static, not person-bound'; identity binding to a physical person is not implemented.
+- **Proof of concept:** The host sends a sealed code to the guest. The simulated lock uses a shared code labelled 'static, not person-bound'. It cannot identify a person.
 - **Why:** Encrypting a shared string for a recipient does not establish who later presents it at a physical lock.
-- **Evidence:** protocol/wwaa_core/crypto_pq/sealed.py exists; simulated access-delivery scenario (planned; M1)
+- **Evidence:** protocol/wwaa_services/agent_node/runtime/sealed.py, scenarios/narrative/act1.json and tools/act1_audit.py
 
 ## POC-DEC-31 — PoC operation stages do not reproduce the draft's payment states
 

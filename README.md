@@ -4,9 +4,9 @@ wwaa-poc is a working concept of an implementation of the WWAA v5.3 protocol, wr
 
 ## Status
 
-“Exists” means the named files and tests are on this branch. The Node-connected Act 1 row also records that the scripted and hand walks run; that row does not mean the M1 gate has passed. “Planned” describes later work, not a feature available in a container today. Milestone labels assign scope from `docs/design/PLAN.md`; they do not say that a milestone gate has passed.
+The milestone labels come from `docs/design/PLAN.md`. They describe the intended scope. The table below separates implemented features from the remaining review and test work.
 
-**Act 1 runs end to end on the stack.** Sam books Alex's flat, receives the access code and checks out. Alex co-signs checkout and releases the refundable hold. The inspector shows the signed checkpoint and rejects an altered copy. The automated stack audit checks the signatures and journal. The full M1 gate is still open because the network probe for all demo hooks depends on three later services. `watchtower`, `nomad-verify2` and `redteam-actor` are stubs. Do not use this demo for anything of value.
+**Act 1 runs end to end on the stack.** All three bookings passed the automated stack audit. Sam books Alex's flat, Maya earns a fee for a licensed procedure, and Sam transfers a disputed stay to Nomad. The original guest app, node and signer stop before Nomad takes over. A separate control page runs six isolated drills. The [delivery map](docs/design/DELIVERY.md) records the evidence and which checks are still open. Use disposable demo data only.
 
 ## Run the demo
 
@@ -30,9 +30,22 @@ On 19 December 2026, with another demo running, startup took **118.91 s**, the s
 
 **Run isolation.** Starting `make demo` or `make demo-web` replaces only the managed run of the same name (default `demo`). A different `RUN_ID` preserves the previous run. Each has a separate subnet, fresh volumes and free loopback ports. Its local selector is under `run/`. The ordinary `make web` project and its data stay in place. Run the checks sequentially on a resource-constrained machine. Rebuild service images with `make images` after local source changes.
 
-The same day, `make test-stack` passed all nine live SDK checks and 26 runtime probes across the two hook modes. The command reports `hooks.enabled-network` as deferred because three services are still stubs. Any other incomplete or failed probe fails the command.
+On 19 December 2026, `make test-stack` passed all nine live SDK checks and 26 runtime probes across the two hook modes. That measurement predates the later services. It excluded `hooks.enabled-network`, which was deferred in that build. The separate four-act run passed all 95 cells in that probe.
 
 Browsers share cookies between ports on the same hostname. Use a separate browser profile or private window for a second run to keep forms and approvals independent.
+
+## Follow all four acts
+
+After setup, use `make story RUN_ID=story` for the longer sequence. The separate run name keeps the default Act 1 booking available. The command rebuilds local service images, checks the first booking before advancing the clock and ends with an offline replay of all three bookings. Use `make demo-down RUN_ID=story` to remove the story project and its data. Use `make story-audit RUN_ID=story` to replay the completed three-booking run without changing it. The standalone `make audit` expects the first booking's exact history.
+
+1. **Book a stay.** Start with the same guest, host, owner approvals and checkout as the five-step walk below.
+2. **Pay the publisher.** Maya publishes a checkout procedure and its bill of materials. Alex validates it and requests owner approval. The second booking includes a 10 KNC fee. After a signed consultation and checkout, Maya's earnings page shows 7 KNC for Maya, 1.68 and 1.12 KNC for the two upstream labs, and 0.062350 KNC for the commons reserve. The other 0.137650 KNC of the commons share covers decay.
+3. **Move a disputed stay.** Sam freezes 50 KNC of a 400 KNC booking and requests an owner-approved transfer to Nomad. The two import verifiers must agree on the same report. The ledger can then pay Alex the undisputed 350 KNC and return the remaining live balance to Sam on a jointly signed disposition.
+4. **Try six attacks.** The demo controls exercise prompt injection, delegated authority, retired keys, conflicting observations, a sham booking and rights restrictions. Each drill uses isolated fixtures. Their accounts and signed checkpoints stay separate from the three bookings shown by the inspector.
+
+**Keep the Nomad export private.** The downloaded JSON exposes account and activity data to anyone who has the file. Keep the file local and delete it after the exercise. The scripted transfer stops Sam's original app, node and signer before importing. Use Nomad to view Sam's stay after that step.
+
+The [architecture](ARCHITECTURE.md) describes the evidence for each step. The [limitations](LIMITATIONS_AND_RECONCILIATION.md) explain the scope of the transfer, the isolated drills and the remaining performance checks. The [delivery map](docs/design/DELIVERY.md) links each milestone and boundary rule to the code and checks.
 
 ## Implementation status
 
@@ -48,11 +61,28 @@ Browsers share cookies between ports on the same hostname. Use a separate browse
 | M0 | Exists | Compose topology (`docker-compose.yml`, `deploy/`), per-plane service images and recorded-stub SDK tests in `tests/e2e/` |
 | M1 | Exists | Guest app (`apps/wwaaa_client/`) and OpenStay Host (`apps/openstay_host/`) wired to their owner nodes through `sdk/wwaa_app_sdk/`, with standalone sample-data ports for local/unit use |
 | M1 | Exists | Demo control page (`scenarios/control/`) wired to live node and sequencer hooks under `make web` (fails closed under plain `make up`), with an in-memory port for local/unit tests |
-| M1 | Exists | Node-connected Act 1, signed settlement, offline journal replay and live SDK checks. The 375 × 812 browser evidence is in [the mobile report](docs/design/ACT1-MOBILE.md). The full `hooks.enabled-network` result awaits M3/M4 services. |
-| M2 | Exists in part | Turnover Oracle (`apps/turnover_oracle/`) screens wired to `sdk/wwaa_app_sdk/`; Act 2 module promotion, SPINE-BOM rights binding, and illustrative fee settlement on the stack remain planned |
-| M3 | Exists in part | Nomad (`apps/nomad_client/`) screens wired to `sdk/wwaa_app_sdk/`; Act 3 active-state export, writer fence, rebind, and dual-verifier import (`nomad-verify2` is stubbed) remain planned |
-| M4 | Planned | Act 4 attacks against the protocol stack, epoch change, evidence record, and bond recovery (`watchtower` and `redteam-actor` are stubbed) |
-| M5 | Exists in part | Reviewer documents, generated reconciliation register, and documentation checker exist; four-act timing, a recorded mobile audit of every page, honesty audits, and optional LAN and Ollama profiles remain planned |
+| M1 | Exists | Node-connected Act 1, signed settlement, offline journal replay and live SDK checks. The 375 × 812 browser evidence is in [the mobile report](docs/design/ACT1-MOBILE.md). |
+| M2 | Implemented for one seeded module | Turnover Oracle, owner-approved promotion, signed use, fee allocation and a publisher earnings view. The public-page run verified the four credits on Maya’s settlement screen. |
+| M3 | Limited transfer | One disputed stay, a cold-approved writer change, dual verification and a bilateral refund. See the [transfer limits](LIMITATIONS_AND_RECONCILIATION.md#known-weaknesses) before handling a bundle. |
+| M4 | Isolated drills | Six predefined cases use local fixtures. The bond and sham-booking checks use their own journals and validator keys. |
+| M5 | In progress | The documentation checker covers 12 documents. The browser checks covered 55 Act 1 walk states and 36 pages after transfer. Timing targets and transient mobile states remain open. The optional profiles have configuration and simulated-response checks only. |
+
+## Optional phone and local model profiles
+
+Both profiles are off by default and outside the acceptance runs. The standard Compose profiles start only their relays. To connect the apps as well, generate **one** separate Compose configuration after `make setup`. These commands only write a file. Replace the example with the Mac's private IPv4 address or an exact, already installed Ollama model name.
+
+```sh
+mkdir -p run
+python3 deploy/edge/profiles.py --lan 192.168.1.42 > run/phone.json
+# Or, for the local model
+python3 deploy/edge/profiles.py --ollama example:local > run/model.json
+```
+
+**Phone access uses plain HTTP without a login.** Anyone who can reach the three app ports can act as a demo user. Use only an isolated, trusted network and disposable data. The phone origins in this example are `http://192.168.1.42:9081` for the guest, port 9082 for the host and 9083 for Nomad. Open the owner console on the Mac at `http://owner.localhost:8088` to approve pending requests. Controls, publisher, inspector and owner console stay on loopback.
+
+**Model access sends data to a local process.** The guest checks the selected model at startup through `ollama.internal:11434`. Search goals, listing text and quote summaries go to the model on a guest action. The banner identifies the model. A failed request or unusable response submits no draft. The scripted demo remains the reproducible evidence.
+
+To opt in, use the generated file in a separate project with the default loopback ports and subnet available. For the phone profile, run `docker compose -f run/phone.json up -d --wait --no-build --pull never`. Stop that project with `docker compose -f run/phone.json down`. For the model profile, use the generated model file in both commands. Both configurations disable demo hooks. These checks have not been exercised on a real phone or against a live model.
 
 ## Individual build and test commands
 
@@ -62,7 +92,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make images` builds the per-plane service images offline from the local base images; `make images-check` verifies built image contents against `deploy/images/contents.lock.json`.
 - `make up` starts the node-connected compose stack from built images with demo hooks **off** (the control page fails closed with an empty token); `make down` stops it.
 - `make down VOLUMES=1 && make web` starts the demo-ready stack with hooks **on** and a random per-run bearer token passed as container environment (visible to `docker inspect` on the host; switching hooks mode or resetting the demo needs `make down VOLUMES=1` because genesis records the switch — see `LIMITATIONS_AND_RECONCILIATION.md` and `SECURITY.md`).
-- `make boundaries-stack` runs the runtime boundary probes against a running stack. On 18 December 2026, after Act 1, 25 probes passed and none failed with demo controls on (`make web`); `hooks.disabled` passed with them off (`make up`); `hooks.enabled-network` did not run because its M3 and M4 services do not exist yet.
+- `make boundaries-stack` checks a running stack. The 18 December 2026 Act 1 measurement covered 25 probes with demo controls on and `hooks.disabled` with them off. It omitted the full hooks network check.
 - `make test` runs the measured fast tier. On 19 December 2026 the 1,762 selected tests had no failures or errors, but the command failed its 60-second limit at 563.76 seconds. See [test tiers](docs/design/TEST-TIERS.md) for the full-suite results and reruns.
 - `make bench` measures the real primitives in `wwaa-poc/protocol-base:local`; it does not start the application stack.
 - `make wp WP=P1` checks the crypto package in a read-only, network-less test container.
@@ -118,7 +148,7 @@ These are one development machine's results: Intel Core i5-8259U, portable C bui
 | 128f verification | about 3.5 ms | — |
 | FrodoKEM-640-SHAKE key generation, encapsulation, decapsulation | about 2 ms each | public key 9,616 bytes; ciphertext 9,752 bytes; shared secret 16 bytes |
 
-On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). Scripted Act 1 (`make act1`) measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026. A four-act run has not been timed. The sixty-second target applies to the fast tier and the narrative on a ready stack. It remains open (POC-DEC-27).
+On the running container stack, observed validator SLH-DSA-SHAKE-128s signing takes about 2.8 s idle and up to 6.5 s under load (each block requires two of three validator signatures). Scripted Act 1 (`make act1`) measured 39 s on a freshly built stack and 142 s under heavy machine load on 18 December 2026. These figures cover the first booking only. The sixty-second target applies separately to the fast tier and the narrative on a ready stack. It remains open (POC-DEC-27).
 
 ## Code planes and the one bridge
 
@@ -152,10 +182,10 @@ Project documents:
 
 - `ARCHITECTURE.md`: planes, control flow, deployment, custody, ledger, memory, and money.
 - `LIMITATIONS_AND_RECONCILIATION.md`: departures, weaknesses, and unmet requirements.
-- `SECURITY.md`: threat model, current test evidence, and planned checks.
+- [Security](SECURITY.md) maps the threat model to package tests and lists the remaining acceptance criteria.
 - `docs/register/POC-DEC.md`: generated decision register; edit `docs/register/poc-dec.v1.json` instead.
 - `docs/design/PLAN.md` and `docs/design/notes/`: planning records with dated authorship corrections.
 - `docs/design/RULINGS.md` (binding conventions), `docs/design/CONTRACTS.md`, `docs/design/SERVICE-CONTRACTS.md` and the other files in `docs/design/`: maintained during the build.
-- `BOUNDARIES.md`: existing static plane checks and the planned runtime boundary gates.
+- [Boundaries](BOUNDARIES.md) lists static checks and runtime probes.
 
 Where any file in `docs/design/` speaks about authorship, affiliation, endorsement or the specification's licence, this README supersedes it.
