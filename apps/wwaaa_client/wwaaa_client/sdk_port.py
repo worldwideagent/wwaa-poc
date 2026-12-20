@@ -138,8 +138,9 @@ class DraftStatusUnknown(Exception):
     message = "Status unknown: checking, not retrying"
 
 
-# Reads stay short. A draft, a reconcile, and a sealed open wait on a block.
-_READ_TIMEOUT = httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=5.0)
+# A verified episode query can take several seconds on a busy three-booking stack.
+# Keep the connect deadline short and allow longer for a block than a read.
+_READ_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=5.0)
 _WRITE_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
 
 _NODE_REFUSED = "The node could not complete that request."
@@ -735,7 +736,7 @@ class SdkLocalAgentPort:
 
     def offers(self) -> tuple[OfferView, ...]:
         with self._guard():
-            return self._offers()
+            return self._offers(self._episode_revisions())
 
     def quote(self, offer_id: str) -> QuoteView | None:
         with self._guard():
@@ -1026,12 +1027,14 @@ class SdkLocalAgentPort:
             returned_pointer=returned_pointer,
         )
 
-    def _offers(self) -> tuple[OfferView, ...]:
-        client = self._api()
-        revisions = {
+    def _episode_revisions(self) -> dict[str, Any]:
+        """Use a single snapshot per lookup, without caching between requests."""
+        return {
             row.revision_digest: row
-            for row in client.query_spine(spine_class="EPISODES", limit=50).revisions
+            for row in self._api().query_spine(spine_class="EPISODES", limit=50).revisions
         }
+
+    def _offers(self, revisions: dict[str, Any]) -> tuple[OfferView, ...]:
         found: list[OfferView] = []
         seen: set[str] = set()
         advertised: set[tuple[str | None, str]] = set()
@@ -1115,17 +1118,17 @@ class SdkLocalAgentPort:
         )
 
     def _quote(self, offer_id: str) -> QuoteView | None:
-        offers = {row.offer_id: row for row in self._offers()}
+        revisions = self._episode_revisions()
+        offers = {row.offer_id: row for row in self._offers(revisions)}
         offer = offers.get(offer_id)
         if offer is None:
             return None
         if offer.term_cid and _DIGEST.fullmatch(offer.term_cid):
-            return self._pinned_quote(offer)
+            return self._pinned_quote(offer, revisions)
         client = self._api()
-        revisions = client.query_spine(spine_class="EPISODES", limit=50).revisions
         seen: list[str] = []
         carrier: dict[str, Any] = {}
-        for revision in revisions:
+        for revision in revisions.values():
             payload = revision.payload or {}
             cid = payload.get("term_cid")
             if isinstance(cid, str) and _DIGEST.fullmatch(cid) and cid not in carrier:
@@ -1143,13 +1146,13 @@ class SdkLocalAgentPort:
             return self._quote_view(offer, pinned, carrier[cid])
         return None
 
-    def _pinned_quote(self, offer: OfferView) -> QuoteView | None:
+    def _pinned_quote(self, offer: OfferView, revisions: dict[str, Any]) -> QuoteView | None:
         """Fresh advert: the quote is GET /terms/{term_cid}, not a listing-id scan."""
         try:
             pinned = self._api().get_terms(offer.term_cid)
         except NotFoundError:
             return None
-        revision = self._commerce_revision(offer)
+        revision = self._commerce_revision(offer, revisions)
         if revision is None:
             return self._waiting_quote(offer)
         return self._quote_view(offer, pinned, revision)
@@ -1173,12 +1176,8 @@ class SdkLocalAgentPort:
             waiting=True,
         )
 
-    def _commerce_revision(self, offer: OfferView) -> Any:
+    def _commerce_revision(self, offer: OfferView, revisions: dict[str, Any]) -> Any:
         """The commerce.quote episode from this counterparty for this term."""
-        revisions = {
-            row.revision_digest: row
-            for row in self._api().query_spine(spine_class="EPISODES", limit=50).revisions
-        }
         for event in self._raw_events(None):
             if str(event.kind) != "episode.captured" or not event.episode_id:
                 continue

@@ -368,7 +368,10 @@ def test_guest_act1_through_the_pages() -> None:
         assert "http://" not in found.text
 
         quote_page = client.get("/quotes/" + _LISTING)
+        start = len(recorder.calls)
         quote = port.quote(_LISTING)
+        queries = [target for _, target, _ in recorder.calls[start:] if target.startswith("/agent/v1/spine/query")]
+        assert len(queries) == 1
         assert quote is not None
         assert quote.price.amount == act1.ACT1_PRIMARY_PRINCIPAL
         assert quote.total_to_lock.amount == act1.ACT1_TOTAL_LOCKED
