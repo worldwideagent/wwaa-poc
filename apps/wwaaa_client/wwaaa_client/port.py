@@ -312,6 +312,12 @@ class LocalAgentPort(Protocol):
         """Offers the node has captured. Filtering by region stays in the app."""
         ...
 
+    def quoted_offers(
+        self, *, region: str | None = None, offer_id: str | None = None,
+    ) -> tuple[tuple[OfferView, QuoteView | None], ...]:
+        """Captured offers and their quotes, sharing reads within this call only."""
+        ...
+
     def quote(self, offer_id: str) -> QuoteView | None:
         """Pinned terms for one captured offer, or None if the node has none."""
         ...

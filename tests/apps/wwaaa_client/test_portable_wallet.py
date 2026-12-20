@@ -28,11 +28,24 @@ def test_two_offers_on_one_topic_keep_separate_terms_and_ignore_repeat_deliverie
             sender_account_id="alex", purpose="app:draft", term_cid=term, pinned_row=pinned,
             terms_record=pinned["protocol_terms"], operation_id=f"op-{index}",
         )
-    port = SdkLocalAgentPort("http://sam-node:7100", stub.token, transport=stub.transport())
+    recorder = RecordingTransport(stub.transport())
+    port = SdkLocalAgentPort("http://sam-node:7100", stub.token, transport=recorder)
     try:
         first, second = port.offers()
         assert first.offer_id != second.offer_id and first.term_cid != second.term_cid
         assert second.title == "Flexible stay" and second.term_cid == term
+        # One feed and one read per distinct term, even across duplicate adverts.
+        # A second request must read the node again so it can see a new quote.
+        for _ in range(2):
+            recorder.calls.clear()
+            rows = port.quoted_offers(region=first.region_label)
+            assert [offer for offer, _quote in rows] == [first, second]
+            assert all(quote is not None and quote.waiting for _offer, quote in rows)
+            paths = [path.partition("?")[0] for _method, path, _body in recorder.calls]
+            assert paths.count("/agent/v1/spine/query") == 1
+            assert paths.count("/agent/v1/events") == 1
+            assert paths.count("/agent/v1/terms/" + first.term_cid) == 1
+            assert paths.count("/agent/v1/terms/" + second.term_cid) == 1
     finally:
         port.close()
 

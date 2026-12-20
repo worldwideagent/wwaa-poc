@@ -349,6 +349,16 @@ class FixturePort:
                     found.append(offer)
         return tuple(found)
 
+    def quoted_offers(
+        self, *, region: str | None = None, offer_id: str | None = None,
+    ) -> tuple[tuple[OfferView, QuoteView | None], ...]:
+        return tuple(
+            (offer, self.quote(offer.offer_id))
+            for offer in self.offers()
+            if (region is None or offer.region_label == region)
+            and (offer_id is None or offer.offer_id == offer_id)
+        )
+
     def quote(self, offer_id: str) -> QuoteView | None:
         self._note("quote", {"offer_id": offer_id})
         return self.world.quotes.get(offer_id)

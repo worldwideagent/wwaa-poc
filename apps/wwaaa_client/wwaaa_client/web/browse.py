@@ -109,10 +109,10 @@ def quote_page(request: Request, offer_id: str) -> Response:
     if not valid_id(offer_id):
         return _missing(request, "Quote", "The node has no quote for that id.")
     port = port_of(request)
-    offer = offer_by_id(port, offer_id)
-    quote = port.quote(offer_id)
-    if offer is None or quote is None:
+    rows = port.quoted_offers(offer_id=offer_id)
+    if not rows or rows[0][1] is None:
         return _missing(request, "Quote", "The node has no quote for that id.")
+    offer, quote = rows[0]
     context: dict[str, object] = {
         "quote": quote,
         "title_text": cap_text(offer.title),
@@ -141,10 +141,10 @@ def accept_quote(request: Request, offer_id: str) -> Response:
         return _missing(request, "Quote", "The node has no quote for that id.")
     key = require_key(request)
     port = port_of(request)
-    offer = offer_by_id(port, offer_id)
-    quote = port.quote(offer_id)
-    if offer is None or quote is None:
+    rows = port.quoted_offers(offer_id=offer_id)
+    if not rows or rows[0][1] is None:
         return _missing(request, "Quote", "The node has no quote for that id.")
+    offer, quote = rows[0]
     result = proposer_of(request).propose(
         Goal(
             "quote_accept",
@@ -172,10 +172,10 @@ def book(request: Request, offer_id: str) -> Response:
         return _missing(request, "Quote", "The node has no quote for that id.")
     key = require_key(request)
     port = port_of(request)
-    offer = offer_by_id(port, offer_id)
-    quote = port.quote(offer_id)
-    if offer is None or quote is None:
+    rows = port.quoted_offers(offer_id=offer_id)
+    if not rows or rows[0][1] is None:
         return _missing(request, "Quote", "The node has no quote for that id.")
+    offer, quote = rows[0]
     if not quote.accepted:
         raise ClientError(409, "Quote", "Accept the quote first")
     result = proposer_of(request).propose(
@@ -201,10 +201,7 @@ def book(request: Request, offer_id: str) -> Response:
 def _cards(request: Request, region: str) -> list[ResultCard]:
     port = port_of(request)
     cards: list[ResultCard] = []
-    for offer in port.offers():
-        if offer.region_label != region:
-            continue
-        quote = port.quote(offer.offer_id)
+    for offer, quote in port.quoted_offers(region=region):
         total = None
         if quote is not None and not quote.waiting and quote.total_to_lock.display:
             total = quote.total_to_lock

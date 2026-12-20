@@ -80,8 +80,7 @@ def quote_for_booking(port: LocalAgentPort, operation: OperationView) -> QuoteVi
                     return found
     if operation.term_cid is None:
         return None
-    for offer in port.offers():
-        found = port.quote(offer.offer_id)
+    for _, found in port.quoted_offers():
         if found is not None and found.term_cid == operation.term_cid:
             return found
     return None

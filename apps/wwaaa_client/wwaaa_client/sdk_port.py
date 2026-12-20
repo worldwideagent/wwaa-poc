@@ -1,4 +1,4 @@
-"""Local Agent adapter. One SDK call per screen read, no arithmetic.
+"""Local Agent adapter. Request-local offer reads, no arithmetic.
 
 Domain words stay in the opaque ``app_terms`` body. The wire fields are
 protocol tokens (action kind, ``action:<kind>`` purpose, ``action:unspecified``
@@ -19,6 +19,7 @@ import secrets
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -508,6 +509,23 @@ class NodeInbox:
                 return
 
 
+@dataclass
+class _OfferBatch:
+    """Read each pinned term once while rendering a single set of results."""
+
+    revisions: dict[str, Any]
+    events: tuple[AgentEvent, ...]
+    terms: dict[str, PinnedTermsResponse | None] = field(default_factory=dict)
+
+    def get_terms(self, client: AgentClient, cid: str) -> PinnedTermsResponse | None:
+        if cid not in self.terms:
+            try:
+                self.terms[cid] = client.get_terms(cid)
+            except NotFoundError:
+                self.terms[cid] = None
+        return self.terms[cid]
+
+
 class SdkLocalAgentPort:
     """Screen port backed by ``AgentClient``. Display strings are copied verbatim."""
 
@@ -743,11 +761,23 @@ class SdkLocalAgentPort:
 
     def offers(self) -> tuple[OfferView, ...]:
         with self._guard():
-            return self._offers(self._episode_revisions(), self._raw_events(None))
+            return self._offers(_OfferBatch(self._episode_revisions(), self._raw_events(None)))
+
+    def quoted_offers(
+        self, *, region: str | None = None, offer_id: str | None = None,
+    ) -> tuple[tuple[OfferView, QuoteView | None], ...]:
+        with self._guard():
+            batch = _OfferBatch(self._episode_revisions(), self._raw_events(None))
+            return tuple(
+                (offer, self._quote(offer, batch))
+                for offer in self._offers(batch)
+                if (region is None or offer.region_label == region)
+                and (offer_id is None or offer.offer_id == offer_id)
+            )
 
     def quote(self, offer_id: str) -> QuoteView | None:
-        with self._guard():
-            return self._quote(offer_id)
+        rows = self.quoted_offers(offer_id=offer_id)
+        return rows[0][1] if rows else None
 
     def submit_draft(self, draft: dict[str, Any], *, idempotency_key: str) -> OperationView:
         with self._guard():
@@ -1043,7 +1073,8 @@ class SdkLocalAgentPort:
             for row in self._api().query_spine(spine_class="EPISODES", limit=50).revisions
         }
 
-    def _offers(self, revisions: dict[str, Any], events: tuple[AgentEvent, ...]) -> tuple[OfferView, ...]:
+    def _offers(self, batch: _OfferBatch) -> tuple[OfferView, ...]:
+        revisions, events = batch.revisions, batch.events
         found: list[OfferView] = []
         seen: set[str] = set()
         advertised: set[tuple[str | None, str]] = set()
@@ -1055,7 +1086,7 @@ class SdkLocalAgentPort:
                 identity = (event.verification.sender_authority_id, cid)
                 if identity in advertised:
                     continue
-                offer = self._advert_offer(event, cid, revisions, seen)
+                offer = self._advert_offer(event, cid, batch, seen)
                 if offer is not None and offer.offer_id not in seen:
                     advertised.add(identity)
                     seen.add(offer.offer_id)
@@ -1098,19 +1129,18 @@ class SdkLocalAgentPort:
         self,
         event: AgentEvent,
         term_cid: str,
-        revisions: dict[str, Any],
+        batch: _OfferBatch,
         seen: set[str],
     ) -> OfferView | None:
         """Use the node's event id when separate terms share an advert topic."""
-        revision = revisions.get(event.episode_id or "")
+        revision = batch.revisions.get(event.episode_id or "")
         if revision is None:
             return None
         object_id = event.event_id if revision.object_id in seen else revision.object_id
         if not isinstance(object_id, str) or _PATH_ID.fullmatch(object_id) is None:
             return None
-        try:
-            pinned = self._api().get_terms(term_cid)
-        except NotFoundError:
+        pinned = batch.get_terms(self._api(), term_cid)
+        if pinned is None:
             return None
         body = pinned.app_terms.body if isinstance(pinned.app_terms.body, dict) else {}
         title = body.get("title")
@@ -1126,28 +1156,21 @@ class SdkLocalAgentPort:
             term_cid=term_cid,
         )
 
-    def _quote(self, offer_id: str) -> QuoteView | None:
-        revisions = self._episode_revisions()
-        events = self._raw_events(None)
-        offers = {row.offer_id: row for row in self._offers(revisions, events)}
-        offer = offers.get(offer_id)
-        if offer is None:
-            return None
+    def _quote(self, offer: OfferView, batch: _OfferBatch) -> QuoteView | None:
         if offer.term_cid and _DIGEST.fullmatch(offer.term_cid):
-            return self._pinned_quote(offer, revisions, events)
+            return self._pinned_quote(offer, batch)
         client = self._api()
         seen: list[str] = []
         carrier: dict[str, Any] = {}
-        for revision in revisions.values():
+        for revision in batch.revisions.values():
             payload = revision.payload or {}
             cid = payload.get("term_cid")
             if isinstance(cid, str) and _DIGEST.fullmatch(cid) and cid not in carrier:
                 seen.append(cid)
                 carrier[cid] = revision
         for cid in seen:
-            try:
-                pinned = client.get_terms(cid)
-            except NotFoundError:
+            pinned = batch.get_terms(client, cid)
+            if pinned is None:
                 continue
             body = pinned.app_terms.body
             listing = body.get("listing_id") if isinstance(body, dict) else None
@@ -1156,15 +1179,12 @@ class SdkLocalAgentPort:
             return self._quote_view(offer, pinned, carrier[cid])
         return None
 
-    def _pinned_quote(
-        self, offer: OfferView, revisions: dict[str, Any], events: tuple[AgentEvent, ...],
-    ) -> QuoteView | None:
-        """Fresh advert: the quote is GET /terms/{term_cid}, not a listing-id scan."""
-        try:
-            pinned = self._api().get_terms(offer.term_cid)
-        except NotFoundError:
+    def _pinned_quote(self, offer: OfferView, batch: _OfferBatch) -> QuoteView | None:
+        """Match the advert and the quote using their pinned term."""
+        pinned = batch.get_terms(self._api(), offer.term_cid)
+        if pinned is None:
             return None
-        revision = self._commerce_revision(offer, revisions, events)
+        revision = self._commerce_revision(offer, batch.revisions, batch.events)
         if revision is None:
             return self._waiting_quote(offer)
         return self._quote_view(offer, pinned, revision)
