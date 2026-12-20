@@ -733,15 +733,22 @@ class BomRevokedDependency(_StrictSdkModel):
 class DraftProposedParams(_StrictSdkModel):
     'Parameters attached to an unsigned DraftIntent.'
 
+    amount: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
     app_terms: AppTermsObject | None = None
+    disposition_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    evidence_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    hold_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     in_reply_to: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    registration: Literal['rights.grant', 'rights.license', 'royalty_policy', 'completion.attestation', 'rights.utilization_event', 'rights.use_receipt'] | None = None
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    verdict: Literal['SATISFIED', 'NOT_SATISFIED', 'INDETERMINATE'] | None = None
 
 
 class EarningsResponse(_StrictSdkModel):
     'Cumulative per-payee credits across settled allocations at this watermark.'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
+    allocation_digests: list[str] = Field(default_factory=list)
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     commons_demurrage: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
     commons_demurrage_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
@@ -908,7 +915,7 @@ class ReceiptFinalEvent(_StrictSdkModel):
 
 
 class RoyaltyPolicyResponse(_StrictSdkModel):
-    'Final signed royalty policy weights pinned to a BOM revision (spec p.416).'
+    'Genesis schedule or registered royalty policy pinned to a BOM revision.'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')

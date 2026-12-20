@@ -1661,6 +1661,18 @@
         "additionalProperties": false,
         "description": "Parameters attached to an unsigned DraftIntent.",
         "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount"
+          },
           "app_terms": {
             "anyOf": [
               {
@@ -1670,6 +1682,42 @@
                 "type": "null"
               }
             ]
+          },
+          "disposition_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disposition Digest"
+          },
+          "evidence_digest": {
+            "anyOf": [
+              {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Digest"
+          },
+          "hold_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hold Id"
           },
           "in_reply_to": {
             "anyOf": [
@@ -1683,6 +1731,25 @@
             ],
             "title": "In Reply To"
           },
+          "registration": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rights.grant",
+                  "rights.license",
+                  "royalty_policy",
+                  "completion.attestation",
+                  "rights.utilization_event",
+                  "rights.use_receipt"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration"
+          },
           "term_cid": {
             "anyOf": [
               {
@@ -1694,6 +1761,22 @@
               }
             ],
             "title": "Term Cid"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "SATISFIED",
+                  "NOT_SATISFIED",
+                  "INDETERMINATE"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
           }
         },
         "title": "DraftProposedParams",
@@ -1753,6 +1836,14 @@
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Account Id",
             "type": "string"
+          },
+          "allocation_digests": {
+            "items": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "title": "Allocation Digests",
+            "type": "array"
           },
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
@@ -4396,7 +4487,7 @@
       },
       "RoyaltyPolicyResponse": {
         "additionalProperties": false,
-        "description": "Final signed royalty policy weights pinned to a BOM revision (spec p.416).",
+        "description": "Genesis schedule or registered royalty policy pinned to a BOM revision.",
         "properties": {
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",

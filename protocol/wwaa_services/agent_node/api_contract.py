@@ -598,6 +598,7 @@ class EarningsResponse(_StrictModel):
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
     payees: list[EarningsPayeeTotal] = Field(default_factory=list)
+    allocation_digests: list[DigestStr] = Field(default_factory=list)
     commons_demurrage: AmountStr | None = Field(
         default=None,
         description="Commons demurrage total across those settlements, when it is not a payee leg.",
@@ -681,6 +682,15 @@ class DraftProposedParams(_StrictModel):
     term_cid: DigestStr | None = None
     in_reply_to: DigestStr | None = None
     app_terms: AppTermsObject | None = None
+    registration: Literal[
+        "rights.grant", "rights.license", "royalty_policy",
+        "completion.attestation", "rights.utilization_event", "rights.use_receipt",
+    ] | None = None
+    verdict: Literal["SATISFIED", "NOT_SATISFIED", "INDETERMINATE"] | None = None
+    hold_id: IdentStr | None = None
+    amount: AmountStr | None = None
+    evidence_digest: DigestStr | None = None
+    disposition_digest: DigestStr | None = None
 
 
 class DraftIntentRequest(_StrictModel):
@@ -1325,7 +1335,7 @@ class RoyaltySplitWeight(_StrictModel):
 
 
 class RoyaltyPolicyResponse(_StrictModel):
-    """Final signed royalty policy weights pinned to a BOM revision (spec p.416)."""
+    """Genesis schedule or registered royalty policy pinned to a BOM revision."""
 
     royalty_policy_digest: DigestStr
     bom_revision_digest: DigestStr
