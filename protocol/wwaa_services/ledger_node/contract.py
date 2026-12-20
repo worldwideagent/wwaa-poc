@@ -617,6 +617,7 @@ class AccountStatusResponse(_StrictLedgerModel):
     keys: dict[DigestStr, WireKeyRecord]
     delegate_bindings: dict[IdentStr, list[DigestStr]] = Field(default_factory=dict)
     active_writer_fence: DigestStr | None = None
+    active_rebind: WireEnvelope | None = None
     observed_epoch: IndexStr
     max_status_age: IndexStr
     checkpoint_seq: IndexStr

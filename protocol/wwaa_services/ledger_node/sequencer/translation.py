@@ -928,7 +928,7 @@ def _find_unused_rights_split(
                         or result["predicate_digest"] != pinned.terms["completion_predicate_digest"]
                         or result["inputs_digest"] != pinned.term_cid):
                     continue
-                # An automatic default lacks an observation. Explicit checkout
+                # An automatic default lacks an observation. Explicit settlement
                 # additionally requires both parties to name this use receipt.
                 if measurements_digest is not None and measurements_digest != rec_digest:
                     continue

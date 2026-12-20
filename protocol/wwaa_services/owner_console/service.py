@@ -1397,6 +1397,7 @@ class OwnerConsoleService:
                             record_type=card.signed_record_type,  # type: ignore[arg-type]
                             body=card.signed_record,
                             signature=sig_block,
+                            wait_ms=0,
                         ),
                         idempotency_key=f"ledger-{idempotency_key}",
                     )

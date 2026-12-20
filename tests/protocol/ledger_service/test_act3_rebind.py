@@ -186,6 +186,8 @@ def test_act3_rebind_and_resolve_frozen_hold(crypto_rig: SessionCryptoRig, golde
         assert new.keyset["cold_root_key_id"] == old.keyset["cold_root_key_id"]
         assert new.keyset["delegate_key_ids"] == [standby.delegate_key_id]
         assert new.keyset["adjudicator_key_ids"] == [standby.adjudicator_key.key_id]
+        assert new.active_rebind == {"schema": "wwaa-poc/wwap.envelope/1", "v": 1,
+                                     "type": "client.rebind", "payload": rebind, "att": [request.signature]}
         assert new.keyset["kem_key_id"] == standby.kem_key.key_id
         assert set(new.keys) & set(old.keys) == {old.keyset["cold_root_key_id"]}
         assert new.delegate_bindings[standby.node_id] == [standby.delegate_key_id]

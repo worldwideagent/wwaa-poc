@@ -1710,7 +1710,7 @@ class SequencerService:
                             wire = build_wire_tx(ptx.tx_header, res)
                             if plan.use_receipt_digest is not None:
                                 # Only the single HOLD_SETTLE consuming a signed
-                                # use has an allocation. It stays in the pending
+                                # use has an allocation. It remains in the pending
                                 # bundle until the checkpoint reaches quorum.
                                 use = snap_m.use_receipts[plan.use_receipt_digest]
                                 policy = snap_m.royalty_policies[use["royalty_policy_digest"]]
@@ -2920,8 +2920,25 @@ class SequencerService:
             if ps is None or ks is None or keys is None:
                 raise LedgerProblemError.not_found(f"account {account_id!r} not found")
             seq, cp_digest, _ = latest
+            # The owner console may time out after signing but before the
+            # node receives the receipt. Return only the matching public
+            # record from a finalized proposal. Never expose pending state.
+            active_rebind = None
+            fence = self._meta.writer_fences.get(account_id)
+            if fence:
+                for sequence in range(seq, 0, -1):
+                    archive = self._store.get_proposal_archive(sequence) or {}
+                    active_rebind = next((
+                        env for env in archive.get("envelopes", ())
+                        if env["type"] == "client.rebind" and env["payload"]["account_id"] == account_id
+                        and env["payload"]["writer_fence"] == fence
+                        and env["payload"]["policy_epoch"] == ps["policy_epoch"]
+                    ), None)
+                    if active_rebind:
+                        break
             return AccountStatusResponse(
                 account_id=account_id,
+                active_rebind=active_rebind,
                 policy_state=copy.deepcopy(ps),
                 keyset=copy.deepcopy(ks),
                 keys=copy.deepcopy(keys),

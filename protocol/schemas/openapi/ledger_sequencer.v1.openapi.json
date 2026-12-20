@@ -10,6 +10,19 @@
             "title": "Account Id",
             "type": "string"
           },
+          "active_rebind": {
+            "anyOf": [
+              {
+                "description": "Frozen wire record wwap.envelope/1 validated by wwaa_core.types.validate.",
+                "title": "WwapEnvelopeRecord",
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Rebind"
+          },
           "active_writer_fence": {
             "anyOf": [
               {
