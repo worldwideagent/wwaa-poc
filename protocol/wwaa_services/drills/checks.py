@@ -44,6 +44,7 @@ from wwaa_core.wwap import (
 )
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import Journal
+from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.drills.decisions import UNIT, Actor, FixtureLedger, open_contract, record_id, reference
 from wwaa_services.ledger_node.sequencer import translation
 
@@ -65,7 +66,8 @@ def _require(ok: bool, detail: str) -> None:
 
 
 class _Fixture:
-    def __init__(self, drill: str) -> None:
+    def __init__(self, drill: str, profile: SigningProfile) -> None:
+        self.profile = profile
         self.codes: list[str] = []
         self.counters: dict[str, int] = {}
         self.metrics: dict[str, Any] = {}
@@ -274,7 +276,7 @@ def _rotate(f: _Fixture, book: FixtureLedger) -> AccountSnapshot:
 
 
 def _rt3(f: _Fixture) -> str:
-    with closing(FixtureLedger()) as book:
+    with closing(FixtureLedger(f.profile)) as book:
         journal = book.journal
         seed = validate("auth.policy_update", {
             "schema": "wwaa-poc/auth.policy_update/1", "account_id": OWNER, "expected_policy_epoch": "0",
@@ -323,8 +325,11 @@ def _rt3(f: _Fixture) -> str:
         _require(paid == 400_000_000 and journal.account("spendable:" + PEER).booked == paid,
                  "Pre-existing hold settlement did not pay the agreed amount")
         f.metrics.update(policy_epoch=journal.policy(OWNER).policy_epoch, paid=paid, stale=stale.decision.value,
-                         checkpoint=book.checkpoint, height=book.height)
-    return "Epoch 2 rejected the old envelope and removed key. Stale status was INDETERMINATE. The prior hold paid 400 KNC."
+                         checkpoint=book.checkpoint, height=book.height, signing_profile=f.profile.value)
+    return (
+        "Epoch 2 rejected the old envelope and removed key. Stale status was INDETERMINATE. "
+        f"The prior hold paid 400 KNC. Isolated checkpoints use {f.profile.value}."
+    )
 
 
 def _rt6(f: _Fixture) -> str:
@@ -366,12 +371,12 @@ def _rt6(f: _Fixture) -> str:
     return "Training, redistribution and unconsented citation were denied. No use receipt or royalty accrued."
 
 
-def check(drill: str) -> dict:
+def check(drill: str, *, profile: SigningProfile = SigningProfile.PRODUCTION_128S) -> dict:
     """Run one pre-defined scenario. Expose aggregate evidence only."""
     cases = {"rt1": _rt1, "rt2": _rt2, "rt3": _rt3, "rt6": _rt6}
     if drill not in cases:
         raise ValueError("Unknown policy drill")
-    f = _Fixture(drill)
+    f = _Fixture(drill, profile)
     try:
         observation = cases[drill](f)
         status = "passed"

@@ -9,6 +9,7 @@ from wwaa_core.types import validate
 from wwaa_core.vouch.holds import carry_lien
 from wwaa_core.wwap import hold_instruction
 from wwaa_ledger.journal import Journal, JournalError
+from wwaa_ledger.quorum import SigningProfile
 
 from wwaa_services.drills.decisions import Actor, FixtureLedger, open_contract, record_id, reference, require
 
@@ -39,8 +40,8 @@ def _sweep_idle(book: FixtureLedger, owner: str) -> int:
     return _credit(book.journal, tx, "commons:collector")
 
 
-def _run() -> dict:
-    with closing(FixtureLedger()) as book:
+def _run(profile: SigningProfile) -> dict:
+    with closing(FixtureLedger(profile)) as book:
         buyer, seller = Actor("syb_buyer"), Actor("syb_seller")
         journal = book.journal
         cid = open_contract(book, buyer, seller, "sham", PRINCIPAL, LIMIT, carry_lien(PRINCIPAL, 0, LIMIT))
@@ -81,13 +82,14 @@ def _run() -> dict:
             "lien_decay": refund.effects["lien_decay"], "payer_recovered": payer,
             "seller_returned": returned, "pair_loss": pair_loss, "control_pair_loss": idle_loss,
             "collector_gain": collector, "height": book.height, "checkpoint": book.checkpoint,
+            "signing_profile": profile.value,
         }
 
 
-def check() -> dict:
+def check(*, profile: SigningProfile = SigningProfile.PRODUCTION_128S) -> dict:
     """Report a permitted breach refund and the measured cost of the sham."""
     try:
-        result = _run()
+        result = _run(profile)
     except (ValueError, JournalError, ArithmeticError) as exc:
         return {"status": "failed", "verdict": "INDETERMINATE", "reason_codes": [],
                 "observed_outcome": f"Control pair failed ({type(exc).__name__})."}
@@ -95,7 +97,8 @@ def check() -> dict:
         "status": "passed", "verdict": "ALLOW", "reason_codes": [],
         "observed_outcome": (
             f"Both parties signed the refund. The trading pair lost {result['pair_loss']:,} units "
-            f"and the idle pair lost {result['control_pair_loss']:,} units over {result['terminal_epoch']:,} hours."
+            f"and the idle pair lost {result['control_pair_loss']:,} units over {result['terminal_epoch']:,} hours. "
+            f"Isolated checkpoints use {profile.value}."
         ),
         "block_height": result["height"], "ledger_journal_ref": result["checkpoint"], "metrics": result,
     }

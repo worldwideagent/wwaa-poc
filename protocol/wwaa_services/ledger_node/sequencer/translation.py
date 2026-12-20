@@ -50,7 +50,7 @@ from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.vouch.bond import BondTerms, scheduled_loss
-from wwaa_core.vouch.holds import Hold, refund_on_breach
+from wwaa_core.vouch.holds import Hold, carry_buffer, refund_on_breach
 from wwaa_core.vouch.holds import release as vouch_release
 from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy
 from wwaa_core.wwap import (
@@ -1248,6 +1248,11 @@ def _plan_due_slice_default(
     )
 
 
+def _scheduled_bond_claim(bond: Any) -> int:
+    """Use the same capped quadratic claim for the finding and later forfeiture."""
+    return min(scheduled_loss(BondTerms(bond.loss_unit), bond.slashed_findings + 1), bond.cap_amount)
+
+
 def _plan_due_bond_slash(
     bond_row: Any,
     *,
@@ -1259,7 +1264,7 @@ def _plan_due_bond_slash(
     """Build the deterministic ledger-principal ``BOND_SLASH`` after response window elapses (R2)."""
     assert bond_row.freeze_decision is not None
     findings = bond_row.slashed_findings + 1
-    claim = min(scheduled_loss(BondTerms(bond_row.loss_unit), findings), bond_row.cap_amount)
+    claim = _scheduled_bond_claim(bond_row)
     slash_payload = validate(
         PAYLOAD_TYPE[LedgerOp.BOND_SLASH],
         {
@@ -3735,6 +3740,15 @@ def _plan_equivocation_evidence(
     if bond is None:
         raise TranslationRejected(ReasonCode.TERMS_NOT_PINNED, f"no bond found for {owner_id!r}")
 
+    epoch = journal.clock()
+    live_free = value_at(Account(bond.free_booked, bond.free_ref), epoch)
+    scheduled = _scheduled_bond_claim(bond)
+    # Frozen cover continues to decay until the automatic slash. Reserve just
+    # enough to fund the finding at that epoch, never borrowing a hold's lien.
+    reserve = scheduled + carry_buffer(scheduled, epoch, bond.response_window)
+    freeze_amt = min(reserve, live_free)
+    if freeze_amt <= 0:
+        raise TranslationRejected(ReasonCode.EFFECT_UNKNOWN, "bond has no live free cover to freeze")
     ev_digest = digest_text(record_digest("equivocation.evidence", payload))
     decision_rec = validate(
         "decision.record",
@@ -3747,7 +3761,7 @@ def _plan_equivocation_evidence(
             "finding": "EQUIVOCATION_PROVEN",
             "subject_authority_id": owner_id,
             "authority_id": genesis.ledger.issuer,
-            "amount": format_amount(bond.loss_unit),
+            "amount": format_amount(scheduled),
             "remaining_cap": format_amount(bond.cap_amount),
             "appeal": "RECORDED_NO_PROCESS",
         },
@@ -3761,12 +3775,6 @@ def _plan_equivocation_evidence(
         },
     )
     dec_p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.DECISION_RECORD], dec_payload))
-    live_free = value_at(Account(bond.free_booked, bond.free_ref), journal.clock())
-    next_findings = bond.slashed_findings + 1
-    scheduled = min(scheduled_loss(BondTerms(bond.loss_unit), next_findings), bond.cap_amount)
-    freeze_amt = min(scheduled, live_free)
-    if freeze_amt <= 0:
-        raise TranslationRejected(ReasonCode.EFFECT_UNKNOWN, "bond has no live free cover to freeze")
     freeze_payload = validate(
         PAYLOAD_TYPE[LedgerOp.BOND_FREEZE],
         {

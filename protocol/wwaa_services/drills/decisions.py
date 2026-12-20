@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import secrets
 from contextlib import closing
+from types import SimpleNamespace
 from typing import Any
 
 from wwaa_core.canonical import format_hex
@@ -17,7 +18,7 @@ from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, dige
 from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.ledger import LEDGER_PRINCIPAL
-from wwaa_core.vouch.bond import LOSS_UNIT, BondTerms, scheduled_loss
+from wwaa_core.vouch.bond import LOSS_UNIT
 from wwaa_core.vouch.holds import carry_buffer, carry_lien, open_hold
 from wwaa_core.wwap import (
     AccountSnapshot,
@@ -29,6 +30,7 @@ from wwaa_core.wwap import (
     pin,
     prepare_signed_context,
     quote,
+    unsigned_envelope,
     verify_cosigned,
     verify_envelope,
 )
@@ -41,10 +43,10 @@ from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, build_validator_set, create_validator_vote
 from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import PAYLOAD_TYPE, ZERO_POSTING_OPS, LedgerOp
+from wwaa_services.ledger_node.sequencer import translation
 from wwaa_services.watchtower import capture_decision, verify_observation_pair
 
 UNIT = {"asset_id": FIXTURE_ASSET_ID, "exponent": FIXTURE_ASSET_EXPONENT}
-PROFILE = SigningProfile.TEST_128F
 SLOT = "poc:s1"
 
 
@@ -64,12 +66,12 @@ def record_id(kind: str, body: dict[str, Any]) -> str:
 class Actor:
     """A disposable test identity with an attested public-key snapshot."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, *, suite: str = SUITE_SLH_DSA_128F):
         self.name = name
-        pair = generate_sig_keypair(SUITE_SLH_DSA_128F)
+        pair = generate_sig_keypair(suite)
         self._secret = pair.secret_key
         self.key = validate("key", {
-            "schema": "wwaa-poc/key/1", "suite_id": SUITE_SLH_DSA_128F, "public_key": format_hex(pair.public_key),
+            "schema": "wwaa-poc/key/1", "suite_id": suite, "public_key": format_hex(pair.public_key),
         })
         self.key_id = record_id("key", self.key)
         keyset = validate("keyset", {
@@ -120,9 +122,10 @@ class Actor:
 class FixtureLedger:
     """Use the journal's own handlers, balance checks and checkpoint quorum."""
 
-    def __init__(self):
+    def __init__(self, profile: SigningProfile):
         self.journal = Journal.open(ledger_principal=LEDGER_PRINCIPAL)
-        self.validators = [Actor(f"validator-{i}") for i in range(1, 4)]
+        self.profile = profile
+        self.validators = [Actor(f"validator-{i}", suite=profile.suite_id) for i in range(1, 4)]
         self.height = -1
         self.checkpoint = None
         self._current = []
@@ -156,27 +159,44 @@ class FixtureLedger:
             "beneficiary_account": "spendable:" + account, "amount": str(amount),
         })
 
-    def seal(self, verify_evidence=None):
+    def seal_replayed(self, genesis, prior: Journal, previous_meta, meta, envelopes, transactions):
+        """Each voter reproduces the proposed block from its own copy of the previous state."""
+        require(self.checkpoint is not None and not self._current, "expected a fresh block")
+        self._current.extend(transactions)
+
+        def verify(roots):
+            with translation.clone_journal_in_memory(prior) as replica:
+                replica_meta = previous_meta.clone()
+                translation.execute_verified_envelopes(
+                    genesis=genesis, journal=replica, meta=replica_meta, envelopes=envelopes,
+                    proposed_txs=self._current, checkpoint_anchor=self.checkpoint,
+                )
+                require(translation.replica_substates(replica, replica_meta) == roots, "replica state mismatch")
+
+        self.seal(verify, meta=meta)
+
+    def seal(self, verify_replica=None, *, meta=None):
         self.journal.verify()
         keys = {v.key_id: v.key for v in self.validators}
         validators = build_validator_set(list(keys.values()), threshold=2)
         domain = reference("isolated-fixture")
+        roots = translation.replica_substates(self.journal, meta) if meta else substate_digests(self.journal)
         proposal = build_checkpoint(
             height=self.height + 1, previous_checkpoint_digest=self.checkpoint, block_transactions=self._current,
-            substate_roots=substate_digests(self.journal), validator_set=validators, epoch=self.journal.clock(),
+            substate_roots=roots, validator_set=validators, epoch=self.journal.clock(),
             issued_at=self.journal.clock(), prior_events=self._history,
         )
         votes = []
         for validator in self.validators:
-            if verify_evidence is not None:
-                verify_evidence()
+            if verify_replica is not None:
+                verify_replica(roots)
             votes.append(create_validator_vote(
                 proposal.body, validator_id=validator.name, key_record=validator.key, sign_fn=validator.sign,
-                execution_domain_digest=domain, signing_profile=PROFILE,
+                execution_domain_digest=domain, signing_profile=self.profile,
             ))
         block = finalize_checkpoint(
             proposal, votes, validator_set=validators, key_records=keys,
-            expected_execution_domain_digest=domain, signing_profile=PROFILE,
+            expected_execution_domain_digest=domain, signing_profile=self.profile,
         )
         self.height += 1
         self.checkpoint = block.body_digest
@@ -273,76 +293,97 @@ def _proof(buyer: Actor, seller: Actor, cid: str) -> tuple[dict, dict, dict, Rea
     return evidence, a["payload"], b["payload"], denial
 
 
-def _run(cover: int) -> tuple[dict, ReasonCode]:
-    with closing(FixtureLedger()) as book:
-        seller, buyer = Actor("rhost"), Actor("rguest")
+def _run(cover: int, profile: SigningProfile) -> tuple[dict, ReasonCode]:
+    with closing(FixtureLedger(profile)) as book:
+        seller, buyer, witness = Actor("rhost"), Actor("rguest"), Actor("watchtower")
+        # The directory contains only this run's ephemeral keys and domain.
+        genesis = SimpleNamespace(
+            ledger=SimpleNamespace(issuer=LEDGER_PRINCIPAL, execution_domain_digest=reference("isolated-fixture"), **UNIT),
+            validators=SimpleNamespace(signing_profile=profile),
+        )
+        initial = translation.ReplicaMetadata()
+        for actor in (buyer, seller, witness):
+            initial.account_policy_states[actor.name] = actor.snapshot.policy_state
+            initial.account_keysets[actor.name] = actor.snapshot.keyset
+            initial.account_keys[actor.name] = actor.snapshot.keys
         cid = open_contract(book, buyer, seller, "rogue", LOSS_UNIT, 168, cover)
+        book.seal(meta=initial)
         journal = book.journal
         original = journal.hold("rogue")
         count = journal.transaction_count()
         evidence, first, second, denial = _proof(buyer, seller, cid)
         require(journal.transaction_count() == count, "capture moved funds")
+        proof = verify_observation_pair(evidence, seller.key, first, second)
+        require(proof.is_equivocation and proof.reason_code == ReasonCode.EQUIVOCATION_PROVEN,
+                "watchtower could not reproduce finding")
 
-        def verify():
-            proof = verify_observation_pair(evidence, seller.key, first, second)
-            require(proof.is_equivocation and proof.reason_code == ReasonCode.EQUIVOCATION_PROVEN,
-                    "watchtower could not reproduce finding")
-
-        verify()
-        bond = journal.bond("bond_free:rhost")
-        claim = min(scheduled_loss(BondTerms(bond.loss_unit), bond.slashed_findings + 1), bond.cap_amount)
-        # Freeze enough of the free cover to pay the scheduled amount after the
-        # response window. A hold's decaying lien is never part of that cover.
-        reserve = min(bond.free_booked, claim + carry_buffer(claim, journal.clock(), bond.response_window))
-        finding = validate("decision.record", {
-            "schema": "wwaa-poc/decision.record/1", **UNIT, "duty": "ONE_STATEMENT_PER_COORDINATE",
-            "finding": "EQUIVOCATION_PROVEN", "evidence_digest": record_id("equivocation.evidence", evidence),
-            "subject_authority_id": seller.name, "authority_id": LEDGER_PRINCIPAL,
-            "amount": str(claim), "remaining_cap": str(bond.cap_amount), "appeal": "RECORDED_NO_PROCESS",
-        })
-        decision = record_id("decision.record", finding)
-        book.apply("decision", "DECISION_RECORD", {"decision_record_digest": decision})
-        book.apply("freeze", "BOND_FREEZE", {
-            "bond_account": bond.bond_account, "frozen_account": bond.frozen_account,
-            "amount": str(reserve), "decision_digest": decision,
-        })
-        book.seal(verify)
+        # The witness submits only the evidence. The sequencer derives both
+        # transactions, their identifiers and the reserve from the posted bond.
+        inline = {**evidence, "first_statement": first, "second_statement": second}
+        submission = witness.signed(unsigned_envelope("equivocation.evidence", inline), "report")
+        finding_meta = initial.clone()
+        with translation.clone_journal_in_memory(journal) as prior:
+            plan = translation.verify_and_plan_envelope(
+                submission, genesis=genesis, journal=journal, meta=finding_meta,
+            )
+            transactions = []
+            for tx in plan.transactions:
+                result = journal.apply(tx.tx_header, tx.payload, tx.supplement)
+                require(not result.replayed, "unexpected duplicate finding")
+                wire = translation.build_wire_tx(tx.tx_header, result)
+                finding_meta.append_history_leaf(wire)
+                transactions.append(wire)
+            require([t["op"] for t in transactions] == ["DECISION_RECORD", "BOND_FREEZE"],
+                    "missing decision or premature forfeiture")
+            book.seal_replayed(genesis, prior, initial, finding_meta, [submission], transactions)
         frozen_at = book.height
-        slash = {
-            "frozen_account": bond.frozen_account, "payee_account": bond.claimant_account,
-            "amount": str(claim), "decision_digest": decision,
-        }
-        try:
-            book.apply("slash", "BOND_SLASH", slash)
-        except JournalError as exc:
-            require("response window" in str(exc), "unexpected rejection of early forfeiture")
-        else:
-            raise ValueError("forfeiture bypassed the response window")
-        book.advance(bond.response_window)
-        result = book.apply("slash", "BOND_SLASH", slash)
-        paid, shortfall = result.effects["restitution"], result.effects["shortfall"]
+        bond = journal.bond("bond_free:rhost")
+        require(bond.freeze_decision == transactions[0]["decision_ref"] and bond.frozen_booked > 0,
+                "freeze is not bound to the recorded finding")
+        require(journal.account(bond.claimant_account).booked == 0, "premature restitution")
+
+        # Run the same due-payment logic as the clock endpoint. Offering the
+        # resulting slash to the pre-clock state must fail with no new postings.
+        terminal_meta = finding_meta.clone()
+        with translation.clone_journal_in_memory(journal) as frozen:
+            planned, wires, _, markers = translation.plan_and_apply_clock_advance(
+                journal, terminal_meta, hours=bond.response_window, idempotency_key="response", genesis=genesis,
+            )
+            slash, = (tx for tx in planned if tx.tx_header["op"] == "BOND_SLASH")
+            before = frozen.posting_count()
+            try:
+                frozen.apply(slash.tx_header, slash.payload, slash.supplement)
+            except JournalError as exc:
+                require("response window" in str(exc) and before == frozen.posting_count(),
+                        "unexpected early forfeiture behavior")
+            else:
+                raise ValueError("forfeiture bypassed the response window")
+            book.seal_replayed(genesis, frozen, finding_meta, terminal_meta, markers, wires)
+
         count = journal.posting_count()
-        replay = book.apply("slash", "BOND_SLASH", slash)
+        replay = journal.apply(slash.tx_header, slash.payload, slash.supplement)
         require(replay.replayed and journal.posting_count() == count, "duplicate restitution")
+        claim = int(slash.payload["amount"])
+        paid, shortfall = replay.effects["restitution"], replay.effects["shortfall"]
         require(journal.account(bond.claimant_account).booked == paid, "claimant balance mismatch")
         require(journal.hold("rogue") == original, "capture or forfeiture touched the hold or lien")
         require(paid + shortfall == claim, "forfeiture does not reconcile")
-        book.seal(verify)
         require(book.height > frozen_at, "forfeiture was not in a later block")
         return {
             "paid": paid, "shortfall": shortfall, "scheduled": claim, "lien": original.lien_booked,
             "replay_postings": journal.posting_count() - count, "freeze_height": frozen_at,
-            "slash_height": book.height, "checkpoint": book.checkpoint,
+            "reserved": bond.frozen_booked, "slash_height": book.height, "checkpoint": book.checkpoint,
+            "signing_profile": profile.value,
         }, denial
 
 
-def check() -> dict:
+def check(*, profile: SigningProfile = SigningProfile.PRODUCTION_128S) -> dict:
     """Run the rogue seller and reduced-cover controls on independent journals."""
     try:
-        main, denial = _run(150_000_000)
+        main, denial = _run(150_000_000, profile)
         # Specify 70 KNC of *live free* cover at the end of the response window.
         limited = 70_000_000
-        control, _ = _run(limited + carry_buffer(limited, 0, 1) + carry_lien(LOSS_UNIT, 0, 168))
+        control, _ = _run(limited + carry_buffer(limited, 0, 1) + carry_lien(LOSS_UNIT, 0, 168), profile)
         require(main["paid"] == LOSS_UNIT and main["shortfall"] == 0, "full forfeiture failed")
         require(control["paid"] == limited and control["shortfall"] == LOSS_UNIT - limited, "shortfall mismatch")
         return {
@@ -350,11 +391,12 @@ def check() -> dict:
             "rejecting_component": "watchtower",
             "observed_outcome": (
                 f"Capture denied. The buyer received {main['paid']:,} units. The reduced-cover control paid "
-                f"{control['paid']:,} and recorded a {control['shortfall']:,} shortfall. Replay paid nothing."
+                f"{control['paid']:,} and recorded a {control['shortfall']:,} shortfall. Replay paid nothing. "
+                f"Isolated checkpoints use {profile.value}."
             ),
             "block_height": main["slash_height"], "ledger_journal_ref": main["checkpoint"],
             "metrics": {"full": main, "limited": control},
         }
-    except (ValueError, JournalError, ArithmeticError) as exc:
+    except (ValueError, JournalError, ArithmeticError, translation.TranslationRejected) as exc:
         return {"status": "failed", "verdict": "INDETERMINATE", "reason_codes": [],
                 "observed_outcome": f"Observation drill failed ({type(exc).__name__})."}

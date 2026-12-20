@@ -18,6 +18,7 @@ from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, dige
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
+from wwaa_core.vouch.holds import carry_buffer
 from wwaa_core.wwap import attach_signature, pin, prepare_signed_context, unsigned_envelope
 from wwaa_ledger.evidence import build_equivocation_evidence
 from wwaa_ledger.quorum import SigningProfile
@@ -972,7 +973,11 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
             idempotency_key="idem-f11-real",
         )
         assert res_real.status == "FINAL"
-        assert _acct_booked(client.get_ledger_account("alex"), "bond_frozen:alex") > 0
+        bond_terms = next(iter(ledger.genesis.initial_bond_terms.values()))
+        resp_win = int(bond_terms["response_window_epochs"])
+        claim = parse_amount(bond_terms["base_amount"])
+        reserved = _acct_booked(client.get_ledger_account("alex"), "bond_frozen:alex")
+        assert reserved == claim + carry_buffer(claim, 0, resp_win)
 
         # 3. Swapping (second, first) for the same key + body pair MUST be rejected as duplicate.
         snap_before_swap = _snapshot_state(ledger)
@@ -1004,14 +1009,12 @@ def test_finding_11_equivocation_requires_bodies_and_deduplicates(
         assert _snapshot_state(ledger) == snap_before_swap
 
         # 4. Advancing clock past response_window_epochs automatically executes ledger-principal BOND_SLASH.
-        bond_terms = next(iter(ledger.genesis.initial_bond_terms.values()))
-        resp_win = int(bond_terms["response_window_epochs"])
         hooks.advance_clock(
             ClockAdvanceRequest(hours=resp_win + 1, reason="response window elapsed"),
             idempotency_key="clk-f11-slash",
         )
         assert _acct_booked(client.get_ledger_account("alex"), "bond_frozen:alex") == 0
-        assert _acct_booked(client.get_ledger_account("commons:reserve"), "commons:reserve") > 0
+        assert _acct_booked(client.get_ledger_account("commons:reserve"), "commons:reserve") == claim
 
 
 def test_finding_15_two_policy_updates_including_rebind_in_one_block(

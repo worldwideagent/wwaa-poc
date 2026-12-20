@@ -7,12 +7,25 @@ from pathlib import Path
 
 import pytest
 from wwaa_core.errors import ReasonCode
+from wwaa_core.vouch.holds import carry_buffer
+from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.drills import control_pair, decisions
 
 
-def test_watchtower_and_bond_restitution():
-    result = decisions.check()
+def test_watchtower_and_bond_restitution(monkeypatch):
+    replays = []
+    replay = decisions.translation.execute_verified_envelopes
+
+    def observe_replay(**kwargs):
+        rows = replay(**kwargs)
+        replays.append([tx["op"] for tx in rows])
+        return rows
+
+    monkeypatch.setattr(decisions.translation, "execute_verified_envelopes", observe_replay)
+    result = decisions.check(profile=SigningProfile.TEST_128F)
     assert result["status"] == "passed", result
+    # Three voters independently derive each block, for both levels of cover.
+    assert replays == ([["DECISION_RECORD", "BOND_FREEZE"]] * 3 + [["CLOCK_ADVANCE", "BOND_SLASH"]] * 3) * 2
     assert result["verdict"] == "DENY"
     assert result["reason_codes"] == ["EVIDENCE_EQUIVOCATED"]
     assert result["rejecting_component"] == "watchtower"
@@ -20,6 +33,9 @@ def test_watchtower_and_bond_restitution():
     assert (main["paid"], main["shortfall"]) == (100_000_000, 0)
     assert (control["paid"], control["shortfall"]) == (70_000_000, 30_000_000)
     for case in (main, control):
+        assert case["signing_profile"] == SigningProfile.TEST_128F.value
+        assert case["scheduled"] == 100_000_000
+        assert case["reserved"] == case["paid"] + carry_buffer(case["paid"], 0, 1)
         assert case["replay_postings"] == 0
         assert case["lien"] == 78_382
         assert case["freeze_height"] < case["slash_height"]
@@ -41,10 +57,11 @@ def test_watchtower_refuses_invalid_observations():
 def test_control_pair_matches_golden_journal():
     fixture = Path(__file__).resolve().parents[2] / "fixtures/contract/golden_numbers.json"
     expected = json.loads(fixture.read_text(encoding="utf-8"))["attack5"]
-    result = control_pair.check()
+    result = control_pair.check(profile=SigningProfile.TEST_128F)
     assert result["status"] == "passed", result
     assert result["verdict"] == "ALLOW" and not result["reason_codes"]
     amounts = result["metrics"]
+    assert amounts["signing_profile"] == SigningProfile.TEST_128F.value
     for field in ("principal", "locked", "lien", "terminal_epoch", "hold_decay", "lien_decay",
                   "payer_recovered", "seller_returned", "pair_loss", "control_pair_loss"):
         assert amounts[field] == expected[field], field
@@ -59,6 +76,6 @@ def test_corrupt_signature_fails_closed(monkeypatch, module):
         return bytes(17_088)
 
     monkeypatch.setattr(decisions.Actor, "sign", broken_signature)
-    result = module.check()
+    result = module.check(profile=SigningProfile.TEST_128F)
     assert result["status"] == "failed" and result["verdict"] == "INDETERMINATE"
     assert "ledger_journal_ref" not in result
