@@ -21,7 +21,9 @@ The standalone `make audit` expects a history ending at Act 1.
 
 The final `tools/story_audit.py` uses `tests/protocol/story_audit/verify.py` to check
 the three bookings against signed checkpoints, postings, the original hold and budget
-references. Count authorisations, rights registrations, clock advances and settlements
+references. It checks the audience and recipient of each signed mandate, including
+the zero-spend consultation. A saved run from before the change to single-recipient
+grants will fail this stricter check. Count authorisations, rights registrations, clock advances and settlements
 on that ledger. Drill journals have separate histories. Ruling 22 treats nine blocks
 as a target. Measure startup, ready-stack narrative and audit time separately.
 
@@ -49,6 +51,36 @@ Runtime source names below are relative to `tools/stack_probe/`.
 | 13 | `python3 tools/boundary_static.py --only guests` and the Act 3 walk | Compare files and Python bodies across the guest apps. They share the SDK, node implementation and vendored htmx. The walk does not replay Act 1 through both against identical image digests. |
 | 14 | `hooks.py` | Listener scope, token, closed commands, journaled forward clock, banner and disabled state. |
 | 15 | `amounts.py` | Compare marked amounts on crawled pages with the node's exact display strings. Unmarked values and unreached states remain outside the comparison. |
+
+## Live boundary results
+
+On 20 December 2026, `make test-stack` completed nine SDK checks, the Act 1 audit
+and **27 runtime probes** across two disposable projects. The audit replayed eight
+checkpoints and verified 24 validator votes. Both projects from the successful run
+were removed. The external connection test was left off.
+
+| Area | Observed on the local stack |
+|---|---|
+| Isolation | All 24 containers matched the project manifest. The 3,655 DNS and TCP checks matched the expected connectivity. Seventeen workloads had no default route. |
+| Access | 24 disallowed API and border connections were refused. All 16 token checks passed. The scenario runner had no token file and could reach none of the 24 private endpoints tested. |
+| Signing | Nine envelope audits matched nine ALLOW decisions. All 13 signer operations matched their socket permissions. |
+| Web pages | All 63 pages across seven origins passed the navigation and script checks. The console rejected six invalid submissions. The inspector rejected 30 writes and left the checkpoint unchanged after 20 reads. |
+| Demo controls | All 95 network checks and six authentication and command checks passed. A backward clock move left no journal entry. A forward move added exactly one. All five listeners were closed with controls disabled. |
+| Displayed amounts | 59 displayed amounts matched the node strings in the pages reached. Nomad displayed no amounts at that stage. |
+
+An earlier run found two links from the control board to the guest and Nomad apps.
+The board now shows selectable addresses and the same-origin policy is unchanged.
+A Docker disconnect interrupted the next attempt before the clock test. The probe
+now retries the setup read once for that connection error. It never retries the
+clock submission and still reports an incomplete check if the read fails again.
+
+Across 19 targeted offline packages, 1,678 tests passed and two standalone scenario
+simulations had their expected failures. Counts use the final result for each package.
+The checks included all four apps, the node, gate, signer, owner console, verifier,
+protocol border, controls, drills, audit, acceptance, runner, documentation and boundary
+packages. Image checks covered all ten locked images and caught both planted violations.
+Static checks caught all twelve invalid import samples. These are local checks under the
+[documented trust assumptions](../../SECURITY.md).
 
 ## Three consecutive four-act runs
 

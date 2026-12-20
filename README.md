@@ -30,7 +30,7 @@ On 19 December 2026, with another demo running, startup took **118.91 s**, the s
 
 **Run isolation.** Starting `make demo` or `make demo-web` replaces only the managed run of the same name (default `demo`). A different `RUN_ID` preserves the previous run. Each has a separate subnet, fresh volumes and free loopback ports. Its local selector is under `run/`. The ordinary `make web` project and its data stay in place. Run the checks sequentially on a resource-constrained machine. Rebuild service images with `make images` after local source changes.
 
-On 19 December 2026, `make test-stack` passed all nine live SDK checks and 26 runtime probes across the two hook modes. That measurement predates the later services. It excluded `hooks.enabled-network`, which was deferred in that build. The separate four-act run passed all 95 cells in that probe.
+On 20 December 2026, `make test-stack` passed all nine live SDK checks, the first booking audit and 27 runtime probes across two fresh projects. These included the 95 network checks for enabled demo controls. With controls disabled, all five control listeners were closed. See the [boundary results](docs/design/DELIVERY.md#live-boundary-results).
 
 Browsers share cookies between ports on the same hostname. Use a separate browser profile or private window for a second run to keep forms and approvals independent.
 
@@ -41,7 +41,7 @@ After setup, use `make story RUN_ID=story` for the longer sequence. The separate
 On 20 December 2026, three consecutive fresh runs completed all 158 steps. The median was **605.88 seconds** on a ready stack, excluding build, startup and audits. The [timing report](docs/design/DELIVERY.md#three-consecutive-four-act-runs) records the measurements and the targets still open.
 
 1. **Book a stay.** Start with the same guest, host, owner approvals and checkout as the five-step walk below.
-2. **Pay the publisher.** Maya publishes a checkout procedure and its bill of materials. Alex validates it and requests owner approval. The second booking includes a 10 KNC fee. After a signed consultation and checkout, Maya's earnings page shows 7 KNC for Maya, 1.68 and 1.12 KNC for the two upstream labs, and 0.062350 KNC for the commons reserve. The other 0.137650 KNC of the commons share covers decay.
+2. **Pay the publisher.** Maya publishes a checkout procedure and its bill of materials. Alex validates it and requests owner approval. A separate approval lets Alex consult Maya with zero spending authority. The second booking includes a 10 KNC fee. After a signed consultation and checkout, Maya's earnings page shows 7 KNC for Maya, 1.68 and 1.12 KNC for the two upstream labs, and 0.062350 KNC for the commons reserve. The other 0.137650 KNC of the commons share covers decay.
 3. **Move a disputed stay.** Sam freezes 50 KNC of a 400 KNC booking and requests an owner-approved transfer to Nomad. The two import verifiers must agree on the same report. The ledger can then pay Alex the undisputed 350 KNC and return the remaining live balance to Sam on a jointly signed disposition.
 4. **Try six attacks.** The demo controls exercise prompt injection, delegated authority, retired keys, conflicting observations, a sham booking and rights restrictions. Each drill uses isolated fixtures. Their accounts and signed checkpoints stay separate from the three bookings shown by the inspector.
 
