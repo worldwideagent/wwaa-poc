@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Booking recovery{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <p class="eyebrow">WWAA v5.6 · local checkout</p>
+  <h1>Did the booking go through?</h1>
+  <p>Use one guest account to reserve a stay with host A and delay delivery.
+    Check status as often as you like. Only an explicit request can deliver the original order.</p>
+  <p>Test credits only. One local service handles the order, inventory and payment.</p>
+  <a href="/stays/closure">Check status</a>
+</section>
+{% if error %}
+  <section class="card" role="alert"><h2>Status unavailable</h2>
+    <p>Keep the original reservation. Check the local owner service before trying again.</p></section>
+{% else %}
+  {% for item in timeline %}
+    <section class="card">
+      <p class="eyebrow">Host {{ item.target }} · {{ item.disposition }}</p>
+      <h2>{% if item.disposition == "PENDING" %}Delivery uncertain
+          {% elif item.disposition == "FENCED_UNUSED" %}Closed before delivery
+          {% elif item.disposition == "EFFECT_REVERSED" %}Stay cancelled and refund recorded
+          {% else %}Booking confirmed{% endif %}</h2>
+      <p>Operation <code>{{ item.operation_id }}</code></p>
+      <p>Available test credits now · {{ item.available }}</p>
+      {% if item.next_check %}<p>{{ item.recovery }} · Check again at {{ item.next_check }}. Ask the operator to review any unresolved charge.</p>{% endif %}
+      <form method="post" action="/stays/closure">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="operation_id" value="{{ item.operation_id }}">
+        <input type="hidden" name="digest" value="{{ item.intent_digest }}">
+        {% if item.disposition == "PENDING" %}
+          <button name="action" value="CLOSE">Close before delivery</button>
+          <button name="action" value="EXECUTE">Deliver original booking</button>
+        {% elif item.disposition == "EFFECT_FINAL" %}
+          <button name="action" value="REVERSE">Cancel and retain the agreed 2-credit fee</button>
+        {% elif item.closed %}
+          <button name="action" value="EXECUTE">Test delayed delivery of this order</button>
+          {% if item.current and item.target == "A" %}
+            <input type="hidden" name="target" value="B">
+            <button name="action" value="PREPARE">Reserve 8 credits for host B</button>
+          {% endif %}
+        {% endif %}
+      </form>
+      <p><a href="/stays/closure/{{ item.operation_id }}/evidence">Download signed owner records</a></p>
+    </section>
+  {% else %}
+    <section class="card"><form method="post" action="/stays/closure">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="target" value="A">
+      <button name="action" value="PREPARE">Reserve 8 credits for host A</button>
+    </form></section>
+  {% endfor %}
+{% endif %}
+{% endblock %}

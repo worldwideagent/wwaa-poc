@@ -1,0 +1,430 @@
+"""Local, single-writer WWAP-COMMERCE-CLOSE/1.0 fixture.
+
+A principal's journal and all three effect owners share one SQLite transaction.
+Only the owner service can submit a previously prepared instruction. There is
+no delegation, external payment, offline execution or imported writer state.
+The signing key and test units belong exclusively to this disposable fixture.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from wwaa_core.canonical import dumps
+
+PROFILE = "WWAP-COMMERCE-CLOSE/1.0"
+DOMAIN = PROFILE.encode() + b"\x00"
+ROLES = ("ORDER", "INVENTORY", "PAYMENT")
+UNUSED = "FENCED_UNUSED"
+FINAL = "EFFECT_FINAL"
+REVERSED = "EFFECT_REVERSED"
+PENDING = "PENDING"
+Record = dict[str, Any]
+
+
+class Conflict(ValueError):
+    """Reject a transition without changing an existing reservation."""
+
+
+def _digest(obj: Any) -> str:
+    return "shake256:" + hashlib.shake_256(dumps(obj)).hexdigest(48)
+
+
+def _time(t: int) -> str:
+    return datetime.fromtimestamp(t, UTC).isoformat()
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS authority (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), signer BLOB NOT NULL,
+    scope TEXT NOT NULL, budget INTEGER NOT NULL, policy TEXT NOT NULL, stamp TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS witness.head (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), stamp TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS operations (
+    op TEXT PRIMARY KEY, generation INTEGER NOT NULL UNIQUE,
+    predecessor TEXT UNIQUE, target TEXT NOT NULL, units INTEGER NOT NULL,
+    expires INTEGER NOT NULL, recovery_until INTEGER NOT NULL,
+    instruction TEXT NOT NULL, signature TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    op TEXT NOT NULL REFERENCES operations, version INTEGER NOT NULL,
+    disposition TEXT NOT NULL, fee INTEGER NOT NULL, stamp INTEGER NOT NULL,
+    evidence TEXT NOT NULL, bundle TEXT NOT NULL, PRIMARY KEY(op,version)
+);
+CREATE TABLE IF NOT EXISTS inventory (
+    target TEXT PRIMARY KEY, op TEXT NOT NULL UNIQUE REFERENCES operations
+);
+CREATE TABLE IF NOT EXISTS journal (
+    op TEXT NOT NULL REFERENCES operations, kind TEXT NOT NULL, units INTEGER NOT NULL,
+    PRIMARY KEY(op,kind)
+);
+CREATE TABLE IF NOT EXISTS review (
+    op TEXT NOT NULL REFERENCES operations, evidence TEXT NOT NULL, PRIMARY KEY(op,evidence)
+);
+"""
+
+
+class LocalCommerce:
+    """One exclusive choice, test asset and principal per new fixture file."""
+
+    def __init__(self, path: Path, *, budget: int = 10, policy: str = "net") -> None:
+        if policy not in ("net", "gross") or budget < 0:
+            raise ValueError("Invalid mandate")
+        self.path = path
+        self.witness = path.with_name(path.name + ".writer.sqlite")
+        create = not path.exists() and not self.witness.exists()
+        if create:
+            path.touch(mode=0o600, exist_ok=False)
+            self.witness.touch(mode=0o600, exist_ok=False)
+        with self.transaction(create=create) as db:
+            if create:
+                for statement in _SCHEMA.split(";"):
+                    db.execute(statement)
+                stamp = uuid4().hex
+                db.execute(
+                    "INSERT INTO authority VALUES (1,?,?,?,?,?)",
+                    (Ed25519PrivateKey.generate().private_bytes_raw(), uuid4().hex, budget, policy, stamp),
+                )
+                db.execute("INSERT INTO witness.head VALUES (1,?)", (stamp,))
+            authority = db.execute("SELECT * FROM authority").fetchone()
+            self._key = Ed25519PrivateKey.from_private_bytes(authority["signer"])
+            self.public_key = base64.b64encode(self._key.public_key().public_bytes_raw()).decode()
+            self.scope = authority["scope"]
+            self.budget = authority["budget"]
+            self.policy = authority["policy"]
+
+    @contextmanager
+    def transaction(self, *, readonly: bool = False, create: bool = False) -> Iterator[sqlite3.Connection]:
+        # A separate high-water mark catches a stale primary file. Restoring
+        # both files, or allowing execution on clones, is outside this model.
+        if not self.path.exists() or not self.witness.exists():
+            raise Conflict("Missing writer witness or journal")
+        db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", isolation_level=None, uri=True)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("ATTACH DATABASE ? AS witness", (self.witness.resolve().as_uri() + "?mode=rw",))
+            for store in ("main", "witness"):
+                if db.execute(f"PRAGMA {store}.journal_mode").fetchone()[0] != "delete":
+                    raise Conflict("The writer requires SQLite rollback journals")
+            db.execute("PRAGMA foreign_keys=ON")
+            if readonly:
+                db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN" if readonly else "BEGIN IMMEDIATE")
+            if (
+                not create
+                and not db.execute("SELECT 1 FROM authority JOIN witness.head USING(stamp)").fetchone()
+            ):
+                raise Conflict("Stale writer. Recover the current journal before resuming")
+            yield db
+            if db.total_changes and not create:
+                stamp = uuid4().hex
+                db.execute("UPDATE authority SET stamp=?", (stamp,))
+                db.execute("UPDATE witness.head SET stamp=?", (stamp,))
+            db.commit()
+        finally:
+            db.close()
+
+    def _sign(self, payload: Record, domain: bytes = DOMAIN) -> str:
+        return base64.b64encode(self._key.sign(domain + dumps(payload))).decode()
+
+    def _verify(self, payload: Record, signature: str, domain: bytes = DOMAIN) -> None:
+        try:
+            self._key.public_key().verify(base64.b64decode(signature, validate=True), domain + dumps(payload))
+        except (InvalidSignature, ValueError, TypeError) as exc:
+            raise Conflict("Unverified evidence") from exc
+
+    def _current(self, db: sqlite3.Connection, op: str) -> sqlite3.Row:
+        row = db.execute("SELECT * FROM operations WHERE op=?", (op,)).fetchone()
+        if row is None:
+            raise Conflict("Unknown operation")
+        instruction = json.loads(row["instruction"])
+        self._verify(instruction, row["signature"], b"demo-intent\x00")
+        binding = {
+            "original_operation_id": op,
+            "principal_scope": self.scope,
+            "provider_id": row["target"],
+            "units": row["units"],
+            "expires": row["expires"],
+            "recovery_until": row["recovery_until"],
+            "generation": row["generation"],
+        }
+        if any(instruction.get(key) != value for key, value in binding.items()):
+            raise Conflict("Instruction differs from reserved scope")
+        return row
+
+    def _balance(self, db: sqlite3.Connection) -> int:
+        return (
+            self.budget
+            - db.execute(
+                "SELECT coalesce(sum(units),0) FROM journal WHERE kind!='REFUND' OR ?='net'", (self.policy,)
+            ).fetchone()[0]
+        )
+
+    def prepare(self, target: str, now: int, *, previous: str | None = None, units: int = 8) -> str:
+        """Reserve and sign an independent instruction, never dispatch it."""
+        if target not in ("A", "B", "C") or type(units) is not int or not 0 <= units <= self.budget:
+            raise Conflict("Invalid offer")
+        with self.transaction() as db:
+            head = db.execute("SELECT * FROM operations ORDER BY generation DESC LIMIT 1").fetchone()
+            if (head["op"] if head else None) != previous:
+                raise Conflict("Choice already advanced")
+            if head and not self._view(db, self._current(db, head["op"]), now)["closed"]:
+                raise Conflict("Existing operation still excludes replacement")
+            if db.execute("SELECT 1 FROM review").fetchone() or self._balance(db) < units:
+                raise Conflict("Review pending or insufficient mandate")
+            op = uuid4().hex
+            generation = head["generation"] + 1 if head else 1
+            expires = now + 300
+            instruction = {
+                "original_operation_id": op,
+                "principal_scope": self.scope,
+                "provider_id": target,
+                "slice_id": "line-1",
+                "term_cid": _digest({"fee": min(2, units), "asset": "TEST", "policy": self.policy}),
+                "quote_digest": _digest({"provider": target, "units": units, "expires": expires}),
+                "owner_set_digest": _digest({"owner": self.public_key, "roles": list(ROLES), "children": []}),
+                "expires": expires,
+                "recovery_until": now + 3600,
+                "units": units,
+                "generation": generation,
+            }
+            db.execute(
+                "INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    op,
+                    generation,
+                    previous,
+                    target,
+                    units,
+                    expires,
+                    now + 3600,
+                    dumps(instruction).decode(),
+                    self._sign(instruction, b"demo-intent\x00"),
+                ),
+            )
+            db.execute("INSERT INTO journal VALUES (?, 'RESERVE', ?)", (op, units))
+            return op
+
+    def _receipt_body(self, row: sqlite3.Row, role: str, decision: Record) -> Record:
+        op = row["op"]
+        action = json.loads(row["instruction"])
+        outcome = decision["disposition"]
+        issuer = _digest({"owner": self.public_key, "role": role})
+        body = {
+            "schema": PROFILE,
+            "role": role,
+            "issuer_id": issuer,
+            "owner_operation_id": f"{role}:{op}",
+            "owner_epoch": "1",
+            "action_intent_digest": _digest(action),
+            **{
+                k: action[k]
+                for k in (
+                    "original_operation_id",
+                    "principal_scope",
+                    "provider_id",
+                    "term_cid",
+                    "quote_digest",
+                    "slice_id",
+                    "owner_set_digest",
+                )
+            },
+            "fence_version": str(decision["version"]),
+            "effective_at": _time(decision["stamp"]),
+            "disposition": outcome,
+            "reason": {
+                PENDING: "NO_FINAL_RESULT",
+                UNUSED: "CLOSED_BEFORE_USE",
+                FINAL: "ACCEPTED",
+                REVERSED: "COMPENSATED",
+            }[outcome],
+            "effect_refs": [] if outcome in (PENDING, UNUSED) else [f"{role}:{op}:1"],
+            "evidence_digests": [_digest(decision)],
+            "child_refs": [],
+        }
+        if outcome == REVERSED:
+            body["effect_refs"].append(f"{role}:{op}:2")
+        if outcome == UNUSED:
+            body["close_request_id"] = f"close:{op}"
+        if outcome in (FINAL, REVERSED):
+            body["reservation_id"] = f"allocation:{op}"
+            body["payment_operation_id"] = f"PAYMENT:{op}"
+        return body
+
+    def _receipt(self, row: sqlite3.Row, role: str, decision: Record) -> Record:
+        body = self._receipt_body(row, role, decision)
+        return {**body, "signature": self._sign(body)}
+
+    def _validate(self, row: sqlite3.Row, bundle: list[Record], decision: Record) -> None:
+        if len(bundle) != len(ROLES):
+            raise Conflict("Incomplete coverage")
+        for role, receipt in zip(ROLES, bundle, strict=True):
+            expected = self._receipt_body(row, role, decision)
+            body = dict(receipt)
+            signature = body.pop("signature", "")
+            self._verify(body, signature)
+            if dumps(body) != dumps(expected):
+                raise Conflict("Evidence differs from the sealed decision")
+
+    def _view(self, db: sqlite3.Connection, row: sqlite3.Row, now: int) -> Record:
+        op = row["op"]
+        records = db.execute("SELECT * FROM decisions WHERE op=? ORDER BY version", (op,)).fetchall()
+        history = []
+        for saved in records:
+            decision, bundle = json.loads(saved["evidence"]), json.loads(saved["bundle"])
+            self._validate(row, bundle, decision)
+            history.append({"decision": decision, "receipts": bundle})
+        if not records:
+            observation = {"version": 0, "op": op, "stamp": now, "disposition": PENDING}
+            history.append(
+                {"decision": observation, "receipts": [self._receipt(row, r, observation) for r in ROLES]}
+            )
+        outcome = history[-1]["decision"]["disposition"]
+        state = "OK"
+        if db.execute("SELECT 1 FROM review").fetchone():
+            state = "REVIEW"
+        elif outcome == PENDING:
+            state = "COVERAGE_BREACH" if now >= row["recovery_until"] else "UNRESOLVED"
+        return {
+            "operation_id": op,
+            "profile": PROFILE,
+            "target": row["target"],
+            "generation": row["generation"],
+            "disposition": outcome,
+            "closed": outcome in (UNUSED, REVERSED) and state == "OK",
+            "current": not db.execute("SELECT 1 FROM operations WHERE predecessor=?", (op,)).fetchone(),
+            "recovery": state,
+            "next_check": _time(now + 60) if state != "OK" else None,
+            "instruction": json.loads(row["instruction"]),
+            "instruction_signature": row["signature"],
+            "owner_key": self.public_key,
+            "history": history,
+            "available": self._balance(db),
+            "intent_digest": _digest(json.loads(row["instruction"])),
+            "accounting": dict(db.execute("SELECT kind,units FROM journal WHERE op=?", (op,))),
+        }
+
+    def status(self, op: str, now: int) -> Record:
+        with self.transaction(readonly=True) as db:
+            return self._view(db, self._current(db, op), now)
+
+    def timeline(self, now: int) -> list[Record]:
+        with self.transaction(readonly=True) as db:
+            return [
+                self._view(db, self._current(db, r["op"]), now)
+                for r in db.execute("SELECT op FROM operations ORDER BY generation DESC")
+            ]
+
+    def submit(self, op: str, action: str, now: int, *, intent_digest: str) -> Record:
+        """Serialize every effect against the owner fence, replying only after commit."""
+        if action not in ("EXECUTE", "CLOSE", "REVERSE"):
+            raise Conflict("Unsupported action")
+        with self.transaction() as db:
+            row = self._current(db, op)
+            if intent_digest != _digest(json.loads(row["instruction"])):
+                raise Conflict("Different original intent")
+            current = self._view(db, row, now)
+            outcome = current["disposition"]
+            if current["recovery"] == "REVIEW":
+                raise Conflict("Manual review required")
+            fee = 0
+            units = row["units"]
+            if action == "REVERSE" and outcome == FINAL:
+                result = REVERSED
+                fee = min(2, units)
+                db.execute("DELETE FROM inventory WHERE op=?", (op,))
+                db.execute("INSERT INTO journal VALUES (?, 'REFUND', ?)", (op, fee - units))
+            elif outcome != PENDING:
+                # An old packet can recover the refusal but can never create a new effect.
+                return current
+            elif action == "CLOSE":
+                result = UNUSED
+            elif action == "EXECUTE" and now < row["expires"]:
+                result = FINAL
+                db.execute("INSERT INTO inventory VALUES (?,?)", (row["target"], op))
+                db.execute("INSERT INTO journal VALUES (?, 'CAPTURE', ?)", (op, units))
+            else:
+                raise Conflict("No executable authority, reconcile or request closure")
+            if outcome == PENDING:
+                db.execute("INSERT INTO journal VALUES (?, 'RELEASE', ?)", (op, -units))
+            version = 2 if result == REVERSED else 1
+            decision = {
+                "op": op,
+                "version": version,
+                "stamp": now,
+                "disposition": result,
+                "fee": fee,
+                "recovery": current["recovery"] if current["recovery"] == "COVERAGE_BREACH" else None,
+                "previous": _digest(current["history"][-1]["decision"]) if version == 2 else None,
+                "accounting": dict(db.execute("SELECT kind,units FROM journal WHERE op=?", (op,))),
+            }
+            bundle = [self._receipt(row, r, decision) for r in ROLES]
+            db.execute(
+                "INSERT INTO decisions VALUES (?,?,?,?,?,?,?)",
+                (
+                    op,
+                    version,
+                    result,
+                    fee,
+                    now,
+                    dumps(decision).decode(),
+                    dumps(bundle).decode(),
+                ),
+            )
+            view = self._view(db, row, now)
+        return view
+
+    def compare_export(self, op: str, evidence: list[Record], now: int) -> bool:
+        """An import cannot acquire writer rights. Compare with the live owner first."""
+        with self.transaction(readonly=True) as db:
+            row = self._current(db, op)
+            view = self._view(db, row, now)
+            if not view["current"] or not view["closed"] or len(evidence) != len(view["history"]):
+                return False
+            for record, known in zip(evidence, view["history"], strict=True):
+                self._validate(row, record["receipts"], known["decision"])
+            return dumps(evidence) == dumps(view["history"])
+
+    def report_conflict(self, op: str, receipt: Record, now: int) -> None:
+        """Preserve an authenticated same-scope contradiction for manual review."""
+        with self.transaction() as db:
+            row = self._current(db, op)
+            current = self._view(db, row, now)
+            body = dict(receipt)
+            signature = body.pop("signature", "")
+            self._verify(body, signature)
+            if body.get("role") not in ROLES:
+                raise Conflict("Unknown role")
+            expected = current["history"][-1]["receipts"][ROLES.index(body["role"])]
+            for key in (
+                "schema",
+                "issuer_id",
+                "provider_id",
+                "principal_scope",
+                "owner_operation_id",
+                "original_operation_id",
+                "slice_id",
+                "owner_epoch",
+                "owner_set_digest",
+                "action_intent_digest",
+                "quote_digest",
+                "term_cid",
+            ):
+                if body.get(key) != expected[key]:
+                    raise Conflict("Different authority or scope")
+            if current["disposition"] != UNUSED or body.get("disposition") != FINAL:
+                raise Conflict("No conflicting final effect")
+            db.execute("INSERT OR IGNORE INTO review VALUES (?,?)", (op, dumps(receipt).decode()))

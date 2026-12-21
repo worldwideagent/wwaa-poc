@@ -227,21 +227,17 @@ def test_r10_u1_reconcile_ignores_foreign_account_operation_on_inprocess_ledger(
     assert rec_offline.stage is Stage.UNKNOWN
     assert fresh_real_cluster.sam.delegate_sign_count() == signer_after_pay
 
-    # Step 4: Restore Sam's submit path; reconcile now gets 404 for account_id='sam', redispatches
-    # Sam's already-signed PAY_HOLD envelope once (0 extra signatures), and confirms Sam's real hold.
+    # Step 4: restoring the submission path cannot make a status query spend.
     fresh_real_cluster.sam.engine.ledger.submit_ledger_op = orig_sam_submit  # type: ignore[method-assign]
     rec_online = fresh_real_cluster.sam.app_client.reconcile_operation(
         sam_op_id,
         idempotency_key="r10-u1-rec-online",
     )
-    assert rec_online.stage is Stage.CONFIRMED
+    assert rec_online.stage is Stage.UNKNOWN
     assert fresh_real_cluster.sam.delegate_sign_count() == signer_after_pay
 
-    # Both accounts now have FINAL rows under sam_op_id; unscoped lookup raises 409, and Sam's hold is OPEN.
-    assert fresh_real_cluster.ledger_client.get_ledger_operation(sam_op_id, account_id="sam").status == "FINAL"
+    with pytest.raises(LedgerClientError) as still_missing:
+        fresh_real_cluster.ledger_client.get_ledger_operation(sam_op_id, account_id="sam")
+    assert still_missing.value.status_code == 404
     assert fresh_real_cluster.ledger_client.get_ledger_operation(sam_op_id, account_id="alex").status == "FINAL"
-    with pytest.raises(LedgerClientError) as exc_409:
-        fresh_real_cluster.ledger_client.get_ledger_operation(sam_op_id)
-    assert exc_409.value.status_code == 409
-    holds = {h.hold_id: h.state for h in fresh_real_cluster.sam.app_client.list_holds().holds}
-    assert holds["hold-act1-primary"] == "OPEN"
+    assert not any(h.hold_id == "hold-act1-primary" for h in fresh_real_cluster.sam.app_client.list_holds().holds)

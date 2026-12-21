@@ -2,7 +2,9 @@
 
 ## What this proof of concept is not
 
-This is a working concept of an implementation of the WWAA v5.3 protocol, written by the specification's publisher. It is not a reference implementation of WWAA, and it has no affiliation with Airbnb, Mozilla or NIST. It is not production-ready, has not been audited, and makes no quantum-safe claim. It must not be used to protect anything of value.
+This is a working concept of an implementation of the WWAA v5.6 protocol, written by the specification's publisher. It is not a reference implementation of WWAA, and it has no affiliation with Airbnb, Mozilla or NIST. It is not production-ready, has not been audited, and makes no quantum-safe claim. It must not be used to protect anything of value.
+
+The [v5.6 checkout demo](docs/design/CHECKOUT-5.6.md) models a single choice and one authority for all three roles. It uses a disposable Ed25519 test key stored in its own database, outside the Compose signer. It cannot provide independent multi-owner guarantees, production key isolation, offline rights or funded recovery on a decaying asset. The existing Compose applications use their original ledger and signature profiles. Earlier page numbers and the reconciliation register describe the v5.3 baseline.
 
 KNC here is a non-redeemable fixture credit with no value. The lock, sensors, physical access, organisational boundaries, and multi-party setting are local simulations. No real payment rail, identity system, external model, or multi-machine deployment is included. The draft itself reports no supplied implementation or deployment benchmark (v5.3 p.28).
 

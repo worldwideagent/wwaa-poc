@@ -105,7 +105,7 @@ def test_every_screen_renders_at_each_fixture_state(state: FixtureStateName) -> 
     assert 'class="bottom-nav"' in body
     assert f'src="/static/vendor/htmx.min.js" integrity="{HTMX_INTEGRITY}"' in body
     assert 'hx-get="/partials/live"' in body
-    assert "Working concept of the WWAA v5.3 protocol" in body
+    assert "Working concept of the WWAA v5.6 protocol" in body
     assert "valueless KNC test credit" in body
 
     # Security headers including Ruling 6 Referrer-Policy: same-origin.

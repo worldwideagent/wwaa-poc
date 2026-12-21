@@ -2,6 +2,12 @@
 
 This document distinguishes code on the current branch from the approved design. Page references are to the public draft WWAA v5.3; the control flow and container arrangement are PoC design choices following the separation proposed on p.366.
 
+## WWAA v5.6 checkout
+
+[Booking recovery](docs/design/CHECKOUT-5.6.md) adds a separate, opt-in loopback adapter. The host UI calls `sdk/wwaa_app_sdk/closure.py`. The service in `protocol/wwaa_services/agent_node/close_service.py` checks its fixture grant and delegates to `protocol/wwaa_services/agent_node/commerce_close.py`. The latter serializes the choice, reservation, order, inventory and accounting in SQLite. This service uses its own test database and a separate writer witness. The existing Local Agent API v1 snapshot stays unchanged.
+
+The existing node also suppresses implicit re-dispatch for `QUOTE_ACCEPT` and `PAY_HOLD` reconciliation. Other message types retain their earlier delivery behavior.
+
 ## Module map
 
 `protocol/wwaa_core/crypto_pq/` contains liboqs-backed signature and KEM operations and the sealed-box primitive. `protocol/wwaa_verify2/` independently implements canonical JSON, tagged digests, Merkle verification, canonical reports, and SLH-DSA verification using only the standard library. `protocol/wwaa_core/demurrage_q64.py`, `protocol/wwaa_core/accrual_spec.py`, and `protocol/wwaa_core/vouch/` implement pure integer arithmetic.
@@ -12,7 +18,7 @@ Four applications under `apps/` (`wwaaa_client`, `openstay_host`, `nomad_client`
 
 ## Managed runs and verification
 
-The host driver in `tools/demo_stack.py` selects a unique Compose project, a non-overlapping subnet and seven free loopback ports. It derives the bootstrap peers and browser origins from the same deployment manifest. The selector under `run/` contains the public routing information. No application receives access to Docker.
+The host driver in `tools/demo_stack.py` selects a unique Compose project, a non-overlapping subnet and seven free loopback ports. It derives the bootstrap peers and browser origins from the same deployment manifest. The selector under `run/` (not in repository) contains the public routing information. No application receives access to Docker.
 
 `make demo` drives the pages through the scenario runner. `make test-stack` adds checkpoints to the same story. The harness pauses at each checkpoint while `tools/live_acceptance.py` runs SDK checks inside the appropriate app container. Each app uses its own token and node. The recorded stub suite runs separately with no network.
 

@@ -1,6 +1,6 @@
 # Protocol / application boundaries
 
-This is a working concept of the WWAA v5.3 protocol by the specification's publisher, not a reference implementation. The process and bridge separation follows the public
+This is a working concept of the WWAA v5.6 protocol by the specification's publisher, not a reference implementation. The process and bridge separation follows the public
 draft's CLI-001 and CLI-003 ideas (p.366); opaque application terms follow CLI-015 (p.369).
 The plane map, rule IDs, lints and canaries are design-brief mechanisms, not specification
 requirements or a conformance claim. Static lints are conservative tripwires. Runtime rules
@@ -65,7 +65,7 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `docs/` | docs | present |
 | `protocol/` | protocol | present |
 | `pyproject.toml` | tooling | root tool configuration |
-| `run/` | deployment | local run metadata and reports (ignored) |
+| `run/` | deployment | local run metadata and reports (not in repository) |
 | `scenarios/` | harness | control and fixture code present |
 | `scripts/` | tooling | demo command entry point |
 | `sdk/` | bridge | present |
@@ -104,7 +104,7 @@ htmx and guest application independence.
 | 1 | Separate distributions with locked dependencies. Current static check: `python3 tools/boundary_static.py --only dependencies`. Per-image lock comparison: `make images-check`. | Current: the four existing application manifests are allowlisted. Built-image `pip freeze` and importable-name locks: `make images-check`. |
 | 2 | Import contracts, application independence, `oqs` confinement, secret-operation isolation, core web-library ban and harness isolation: `python3 tools/boundary_static.py --only imports`. | Current: 12 contracts pass and 12 planted violations fail. Configuration regenerates for existing roots, including the narrative and control harness contracts. |
 | 3 | No image contains both planes; forbidden modules and `liboqs*` are absent; no bind mounts or override. Current base-image probe: `make smoke`. Built-image check: `make images-check`. Running bind mounts: `make boundaries-stack RULE=7`. | Current: `make smoke` checks protocol material in `app-base`. `make images-check` checks built-image packages and `liboqs*`. `make boundaries-stack RULE=7` checks mounts on the running project. The override file is prohibited and is not in the repository. |
-| 4 | Applications delegate cryptography and money arithmetic to the node. Run `python3 tools/boundary_static.py --only ast` and `make wp WP=NODE K=unissued_terms_references`. | AST and template lint over `apps/` and `sdk/`. Terms authoring checks local document IDs and roles. `tests/protocol/node/test_m2_promotion.py` covers the signed catalogue path. |
+| 4 | Applications delegate cryptography and money arithmetic to the node. Run `python3 tools/boundary_static.py --only ast` and `make wp WP=NODE K=unissued_terms_references`. | Current checks include AST and template lint over `apps/` and `sdk/`. Terms authoring checks local document IDs and roles. `tests/protocol/node/test_m2_promotion.py` covers the signed catalogue path. |
 | 5 | No application-domain vocabulary in protocol source, strings, comments, schemas, registries, SQL or templates: `python3 tools/boundary_static.py --only vocab`. Second domain on unchanged images (planned; M1). | Current: token lint and frozen core action contracts. The unchanged-image second-domain demonstration (planned; M1). |
 | 6 | Change opaque application terms while keeping protocol terms fixed. Run `make wp WP=GATE K=app_terms_mutation` and `make wp WP=NODE K=app_terms_mutation`. | Current checks require distinct term IDs and compare decisions, hold previews, exposure, selected signer context fields and hold postings in process. Signed bytes include the changed ID. |
 | 7 | Declared closed topology, signer networking, volume holders and loopback publication: `make boundaries-stack RULE=7`. | Current: compose declaration and running-container inspection. |
@@ -211,7 +211,7 @@ generic schema is domain-agnostic, so schema review and the second-domain test r
 The checker compares file bytes across `apps/wwaaa_client/` and `apps/nomad_client/`
 regardless of filename. It rejects duplicate files (`R13-FILE`), symbolic links, missing
 guest Python sources and unparseable Python (`R13-SOURCE`). It ignores cache directories
-named `__pycache__`, `.pytest_cache` and `.ruff_cache`, and Finder's `.DS_Store` files.
+named `__pycache__`, `.pytest_cache` and `.ruff_cache`, and Finder's `.DS_Store` files (not in repository).
 Each package may ship its copy of `static/vendor/htmx.min.js` only if it matches
 `third_party/htmx/htmx.min.js` byte for byte. Both apps use the common SDK outside these trees.
 

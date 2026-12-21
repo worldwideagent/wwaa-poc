@@ -1722,7 +1722,10 @@ class GateRunner:
 
         ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
         target_kind = op.get("target_kind")
-        saved_env = op.get("dispatched_envelope")
+        # A purchase status query must never initiate, or retry, an execution.
+        # Other legacy message types keep their original delivery behavior.
+        purchase = op.get("action_kind") in {ActionKind.PAY_HOLD.value, ActionKind.QUOTE_ACCEPT.value}
+        saved_env = None if purchase else op.get("dispatched_envelope")
         op_state = Operation(operation_id=operation_id, stage=Stage.UNKNOWN)
 
         if target_kind == "ledger":

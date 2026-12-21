@@ -456,6 +456,7 @@
         "NOTICE",
         "TRADEMARKS.md",
         "docs/register/",
+        "docs/design/CHECKOUT-5.6.md",
         "docs/design/ACT1-MOBILE.md",
         "docs/design/DELIVERY.md",
         "tools/docs_check.py",
@@ -783,6 +784,9 @@
         "protocol/wwaa_services/agent_node/store/",
         "protocol/wwaa_services/agent_node/backends/",
         "protocol/wwaa_services/agent_node/config.py",
+        "protocol/wwaa_services/agent_node/commerce_close.py",
+        "protocol/wwaa_services/agent_node/close_service.py",
+        "tests/protocol/commerce_close/",
         "protocol/wwaa_services/agent_node/app.py",
         "protocol/wwaa_services/agent_node/__main__.py",
         "protocol/wwaa_services/agent_node/__init__.py",
@@ -800,7 +804,8 @@
             "."
           ],
           "pytest": [
-            "tests/protocol/node"
+            "tests/protocol/node",
+            "tests/protocol/commerce_close"
           ]
         }
       ]

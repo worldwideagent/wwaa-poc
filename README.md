@@ -1,6 +1,12 @@
 # wwaa-poc
 
-wwaa-poc is a working concept of an implementation of the WWAA v5.3 protocol, written by the specification's publisher, a founding member of thehigherintelligenceagency.com. It shows one potential application built on top of the protocol, OpenStay, an Airbnb-style rental app; the possibilities for applications are limited only by your imagination. It runs entirely in local Docker containers with Python 3.12, explores the protocol's memory, signed-exchange and clearing ideas, and is under construction. It is not a reference implementation: `LIMITATIONS_AND_RECONCILIATION.md` records each place where it departs from the specification. It has no affiliation with Airbnb, Mozilla or NIST.
+OpenStay is a rental booking proof of concept from the publisher of WWAA. This edition adds a local [WWAA v5.6 commerce closure](https://github.com/worldwideagent/wwaa-spec/blob/main/docs/v5.6/40-commerce-closure-and-replacement.md) checkout and makes lookup of uncertain quote acceptance and payment holds read-only in the existing agent node. The earlier Docker story retains its own protocol fixtures. See [limitations](LIMITATIONS_AND_RECONCILIATION.md) for the scope of each implementation. OpenStay is not a reference implementation and has no affiliation with Airbnb, Mozilla or NIST.
+
+## Try a lost booking acknowledgement
+
+Open the [v5.6 checkout walkthrough](docs/design/CHECKOUT-5.6.md) to reserve credit, delay delivery and close the order before the host sees it. Try the delayed order after closing it, then book with a different host. You can export signed records for order, inventory and payment directly from the stay screen.
+
+This local fixture uses disposable test credits and a single authority. The checkout walkthrough includes the command for the 16 local regression cases, their coverage limits and a separate launch path from the Compose demo below.
 
 ## Status
 
@@ -28,7 +34,7 @@ On 19 December 2026, with another demo running, startup took **118.91 s**, the s
 | `make demo-act1 RUN_ID=walk` | Drive the script on that fresh stack. Use this before making any manual changes. |
 | `make demo-down` | Remove the default managed demo and its volumes. Add `RUN_ID=walk` to remove the manual run instead. |
 
-**Run isolation.** Starting `make demo` or `make demo-web` replaces only the managed run of the same name (default `demo`). A different `RUN_ID` preserves the previous run. Each has a separate subnet, fresh volumes and free loopback ports. Its local selector is under `run/`. The ordinary `make web` project and its data stay in place. Run the checks sequentially on a resource-constrained machine. Rebuild service images with `make images` after local source changes.
+**Run isolation.** Starting `make demo` or `make demo-web` replaces only the managed run of the same name (default `demo`). A different `RUN_ID` preserves the previous run. Each has a separate subnet, fresh volumes and free loopback ports. Its local selector is under `run/` (not in repository). The ordinary `make web` project and its data stay in place. Run the checks sequentially on a resource-constrained machine. Rebuild service images with `make images` after local source changes.
 
 On 20 December 2026, `make test-stack` passed all nine live SDK checks, the first booking audit and 27 runtime probes across two fresh projects. These included the 95 network checks for enabled demo controls. With controls disabled, all five control listeners were closed. See the [boundary results](docs/design/DELIVERY.md#live-boundary-results).
 

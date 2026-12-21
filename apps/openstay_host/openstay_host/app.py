@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +15,7 @@ from jinja2 import Environment, FileSystemLoader
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
+from wwaa_app_sdk.closure import ClosureClient
 
 from .fixture import InMemoryHostDataPort
 from .ids import operation_key
@@ -64,6 +66,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if app.state.closure:
+            app.state.closure.close()
         close = getattr(app.state.port, "close", None)
         if close is not None:
             close()
@@ -222,7 +226,9 @@ def _release_panel(
     )
 
 
-def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastAPI:
+def create_app(
+    port: HostDataPort, *, public_origin: str | None = None, closure: ClosureClient | None = None
+) -> FastAPI:
     """Build the documentation-free host application around one node data port."""
     app = FastAPI(
         title="OpenStay Host — WWAA working concept",
@@ -236,6 +242,9 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
     app.mount("/static", StaticFiles(directory=_PACKAGE_DIR / "static"), name="static")
     install_security(app, public_origin)
     fixture_mode = isinstance(port, InMemoryHostDataPort)
+    if closure and not fixture_mode:
+        raise ValueError("The disposable checkout fixture cannot operate on a connected account")
+    app.state.closure = closure
 
     def render(
         request: Request,
@@ -248,6 +257,7 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             "request": request,
             "csrf_token": request.state.csrf_token,
             "fixture_mode": fixture_mode,
+            "closure_enabled": closure is not None,
             "node_mode": isinstance(port, SdkHostDataPort),
             "node_label": port.node_label if isinstance(port, SdkHostDataPort) else None,
             "node_error": port.error_message if isinstance(port, SdkHostDataPort) else None,
@@ -378,6 +388,47 @@ def create_app(port: HostDataPort, *, public_origin: str | None = None) -> FastA
             body["mode"] = "node"
             body["node_contact_succeeded"] = port.last_contact_succeeded
         return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    if closure is not None:
+
+        @app.get("/stays/closure")
+        async def checkout(request: Request) -> Response:
+            try:
+                timeline = await run_in_threadpool(closure.timeline)
+            except (httpx.HTTPError, ValueError):
+                return render(
+                    request, "closure.html", {"error": True, "active_nav": "stays"}, status_code=503
+                )
+            return render(request, "closure.html", {"timeline": timeline, "active_nav": "stays"})
+
+        @app.get("/stays/closure/{op}/evidence")
+        async def export_evidence(op: str) -> Response:
+            try:
+                bundle = await run_in_threadpool(closure.status, op)
+            except (httpx.HTTPError, ValueError) as exc:
+                raise HTTPException(409, "Unable to verify the current record") from exc
+            return JSONResponse(
+                bundle,
+                headers={
+                    "Cache-Control": "no-store",
+                    "Content-Disposition": 'attachment; filename="closure.json"',
+                },
+            )
+
+        @app.post("/stays/closure")
+        async def checkout_action(request: Request) -> Response:
+            await require_csrf(request)
+            data = await request.form()
+            op = str(data.get("operation_id", ""))
+            action = str(data.get("action", ""))
+            try:
+                if action == "PREPARE":
+                    await run_in_threadpool(closure.prepare, str(data.get("target")), op or None)
+                else:
+                    await run_in_threadpool(closure.submit, op, action, str(data.get("digest", "")))
+            except (httpx.HTTPError, ValueError) as exc:
+                raise HTTPException(409, "Check the original operation before any new request") from exc
+            return RedirectResponse("/stays/closure", status_code=303)
 
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:

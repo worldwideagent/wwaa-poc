@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import uvicorn
+from wwaa_app_sdk.closure import ClosureClient
 
 from .app import create_app
 from .fixture import FixtureState, InMemoryHostDataPort
@@ -58,7 +59,14 @@ def main() -> None:
     """Start uvicorn with no automatic documentation endpoints."""
     settings = Settings.from_environment()
     host, port = settings.listener()
-    app = create_app(settings.data_port(), public_origin=settings.public_origin)
+    token = os.environ.get("WWAA_CLOSE_TOKEN")
+    if token and host != "127.0.0.1":
+        raise ValueError("Local checkout requires a loopback listener")
+    app = create_app(
+        settings.data_port(),
+        public_origin=settings.public_origin,
+        closure=ClosureClient(token) if token else None,
+    )
     uvicorn.run(app, host=host, port=port)
 
 

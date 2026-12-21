@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from openstay_host import FixtureState
 
 SCREENS = ("/listings", "/calendar", "/stays", "/modules", "/earnings")
-FOOTER = "Working concept of the WWAA v5.3 protocol by its publisher (thehigherintelligenceagency.com)."
+FOOTER = "Working concept of the WWAA v5.6 protocol by its publisher (thehigherintelligenceagency.com)."
 VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">'
 
 

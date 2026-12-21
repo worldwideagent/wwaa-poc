@@ -20,7 +20,9 @@
         <span class="act-chip">{{ "Modules" if active_nav == "modules" else "Provider" }}</span>
       </span>
     </header>
-    {% if fixture_mode %}
+    {% if closure_enabled %}
+      <p class="fixture-banner">Local fixtures · <a href="/stays/closure">Open the v5.6 checkout demo</a></p>
+    {% elif fixture_mode %}
       <p class="fixture-banner">Standalone fixture · no network, signing, sealing or ledger is performed.</p>
     {% endif %}
     {% if node_mode and node_error %}
@@ -33,7 +35,7 @@
       {% block content %}{% endblock %}
     </main>
     <footer class="page-footer">
-      <strong>Working concept of the WWAA v5.3 protocol by its publisher (thehigherintelligenceagency.com).</strong>
+      <strong>Working concept of the WWAA v5.6 protocol by its publisher (thehigherintelligenceagency.com).</strong>
       Not a reference implementation; no affiliation with Airbnb, Mozilla or NIST.
       KNC is valueless test credit.
     </footer>
