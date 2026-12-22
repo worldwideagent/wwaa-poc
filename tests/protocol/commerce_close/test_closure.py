@@ -198,6 +198,30 @@ def test_cls_t13_export_is_read_only_and_must_be_current(owner):
     assert not owner.compare_export(op, export, 3)
 
 
+@pytest.mark.parametrize("reversed_first", [False, True])
+def test_cls_t14_late_unused_fence_preserves_payment_history(owner, reversed_first):
+    op = owner.prepare("A", 0)
+    before = submit(owner, op, "EXECUTE")
+    if reversed_first:
+        before = submit(owner, op, "REVERSE", 2)
+    disputed = next(
+        deepcopy(item) for item in before["history"][0]["receipts"] if item["role"] == "PAYMENT"
+    )
+    disputed.pop("signature")
+    disputed.pop("reservation_id")
+    disputed.pop("payment_operation_id")
+    disputed.update(disposition=UNUSED, reason="CLOSED_BEFORE_USE", effect_refs=[], close_request_id="close")
+    disputed["signature"] = owner._sign(disputed)
+    owner.report_conflict(op, disputed, 3)
+    owner.report_conflict(op, disputed, 4)
+    view = LocalCommerce(owner.path).status(op, 5)
+    assert view["history"] == before["history"] and view["recovery"] == "REVIEW"
+    assert view["available"] == 2 and view["held_for_review"] == 8
+    assert view["review_evidence"] == [disputed]
+    with pytest.raises(Conflict):
+        owner.prepare("B", 6, previous=op, previous_generation=1, confirm_need=True, units=0)
+
+
 def test_cls_t14_authenticated_conflict_suspends_choice(owner):
     op = owner.prepare("A", 0)
     closed = submit(owner, op, "CLOSE")

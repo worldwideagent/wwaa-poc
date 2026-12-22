@@ -193,15 +193,17 @@ class LocalCommerce:
         # The owner can release its reservation after the recovery deadline.
         # The broker still has to retain that exposure for supervised review.
         # UNION counts each disputed slot once, even with several contradictions.
-        retained = db.execute(
-            """SELECT coalesce(sum(units),0) FROM operations WHERE op IN (
+        retained, spent = db.execute(
+            """WITH disputed AS (
                    SELECT op FROM review UNION
                    SELECT op FROM decisions WHERE json_extract(evidence, '$.recovery')='COVERAGE_BREACH'
-               )"""
-        ).fetchone()[0]
-        spent = db.execute(
-            "SELECT coalesce(sum(units),0) FROM journal WHERE kind!='REFUND' OR ?='net'", (self.policy,)
-        ).fetchone()[0]
+               )
+               SELECT
+                 (SELECT coalesce(sum(units),0) FROM operations WHERE op IN (SELECT op FROM disputed)),
+                 (SELECT coalesce(sum(units),0) FROM journal WHERE op NOT IN (SELECT op FROM disputed)
+                    AND (kind!='REFUND' OR ?='net'))""",
+            (self.policy,),
+        ).fetchone()
         return max(0, self.budget - spent - retained), retained
 
     def prepare(
@@ -540,6 +542,12 @@ class LocalCommerce:
             ):
                 if body.get(key) != expected[key]:
                     raise Conflict("Different authority or scope")
-            if current["disposition"] != UNUSED or body.get("disposition") != FINAL:
+            # A reversal preserves the original use. Neither a later refund
+            # nor the order of the reports can erase an incompatible fence.
+            used = (FINAL, REVERSED)
+            if not (
+                (current["disposition"] == UNUSED and body.get("disposition") in used)
+                or (current["disposition"] in used and body.get("disposition") == UNUSED)
+            ):
                 raise Conflict("No conflicting final effect")
             db.execute("INSERT OR IGNORE INTO review VALUES (?,?)", (op, dumps(receipt).decode()))
