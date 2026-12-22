@@ -12,6 +12,7 @@ PROFILE = "WWAP-COMMERCE-CLOSE/1.0"
 ROOT = "/agent/v1/commerce-close/1.0"
 _OPERATION = r"^[0-9a-f]{32}$"
 _REPLACEMENT_PRICE = 8
+_SCOPE_FIELDS = ("principal_scope", "owner_set_digest", "slice_id")
 _Disposition = Literal["PENDING", "FENCED_UNUSED", "EFFECT_FINAL", "EFFECT_REVERSED"]
 
 
@@ -78,7 +79,6 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
     if digest is not None and item.intent_digest != digest:
         raise ValueError("Unexpected original intent")
     instruction = item.instruction
-    scope = ("principal_scope", "owner_set_digest", "slice_id")
     if (
         instruction.get("original_operation_id") != item.operation_id
         or instruction.get("provider_id") != item.target
@@ -86,7 +86,7 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
         or instruction["generation"] != item.generation
         or not item.owner_key.strip()
         or not item.instruction_signature.strip()
-        or any(not isinstance(instruction.get(k), str) or not instruction[k].strip() for k in scope)
+        or any(not isinstance(instruction.get(k), str) or not instruction[k].strip() for k in _SCOPE_FIELDS)
     ):
         raise ValueError("Mismatched booking instruction")
     # Older local instructions omitted both fields. This owner has one
@@ -97,12 +97,14 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
             instruction.get("choice_id") != instruction["principal_scope"]
             or "predecessor" not in instruction
             or (item.generation == 1 and previous is not None)
-            or (item.generation > 1 and (
-                not isinstance(previous, str) or not re.fullmatch(_OPERATION, previous)
-                or previous == item.operation_id
-            ))
         ):
             raise ValueError("Mismatched choice or predecessor")
+        if item.generation > 1 and (
+            not isinstance(previous, str)
+            or not re.fullmatch(_OPERATION, previous)
+            or previous == item.operation_id
+        ):
+            raise ValueError("Invalid predecessor")
     pending = item.disposition == "PENDING"
     released = item.disposition in ("FENCED_UNUSED", "EFFECT_REVERSED")
     if (
@@ -110,12 +112,10 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
         or (not pending and item.recovery == "UNRESOLVED")
         or (item.executable and not (pending and item.current and item.recovery == "UNRESOLVED"))
         or item.closed != (released and item.recovery == "OK")
-        or (not item.current and not released)
+        or (not item.current and (not released or item.recovery == "COVERAGE_BREACH"))
         or (item.recovery != "OK" and not item.next_check)
         or (item.current and item.held_for_review and item.recovery in ("OK", "UNRESOLVED"))
-        or (item.replacement_funded and (
-            item.recovery != "OK" or item.available < _REPLACEMENT_PRICE
-        ))
+        or (item.replacement_funded and (item.recovery != "OK" or item.available < _REPLACEMENT_PRICE))
     ):
         raise ValueError("Inconsistent booking state")
     expected = ["EFFECT_FINAL", item.disposition] if item.disposition == "EFFECT_REVERSED" else [item.disposition]
@@ -135,7 +135,7 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
             or not r["issuer_id"].strip()
             or not r["owner_epoch"].strip()
             or r["fence_version"] != str(version)
-            or any(r[k] != instruction[k] for k in scope)
+            or any(r[k] != instruction[k] for k in _SCOPE_FIELDS)
             or r["provider_id"] != item.target
             or r["original_operation_id"] != item.operation_id
             or r["action_intent_digest"] != item.intent_digest
@@ -191,9 +191,9 @@ class ClosureClient:
                 if (
                     item.owner_key != previous.owner_key
                     or item.available != previous.available
+                    or (item.recovery == "REVIEW") != (previous.recovery == "REVIEW")
                     or _issuers(item.history[0]) != _issuers(previous.history[0])
-                    or any(item.instruction[k] != previous.instruction[k]
-                           for k in ("principal_scope", "owner_set_digest", "slice_id"))
+                    or any(item.instruction[k] != previous.instruction[k] for k in _SCOPE_FIELDS)
                     or ("predecessor" in previous.instruction and "predecessor" not in item.instruction)
                     or item.instruction.get("predecessor", previous.operation_id) != previous.operation_id
                 ):
@@ -266,11 +266,12 @@ class ClosureClient:
             or type(ack.get("version")) is not int
             or ack["version"] < 1
             or not any(entry["decision"]["version"] == ack["version"] for entry in item.history)
-            or (action == "REVERSE" and (
-                item.disposition != "EFFECT_REVERSED"
-                or ack["version"] != 2
-                or item.history[-1]["decision"].get("request_id") != request_id
-            ))
         ):
             raise ValueError("Mismatched command acknowledgement")
+        if action == "REVERSE" and (
+            item.disposition != "EFFECT_REVERSED"
+            or ack["version"] != 2
+            or item.history[-1]["decision"].get("request_id") != request_id
+        ):
+            raise ValueError("Mismatched remedy acknowledgement")
         return result

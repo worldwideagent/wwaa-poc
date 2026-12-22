@@ -288,6 +288,7 @@ def test_checkout_sdk_requires_one_owner_snapshot():
         for wrong in (
             broken, missing, other_issuer, dict(newest, owner_key="another"),
             item_for(op=B, generation=2, principal="another"), dict(newest, available=3),
+            item_for(op=B, generation=2, recovery="REVIEW"),
         ):
             timeline[:] = [wrong, prior]
             with pytest.raises(ValueError):
