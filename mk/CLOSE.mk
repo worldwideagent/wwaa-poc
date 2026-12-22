@@ -9,3 +9,7 @@ CHECKOUT_PYTHON ?= $(if $(wildcard .venv/checkout/bin/python),.venv/checkout/bin
 .PHONY: checkout checkout-check
 checkout checkout-check:
 	@$(CHECKOUT_PYTHON) -B tools/checkout_demo.py $(if $(filter checkout-check,$@),--check)
+
+.PHONY: t17 t17-check
+t17 t17-check:
+	@$(CHECKOUT_PYTHON) -B tools/t17_demo.py $(if $(filter t17-check,$@),--check)

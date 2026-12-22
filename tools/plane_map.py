@@ -32,6 +32,7 @@ TOP_LEVEL_PLANES: Dict[str, str] = {
     ".env": DEPLOYMENT,
     ".env.example": DEPLOYMENT,
     ".gitignore": TOOLING,
+    ".github": TOOLING,
     ".import_linter_cache": TOOLING,
     ".importlinter": TOOLING,
     ".pytest_cache": TOOLING,

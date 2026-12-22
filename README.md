@@ -2,6 +2,7 @@
 
 OpenStay is a rental booking proof of concept from the publisher of WWAA. It demonstrates when a guest can book again after losing an acknowledgement. The local checkout implements part of [WWAA v5.6 Chapter 40](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/40-commerce-closure-and-replacement.md). OpenStay is not a reference implementation and has no affiliation with Airbnb, Mozilla or NIST.
 
+Try the [proposed CLS-T17 payment race](docs/design/T17.md) with separate simulated owners and two competing clients. This experiment requires a pinned public SDK checkout.
 ## Try a lost booking acknowledgement
 
 After the [one-time Python setup](docs/design/CHECKOUT-5.6.md#run-locally), use `make checkout` to open a fresh example or `make checkout-check` to exercise it automatically. Each command uses two free loopback ports. The [walkthrough](docs/design/CHECKOUT-5.6.md) shows how to reserve credit, delay delivery and close the order before the host sees it. Try the delayed order after closing it, then book with a different host. You can export signed records for order, inventory and payment directly from the stay screen.
