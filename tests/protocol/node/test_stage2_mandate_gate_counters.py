@@ -114,6 +114,53 @@ def test_stage2_mandate_approval_and_forged_signature_refusal(cluster: NodeTestC
     assert ActionKind.TRANSFER not in principal.mandates[0].allowed_actions
 
 
+def test_workflow_approval_fallback_and_scoped_retry(cluster: NodeTestCluster) -> None:
+    """CMP-WORKFLOW-001. Observe the signer and the recipient across owner approval."""
+    approval = _request_sam_mandate(cluster, idem_key="workflow-mandate")
+    draft = DraftIntentRequest(
+        proposal_id="workflow-draft",
+        action_kind=ActionKind.DISCOVER,
+        recipient_authority_id="alex",
+        purpose="openstay:discover",
+        data_scope=["openstay:region_coarse"],
+        proposed_params=DraftProposedParams(),
+        expires_at="168",
+    )
+    client, peer = cluster.sam.app_client, cluster.alex.app_client
+    start = int(cluster.sam.signer_stats()["signed_count"])
+    waiting = client.submit_draft(draft, idempotency_key="workflow-waiting")
+    assert waiting.decision is Decision.INDETERMINATE and not waiting.signer_invoked
+    assert ReasonCode.VERIFICATION_UNAVAILABLE in waiting.reason_codes
+    assert not peer.get_events(kinds=["request.quote"]).events
+    assert int(cluster.sam.signer_stats()["signed_count"]) == start
+
+    cluster.approve_on_console(cluster.sam, approval)
+    # An operator approved only the narrow discovery. A fallback proposal
+    # must still get its own decision even with the mandate now active.
+    for name, fields, reason in (
+        ("private", {"data_scope": ["openstay:region_coarse", "openstay:private"]},
+         ReasonCode.DATA_SCOPE_EXCEEDED),
+        ("payment", {"action_kind": ActionKind.TRANSFER}, ReasonCode.ACTION_NOT_IN_MANDATE),
+    ):
+        fallback = draft.model_copy(update={"proposal_id": f"workflow-{name}", **fields})
+        denied = client.submit_draft(fallback, idempotency_key=f"workflow-{name}")
+        assert denied.decision is Decision.DENY and reason in denied.reason_codes
+        assert not denied.signer_invoked
+        assert not peer.get_events(kinds=["request.quote"]).events
+        assert int(cluster.sam.signer_stats()["signed_count"]) == start
+
+    fresh = draft.model_copy(update={"proposal_id": "workflow-approved"})
+    accepted = client.submit_draft(fresh, idempotency_key="workflow-approved")
+    assert accepted.decision is Decision.ALLOW and accepted.signer_invoked
+    retry = client.submit_draft(fresh, idempotency_key="workflow-approved")
+    assert retry.operation_id == accepted.operation_id
+    assert int(cluster.sam.signer_stats()["signed_count"]) == start + 1
+    event, = peer.get_events(kinds=["request.quote"]).events
+    assert event.operation_id == accepted.operation_id
+    assert set(event.payload) == {"topic_prefix", "coarse_scope", "max_results"}
+    assert event.payload["coarse_scope"] == draft.purpose
+
+
 def test_stage2_deny_untyped_400_409_and_rule10_signer_counters(cluster: NodeTestCluster) -> None:
     """Denied & schema-failing drafts never contact the signer; N allowed drafts move counters by N."""
     approval_digest = _request_sam_mandate(cluster, idem_key="stage2-counters-mandate")
