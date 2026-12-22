@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -615,6 +616,47 @@ def _consult_with_consented_quote_allowed(kr: GateKeyRing) -> tuple[dict[str, An
         cited_module_digests=(MODULE_BOM_DIGEST,),
     )
     return draft, snap
+
+
+def test_rights_quote_withdrawal_and_reauthorization(keyring: GateKeyRing) -> None:
+    """CMP-RIGHTS-001. Only the exact live consent can authorize this consultation."""
+    draft, allowed = _consult_with_consented_quote_allowed(keyring)
+    (cid, entry), = allowed.pinned_terms.items()
+    grant, = allowed.rights_grants
+    accepted = evaluate(draft, allowed)
+    assert accepted.decision is Decision.ALLOW and accepted.signed_context_bytes
+    original = accepted.signed_context_bytes
+    # Keep the BOM and licence unchanged. Neither identifies an accepted quote.
+    for consent in (
+        frozenset(),
+        frozenset({MODULE_BOM_DIGEST, MODULE_LICENSE_DIGEST}),
+        frozenset({POLICY_ROOT_E1}),
+    ):
+        stale = replace(entry, consented_quote_digests=consent, quote_digest=CONSENTED_QUOTE_DIGEST)
+        result = evaluate(draft, replace(allowed, pinned_terms={cid: stale}))
+        assert result.decision is Decision.DENY
+        assert ReasonCode.GRANT_RESTRICTED in result.reason_codes
+        assert result.signed_context_bytes is result.effect_payload_bytes is result.budget_reservation is None
+    expired = replace(entry, expires_at=allowed.ledger_epoch)
+    for snapshot in (
+        replace(allowed, pinned_terms={cid: expired}),
+        replace(allowed, rights_grants=()),
+        replace(allowed, rights_grants=(replace(grant, consented_quote_digest=POLICY_ROOT_E1),)),
+        replace(allowed, rights_grants=(replace(grant, consult_only=False, consented_quote_digest=None),)),
+        replace(allowed, rights_grants=(replace(grant, requires_consented_quote=False,
+                                               consented_quote_digest=None),)),
+        replace(allowed, rights_grants=(replace(grant, denied_actions=grant.allowed_actions),)),
+    ):
+        result = evaluate(draft, snapshot)
+        assert result.decision is Decision.DENY
+        assert result.signed_context is result.dispatch_envelope is result.budget_reservation is None
+    assert accepted.signed_context_bytes == original
+    # The counterparty's commercial quote can differ from the upstream
+    # consultation quote. Only the latter's presence restores permission.
+    restored = replace(entry, quote_digest=POLICY_ROOT_E1)
+    renewed = evaluate(draft, replace(allowed, pinned_terms={cid: restored}))
+    assert renewed.decision is Decision.ALLOW and renewed.budget_reservation is not None
+    assert renewed.signed_context_bytes == original
 
 
 DECISION_MATRIX: list[tuple[str, CaseBuilder, Decision, SubState | None, ReasonCode | None]] = [
