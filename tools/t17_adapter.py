@@ -84,6 +84,16 @@ class Exercise:
         self.note(ROLES[i], f"{order.op} · {record['receipt']['disposition']} · durable owner reply")
         return record
 
+    def deliver_payment(self, broker, op, record):
+        """The simulated outage delays replies for both generations."""
+        if self.data["outage"]:
+            self.note("EVIDENCE", f"{op} · payment reply held · exposure retained")
+            return
+        before = broker.remaining
+        state = broker.receive(op, record)
+        self.note("EVIDENCE", f"{record['receipt']['disposition']} received · {op} {state}")
+        self.note("BUDGET", f"Applied {broker.remaining - before:+} credits")
+
     def compete(self, free):
         barrier = Barrier(2)
 
@@ -147,22 +157,25 @@ class Exercise:
 
                 with ThreadPoolExecutor(2) as threads:
                     replies = list(threads.map(send, range(2)))
-                if replies[0]["receipt"]["disposition"] != replies[1]["receipt"]["disposition"]:
+                # A retried capture returns the original v1 decision. A void
+                # arriving for the first time after a refund sees v2. Accept
+                # only the exact signed replies from this payment's history.
+                original = d.get("terminal", replies[0])
+                if original not in replies or any(
+                    reply != original and reply != d.get("refund") for reply in replies
+                ):
                     raise RuntimeError("contradictory payment winners")
-                d["terminal"] = replies[0]
-                self.note("PAYMENT", "Concurrent capture and void · " + replies[0]["receipt"]["disposition"])
+                d["terminal"] = original
+                outcomes = [r["receipt"]["disposition"] for r in replies]
+                self.note("PAYMENT", f"Capture reply · {outcomes[0]} · void reply · {outcomes[1]}")
             else:
                 result = self.commit(self.a, 2, cmds[int(action == "void")], 4)
                 d.setdefault("terminal", result)
             self.note("EVIDENCE", "Original payment reply held for delivery or replay")
-        elif action in {"deliver", "remedy"} and d["outage"]:
-            self.note("EVIDENCE", "No reply · exposure retained · restore the payment channel")
         elif action in {"deliver", "remedy"}:
-            record = d["terminal" if action == "deliver" else "refund"]
-            before = b.remaining
-            state = b.receive("A", record)
-            self.note("EVIDENCE", f"{record['receipt']['disposition']} received · A {state}")
-            self.note("BUDGET", f"Applied {b.remaining - before:+} credits")
+            self.deliver_payment(b, "A", d["terminal" if action == "deliver" else "refund"])
+        elif action == "replacement":
+            self.deliver_payment(b, d["winner"], d["replacement"])
         elif action in {"refund6", "refund8"} and "refund" not in d:
             if b.status("A", 5)["outcomes"][2]["observed"] != "EFFECT_FINAL":
                 raise ValueError("Deliver the confirmed charge first")
@@ -175,9 +188,11 @@ class Exercise:
             order = booking(d["winner"], d["price"])
             dispatch = b.execute(order.op, AUTH, 8, remaining_need=consent)
             self.note("CHOICE", f"{order.op} · dispatch authorized and sent")
-            for i in range(3):
+            for i in (0, 1):
                 b.receive(order.op, self.commit(order, i, dispatch, 9))
+            d["replacement"] = self.commit(order, 2, dispatch, 9)
             d["sent"] = True
+            self.deliver_payment(b, order.op, d["replacement"])
         elif action != "inspect":
             raise ValueError("That step is unavailable")
         if action != "inspect":
@@ -195,6 +210,7 @@ class Exercise:
         d, b = self.data, self.broker()
         view = b.status("A", 11) if "original" in d else {}
         payment = view.get("outcomes", [{}, {}, {}])[2]
+        replacement = b.status(d["winner"], 11) if "winner" in d else None
         # No envelopes, principal, owner keys, operation IDs, or private choice in the return value.
         return dict(
             events=self.events,
@@ -208,6 +224,7 @@ class Exercise:
             refund=payment.get("refund") or 0,
             winner=d.get("winner"),
             sent=d.get("sent", False),
+            replacement_observed=replacement["outcomes"][2]["observed"] if replacement else None,
             pending="refund" in d and payment.get("observed") != "EFFECT_REVERSED",
             held="terminal" in d,
         )

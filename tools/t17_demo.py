@@ -31,6 +31,7 @@ ACTIONS = {
     "agents": "I still need one stay · race B and C at 7",
     "free": "Race for one free stay",
     "dispatch": "Confirm need and dispatch winner",
+    "replacement": "Deliver or replay replacement payment",
     "outage": "Pause payment channel",
     "restart": "Restart and resume",
 }
@@ -58,6 +59,7 @@ def render(v, token):
         return f'<button name="action" value="{action}">{label}</button>'
 
     buttons = ["start"]
+    replacement = ""
     hint = "Reserve 8 of 100 test credits. Hold back the capture and both payment replies."
     if v["generation"]:
         buttons = ["capture", "void", "race", "outage", "restart"]
@@ -76,7 +78,13 @@ def render(v, token):
             if v["status"] == "RELEASED":
                 hint = "A is closed. Confirm one remaining stay and race the agents."
         elif v["sent"]:
-            hint = f"Stay {v['winner']} dispatched. Replay old evidence to check the budget."
+            buttons.append("replacement")
+            observed = v["replacement_observed"]
+            replacement = f"<p>{escape(v['winner'])} · Payment seen by broker · {escape(observed)}</p>"
+            if observed == "UNKNOWN":
+                hint = f"Stay {v['winner']} dispatched. Deliver the replacement payment reply."
+            else:
+                hint = f"Stay {v['winner']} dispatched. Replay old evidence to check the budget."
         else:
             hint = f"Stay {v['winner']} reserved. Confirm the need again to send it."
             buttons.append("dispatch")
@@ -107,7 +115,8 @@ strong{{font-size:1.25rem}}p{{margin:.6rem 0}}
 <p>Local proof of concept · separate simulated owners on one machine · no real money</p>
 <header><strong>{v["available"]} credits available · generation {v["generation"]}</strong>
 <p>A · {escape(v["status"])} &nbsp; Payment seen by broker · {escape(v["observed"])}</p>
-<p>Charged {v["gross"]} · refunded {v["refund"]} · net {v["gross"] - v["refund"]} · budget used {100 - v["available"]}</p>
+<p>A charged {v["gross"]} · refunded {v["refund"]} · net {v["gross"] - v["refund"]} · budget used {100 - v["available"]}</p>
+{replacement}
 <b role="status">{escape(v["error"] or hint)}</b></header>
 <form method="post"><input type="hidden" name="token" value="{token}">
 {"".join(map(button, buttons))}</form>
@@ -178,12 +187,36 @@ def check():
                 if run("agents", 92)["winner"]:
                     raise AssertionError("unreversed payment")
                 run(remedy, 92)
+                # Capture can replay its earlier reply while a delayed void
+                # reports a reversal. Neither delivers the remedy to the broker.
+                run("race", 92)
+                pending = run("deliver", 92)
+                if not pending["pending"] or pending["observed"] != "EFFECT_FINAL":
+                    raise AssertionError("replay replaced the original evidence")
+                run("remedy", expected + 7)
+                run("race", expected + 7)
                 run("remedy", expected + 7)
             run("deliver", expected + 7)
             if not run("agents", expected)["winner"]:
                 raise AssertionError("neither agent admitted")
-            if not run("dispatch", expected)["sent"]:
+            if first == "void":
+                run("outage", expected)
+            dispatched = run("dispatch", expected)
+            if not dispatched["sent"]:
                 raise AssertionError("dispatch missing")
+            if first == "void":
+                if 'value="replacement"' not in render(dispatched, "test"):
+                    raise AssertionError("missing replacement payment control")
+                for view in (dispatched, run("restart", expected), run("replacement", expected)):
+                    if not view["outage"] or view["replacement_observed"] != "UNKNOWN":
+                        raise AssertionError("replacement evidence crossed a paused channel")
+                if run("outage", expected)["replacement_observed"] != "UNKNOWN":
+                    raise AssertionError("restoring the channel delivered a reply implicitly")
+                run("replacement", expected)
+            elif dispatched["replacement_observed"] != "EFFECT_FINAL":
+                raise AssertionError("replacement evidence missing on a working channel")
+            if run("replacement", expected)["replacement_observed"] != "EFFECT_FINAL":
+                raise AssertionError("replacement payment replay failed")
             run("capture", expected)
             run("deliver", expected)
             print("PASS", first, observed, expected, flush=True)
