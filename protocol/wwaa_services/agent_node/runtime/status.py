@@ -241,6 +241,8 @@ class StatusTracker:
             keyset=dict(status.keyset),
             keys={k: dict(v) for k, v in status.keys.items()},
             stale=stale,
+            execution_domain_digest=status.execution_domain_digest,
+            active_writer_fence=status.active_writer_fence,
         )
         return snap, ledger_epoch
 

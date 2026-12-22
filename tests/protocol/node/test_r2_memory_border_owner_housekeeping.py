@@ -20,6 +20,7 @@ from wwaa_core.types import record_digest, validate
 from wwaa_core.wwap import attach_signature, prepare_signed_context, seal_to_recipient
 from wwaa_core.wwap.envelope import unsigned_envelope
 from wwaa_core.wwap.messages import acceptance as build_acceptance_env
+from wwaa_core.wwap.messages import discovery_request
 from wwaa_core.wwap.messages import sealed_delivery as build_sealed_env
 from wwaa_services.agent_node.api_contract import (
     ApiProblemError,
@@ -77,6 +78,8 @@ def _sign_envelope_as(
     payload_type: str,
     payload: dict[str, Any],
     operation_id: str,
+    domain: str | None = None,
+    fence: str | None = None,
 ) -> dict[str, Any]:
     """Sign a real adversarial peer WWAP envelope using the peer's real delegate key (no mocked crypto)."""
     from wwaa_core.canonical import loads_strict
@@ -89,7 +92,7 @@ def _sign_envelope_as(
     unsigned_env = unsigned_envelope(payload_type, payload)
     material = prepare_signed_context(
         suite_id=suite_id,
-        execution_domain_digest=status.execution_domain_digest,
+        execution_domain_digest=domain or status.execution_domain_digest,
         account_id=sender_node.account_id,
         policy_epoch=status.policy_state["policy_epoch"],
         authority_id=dkid.removeprefix("s512:"),
@@ -101,7 +104,7 @@ def _sign_envelope_as(
         keyset_commitment=status.policy_state["keyset_commitment"],
         payload_type=payload_type,
         payload=payload,
-        writer_fence=status.active_writer_fence,
+        writer_fence=fence or status.active_writer_fence,
     )
     signer_handle = cluster.crypto.signers[f"{sender_node.account_id}-signer"]
     key_doc = loads_strict(
@@ -110,6 +113,62 @@ def _sign_envelope_as(
     )
     sig_bytes = pq_sign(suite_id, bytes.fromhex(key_doc["secret_key"]), material.canonical_bytes)
     return attach_signature(unsigned_env, material, key_id=dkid, signature=sig_bytes)
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("domain", ReasonCode.EVIDENCE_SIGNATURE_INVALID),
+        ("writer", ReasonCode.WRITER_FENCED),
+        ("missing-writer", ReasonCode.WRITER_FENCED),
+        ("channel", ReasonCode.GRANT_RESTRICTED),
+    ],
+)
+def test_peer_admission_requires_current_scope(
+    cluster: NodeTestCluster, monkeypatch: pytest.MonkeyPatch, case: str, reason: ReasonCode
+) -> None:
+    """A genuine signature alone grants no authority, even without an SDK."""
+    sender, receiver = cluster.sam, cluster.alex
+    store = receiver.engine.store
+    status = receiver.engine.status
+    current = "s512:" + "23" * 64
+    other = "s512:" + "45" * 64
+    # Simulate the receiving node learning the current writer from its ledger.
+    fetch = status._fetch_and_cache_status
+
+    def snapshot(account_id: str) -> Any:
+        observed = fetch(account_id)
+        return observed.model_copy(update={"active_writer_fence": current})
+
+    monkeypatch.setattr(status, "_fetch_and_cache_status", snapshot)
+    op = f"peer-admission-{case}"
+    payload = discovery_request(topic_prefix="offer", coarse_scope="poc:read", max_results=1)["payload"]
+
+    def signed(*, domain: str | None = None, fence: str | None = current) -> dict[str, Any]:
+        return _sign_envelope_as(
+            cluster, sender, audience=receiver.account_id, payload_type="route.interest",
+            payload=payload, operation_id=op, domain=domain, fence=fence,
+        )
+
+    request = signed(domain=other) if case == "domain" else signed()
+    if case in {"writer", "missing-writer"}:
+        request = signed(fence=other if case == "writer" else None)
+    client = receiver.border_client
+    post = client.post_quotes if case == "channel" else client.post_route_interest
+    block = request["att"][0]
+    with pytest.raises(ServiceClientError) as rejected:
+        post(request)
+    assert reason in rejected.value.reason_codes
+    assert store.get_inbound_border_op(op) is None
+    assert not store.nonce_seen(block["key_id"], block["ctx"]["nonce"])
+
+    # A correct retry can still progress. A second delivery cannot repeat it.
+    valid = signed()
+    assert client.post_route_interest(valid).accepted
+    assert store.get_inbound_border_op(op)["stage"] == Stage.CONFIRMED.value
+    with pytest.raises(ServiceClientError) as replay:
+        client.post_route_interest(valid)
+    assert ReasonCode.NONCE_REPLAY in replay.value.reason_codes
 
 
 # --- Step 5: An application proposes; it does not promote [4, 20, 30] ---

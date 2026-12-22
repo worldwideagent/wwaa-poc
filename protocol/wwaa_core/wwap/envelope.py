@@ -86,13 +86,17 @@ class AccountSnapshot:
     ``keyset`` record, and ``keys`` maps a key id (digest text) to a ``key``
     record. The public key bytes live only in ``keys``. ``stale`` is the
     caller's watermark judgement: when it is set, the border returns
-    INDETERMINATE and stops (spec pp.110-111).
+    INDETERMINATE and stops (spec pp.110-111). A live receiver supplies its
+    execution domain and the sender's current writer fence from trusted state.
+    A key-only snapshot is insufficient for live peer admission.
     """
 
     policy_state: Mapping[str, Any]
     keyset: Mapping[str, Any]
     keys: Mapping[str, Mapping[str, Any]]
     stale: bool = False
+    execution_domain_digest: str | None = None
+    active_writer_fence: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +291,11 @@ def verify_envelope(
         return _deny(ReasonCode.PAYLOAD_DIGEST_MISMATCH, operation_id)
     if context["audience"] != audience:
         return _deny(ReasonCode.RECIPIENT_NOT_ALLOWED, operation_id)
+    if (
+        snapshot.execution_domain_digest is not None
+        and context["execution_domain_digest"] != snapshot.execution_domain_digest
+    ):
+        return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID, operation_id)
 
     window = context["validity_and_fence"]
     start = parse_index(window["not_before"])
@@ -334,6 +343,10 @@ def verify_envelope(
     public_key = parse_hex(key_record["public_key"])
     if not verify(key_record["suite_id"], public_key, message, signature):
         return _deny(ReasonCode.EVIDENCE_SIGNATURE_INVALID, operation_id)
+    # Authenticate the epoch and key before reporting a stale writer. Refusal
+    # must not spend a nonce that the current writer may still need.
+    if snapshot.active_writer_fence is not None and window["writer_fence"] != snapshot.active_writer_fence:
+        return _deny(ReasonCode.WRITER_FENCED, operation_id)
     if not nonce_store.remember(key_id, context["nonce"]):
         return _deny(ReasonCode.NONCE_REPLAY, operation_id)
 

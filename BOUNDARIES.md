@@ -26,6 +26,35 @@ projects. It runs the clock and approval probes after the audit because they cha
 It checks disabled hooks with a separate genesis. Check the individual
 `hooks.enabled-network` result for harness reachability to the running services.
 
+## Receiving signed peer messages
+
+The mesh listener applies its own policy even when the sender uses no SDK.
+The protocol service checks the signed payload type against the selected
+channel, fetches the sender's current ledger view and verifies the envelope
+against that view. The receiver supplies its execution domain and audience.
+When an active writer fence exists, the signed fence must match. An unavailable
+or stale view stops admission. A scope refusal leaves the replay nonce unused.
+
+| Receiver channel | Permitted signed payloads |
+| --- | --- |
+| Route interest | Discovery interest or advert |
+| Reply to a route interest | Advert only |
+| Quotes | Quote or acceptance |
+| Consultations | Observation, dispute disposition or completion attestation |
+| SPINE episodes | Access release or reseal request |
+
+Unsupported combinations are refused. The authenticated type selects the
+handler. Admission can record an unpromoted Episode. A nonce, accepted Episode
+or notification cannot settle a hold. The ledger enforces its own domain,
+writer, terms, counterparty and accounting rules at application. A lost reply
+requires a lookup of the original operation. Treat missing evidence as
+unresolved. Peer admission relies on the configured ledger status service and
+checkpoint freshness. This PoC has no independent per-account inclusion proof.
+
+Run the direct receiver tests with
+`K=test_peer_admission_requires_current_scope make wp WP=NODE`.
+These fixtures use disposable delegate keys and simulated ledger state.
+
 ## Opt-in checkout boundary
 
 OpenStay Host uses `sdk/wwaa_app_sdk/closure.py` for the separate

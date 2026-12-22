@@ -48,6 +48,16 @@ from wwaa_services.ledger_node.contract import (
 _STATEMENT_DIGEST_PREFIX = "s512:"
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
+# A signed payload type selects a handler only on a channel that serves it.
+# No generic fallback from an unrecognized channel to a privileged handler.
+_CHANNEL_TYPES = {
+    "route.interest": {"route.interest", "route.advert"},
+    "route.interest.reply": {"route.advert"},
+    "quotes": {"commerce.quote", "commerce.acceptance"},
+    "consultations": {"obs.statement", "dispute.disposition", "completion.attestation"},
+    "spine.episodes": {"access.release", "access.reseal_request"},
+}
+
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
 
@@ -140,6 +150,13 @@ class BorderIntake:
         ctx = att[0]["ctx"]
         sender_account_id: str = ctx["account_id"]
         operation_id: str = ctx["operation_id"]
+        env_type = str(envelope.get("type", ""))
+        if env_type not in _CHANNEL_TYPES.get(channel, ()):
+            raise ServiceProblemError.from_reason(
+                ReasonCode.GRANT_RESTRICTED,
+                "this border channel does not serve the signed payload type",
+                operation_id=operation_id,
+            )
 
         try:
             sender_snapshot, ledger_epoch = self._engine.status.get_peer_envelope_snapshot(
@@ -152,7 +169,13 @@ class BorderIntake:
                 operation_id=operation_id,
             ) from exc
 
-        expected_audience = self._expected_border_audience(str(envelope.get("type", "")))
+        if sender_snapshot.execution_domain_digest != self._engine.genesis.ledger.execution_domain_digest:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.STATUS_WATERMARK_STALE,
+                "sender status lacks the verified local execution domain",
+                operation_id=operation_id,
+            )
+        expected_audience = self._expected_border_audience(env_type)
         result = verify_envelope(
             envelope,
             snapshot=sender_snapshot,
@@ -174,7 +197,7 @@ class BorderIntake:
             )
 
         env = result.envelope
-        env_type: str = env["type"]
+        env_type = env["type"]
         payload: dict[str, Any] = env["payload"]
         sender_policy_epoch = str(sender_snapshot.policy_state["policy_epoch"])
 
@@ -485,7 +508,7 @@ class BorderIntake:
             )
             return rev.revision_id, None
 
-        # Generic fallback: capture any other valid WWAP record as an Episode.
+        # The remaining supported types are evidence only.
         rev = self._engine.memory.capture_border_episode(
             object_id=f"ep-{operation_id[:24]}",
             payload=payload,
