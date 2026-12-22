@@ -59,7 +59,7 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `.DS_Store` | tooling | ignored local metadata (not in repository) |
 | `.env` | deployment | optional local secrets; never read by these checks (not in repository) |
 | `.env.example` | deployment | present |
-| `.github/` | tooling | composition checks in CI |
+| `.github/` | tooling | reserved for CI activation |
 | `.gitignore` | tooling | present |
 | `.import_linter_cache/` | tooling | optional cache (not in repository) |
 | `.importlinter` | tooling | present generated snapshot |

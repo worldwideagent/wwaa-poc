@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: worldwideagent/wwaa
-          ref: e0186f33e2383b2a8119e725a61b50c8d43e0a1c
+          ref: 5a9dc548b05eac40ff0e64f3c6cae784aba9ddd7
           path: run/wwaa-reference-v56
           persist-credentials: false
       - uses: actions/setup-python@v5

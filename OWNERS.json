@@ -285,7 +285,7 @@
         "tools/checkout_demo.py",
         "tools/t17_adapter.py",
         "tools/t17_demo.py",
-        ".github/workflows/composition.yml",
+        "tools/ci/composition.yml",
         "tools/mobile_audit.cjs",
         "tests/tools/demo/"
       ],
