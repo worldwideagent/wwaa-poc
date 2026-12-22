@@ -150,13 +150,6 @@ class BorderIntake:
         ctx = att[0]["ctx"]
         sender_account_id: str = ctx["account_id"]
         operation_id: str = ctx["operation_id"]
-        env_type = str(envelope.get("type", ""))
-        if env_type not in _CHANNEL_TYPES.get(channel, ()):
-            raise ServiceProblemError.from_reason(
-                ReasonCode.GRANT_RESTRICTED,
-                "this border channel does not serve the signed payload type",
-                operation_id=operation_id,
-            )
 
         try:
             sender_snapshot, ledger_epoch = self._engine.status.get_peer_envelope_snapshot(
@@ -175,13 +168,14 @@ class BorderIntake:
                 "sender status lacks the verified local execution domain",
                 operation_id=operation_id,
             )
-        expected_audience = self._expected_border_audience(env_type)
+        expected_audience = self._expected_border_audience(str(envelope.get("type", "")))
         result = verify_envelope(
             envelope,
             snapshot=sender_snapshot,
             audience=expected_audience,
             ledger_epoch=ledger_epoch,
             nonce_store=self._engine.nonce_store,
+            allowed_types=_CHANNEL_TYPES.get(channel, ()),
         )
         if result.decision is Decision.INDETERMINATE:
             raise ServiceProblemError.from_reason(
@@ -197,7 +191,7 @@ class BorderIntake:
             )
 
         env = result.envelope
-        env_type = env["type"]
+        env_type: str = env["type"]
         payload: dict[str, Any] = env["payload"]
         sender_policy_epoch = str(sender_snapshot.policy_state["policy_epoch"])
 
