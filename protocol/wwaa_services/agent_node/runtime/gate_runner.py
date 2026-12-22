@@ -1823,7 +1823,8 @@ class GateRunner:
                 confirmed_on_peer = rec_peer.outcome is ReconcileOutcome.CONFIRMED
 
                 if rec_peer.outcome is ReconcileOutcome.REDISPATCH and isinstance(saved_env, dict):
-                    # Re-send stored signed envelope to peer border; NONCE_REPLAY confirms prior receipt!
+                    # Admission of a nonce precedes application of the effect.
+                    # A replay requires a separate final operation observation.
                     try:
                         if target_kind == "border_interest":
                             b_resp = peer.post_route_interest(saved_env)
@@ -1836,7 +1837,7 @@ class GateRunner:
                         confirmed_on_peer = bool(b_resp.accepted)
                     except ServiceClientError as exc:
                         if ReasonCode.NONCE_REPLAY in exc.reason_codes:
-                            confirmed_on_peer = True
+                            confirmed_on_peer = _lookup_peer(operation_id).verdict is LookupVerdict.FINAL
                     except (httpx.HTTPError, OSError):
                         confirmed_on_peer = False
 

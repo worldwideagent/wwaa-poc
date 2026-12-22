@@ -26,7 +26,9 @@ from tests.protocol.node.conftest import FIXTURE_ASSET_ID, NodeTestCluster
 from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
-def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str, accept: bool = True) -> str:
+def _setup_terms_and_accept(
+    cluster: NodeTestCluster, *, suffix: str, accept: bool = True, interrupt_offer: bool = False,
+) -> str:
     cluster.ensure_alex_provider_mandate()
     cluster.ensure_sam_buyer_mandate()
     schema = cluster.alex.app_client.register_app_schema(
@@ -73,22 +75,41 @@ def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str, accept: bo
     ):
         if not accept and kind is ActionKind.QUOTE_ACCEPT:
             break
-        assert (
-            node.app_client.submit_draft(
-                DraftIntentRequest(
-                    proposal_id=pid,
-                    action_kind=kind,
-                    recipient_authority_id=recip,
-                    purpose=purpose,
-                    data_scope=scope,
-                    proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
-                    expires_at="200",
-                ),
-                idempotency_key=pid,
-            ).decision
-            is Decision.ALLOW
+        response = node.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id=pid,
+                action_kind=kind,
+                recipient_authority_id=recip,
+                purpose=purpose,
+                data_scope=scope,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key=pid,
         )
+        if interrupt_offer and kind is ActionKind.QUOTE_OFFER:
+            assert response.stage is Stage.UNKNOWN
+            return response.operation_id
+        assert response.decision is Decision.ALLOW
     return pinned.term_cid
+
+
+def test_nonce_replay_cannot_confirm_unapplied_quote_offer(cluster: NodeTestCluster, monkeypatch) -> None:
+    receiver = cluster.sam.engine
+    original = receiver.border._process_admitted
+
+    def interrupt(**kwargs):
+        if kwargs["env_type"] == "commerce.quote":
+            raise httpx.ConnectError("interrupted after nonce admission")
+        return original(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receiver.border, "_process_admitted", interrupt)
+        op = _setup_terms_and_accept(cluster, suffix="lost-offer", interrupt_offer=True)
+    for attempt in range(2):
+        answer = cluster.alex.app_client.reconcile_operation(op, idempotency_key=f"lost-offer-{attempt}")
+        assert receiver.store.get_inbound_border_op(op) is None
+        assert answer.stage is Stage.UNKNOWN
 
 
 def test_lookup_of_missing_quote_acceptance_never_dispatches(cluster: NodeTestCluster, monkeypatch) -> None:
