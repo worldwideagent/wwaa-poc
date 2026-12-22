@@ -71,7 +71,6 @@ def create_service(owner: LocalCommerce, token: str) -> FastAPI:
 if __name__ == "__main__":
     uvicorn.run(
         create_service(LocalCommerce(Path(os.environ["WWAA_CLOSE_DB"])), os.environ["WWAA_CLOSE_TOKEN"]),
-        host="127.0.0.1",
         port=8096,
         fd=int(os.environ["WWAA_CLOSE_FD"]) if "WWAA_CLOSE_FD" in os.environ else None,
         proxy_headers=False,
