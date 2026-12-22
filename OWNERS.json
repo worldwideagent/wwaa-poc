@@ -282,6 +282,7 @@
       "owns": [
         "scripts/run_demo.py",
         "tools/demo_stack.py",
+        "tools/checkout_demo.py",
         "tools/mobile_audit.cjs",
         "tests/tools/demo/"
       ],
@@ -776,6 +777,24 @@
         }
       ]
     },
+    "CLOSE": {
+      "plane": "protocol",
+      "title": "WWAA v5.6 local commerce closure, receipt verification and replacement",
+      "owns": [
+        "protocol/wwaa_services/agent_node/commerce_close.py",
+        "protocol/wwaa_services/agent_node/close_service.py",
+        "tests/protocol/commerce_close/",
+        "mk/CLOSE.mk"
+      ],
+      "checks": [
+        {
+          "image": "protocol-test",
+          "mounts": ["protocol", "tests/protocol/commerce_close"],
+          "pythonpath": ["protocol"],
+          "pytest": ["tests/protocol/commerce_close"]
+        }
+      ]
+    },
     "NODE": {
       "plane": "protocol",
       "title": "Agent node: the runtime that acts for one owner (Local Agent API, border, memory, gate, dispatch)",
@@ -784,9 +803,6 @@
         "protocol/wwaa_services/agent_node/store/",
         "protocol/wwaa_services/agent_node/backends/",
         "protocol/wwaa_services/agent_node/config.py",
-        "protocol/wwaa_services/agent_node/commerce_close.py",
-        "protocol/wwaa_services/agent_node/close_service.py",
-        "tests/protocol/commerce_close/",
         "protocol/wwaa_services/agent_node/app.py",
         "protocol/wwaa_services/agent_node/__main__.py",
         "protocol/wwaa_services/agent_node/__init__.py",
@@ -804,8 +820,7 @@
             "."
           ],
           "pytest": [
-            "tests/protocol/node",
-            "tests/protocol/commerce_close"
+            "tests/protocol/node"
           ]
         }
       ]

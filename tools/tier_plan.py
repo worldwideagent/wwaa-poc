@@ -25,6 +25,8 @@ DEFAULT_OUTPUT = os.path.join(ROOT, "tests", "tiers.json")
 # Patterns use shell-style '*' wildcards. Brackets and spaces in pytest ids are literal.
 ALWAYS_FAST_PATTERNS = [
     "tests/boundary/static/*",
+    "tests/protocol/commerce_close/*",
+    "tests/apps/openstay_host/test_closure_ui.py::*",
     "tests/protocol/crypto/test_kat_fips205.py::*",
     "tests/verify2/test_digest.py::test_shake256_fips202_vectors",
     "tests/verify2/test_digest.py::test_tagged_digest_vectors",
