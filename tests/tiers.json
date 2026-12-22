@@ -1258,7 +1258,7 @@
       "slow_total_seconds": 63.22
     },
     "SPINE": {
-      "collected_count": 48,
+      "collected_count": 52,
       "container_count": 1,
       "fast_total_seconds": 2.65,
       "measured_total_seconds": 10.71,

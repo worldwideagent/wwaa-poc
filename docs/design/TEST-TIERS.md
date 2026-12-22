@@ -112,8 +112,8 @@ in `tests/tiers.json`. The hook compares pytest node IDs as strings, preserving 
 
 ## Measurements
 
-The 21 December v5.6 update includes 33 packages, 35 isolated checks and 2,885
-test IDs. The 1,992 fast cases include all closure service and checkout UI tests.
+The 21 December v5.6 update includes 33 packages, 35 isolated checks and 2,889
+test IDs. The 1,996 fast cases include all closure service and checkout UI tests.
 The 893 slow IDs are unchanged. `make close-test` runs the protocol tests in their
 own offline container. A1 tests the interface against an HTTP fixture with access
 to the SDK only. `make checkout-check` runs the two local services separately.

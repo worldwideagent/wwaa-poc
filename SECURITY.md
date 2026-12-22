@@ -120,6 +120,35 @@ No current test establishes protection against a compromised service, malicious 
 
 These rows describe what acceptance requires. Package tests alone cannot establish the integrated result. In particular, the drills use fresh fixtures and do not send hostile drafts to the three-booking ledger.
 
+## Reopening a local SPINE file
+
+Each new governed memory store records its single tenant under the same
+SQLite writer lock used for decisions. Opening that file for another tenant
+fails before a read. The service still authenticates its caller. This check
+cannot defend against a party with write access to the whole database.
+
+Before upgrading a populated, previously unbound file, stop its old writers
+and preserve a consistent SQLite backup together with its logs. Obtain the
+account ID and the corresponding memory-chain digest and position from a
+trusted checkpoint retained independently of the restored file. From the
+trusted node environment, use the reviewed values once.
+
+```python
+from wwaa_core.spine import ChainHead, Store
+
+anchor = ChainHead(digest=checkpoint_digest, position=checkpoint_position)
+with Store(path, tenant=account, legacy_binding=(account, anchor)) as memory:
+    assert memory.memory_chain_head() == anchor
+```
+
+Normal opens use only the account ID. The adoption check preserves the
+original events and rejects a mismatched chain or signed decision account.
+Without trustworthy ownership evidence, keep the file offline and recover
+the original binding. Do not derive the checkpoint from the file being
+adopted, start a second writer or roll back to a reader that ignores this
+binding. This operation applies only to the PoC SPINE file. It does not
+migrate an SDK journal, wallet or outstanding financial liability.
+
 ## Reporting a problem
 
 Report a suspected vulnerability privately with the "Report a vulnerability" button on the repository's Security tab (GitHub private vulnerability reporting), not in a public issue. Only the maintainers see the report until it is resolved.
