@@ -9,20 +9,23 @@ from typing import Literal
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .commerce_close import PROFILE, Conflict, LocalCommerce
 
 
 class Prepare(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
     previous: str | None
+    previous_generation: int | None = Field(default=None, ge=1)
+    confirm_need: bool = False
     target: Literal["A", "B", "C"]
 
 
 class Request(BaseModel):
     model_config = ConfigDict(extra="forbid")
     intent_digest: str
+    request_id: str = Field(min_length=1, max_length=128)
 
 
 def create_service(owner: LocalCommerce, token: str) -> FastAPI:
@@ -49,7 +52,10 @@ def create_service(owner: LocalCommerce, token: str) -> FastAPI:
 
     @api.post(root + "/prepare")
     def prepare(request: Prepare):
-        return {"operation_id": owner.prepare(request.target, int(time.time()), previous=request.previous)}
+        return {"operation_id": owner.prepare(
+            request.target, previous=request.previous, previous_generation=request.previous_generation,
+            confirm_need=request.confirm_need,
+        )}
 
     @api.get(root + "/{op}/status")
     def status(op: str):
@@ -57,7 +63,7 @@ def create_service(owner: LocalCommerce, token: str) -> FastAPI:
 
     @api.post(root + "/{op}/{action}")
     def submit(op: str, action: Literal["EXECUTE", "CLOSE", "REVERSE"], request: Request):
-        return owner.submit(op, action, int(time.time()), intent_digest=request.intent_digest)
+        return owner.submit(op, action, intent_digest=request.intent_digest, request_id=request.request_id)
 
     return api
 
@@ -66,4 +72,6 @@ if __name__ == "__main__":
     uvicorn.run(
         create_service(LocalCommerce(Path(os.environ["WWAA_CLOSE_DB"])), os.environ["WWAA_CLOSE_TOKEN"]),
         port=8096,
+        fd=int(os.environ["WWAA_CLOSE_FD"]) if "WWAA_CLOSE_FD" in os.environ else None,
+        proxy_headers=False,
     )

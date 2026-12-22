@@ -10,6 +10,8 @@ DOCKER_RUN_OFFLINE := docker run --rm --network none --read-only --tmpfs /tmp:ex
 .PHONY: help lock base smoke bench wp g0 test test-all boundaries setup story story-audit demo demo-web demo-act1 demo-down audit test-stack
 help:
 	@echo "Exists now:  doctor lock base smoke bench | g0 test test-all boundaries | wp WP=<ID>"
+	@echo "             checkout (OpenStay v5.6), checkout-check (live recovery), close-test (offline)"
+	@echo "             t17 (simulated payment race), t17-check (cross-repository replay)"
 	@echo "             contracts-check golden-check vectors-check strings-check docs-check"
 	@echo "             boundaries-static manifest-check render-compose topo-smoke"
 	@echo "             images images-check (final per-plane images and their content lock)"

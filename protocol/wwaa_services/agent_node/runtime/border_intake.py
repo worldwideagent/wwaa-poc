@@ -48,6 +48,16 @@ from wwaa_services.ledger_node.contract import (
 _STATEMENT_DIGEST_PREFIX = "s512:"
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
+# A signed payload type selects a handler only on a channel that serves it.
+# No generic fallback from an unrecognized channel to a privileged handler.
+_CHANNEL_TYPES = {
+    "route.interest": {"route.interest", "route.advert"},
+    "route.interest.reply": {"route.advert"},
+    "quotes": {"commerce.quote", "commerce.acceptance"},
+    "consultations": {"obs.statement", "dispute.disposition", "completion.attestation"},
+    "spine.episodes": {"access.release", "access.reseal_request"},
+}
+
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
 
@@ -152,6 +162,12 @@ class BorderIntake:
                 operation_id=operation_id,
             ) from exc
 
+        if sender_snapshot.execution_domain_digest != self._engine.genesis.ledger.execution_domain_digest:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.STATUS_WATERMARK_STALE,
+                "sender status lacks the verified local execution domain",
+                operation_id=operation_id,
+            )
         expected_audience = self._expected_border_audience(str(envelope.get("type", "")))
         result = verify_envelope(
             envelope,
@@ -159,6 +175,7 @@ class BorderIntake:
             audience=expected_audience,
             ledger_epoch=ledger_epoch,
             nonce_store=self._engine.nonce_store,
+            allowed_types=_CHANNEL_TYPES.get(channel, ()),
         )
         if result.decision is Decision.INDETERMINATE:
             raise ServiceProblemError.from_reason(
@@ -485,7 +502,7 @@ class BorderIntake:
             )
             return rev.revision_id, None
 
-        # Generic fallback: capture any other valid WWAP record as an Episode.
+        # The remaining supported types are evidence only.
         rev = self._engine.memory.capture_border_episode(
             object_id=f"ep-{operation_id[:24]}",
             payload=payload,

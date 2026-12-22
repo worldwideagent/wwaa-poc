@@ -25,6 +25,7 @@ from wwaa_services.agent_node.api_contract import (
 )
 from wwaa_services.agent_node.border_contract import ServiceClientError
 from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
+from wwaa_services.ledger_node.contract import LedgerOpRequest
 from wwaa_services.owner_console.service import ConsoleProblemError
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster, _stop_proc
@@ -217,7 +218,7 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
 
         pinned = _setup_accepted_terms(cluster, suffix="wait-all")
 
-        # 2. Draft dispatch (gate_runner.py -> LedgerOpRequest) + 3. Reconcile redispatch (gate_runner.py -> LedgerOpRequest).
+        # 2. The first delivery fails before application. A lookup must not redispatch.
         cluster.ledger_backend.fail_next_op_before_apply = True
         pay = cluster.sam.app_client.submit_draft(
             DraftIntentRequest(
@@ -237,10 +238,28 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
             pay.operation_id,
             idempotency_key="r13-wait-pay-rec",
         )
-        assert rec.stage is Stage.CONFIRMED
+        assert rec.stage is Stage.UNKNOWN
         assert cluster.sam.delegate_sign_count() == signs_before_rec
         terms_ops = [r for r in cluster.ledger_backend.recorded_op_requests if r[1] == "terms"]
-        assert len(terms_ops) == 2, "expected initial dispatch and reconcile redispatch"
+        assert terms_ops == [(pay.operation_id, "terms", custom_wait_ms)]
+
+        # 3. Simulate arrival of the original signed packet independently of the
+        # status API. A later lookup may now observe the effect and settle it.
+        stored = cluster.sam.engine.store.get_operation(pay.operation_id)
+        assert stored is not None
+        cluster.sam.engine.ledger.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id=pay.operation_id, envelope=stored["dispatched_envelope"],
+                await_finality=True, wait_ms=custom_wait_ms,
+            ),
+            idempotency_key=f"idem-{pay.operation_id[:64]}",
+        )
+        observed = cluster.sam.app_client.reconcile_operation(
+            pay.operation_id, idempotency_key="r13-wait-after-delivery",
+        )
+        assert observed.stage is Stage.CONFIRMED
+        assert cluster.sam.delegate_sign_count() == signs_before_rec
+        assert len([r for r in cluster.ledger_backend.recorded_op_requests if r[1] == "terms"]) == 2
 
         # 4. Co-signed observation evidence settlement (border_intake.py -> LedgerOpRequest).
         sam_obs = cluster.sam.app_client.submit_draft(

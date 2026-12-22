@@ -24,9 +24,18 @@ DOCUMENT_PATHS = (
     "docs/register/POC-DEC.md",
 )
 MOBILE_REPORT = "docs/design/ACT1-MOBILE.md"
+MIGRATION = "docs/design/MIGRATION-5.6.md"
+CHECKOUT = "docs/design/CHECKOUT-5.6.md"
+SOURCE_PINS = {
+    "wwaa-spec": "af4baeabf8513842edb4bbfb9ea3acb21a863a7b",
+    "wwaa": "b1e6cb1d1dce2b01a604027f71ac1781d163a944",
+}
+SOURCE_LINK_RE = re.compile(
+    r"https://github\.com/worldwideagent/(wwaa-spec|wwaa)/(?:tree|blob)/([^/\s)]+)"
+)
 OPTIONAL_DOCUMENT_PATHS = (
     "LICENSE", "BOUNDARIES.md", "CONTRIBUTING.md", "NOTICE", "TRADEMARKS.md",
-    MOBILE_REPORT, "docs/design/DELIVERY.md",
+    MOBILE_REPORT, "docs/design/DELIVERY.md", MIGRATION, CHECKOUT,
 )
 REGISTER_JSON = "docs/register/poc-dec.v1.json"
 REGISTER_MARKDOWN = "docs/register/POC-DEC.md"
@@ -168,7 +177,7 @@ def load_register(root: Path) -> Dict[str, Any]:
 
 
 def render_register(register: Mapping[str, Any]) -> str:
-    """Render the complete, deterministic Markdown form of a JSON register."""
+    """Render the historical register. Its page citations belong to v5.3."""
     entries = register.get("entries")
     if not isinstance(entries, list):
         raise ValueError("register entries must be a list")
@@ -327,6 +336,33 @@ def _check_citations(
     limitations_citations = set(POC_DEC_RE.findall(limitations))
     for entry_id in sorted(ids - limitations_citations):
         errors.append("register entry is not cited in LIMITATIONS_AND_RECONCILIATION.md: %s" % entry_id)
+
+
+def _check_checkout_references(
+    documents: Mapping[str, str], root: Path, errors: List[str]
+) -> None:
+    """Check the living source links offline, preserving dated decision records."""
+    if not (root / "protocol/wwaa_services/agent_node/commerce_close.py").is_file():
+        return
+    for path in (MIGRATION, CHECKOUT):
+        if path not in documents:
+            errors.append("required checkout document is missing: %s" % path)
+        if f"]({path})" not in documents.get("README.md", ""):
+            errors.append("README.md: missing link to %s" % path)
+
+    pinned = set()
+    for name in ("README.md", "ARCHITECTURE.md", "BOUNDARIES.md", "SECURITY.md",
+                 "LIMITATIONS_AND_RECONCILIATION.md", "docs/design/DELIVERY.md", MIGRATION, CHECKOUT):
+        for match in SOURCE_LINK_RE.finditer(documents.get(name, "")):
+            repo, revision = match.groups()
+            if revision != SOURCE_PINS[repo]:
+                errors.append("%s: expected %s revision %s, found %s" % (
+                    name, repo, SOURCE_PINS[repo], revision
+                ))
+            elif name == MIGRATION:
+                pinned.add(repo)
+    for repo in sorted(SOURCE_PINS.keys() - pinned):
+        errors.append("%s: missing pinned %s source link" % (MIGRATION, repo))
 
 
 def _without_quoted_requirements(text: str) -> str:
@@ -663,6 +699,7 @@ def check_repository(root: Path) -> CheckReport:
     _check_overclaiming(documents, errors)
     _check_affiliation(documents, errors)
     _check_addresses_and_paths(documents, errors)
+    _check_checkout_references(documents, root, errors)
     _check_ruling_disclosures(documents, root, errors)
     _check_stack_consistency(documents, root, errors)
     _check_act1_claims(documents, root, errors)

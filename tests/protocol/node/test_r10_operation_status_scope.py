@@ -26,7 +26,9 @@ from tests.protocol.node.conftest import FIXTURE_ASSET_ID, NodeTestCluster
 from tests.stubnode.act1 import ACT1_DEFAULT_APP_TERMS
 
 
-def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str) -> str:
+def _setup_terms_and_accept(
+    cluster: NodeTestCluster, *, suffix: str, accept: bool = True, interrupt_offer: bool = False,
+) -> str:
     cluster.ensure_alex_provider_mandate()
     cluster.ensure_sam_buyer_mandate()
     schema = cluster.alex.app_client.register_app_schema(
@@ -71,22 +73,74 @@ def _setup_terms_and_accept(cluster: NodeTestCluster, *, suffix: str) -> str:
             f"r10-acc-{suffix}",
         ),
     ):
-        assert (
-            node.app_client.submit_draft(
-                DraftIntentRequest(
-                    proposal_id=pid,
-                    action_kind=kind,
-                    recipient_authority_id=recip,
-                    purpose=purpose,
-                    data_scope=scope,
-                    proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
-                    expires_at="200",
-                ),
-                idempotency_key=pid,
-            ).decision
-            is Decision.ALLOW
+        if not accept and kind is ActionKind.QUOTE_ACCEPT:
+            break
+        response = node.app_client.submit_draft(
+            DraftIntentRequest(
+                proposal_id=pid,
+                action_kind=kind,
+                recipient_authority_id=recip,
+                purpose=purpose,
+                data_scope=scope,
+                proposed_params=DraftProposedParams(term_cid=pinned.term_cid),
+                expires_at="200",
+            ),
+            idempotency_key=pid,
         )
+        if interrupt_offer and kind is ActionKind.QUOTE_OFFER:
+            assert response.stage is Stage.UNKNOWN
+            return response.operation_id
+        assert response.decision is Decision.ALLOW
     return pinned.term_cid
+
+
+def test_nonce_replay_cannot_confirm_unapplied_quote_offer(cluster: NodeTestCluster, monkeypatch) -> None:
+    receiver = cluster.sam.engine
+    original = receiver.border._process_admitted
+
+    def interrupt(**kwargs):
+        if kwargs["env_type"] == "commerce.quote":
+            raise httpx.ConnectError("interrupted after nonce admission")
+        return original(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(receiver.border, "_process_admitted", interrupt)
+        op = _setup_terms_and_accept(cluster, suffix="lost-offer", interrupt_offer=True)
+    for attempt in range(2):
+        answer = cluster.alex.app_client.reconcile_operation(op, idempotency_key=f"lost-offer-{attempt}")
+        assert receiver.store.get_inbound_border_op(op) is None
+        assert answer.stage is Stage.UNKNOWN
+
+
+def test_lookup_of_missing_quote_acceptance_never_dispatches(cluster: NodeTestCluster, monkeypatch) -> None:
+    """An empty peer lookup cannot turn an undelivered acceptance into a booking."""
+    term = _setup_terms_and_accept(cluster, suffix="missing-accept", accept=False)
+    peer = cluster.sam.engine.peer_client_for("alex")
+    assert peer is not None
+    deliveries = []
+
+    def unavailable(envelope):
+        deliveries.append(envelope)
+        raise httpx.ConnectError("fixture delivery unavailable")
+
+    monkeypatch.setattr(peer, "post_quotes", unavailable)
+    result = cluster.sam.app_client.submit_draft(
+        DraftIntentRequest(
+            proposal_id="missing-accept", action_kind=ActionKind.QUOTE_ACCEPT, recipient_authority_id="alex",
+            purpose="openstay:book", data_scope=["openstay:terms_summary"],
+            proposed_params=DraftProposedParams(term_cid=term), expires_at="200",
+        ),
+        idempotency_key="missing-accept",
+    )
+    assert result.stage is Stage.UNKNOWN
+    signs = cluster.sam.delegate_sign_count()
+    for index in range(2):
+        rec = cluster.sam.app_client.reconcile_operation(
+            result.operation_id, idempotency_key=f"missing-accept-read-{index}",
+        )
+        assert rec.stage is Stage.UNKNOWN
+    assert len(deliveries) == 1
+    assert cluster.sam.delegate_sign_count() == signs
 
 
 def test_r10_fake_ledger_operation_status_scoping_and_409(cluster: NodeTestCluster) -> None:

@@ -2,13 +2,29 @@
 
 This is a local demonstration that must not be used to protect anything of value. Demo keys and KNC fixture balances have no external value. The project is not production-ready, has not undergone an independent security review, and makes no quantum-safe claim.
 
+## Standalone checkout
+
+Run the [v5.6 checkout](docs/design/CHECKOUT-5.6.md) on a single-user machine.
+Keep both listeners on loopback. Anyone able to operate the host UI can act on
+the test account. The UI service holds the local bearer grant. Treat the grant,
+journal, writer witness and exported operation history as private demo data.
+Keep them out of shared directories, logs and issue reports.
+
+One owner service stores its disposable Ed25519 private key in the checkout
+database. It signs all three roles. The adjacent writer witness can detect a
+stale primary database if the witness remains current. Restoring both files,
+running clones or compromising the host defeats that protection. A receipt
+alone cannot prove that every writer or external payment processor would
+respect a refusal. The [scope comparison](docs/design/MIGRATION-5.6.md)
+details the missing owner, recovery and funding evidence.
+
 ## What the Act 1 audit can establish
 
 `make audit` checks consistency of a completed run. It trusts the local Docker host and public genesis. A host administrator controls both the evidence and the software checking it. Passing this check offers no protection from a compromised host or colluding participants.
 
 The host reads selected records inside the named project's services. It streams them to a verifier with no network and a read-only filesystem. The verifier receives no private keys, application credentials or opened door codes. Reports should contain counts and failure categories only. Managed runs use the same local hooks-token mechanism as `make web`.
 
-The final check in `make story RUN_ID=story` extends ledger replay to three bookings. It checks payment details, budget anchors, the transfer bundle and import reports. The original app, node and signer must have exited. A non-root container with no network mounts only the original node's data volume read-only and stages a temporary SQLite copy in memory. The replay covers signed ledger operations. It excludes later peer conversations, local signer logs and the isolated drill journals.
+The final check in `make story RUN_ID=story` extends ledger replay to three bookings. It checks payment details, budget anchors, the transfer bundle and import reports. The original app, node and signer must have exited. A non-root container with no network mounts only the original node's data volume read-only and stages a temporary SQLite copy in memory. The replay covers signed ledger operations. It excludes later peer conversations, local signer logs, the isolated drill journals and the standalone checkout.
 
 ## Scope today
 
@@ -56,11 +72,11 @@ The design identifies cold-root keys, validator keys, hot delegate and adjudicat
 - Real payments, real locks or sensors, person-bound physical access, and protection of valuable secrets.
 - In the optional phone configuration, any client able to reach the three plaintext app ports can read and submit demo forms. Origin and CSRF checks do not authenticate the person using a phone. Keep this configuration off shared networks.
 - In the optional model configuration, a separate process receives the guest's goal and untrusted listing or quote information. It may retain the text or propose a harmful in-scope action. A compromised gateway has an outbound network interface. The fixed relay destination constrains the provided program, without imposing a network firewall on that process.
-- Harmful choices that remain inside an over-broad mandate (DEC-110, v5.3 p.62).
+- Harmful choices that remain inside an over-broad mandate (DEC-110, p.66).
 - Physical-world truth, cross-organisation atomicity, universal Sybil resistance, and recovery beyond finite pledged cover.
-- End-to-end post-quantum transport: build-time classical TLS and plaintext inter-container HTTP remain (p.444).
+- End-to-end post-quantum transport. Build-time classical TLS and plaintext inter-container HTTP remain (CRY-016, p.459).
 - Forward secrecy for captured plaintext container traffic and confidentiality from other mesh members.
-- An independent second runtime. Nomad and the original client share the protocol service code and SDK. Their two transfer checks use different implementations, but both rely on the same host and trust data. CLI-020 and CLI-024 remain unmet (pp.370-371).
+- An independent second runtime. Nomad and the original client share the protocol service code and SDK. Their two transfer checks use different implementations, but both rely on the same host and trust data. CLI-020 and CLI-024 remain unmet (pp.385–386).
 
 ## Claims with current test evidence
 
@@ -103,6 +119,39 @@ No current test establishes protection against a compromised service, malicious 
 | M5 | Whole-stack and mobile audits record their measured scope and unresolved failures |
 
 These rows describe what acceptance requires. Package tests alone cannot establish the integrated result. In particular, the drills use fresh fixtures and do not send hostile drafts to the three-booking ledger.
+
+## Reopening a local SPINE file
+
+Each new governed memory store records its single tenant under the same
+SQLite writer lock used for decisions. Opening that file for another tenant
+fails before a read. The service still authenticates its caller. This check
+cannot defend against a party with write access to the whole database.
+
+Before upgrading a populated, previously unbound file, stop its old writers
+and preserve a consistent SQLite backup together with its logs. Obtain the
+account ID and the corresponding memory-chain digest and position from a
+trusted checkpoint retained independently of the restored file. From the
+trusted node environment, use the reviewed values once.
+
+```python
+from wwaa_core.spine import ChainHead, Store
+
+anchor = ChainHead(digest=checkpoint_digest, position=checkpoint_position)
+with Store(path, tenant=account, legacy_binding=(account, anchor)) as memory:
+    print(memory.memory_chain_head())
+```
+
+The store checks the supplied nonempty checkpoint inside the writer transaction,
+including on a retry against an already bound file. A missing file or an older
+snapshot fails before ownership can be accepted. A failed import can leave
+an empty database, with no adopted tenant or partially replayed history.
+Normal opens use only the account ID. The adoption check preserves the
+original events and rejects a mismatched chain or signed decision account.
+Without trustworthy ownership evidence, keep the file offline and recover
+the original binding. Do not derive the checkpoint from the file being
+adopted, start a second writer or roll back to a reader that ignores this
+binding. This operation applies only to the PoC SPINE file. It does not
+migrate an SDK journal, wallet or outstanding financial liability.
 
 ## Reporting a problem
 

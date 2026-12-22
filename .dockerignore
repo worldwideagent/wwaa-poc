@@ -1,5 +1,6 @@
 .git
 .worktrees
+.venv
 .claude
 run
 **/.DS_Store

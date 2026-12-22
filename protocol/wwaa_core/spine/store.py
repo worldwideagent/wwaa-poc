@@ -70,6 +70,10 @@ class GenesisSeedError(ValueError):
 
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS memory_owner (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    tenant TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS revisions (
     revision_id TEXT PRIMARY KEY,
     object_id TEXT NOT NULL,
@@ -160,15 +164,71 @@ class Store:
     ``ingest`` capability passed to its ingress methods (spec pp.85 and 101).
     """
 
-    def __init__(self, path: str | Path = ":memory:", *, tenant: str = "acct-a") -> None:
-        self.tenant = tenant
+    def __init__(
+        self, path: str | Path = ":memory:", *, tenant: str = "acct-a",
+        legacy_binding: tuple[str, ChainHead] | None = None,
+    ) -> None:
+        with self._opening(path, tenant, existing=legacy_binding is not None), self._write():
+            self._bind_owner(legacy_binding)
+
+    @contextmanager
+    def _opening(self, path: str | Path, tenant: str, *, existing: bool = False) -> Iterator[None]:
+        """Close on any initialization failure, including a rejected bind or replay."""
+        if not isinstance(tenant, str) or not tenant.strip():
+            raise ValueError("memory tenant required")
+        database = str(path)
+        if existing:
+            if database == ":memory:" or not Path(path).is_file():
+                raise PermissionError("legacy memory requires an existing file")
+            # SQLite must not create a replacement if the file disappears before open.
+            database = Path(path).absolute().as_uri() + "?mode=rw"
+        self._tenant = tenant
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        self._conn.execute("PRAGMA journal_mode = WAL")
-        self._conn.execute("PRAGMA synchronous = FULL")
-        self._conn.executescript(_SCHEMA)
+        self._conn = sqlite3.connect(database, uri=existing, isolation_level=None, check_same_thread=False)
+        try:
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._conn.execute("PRAGMA synchronous = FULL")
+            self._conn.executescript(_SCHEMA)
+            yield
+        except BaseException:
+            self._conn.close()
+            raise
+
+    @property
+    def tenant(self) -> str:
+        return self._tenant
+
+    def _bind_owner(self, legacy_binding: tuple[str, ChainHead] | None) -> None:
+        """Check or claim ownership under the caller's immediate write transaction."""
+        row = self._conn.execute("SELECT tenant FROM memory_owner WHERE singleton = 1").fetchone()
+        if row is not None and row["tenant"] != self.tenant:
+            raise PermissionError("memory file already bound to another tenant")
+        if legacy_binding is not None:
+            # A retry may encounter an older but already bound snapshot. Always
+            # compare the independently held checkpoint and verify its history.
+            if (
+                not isinstance(legacy_binding, tuple)
+                or len(legacy_binding) != 2
+                or legacy_binding[0] != self.tenant
+                or not isinstance(legacy_binding[1], ChainHead)
+                or type(legacy_binding[1].position) is not int
+                or legacy_binding[1].position < 1
+                or legacy_binding[1] != self.memory_chain_head()
+                or not self.verify_chain().ok
+            ):
+                raise PermissionError("legacy memory requires verified tenant and chain checkpoint")
+            for record in self._conn.execute("SELECT signature_jcs FROM decisions"):
+                signature = validate("signature.block", _load(record["signature_jcs"]))
+                if signature["ctx"]["account_id"] != self.tenant:
+                    raise PermissionError("legacy decisions belong to another tenant")
+        elif row is None:
+            tables = ("revisions", "genesis_seeds", "requests", "decisions", "consumed_approvals", "events", "heads")
+            if any(self._conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in tables):
+                raise PermissionError("legacy memory requires verified tenant and chain checkpoint")
+        if row is None:
+            self._conn.execute("INSERT INTO memory_owner VALUES(1, ?)", (self.tenant,))
 
     def close(self) -> None:
         """Close the SQLite connection."""
@@ -997,9 +1057,14 @@ class Store:
         """
         if exported.get("schema") != EVENT_EXPORT_SCHEMA or exported.get("start") != "1":
             raise ChainError("replay requires the PoC export schema and event 1")
-        store = cls(path, tenant=str(exported["tenant"]))
-        try:
+        # Ordinary construction would commit ownership before replay. Keep
+        # the binding and every imported record in the same transaction.
+        store = cls.__new__(cls)
+        with store._opening(path, exported["tenant"]):
             with store._write():
+                store._bind_owner(None)
+                if store.position:
+                    raise ChainError("replay requires an empty memory store")
                 for item in exported["revisions"]:
                     store._insert_revision(item["header"], item["payload"], int(item["record_position"]))
                     if store._revision_id(item["header"]) != item["revision_id"]:
@@ -1075,7 +1140,9 @@ class Store:
                         "INSERT INTO events VALUES (?, ?, ?)",
                         (int(body["position"]), item["event_digest"], dumps(body)),
                     )
-                actual_heads = store._heads_at(int(exported["end"]))
+                if exported["end"] != str(store.position):
+                    raise ChainError("exported end does not match event replay")
+                actual_heads = store._heads_at(store.position)
                 claimed_heads = [
                     Head(MemoryClass(item["spine_class"]), item["object_id"], item["revision_id"], int(item["head_seq"]))
                     for item in exported["heads"]
@@ -1093,9 +1160,6 @@ class Store:
                 if not report.ok or report.chain_head != exported["chain_head"]:
                     raise ChainError(report.error or "exported chain head mismatch")
             return store
-        except Exception:
-            store.close()
-            raise
 
 
 def decision_body(

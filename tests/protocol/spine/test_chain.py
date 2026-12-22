@@ -119,3 +119,20 @@ def test_export_honours_event_range(tmp_path, adjudicator: KeyPair, snapshot: Ke
     assert [item["body"]["position"] for item in exported["events"]] == ["2", "3"]
     with pytest.raises(ValueError):
         Store.from_export(exported, lambda _epoch: snapshot, ledger_epoch=10)
+
+def test_legacy_checkpoint_cannot_reassign_signed_history(
+    tmp_path: Path, adjudicator: KeyPair, snapshot: KeySnapshot,
+) -> None:
+    path = tmp_path / "old-memory.sqlite"
+    digest, _ = _populated(path, adjudicator, snapshot)
+    with Store(path) as memory:
+        anchor = memory.memory_chain_head()
+        assert anchor.digest == digest
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE memory_owner")
+    db.close()
+    with pytest.raises(PermissionError, match="decisions"):
+        Store(path, tenant="unrelated", legacy_binding=("unrelated", anchor))
+    with Store(path, tenant="acct-a", legacy_binding=("acct-a", anchor)) as migrated:
+        assert migrated.memory_chain_head() == anchor
+        assert migrated.verify_chain().ok

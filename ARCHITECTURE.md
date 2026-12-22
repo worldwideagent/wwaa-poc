@@ -1,6 +1,6 @@
 # Architecture
 
-This document distinguishes code on the current branch from the approved design. Page references are to the public draft WWAA v5.3; the control flow and container arrangement are PoC design choices following the separation proposed on p.366.
+Current page references use the [WWAA v5.6 edition](docs/design/MIGRATION-5.6.md). The Compose deployment applies the separation described by CLI-001 and CLI-003 on p.381. Its control flow and container arrangement are local choices.
 
 ## WWAA v5.6 checkout
 
@@ -8,7 +8,9 @@ This document distinguishes code on the current branch from the approved design.
 
 The existing node also suppresses implicit re-dispatch for `QUOTE_ACCEPT` and `PAY_HOLD` reconciliation. Other message types retain their earlier delivery behavior.
 
-## Module map
+The checkout trust boundary ends at one local writer. It signs order, inventory and payment records with the same disposable Ed25519 key. A second SQLite file detects a stale main journal while the writer witness remains current. The checkout has no path to the Compose validator set, balances, Nomad importer or public SDK broker.
+
+## Compose module map
 
 `protocol/wwaa_core/crypto_pq/` contains liboqs-backed signature and KEM operations and the sealed-box primitive. `protocol/wwaa_verify2/` independently implements canonical JSON, tagged digests, Merkle verification, canonical reports, and SLH-DSA verification using only the standard library. `protocol/wwaa_core/demurrage_q64.py`, `protocol/wwaa_core/accrual_spec.py`, and `protocol/wwaa_core/vouch/` implement pure integer arithmetic.
 
@@ -35,13 +37,13 @@ The longer `make story RUN_ID=story` sequence calls this same audit before the s
 | `apps/` | Four applications exist (`wwaaa_client`, `openstay_host`, `nomad_client`, `turnover_oracle`), wired to their owner nodes in compose and runnable standalone on sample data | Mobile-friendly server-rendered domain workflows; no protocol imports or ledger internals |
 | `scenarios/` | Story fixtures, scripted page interactions and demo controls. The live port uses demo hooks. Unit tests have a separate in-memory port. | Scripted fixtures, narrative execution, and governed demo controls |
 
-The only application-to-protocol bridge is each owner's Local Agent API. Rental data crosses inside an opaque application-terms object that the protocol hashes but does not interpret. The API has only `read`, `draft`, `ingest`, and `sealed.open` capabilities; there is no signing, key, promotion-commit, or ledger-write capability.
+In Compose the only application-to-protocol bridge is each owner's Local Agent API. Rental data crosses inside an opaque application-terms object that the protocol hashes but does not interpret. The API has only `read`, `draft`, `ingest`, and `sealed.open` capabilities; there is no signing, key, promotion-commit, or ledger-write capability.
 
 The existing static boundary rules and their executable checks are described in `BOUNDARIES.md`; runtime boundary probes (`make boundaries-stack`) and milestone acceptance gates remain in progress.
 
 ## Draft, gate, and signer control flow — exists (Act 1 runs on the stack; M1 gate open)
 
-The three-state result borrows RGT-012 (pp.110-111). The following is the PoC flow, not a claim that a complete CLI profile exists.
+The three-state result borrows RGT-012 (p.125). The following is the PoC flow, not a claim that a complete CLI profile exists.
 
 ```text
 app or proposer       owner node                    signer
@@ -92,9 +94,9 @@ The crypto package separates public operations from secret-key operations in `pr
 
 ## Ledger and checkpoint blocks — exists (Act 1 runs on the stack; M1 gate open)
 
-A SQLite double-entry journal (`protocol/wwaa_ledger/`) is the book of record, consistent with the draft's ordinary-SQL reference point (p.155). The keyless sequencer (`protocol/wwaa_services/ledger_node/`) batches journal rows into hash-linked checkpoint blocks. Three local validators re-execute on separate replicas and sign with SLH-DSA-SHAKE-128s; two signatures give issuer finality, and later payout or release operations wait for it. One operator controls all three validators.
+A SQLite double-entry journal (`protocol/wwaa_ledger/`) is the book of record, consistent with the draft's ordinary-SQL reference point (p.170). The keyless sequencer (`protocol/wwaa_services/ledger_node/`) batches journal rows into hash-linked checkpoint blocks. Three local validators re-execute on separate replicas and sign with SLH-DSA-SHAKE-128s; two signatures give issuer finality, and later payout or release operations wait for it. One operator controls all three validators.
 
-Blocks reuse selected field names from the checkpoint sketch (p.464), bind the validator set and threshold, and carry a cumulative `history_root` plus an `omniroot` over PoC-selected ledger sub-state roots. That use of `omniroot` differs from visibility-compartment commitments on p.242 (POC-DEC-05). The second verifier in `protocol/wwaa_verify2/` checks the exported checkpoint chain and reconstructs history commitments from the included transactions. The detailed journal replay in `make audit` is a separate Act 1 check (POC-DEC-04).
+Blocks reuse selected field names from the checkpoint sketch (p.517), bind the validator set and threshold, and carry a cumulative `history_root` plus an `omniroot` over PoC-selected ledger sub-state roots. That use of `omniroot` differs from visibility-compartment commitments on p.257 (POC-DEC-05). The second verifier in `protocol/wwaa_verify2/` checks the exported checkpoint chain and reconstructs history commitments from the included transactions. The detailed journal replay in `make audit` is a separate Act 1 check (POC-DEC-04).
 
 ## Memory and bill of materials
 
@@ -108,7 +110,7 @@ The ledger records Maya's signed grant, licence and royalty policy. Alex's offer
 
 The fixture asset is `knc:fixture:wwaa-poc`, exponent six, with no redemption or external value. Amounts and indices are base-10 integer strings on wire formats; the pure functions and ledger handlers use Python integers and never floats. Hourly epochs use `ALPHA_Q = 18446658111251684873`, `I(0) = 2**64`, and `I(e+1) = (I(e) * ALPHA_Q) >> 64`. Accounts store booked amount and reference epoch, and explicit balanced sweep legs credit an exempt commons account (POC-DEC-20, POC-DEC-32).
 
-Spendable balances, holds, bonds, and liens decay under the brief's extension. A carry buffer prefunds a hold so its live value covers principal through its time limit. Reads and routine sweeps do not mutate a hold; only payout or terminal operations touch it. Before a refundable hold's time limit, only the payee may release it by a gated `HOLD_RELEASE`; at the pinned limit, the terms' default executes (ruling 23). A frozen dispute slice is settled around rather than re-tranched. This deliberately departs from SYS-009's exclusions on p.158 (POC-DEC-07).
+Spendable balances, holds, bonds, and liens decay under the brief's extension. A carry buffer prefunds a hold so its live value covers principal through its time limit. Reads and routine sweeps do not mutate a hold; only payout or terminal operations touch it. Before a refundable hold's time limit, only the payee may release it by a gated `HOLD_RELEASE`; at the pinned limit, the terms' default executes (ruling 23). A frozen dispute slice is settled around rather than re-tranched. The original departure is recorded in POC-DEC-07. The revised SYS-009 (p.173) protects face amounts while subjecting private backing to the adopted index. The fixture uses hourly booked balances and lacks the full share, restitution and recovery rules of Chapter 39.
 
 The accepted tariff sets a 70/28/2 split for the 10 KNC fee. Largest-remainder allocation divides the upstream 28% pool again in a 60/40 ratio. The commons reserve gets `max(0, commons share - hold decay)`. A single settlement transaction pays Alex, Maya, the upstream accounts and the commons. The publisher reads the committed allocation using the use receipt digest. Registrations and the consultation occupy earlier blocks (POC-DEC-08, POC-DEC-09).
 
@@ -128,6 +130,6 @@ The running controls use fresh 128s validator keys in a single process. Unit tes
 
 ## Cryptographic framing — exists (M1 gate open)
 
-The module uses pure SLH-DSA with context wwaa-poc/v1, exact suite lengths, and pinned liboqs 0.17.0 mechanisms. The booking ledger uses 128s for cold-root and validator signatures and 128f for hot delegate and adjudicator signatures. The signed-context object binds account, policy epoch, purpose, audience, operation identifier, nonce, validity, and typed payload digest over canonical JSON (p.443), and envelope and mandate signing flows run in `protocol/wwaa_core/wwap/`, `protocol/wwaa_core/mandates/`, and `protocol/wwaa_services/`.
+The module uses pure SLH-DSA with context wwaa-poc/v1, exact suite lengths, and pinned liboqs 0.17.0 mechanisms. The booking ledger uses 128s for cold-root and validator signatures and 128f for hot delegate and adjudicator signatures. The signed-context object binds account, policy epoch, purpose, audience, operation identifier, nonce, validity, and typed payload digest over canonical JSON (compare the draft action in Appendix AI.1, p.610), and envelope and mandate signing flows run in `protocol/wwaa_core/wwap/`, `protocol/wwaa_core/mandates/`, and `protocol/wwaa_services/`.
 
 The sealed box performs a fresh FrodoKEM-640-SHAKE encapsulation, derives a one-use ChaCha20-Poly1305 key with SHAKE256, and binds caller context as associated data; sealed deliveries travel inside signed WWAP envelopes. The composition has had no independent review (POC-DEC-01, POC-DEC-02).

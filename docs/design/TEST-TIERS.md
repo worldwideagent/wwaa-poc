@@ -112,6 +112,18 @@ in `tests/tiers.json`. The hook compares pytest node IDs as strings, preserving 
 
 ## Measurements
 
+The 21 December v5.6 update includes 33 packages, 35 isolated checks and 2,889
+test IDs. The 1,996 fast cases include all closure service and checkout UI tests.
+The 893 slow IDs are unchanged. `make close-test` runs the protocol tests in their
+own offline container. A1 tests the interface against an HTTP fixture with access
+to the SDK only. `make checkout-check` runs the two local services separately.
+
+The updated estimate of 40.427 seconds exceeds the 40-second planning target.
+It combines the original timings with the initial 16 checkout and two host cases.
+It predates the last 14 regression cases. Neither the planning target nor the
+60-second wall-clock gate changed. These figures describe selection and estimates,
+not a measured full run of this revision.
+
 The 20 December boundary changes added seven cases in A1, A2, AUDIT, NODE and PROBE. The updated
 collection counts give 2,853 IDs and 1,960 fast cases. All 893 slow selections and the
 mandatory patterns are unchanged. The timing estimates below predate the new cases.

@@ -6,17 +6,22 @@ from collections import Counter
 from typing import Any
 
 import pytest
-from wwaa_core.dst import digest_text
+from wwaa_core.dst import digest, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest, validate
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_ledger.txtypes import LedgerOp
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
-from wwaa_services.ledger_node.contract import LedgerClientError, LedgerEvidenceItem, LedgerOpRequest
+from wwaa_services.ledger_node.contract import (
+    LedgerClientError,
+    LedgerEvidenceItem,
+    LedgerOpRequest,
+    PolicyUpdateRequest,
+)
 from wwaa_services.ledger_node.rights import build_allocation, build_catalogue, build_use
 from wwaa_services.ledger_node.sequencer.translation import ReplicaMetadata
 
-from .conftest import SessionCryptoRig, register_account_mandate, sign_wwap_envelope
+from .conftest import SessionCryptoRig, register_account_mandate, sign_cold_policy_update, sign_wwap_envelope
 from .test_review1_state_quorum_repro import _single_hold_terms
 from .test_ruling19_evidence_repro import (
     _assert_replicas_conserve,
@@ -88,6 +93,14 @@ def test_act2_registered_use_and_one_block_split(crypto_rig: SessionCryptoRig, g
         submit("wrong-publisher", "royalty_policy", policy, account="alex", refuse=ReasonCode.PRINCIPAL_MISMATCH)
         swapped = {**policy, "pool_split": list(reversed(policy["pool_split"]))}
         submit("unaccepted", "royalty_policy", swapped, refuse=ReasonCode.GRANT_RESTRICTED)
+        # CMP-ROYALTY-001. This fixed two-level tariff has no general DAG
+        # resolver. Neither a second route to Maya nor a pool self-reference
+        # may silently extend the exact schedule the upstream parties accepted.
+        for alias in ("maya", policy["pool_account_id"]):
+            split = [dict(row) for row in policy["pool_split"]]
+            split[0]["payee_account_id"] = alias
+            submit(f"unexpected-path-{alias}", "royalty_policy", {**policy, "pool_split": split},
+                   refuse=ReasonCode.GRANT_RESTRICTED)
         unscoped = {k: v for k, v in policy.items() if k not in {"asset_id", "exponent"}}
         submit("downgrade", "royalty_policy", unscoped, refuse=ReasonCode.PAYLOAD_DIGEST_MISMATCH)
         submit("publish", "royalty_policy", policy)
@@ -151,6 +164,39 @@ def test_act2_registered_use_and_one_block_split(crypto_rig: SessionCryptoRig, g
             client.get_royalty_allocation(receipt_id)
         assert not_paid.value.status_code == 404
 
+        # CMP-BORDER-001 and CMP-ROYALTY-001. The publisher changes policy
+        # between accepted use and payout. Outstanding principal and public
+        # entitlements must survive without admitting new old-epoch messages.
+        held = client.get_ledger_hold("licensed-line")
+        original_use = client.get_rights_record(receipt_id)
+        publisher = client.get_account_status("maya")
+        new_keys = validate("keyset", {**publisher.keyset, "policy_epoch": "2"})
+        update = validate("auth.policy_update", {
+            "schema": "wwaa-poc/auth.policy_update/1", "account_id": "maya",
+            "expected_policy_epoch": "1", "policy_epoch": "2",
+            "keyset_commitment": _digest("keyset", new_keys),
+            "active_policy_root": digest_text(digest("wwaa-poc/v1/auth.policy_update", b"publisher-renewal")),
+            "predecessor_update_digest": publisher.policy_state["predecessor_update_digest"],
+        })
+        sig = sign_cold_policy_update(
+            crypto_rig, genesis, account_id="maya", record_type="auth.policy_update", body=update,
+            policy_epoch_for_ctx=1, keyset_commitment=publisher.policy_state["keyset_commitment"],
+            approval_code="CODE-ACT2-RENEW",
+        )
+        change = client.submit_policy_update(
+            PolicyUpdateRequest(record_type="auth.policy_update", body=update, signature=sig,
+                                new_keyset=new_keys, wait_ms=0),
+            idempotency_key="publisher-policy",
+        )
+        assert (change.status, change.policy_epoch) == ("FINAL", "2")
+        assert client.get_ledger_journal(op=LedgerOp.POLICY_UPDATE).entries[-1].transaction["postings"] == []
+        submit("old-policy-event", "rights.utilization_event", {**event, "event_id": "late-use"},
+               refuse=ReasonCode.POLICY_EPOCH_SUPERSEDED)
+        assert client.get_ledger_hold("licensed-line") == held and held.state == "OPEN"
+        assert client.get_rights_record(receipt_id) == original_use
+        assert not client.get_ledger_journal(op=LedgerOp.HOLD_SETTLE).entries
+        _assert_replicas_conserve(ledger)
+
         def settle_request(op: str, measurements: str) -> LedgerOpRequest:
             statement = _make_obs_statement(subject_ref=cid, slot="poc:completion", observed_at=72)
             statement["measurements_digest"] = measurements
@@ -203,6 +249,11 @@ def test_act2_registered_use_and_one_block_split(crypto_rig: SessionCryptoRig, g
             policy=policy, use_receipt=receipt, fee=g["fee"], term_cid=cid,
             checkpoint_seq=settled.checkpoint_seq, commons_net=g["commons_net"],
         )
+        legs = result.allocation["legs"]
+        assert len(legs) == len({leg["payee_account_id"] for leg in legs}) == 5
+        assert sum(int(leg["amount"]) for leg in legs) == g["fee"]
+        assert result.allocation["term_cid"] == cid
+        assert result.allocation["utilization_event_digest"] == _digest("rights.utilization_event", event)
         assert {leg["payee_account_id"]: int(leg["amount"]) for leg in result.allocation["legs"]} == {
             "maya": 7_000_000, "acoustic-lab": 1_680_000, "hvac-coop": 1_120_000,
             "commons:reserve": 62_350, "commons:collector": 137_650,

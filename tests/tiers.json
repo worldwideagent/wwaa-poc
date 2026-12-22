@@ -1,6 +1,8 @@
 {
   "always_fast_patterns": [
     "tests/boundary/static/*",
+    "tests/protocol/commerce_close/*",
+    "tests/apps/openstay_host/test_closure_ui.py::*",
     "tests/protocol/crypto/test_kat_fips205.py::*",
     "tests/verify2/test_digest.py::test_shake256_fips202_vectors",
     "tests/verify2/test_digest.py::test_tagged_digest_vectors",
@@ -146,10 +148,10 @@
       "slow_total_seconds": 7.3
     },
     "A1": {
-      "collected_count": 162,
+      "collected_count": 169,
       "container_count": 1,
       "fast_total_seconds": 5.87,
-      "measured_total_seconds": 19.65,
+      "measured_total_seconds": 14.42,
       "measurement_status": "ok",
       "slow": [
         "tests/apps/openstay_host/test_act1_real_feed.py::test_acceptance_renders_one_send_form_addressed_to_sam",
@@ -250,7 +252,7 @@
         "tests/apps/openstay_host/test_sdk_adapter.py::test_host_side_act1_end_to_end_through_pages",
         "tests/apps/openstay_host/test_sdk_adapter.py::test_sealed_delivery_and_observation_settlement_through_pages"
       ],
-      "slow_total_seconds": 13.78
+      "slow_total_seconds": 8.55
     },
     "A2": {
       "collected_count": 193,
@@ -558,6 +560,15 @@
       ],
       "slow_total_seconds": 9.41
     },
+    "CLOSE": {
+      "collected_count": 23,
+      "container_count": 1,
+      "fast_total_seconds": 0.78,
+      "measured_total_seconds": 0.78,
+      "measurement_status": "ok",
+      "slow": [],
+      "slow_total_seconds": 0
+    },
     "CONSOLE": {
       "collected_count": 76,
       "container_count": 1,
@@ -702,7 +713,7 @@
       "slow_total_seconds": 0
     },
     "DOCS": {
-      "collected_count": 50,
+      "collected_count": 51,
       "container_count": 1,
       "fast_total_seconds": 0.08,
       "measured_total_seconds": 0.08,
@@ -1035,7 +1046,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 122,
+      "collected_count": 123,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1247,7 +1258,7 @@
       "slow_total_seconds": 63.22
     },
     "SPINE": {
-      "collected_count": 48,
+      "collected_count": 52,
       "container_count": 1,
       "fast_total_seconds": 2.65,
       "measured_total_seconds": 10.71,
@@ -1304,31 +1315,32 @@
       "slow_total_seconds": 0.63
     }
   },
-  "predicted_fast_seconds": 39.996996,
+  "predicted_fast_seconds": 40.426996,
   "predicted_slots": [
     {
-      "load_seconds": 39.993498,
+      "load_seconds": 40.123498,
       "packages": [
         "LEDGER",
         "SIGNER",
-        "DRILLS",
-        "DEMO",
-        "FIX"
+        "CLOSE",
+        "ACC",
+        "TIER"
       ]
     },
     {
-      "load_seconds": 39.543498,
+      "load_seconds": 40.394081,
       "packages": [
         "NODE",
         "0D",
         "GATE",
         "BOOT",
-        "MONEY",
-        "TIER"
+        "DRILLS",
+        "AUDIT",
+        "FIX"
       ]
     },
     {
-      "load_seconds": 39.56583,
+      "load_seconds": 39.69583,
       "packages": [
         "A3",
         "A1",
@@ -1338,12 +1350,12 @@
         "A4",
         "Y1",
         "RUNNER",
-        "WWAP",
-        "DOCS"
+        "MONEY",
+        "DEMO"
       ]
     },
     {
-      "load_seconds": 39.996996,
+      "load_seconds": 40.426996,
       "packages": [
         "0C",
         "INSPECT",
@@ -1353,8 +1365,8 @@
         "P1",
         "CTRL",
         "0B",
-        "ACC",
-        "AUDIT",
+        "WWAP",
+        "DOCS",
         "INTEG"
       ]
     }

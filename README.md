@@ -1,12 +1,15 @@
 # wwaa-poc
 
-OpenStay is a rental booking proof of concept from the publisher of WWAA. This edition adds a local [WWAA v5.6 commerce closure](https://github.com/worldwideagent/wwaa-spec/blob/main/docs/v5.6/40-commerce-closure-and-replacement.md) checkout and makes lookup of uncertain quote acceptance and payment holds read-only in the existing agent node. The earlier Docker story retains its own protocol fixtures. See [limitations](LIMITATIONS_AND_RECONCILIATION.md) for the scope of each implementation. OpenStay is not a reference implementation and has no affiliation with Airbnb, Mozilla or NIST.
+OpenStay is a rental booking proof of concept from the publisher of WWAA. It demonstrates when a guest can book again after losing an acknowledgement. The local checkout implements part of [WWAA v5.6 Chapter 40](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/40-commerce-closure-and-replacement.md). OpenStay is not a reference implementation and has no affiliation with Airbnb, Mozilla or NIST.
 
+Try the [proposed CLS-T17 payment race](docs/design/T17.md) with separate simulated owners and two competing clients. This experiment requires a pinned public SDK checkout.
 ## Try a lost booking acknowledgement
 
-Open the [v5.6 checkout walkthrough](docs/design/CHECKOUT-5.6.md) to reserve credit, delay delivery and close the order before the host sees it. Try the delayed order after closing it, then book with a different host. You can export signed records for order, inventory and payment directly from the stay screen.
+After the [one-time Python setup](docs/design/CHECKOUT-5.6.md#run-locally), use `make checkout` to open a fresh example or `make checkout-check` to exercise it automatically. Each command uses two free loopback ports. The [walkthrough](docs/design/CHECKOUT-5.6.md) shows how to reserve credit, delay delivery and close the order before the host sees it. Try the delayed order after closing it, then book with a different host. You can export signed records for order, inventory and payment directly from the stay screen.
 
-This local fixture uses disposable test credits and a single authority. The checkout walkthrough includes the command for the 16 local regression cases, their coverage limits and a separate launch path from the Compose demo below.
+One local authority controls all three roles and the disposable test credits. The walkthrough includes the commands for the checkout and its regression tests. The Docker story below uses a separate ledger. Its agent node now checks uncertain quote acceptances and payment holds without resending them.
+
+The [v5.6 migration notes](docs/design/MIGRATION-5.6.md) pin the specification and public `wwaa-sdk` 5.6.0 sources and compare them with OpenStay's own `wwaa-app-sdk`. See [limitations](LIMITATIONS_AND_RECONCILIATION.md) for outstanding work.
 
 ## Status
 
@@ -14,7 +17,7 @@ The milestone labels come from `docs/design/PLAN.md`. They describe the intended
 
 **Act 1 runs end to end on the stack.** The four-act story also passed all 158 page steps and the automated stack audit of all three bookings. Sam books Alex's flat, Maya earns a fee for a licensed procedure, and Sam transfers a disputed stay to Nomad. The original guest app, node and signer stop before Nomad takes over. A separate control page runs six isolated drills. The [delivery map](docs/design/DELIVERY.md) records the evidence and which checks are still open. Use disposable demo data only.
 
-## Run the demo
+## Run the Docker demo
 
 Use Docker with Compose, Make, and Python 3.9 or later. From this directory, run `make setup` once to build and check the pinned images and measure the cryptographic primitives. This step needs Internet access. After setup, run the story offline with one command.
 
@@ -101,7 +104,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make up` starts the node-connected compose stack from built images with demo hooks **off** (the control page fails closed with an empty token); `make down` stops it.
 - `make down VOLUMES=1 && make web` starts the demo-ready stack with hooks **on** and a random per-run bearer token passed as container environment (visible to `docker inspect` on the host; switching hooks mode or resetting the demo needs `make down VOLUMES=1` because genesis records the switch — see `LIMITATIONS_AND_RECONCILIATION.md` and `SECURITY.md`).
 - `make boundaries-stack` checks a running stack. The 18 December 2026 Act 1 measurement covered 25 probes with demo controls on and `hooks.disabled` with them off. It omitted the full hooks network check.
-- `make test` runs the measured fast tier. On 20 December 2026 the previous selection passed all 1,953 tests in 394.16 seconds, exceeding the 60-second limit. The current selection includes seven additional tests. The full tier adds 893 more. See [test tiers](docs/design/TEST-TIERS.md) for the measurements and reruns.
+- `make test` runs the measured fast tier. On 20 December 2026 the previous selection passed all 1,953 tests in 394.16 seconds, exceeding the 60-second limit. That measurement predates the v5.6 checkout. See `tests/tiers.json` for the current selection and [test tiers](docs/design/TEST-TIERS.md) for the measurements and reruns.
 - `make bench` measures the real primitives in `wwaa-poc/protocol-base:local`; it does not start the application stack.
 - `make wp WP=P1` checks the crypto package in a read-only, network-less test container.
 - `make wp WP=Y1` checks the independent verifier and its known-answer vectors.
@@ -113,7 +116,7 @@ The base images need Docker. `make base` builds all five base images and uses th
 - `make contracts-check` checks generated schema mirrors for drift.
 - `make boundaries-static` runs the static boundary checks and planted canaries.
 - `make strings-check` checks the exact scenario strings.
-- `make docs-check` checks the real documents and generated register on the host. This host-side command is separate from the DOCS container tests.
+- `make docs-check` checks the living documents, pinned v5.6 source links and generated historical register on the host. This host-side command is separate from the DOCS container tests.
 
 When started with `make up` or `make down VOLUMES=1 && make web`, `edge-proxy` publishes the node-connected stack on loopback (`127.0.0.1`): inspector on 8080, guest app on 8081, host app on 8082, Nomad on 8083, demo control on 8084, publisher on 8085, and owner console on 8088. Under `make web`, demo hooks are active with the per-run bearer token noted above. Each application and the demo control page also retain standalone sample-data modes for local unit tests.
 
@@ -170,13 +173,13 @@ Work packages are authored by several AI coding agents from written briefs, each
 
 Project code and documentation are Apache-2.0, copyright 2026 ryade76, publishing as The Higher Intelligence Agency; see `LICENSE` and `NOTICE`. The Apache licence includes its own patent licence (section 3) for this repository's code.
 
-The WWAA specification is published separately in [worldwideagent/wwaa-spec](https://github.com/worldwideagent/wwaa-spec), as a PDF and a Markdown edition. Its licensing:
+The WWAA specification is published separately as a [PDF and Markdown edition](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6).
 
 - The text is under CC BY 4.0.
-- Its code and data examples are also dedicated to the public domain under CC0 1.0.
-- A royalty-free patent commitment under OWFa 1.0 is planned but not yet signed, so it grants no patent licence for implementations of the specification yet; see that repository's [`PATENTS.md`](https://github.com/worldwideagent/wwaa-spec/blob/main/PATENTS.md).
+- The v5.6 edition also dedicates code boxes and their captions to the public domain under CC0 1.0.
+- The publisher's [patent statement](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/PATENTS.md) describes a proposed, unsigned OWFa 1.0 commitment for v5.3. It records no signed commitment for v5.6.
 
-This repository cites the specification by page rather than copying its prose. The names "WWAA" and "World Wide Agent Architecture" are covered by `TRADEMARKS.md`, not by any of these licences.
+Current comparisons cite the v5.6 edition. The historical decision register keeps its original page numbers. The names "WWAA" and "World Wide Agent Architecture" are covered by `TRADEMARKS.md`, not by any of these licences.
 
 To contribute, see `CONTRIBUTING.md`. Every commit in a pull request must carry a Developer Certificate of Origin 1.1 sign-off.
 

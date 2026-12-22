@@ -722,7 +722,6 @@ def _evaluate_inner(
         rights_grants=snapshot.rights_grants,
         cited_module_digests=snapshot.cited_module_digests,
         pinned_entry=pinned_entry,
-        validated_terms=validated_terms,
     )
 
     if reasons:
@@ -771,15 +770,12 @@ def _check_rights(
     rights_grants: tuple[RightsGrant, ...],
     cited_module_digests: tuple[str, ...],
     pinned_entry: PinnedTermsEntry | None,
-    validated_terms: Mapping[str, Any] | None,
 ) -> None:
-    consented_digests: set[str] = set()
-    if pinned_entry is not None:
-        consented_digests.update(pinned_entry.consented_quote_digests)
-    if validated_terms is not None:
-        for dep in validated_terms["rights_dependencies"]:
-            consented_digests.add(dep["bom_revision_digest"])
-            consented_digests.add(dep["license_digest"])
+    def consented(grant: RightsGrant) -> bool:
+        # The BOM, licence and counterparty's commerce.quote identify other
+        # objects. Each grant names its own consenting quote in the pinned set.
+        quote = grant.consented_quote_digest
+        return pinned_entry is not None and bool(quote) and quote in pinned_entry.consented_quote_digests
 
     # Default-deny rule for AI_TRAINING and REDISTRIBUTE
     if action_kind in DEFAULT_DENIED_RIGHTS_ACTIONS:
@@ -793,7 +789,9 @@ def _check_rights(
             if explicitly_denied or not explicitly_allowed:
                 _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
 
-    grants_by_resource = {g.resource_digest: g for g in rights_grants}
+    cited = set(cited_module_digests)
+    if cited.difference(g.resource_digest for g in rights_grants):
+        _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
 
     for grant in rights_grants:
         if action_kind in grant.denied_actions:
@@ -804,27 +802,9 @@ def _check_rights(
             else:
                 _append_unique(reasons, ReasonCode.VERIFICATION_UNAVAILABLE)
 
-        if grant.consult_only and grant.requires_consented_quote:
-            has_consent = grant.resource_digest in consented_digests or (
-                grant.consented_quote_digest is not None
-                and grant.consented_quote_digest in consented_digests
-            )
-            if not has_consent:
-                _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
-
-    for module_digest in cited_module_digests:
-        grant = grants_by_resource.get(module_digest)
-        if grant is None:
-            # Citing a consult-only or unknown module without an explicit consented quote is restricted
-            if module_digest not in consented_digests:
-                _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
-        elif grant.consult_only:
-            has_consent = module_digest in consented_digests or (
-                grant.consented_quote_digest is not None
-                and grant.consented_quote_digest in consented_digests
-            )
-            if not has_consent:
-                _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
+        needs_quote = grant.requires_consented_quote or (grant.consult_only and grant.resource_digest in cited)
+        if needs_quote and not consented(grant):
+            _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
 
 
 def _finalize_allow(

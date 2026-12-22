@@ -1,7 +1,10 @@
 # Protocol / application boundaries
 
-This is a working concept of the WWAA v5.6 protocol by the specification's publisher, not a reference implementation. The process and bridge separation follows the public
-draft's CLI-001 and CLI-003 ideas (p.366); opaque application terms follow CLI-015 (p.369).
+The [WWAA v5.6 draft](docs/design/MIGRATION-5.6.md) separates model-facing code,
+brokers and keys and requires checks on proposals before signing (CLI-001 and
+CLI-003, p.381). The PoC keeps application terms opaque to the protocol. An
+application still needs to understand their critical semantics before acceptance
+(CLI-013 through CLI-016, p.384).
 The plane map, rule IDs, lints and canaries are design-brief mechanisms, not specification
 requirements or a conformance claim. Static lints are conservative tripwires. Runtime rules
 7-11, 14 and 15 are `make boundaries-stack` against a stack that is already running. Built-image
@@ -23,6 +26,54 @@ projects. It runs the clock and approval probes after the audit because they cha
 It checks disabled hooks with a separate genesis. Check the individual
 `hooks.enabled-network` result for harness reachability to the running services.
 
+## Receiving signed peer messages
+
+The mesh listener applies its own policy even when the sender uses no SDK.
+The protocol service checks the signed payload type against the selected
+channel, fetches the sender's current ledger view and verifies the envelope
+against that view. The receiver supplies its execution domain and audience.
+When an active writer fence exists, the signed fence must match. An unavailable
+or stale view stops admission. A scope refusal leaves the replay nonce unused.
+
+| Receiver channel | Permitted signed payloads |
+| --- | --- |
+| Route interest | Discovery interest or advert |
+| Reply to a route interest | Advert only |
+| Quotes | Quote or acceptance |
+| Consultations | Observation, dispute disposition or completion attestation |
+| SPINE episodes | Access release or reseal request |
+
+Unsupported combinations are refused. The authenticated type selects the
+handler. Admission can record an unpromoted Episode. A nonce, accepted Episode
+or notification cannot settle a hold. The ledger enforces its own domain,
+writer, terms, counterparty and accounting rules at application. A lost reply
+requires a lookup of the original operation. Treat missing evidence as
+unresolved. Peer admission relies on the configured ledger status service and
+checkpoint freshness. This PoC has no independent per-account inclusion proof.
+
+Run the direct receiver tests with
+`K=test_peer_admission_requires_current_scope make wp WP=NODE`.
+These fixtures use disposable delegate keys and simulated ledger state.
+
+## Opt-in checkout boundary
+
+OpenStay Host uses `sdk/wwaa_app_sdk/closure.py` for the separate
+`/agent/v1/commerce-close/1.0` listener. The SDK sends the local bearer grant
+and the selected operation to `protocol/wwaa_services/agent_node/close_service.py`.
+Only the owner service manages the signing key, reservations and journal.
+The UI can ask that service to prepare, execute, close or reverse a booking.
+Access to the UI therefore conveys real control over this disposable fixture.
+
+This hand-written adapter is outside the generated Local Agent API v1 contract.
+The existing Compose network and signer probes do not exercise the standalone
+listener. See the [checkout tests](docs/design/DELIVERY.md) for that path.
+The [T17 harness](docs/design/T17.md) uses the external public SDK only in a
+disposable adapter process. Its controller accepts a fixed action set on
+loopback and returns redacted events. It cannot access existing Compose
+accounts or the single-authority checkout through the scenario API.
+Run only a trusted SDK checkout. This is process separation on one local
+machine, without a separate OS identity or remote authority.
+
 ## Plane map
 
 `tools/plane_map.py` is authoritative. `protocol` is domain-agnostic; `sdk` is the only application
@@ -37,6 +88,7 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `.DS_Store` | tooling | ignored local metadata (not in repository) |
 | `.env` | deployment | optional local secrets; never read by these checks (not in repository) |
 | `.env.example` | deployment | present |
+| `.github/` | tooling | reserved for CI activation |
 | `.gitignore` | tooling | present |
 | `.import_linter_cache/` | tooling | optional cache (not in repository) |
 | `.importlinter` | tooling | present generated snapshot |

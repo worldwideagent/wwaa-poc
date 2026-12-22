@@ -419,13 +419,33 @@ def create_app(
         async def checkout_action(request: Request) -> Response:
             await require_csrf(request)
             data = await request.form()
-            op = str(data.get("operation_id", ""))
-            action = str(data.get("action", ""))
+            if any(len(data.getlist(name)) != 1 for name in data):
+                raise HTTPException(422, "Duplicate checkout fields")
+            action = _form_text(data, "action")
             try:
                 if action == "PREPARE":
-                    await run_in_threadpool(closure.prepare, str(data.get("target")), op or None)
+                    op = _optional_form_text(data, "operation_id", maximum=32)
+                    target = _form_text(data, "target")
+                    if op is None:
+                        if target != "A" or "previous_generation" in data or "confirm_need" in data:
+                            raise HTTPException(422, "Invalid initial reservation")
+                        await run_in_threadpool(closure.prepare, target)
+                    else:
+                        generation = _form_text(data, "previous_generation", maximum=19)
+                        if (
+                            target != "B"
+                            or not generation.isascii()
+                            or not generation.isdecimal()
+                            or generation.startswith("0")
+                            or data.get("confirm_need") != "true"
+                        ):
+                            raise HTTPException(422, "Confirm the current stay before reserving a replacement")
+                        await run_in_threadpool(
+                            closure.prepare, target, op, previous_generation=int(generation), confirm_need=True
+                        )
                 else:
-                    await run_in_threadpool(closure.submit, op, action, str(data.get("digest", "")))
+                    op = _form_text(data, "operation_id", maximum=32)
+                    await run_in_threadpool(closure.submit, op, action, _form_text(data, "digest"))
             except (httpx.HTTPError, ValueError) as exc:
                 raise HTTPException(409, "Check the original operation before any new request") from exc
             return RedirectResponse("/stays/closure", status_code=303)

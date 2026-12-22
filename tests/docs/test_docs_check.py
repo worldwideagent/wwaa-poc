@@ -77,6 +77,37 @@ def test_clean_fixture_passes(document_repo: Path) -> None:
     assert report.not_in_repository_exemptions == 0
 
 
+def test_checkout_references_are_pinned_independently_of_historical_register(document_repo: Path) -> None:
+    service = document_repo / "protocol/wwaa_services/agent_node/commerce_close.py"
+    service.parent.mkdir(parents=True)
+    service.touch()
+    migration = document_repo / docs_check.MIGRATION
+    migration.parent.mkdir(parents=True)
+    register = document_repo / docs_check.REGISTER_MARKDOWN
+    original = register.read_text(encoding="utf-8")
+    assert "v5.3 p.1" in original
+
+    report = docs_check.check_repository(document_repo)
+    assert any("required checkout document is missing" in error for error in report.errors)
+    assert any("README.md: missing link" in error for error in report.errors)
+
+    append(document_repo / "README.md", f"[Sources]({docs_check.MIGRATION}) [Try it]({docs_check.CHECKOUT})\n")
+    repository = "https://github.com/worldwideagent"
+    spec = f"{repository}/wwaa-spec/tree/{docs_check.SOURCE_PINS['wwaa-spec']}/docs/v5.6"
+    sdk = f"{repository}/wwaa/tree/{docs_check.SOURCE_PINS['wwaa']}"
+    migration.write_text(f"[Draft]({spec})\n", encoding="utf-8")
+    walkthrough = document_repo / docs_check.CHECKOUT
+    walkthrough.write_text(f"[Chapter]({repository}/wwaa-spec/blob/main/docs/v5.6/chapter.md)\n", encoding="utf-8")
+    report = docs_check.check_repository(document_repo)
+    assert any("missing pinned wwaa source link" in error for error in report.errors)
+    assert any("expected wwaa-spec revision" in error and "found main" in error for error in report.errors)
+
+    append(migration, f"[SDK]({sdk})\n")
+    walkthrough.write_text(f"[Draft]({spec})\n", encoding="utf-8")
+    assert docs_check.check_repository(document_repo).ok
+    assert register.read_text(encoding="utf-8") == original
+
+
 def test_missing_backtick_path_is_caught(document_repo: Path) -> None:
     append(document_repo / "README.md", "See `apps/missing/module.py`.\n")
 
