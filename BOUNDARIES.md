@@ -38,7 +38,12 @@ Access to the UI therefore conveys real control over this disposable fixture.
 This hand-written adapter is outside the generated Local Agent API v1 contract.
 The existing Compose network and signer probes do not exercise the standalone
 listener. See the [checkout tests](docs/design/DELIVERY.md) for that path.
-The public `wwaa-sdk` is a comparison source outside this plane map.
+The [T17 harness](docs/design/T17.md) uses the external public SDK only in a
+disposable adapter process. Its controller accepts a fixed action set on
+loopback and returns redacted events. It cannot access existing Compose
+accounts or the single-authority checkout through the scenario API.
+Run only a trusted SDK checkout. This is process separation on one local
+machine, without a separate OS identity or remote authority.
 
 ## Plane map
 
@@ -54,6 +59,7 @@ undeclared Python package/module on a source path, or a declared name at the wro
 | `.DS_Store` | tooling | ignored local metadata (not in repository) |
 | `.env` | deployment | optional local secrets; never read by these checks (not in repository) |
 | `.env.example` | deployment | present |
+| `.github/` | tooling | composition checks in CI |
 | `.gitignore` | tooling | present |
 | `.import_linter_cache/` | tooling | optional cache (not in repository) |
 | `.importlinter` | tooling | present generated snapshot |
