@@ -138,9 +138,13 @@ from wwaa_core.spine import ChainHead, Store
 
 anchor = ChainHead(digest=checkpoint_digest, position=checkpoint_position)
 with Store(path, tenant=account, legacy_binding=(account, anchor)) as memory:
-    assert memory.memory_chain_head() == anchor
+    print(memory.memory_chain_head())
 ```
 
+The store checks the supplied nonempty checkpoint inside the writer transaction,
+including on a retry against an already bound file. A missing file or an older
+snapshot fails before ownership can be accepted. A failed import can leave
+an empty database, with no adopted tenant or partially replayed history.
 Normal opens use only the account ID. The adoption check preserves the
 original events and rejects a mismatched chain or signed decision account.
 Without trustworthy ownership evidence, keep the file offline and recover
