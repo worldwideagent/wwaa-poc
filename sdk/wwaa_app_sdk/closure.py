@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 PROFILE = "WWAP-COMMERCE-CLOSE/1.0"
 ROOT = "/agent/v1/commerce-close/1.0"
 _OPERATION = r"^[0-9a-f]{32}$"
+_REPLACEMENT_PRICE = 8
 _Disposition = Literal["PENDING", "FENCED_UNUSED", "EFFECT_FINAL", "EFFECT_REVERSED"]
 
 
@@ -18,11 +19,18 @@ class _Decision(TypedDict):
     op: str
     version: int
     disposition: _Disposition
+    request_id: NotRequired[str]
 
 
 class _Receipt(TypedDict):
     schema: str
     role: str
+    issuer_id: str
+    owner_epoch: str
+    principal_scope: str
+    slice_id: str
+    owner_set_digest: str
+    fence_version: str
     provider_id: str
     original_operation_id: str
     action_intent_digest: str
@@ -50,11 +58,17 @@ class _View(BaseModel):
     executable: bool
     replacement_funded: bool
     current: bool
-    available: int
+    available: int = Field(ge=0)
     held_for_review: int = Field(ge=0)
     next_check: str | None
     instruction: dict[str, Any]
+    owner_key: str = Field(min_length=1)
+    instruction_signature: str = Field(min_length=1)
     history: list[_Record] = Field(min_length=1)
+
+
+def _issuers(record: _Record) -> dict[str, tuple[str, str]]:
+    return {r["role"]: (r["issuer_id"], r["owner_epoch"]) for r in record["receipts"]}
 
 
 def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None) -> _View:
@@ -63,12 +77,32 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
         raise ValueError("Unexpected owner profile or operation")
     if digest is not None and item.intent_digest != digest:
         raise ValueError("Unexpected original intent")
+    instruction = item.instruction
+    scope = ("principal_scope", "owner_set_digest", "slice_id")
     if (
-        item.instruction.get("original_operation_id") != item.operation_id
-        or item.instruction.get("provider_id") != item.target
-        or item.instruction.get("generation") != item.generation
+        instruction.get("original_operation_id") != item.operation_id
+        or instruction.get("provider_id") != item.target
+        or type(instruction.get("generation")) is not int
+        or instruction["generation"] != item.generation
+        or not item.owner_key.strip()
+        or not item.instruction_signature.strip()
+        or any(not isinstance(instruction.get(k), str) or not instruction[k].strip() for k in scope)
     ):
         raise ValueError("Mismatched booking instruction")
+    # Older local instructions omitted both fields. This owner has one
+    # exclusive choice per principal and binds new instructions to that scope.
+    if "choice_id" in instruction or "predecessor" in instruction:
+        previous = instruction.get("predecessor")
+        if (
+            instruction.get("choice_id") != instruction["principal_scope"]
+            or "predecessor" not in instruction
+            or (item.generation == 1 and previous is not None)
+            or (item.generation > 1 and (
+                not isinstance(previous, str) or not re.fullmatch(_OPERATION, previous)
+                or previous == item.operation_id
+            ))
+        ):
+            raise ValueError("Mismatched choice or predecessor")
     pending = item.disposition == "PENDING"
     released = item.disposition in ("FENCED_UNUSED", "EFFECT_REVERSED")
     if (
@@ -78,6 +112,10 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
         or item.closed != (released and item.recovery == "OK")
         or (not item.current and not released)
         or (item.recovery != "OK" and not item.next_check)
+        or (item.current and item.held_for_review and item.recovery in ("OK", "UNRESOLVED"))
+        or (item.replacement_funded and (
+            item.recovery != "OK" or item.available < _REPLACEMENT_PRICE
+        ))
     ):
         raise ValueError("Inconsistent booking state")
     expected = ["EFFECT_FINAL", item.disposition] if item.disposition == "EFFECT_REVERSED" else [item.disposition]
@@ -89,9 +127,15 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
             raise ValueError("Unexpected operation or decision version")
         if len(receipts) != 3 or {r["role"] for r in receipts} != {"ORDER", "INVENTORY", "PAYMENT"}:
             raise ValueError("Incomplete owner records")
+        if _issuers(record) != _issuers(item.history[0]):
+            raise ValueError("Changed owner within decision history")
         if any(
             r["schema"] != PROFILE
             or not r["signature"].strip()
+            or not r["issuer_id"].strip()
+            or not r["owner_epoch"].strip()
+            or r["fence_version"] != str(version)
+            or any(r[k] != instruction[k] for k in scope)
             or r["provider_id"] != item.target
             or r["original_operation_id"] != item.operation_id
             or r["action_intent_digest"] != item.intent_digest
@@ -132,15 +176,30 @@ class ClosureClient:
         if result.get("profile") != PROFILE or not isinstance(items, list):
             raise ValueError("Unsupported owner timeline")
         seen = set()
-        for index, raw in enumerate(items):
-            item = _validate_view(raw)
+        previous = None
+        for index in reversed(range(len(items))):
+            item = _validate_view(items[index])
             if (
                 item.operation_id in seen
                 or item.current != (index == 0)
                 or item.generation != len(items) - index
             ):
                 raise ValueError("Inconsistent operation timeline")
+            if previous is not None:
+                # The owner's timeline is a single snapshot. Current balances
+                # and authority are shared, while provider and intent may change.
+                if (
+                    item.owner_key != previous.owner_key
+                    or item.available != previous.available
+                    or _issuers(item.history[0]) != _issuers(previous.history[0])
+                    or any(item.instruction[k] != previous.instruction[k]
+                           for k in ("principal_scope", "owner_set_digest", "slice_id"))
+                    or ("predecessor" in previous.instruction and "predecessor" not in item.instruction)
+                    or item.instruction.get("predecessor", previous.operation_id) != previous.operation_id
+                ):
+                    raise ValueError("Mixed owner snapshots or broken predecessor chain")
             seen.add(item.operation_id)
+            previous = item
         return items
 
     def prepare(
@@ -207,6 +266,11 @@ class ClosureClient:
             or type(ack.get("version")) is not int
             or ack["version"] < 1
             or not any(entry["decision"]["version"] == ack["version"] for entry in item.history)
+            or (action == "REVERSE" and (
+                item.disposition != "EFFECT_REVERSED"
+                or ack["version"] != 2
+                or item.history[-1]["decision"].get("request_id") != request_id
+            ))
         ):
             raise ValueError("Mismatched command acknowledgement")
         return result

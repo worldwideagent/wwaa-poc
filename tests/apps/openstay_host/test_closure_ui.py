@@ -1,6 +1,7 @@
 """Exercise the v5.6 view through the SDK, without loading any protocol code."""
 
 import json
+from copy import deepcopy
 
 import httpx
 import pytest
@@ -15,19 +16,27 @@ B = "2" * 32
 DIGEST = "test-intent"
 
 
-def item_for(disposition="PENDING", *, recovery=None, op=A, generation=1):
+def item_for(disposition="PENDING", *, recovery=None, op=A, generation=1, principal="guest"):
     pending = disposition == "PENDING"
     target = "A" if op == A else "B"
     recovery = recovery or ("UNRESOLVED" if pending else "OK")
     released = disposition in ("FENCED_UNUSED", "EFFECT_REVERSED") and recovery == "OK"
     history = []
+    scope = {"principal_scope": principal, "owner_set_digest": "owners", "slice_id": "line-1"}
     states = ["EFFECT_FINAL", disposition] if disposition == "EFFECT_REVERSED" else [disposition]
     for version, state in enumerate(states, start=0 if pending else 1):
         history.append({
-            "decision": {"op": op, "version": version, "disposition": state},
+            "decision": {
+                "op": op, "version": version, "disposition": state,
+                **({"request_id": f"REVERSE:{op}"} if state == "EFFECT_REVERSED" else {}),
+            },
             "receipts": [
                 {
+                    **scope,
                     "schema": PROFILE,
+                    "issuer_id": f"issuer-{role}",
+                    "owner_epoch": "1",
+                    "fence_version": str(version),
                     "original_operation_id": op,
                     "provider_id": target,
                     "role": role,
@@ -44,7 +53,12 @@ def item_for(disposition="PENDING", *, recovery=None, op=A, generation=1):
         "generation": generation,
         "target": target,
         "intent_digest": DIGEST,
-        "instruction": {"original_operation_id": op, "generation": generation, "provider_id": target},
+        "instruction": {
+            **scope, "original_operation_id": op, "generation": generation, "provider_id": target,
+            "choice_id": principal, "predecessor": A if generation > 1 else None,
+        },
+        "owner_key": "fixture-owner",
+        "instruction_signature": "fixture-signature",
         "disposition": disposition,
         "history": history,
         "available": 10 if released else 2,
@@ -131,7 +145,7 @@ def test_reserve_requires_a_current_predecessor_and_explicit_need():
             return httpx.Response(200, json={"operation_id": A})
         if len(timeline) != 1:
             return httpx.Response(409, json={"detail": "Choice already advanced"})
-        timeline[0]["current"] = False
+        timeline[0].update(current=False, available=2, replacement_funded=False)
         timeline.insert(0, item_for(op=B, generation=2))
         return httpx.Response(200, json={"operation_id": B})
 
@@ -251,3 +265,64 @@ def test_command_replay_checks_acknowledged_version_and_intent():
             closure.submit(A, "EXECUTE", "different intent")
         with pytest.raises(ValueError):
             closure.prepare("B", A, previous_generation=1)
+
+
+def test_checkout_sdk_requires_one_owner_snapshot():
+    prior = dict(item_for("FENCED_UNUSED"), current=False, available=2, replacement_funded=False)
+    newest = item_for(op=B, generation=2)
+    timeline = [newest, prior]
+
+    def service(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json={"profile": PROFILE, "operations": timeline})
+
+    with httpx.Client(base_url="http://testserver", transport=httpx.MockTransport(service)) as owner:
+        sdk = ClosureClient("test-grant", client=owner)
+        assert sdk.timeline() == [newest, prior]
+        broken = deepcopy(newest)
+        broken["instruction"]["predecessor"] = "3" * 32
+        missing = deepcopy(newest)
+        del missing["instruction"]["predecessor"]
+        other_issuer = deepcopy(newest)
+        other_issuer["history"][0]["receipts"][1]["issuer_id"] = "another"
+        for wrong in (
+            broken, missing, other_issuer, dict(newest, owner_key="another"),
+            item_for(op=B, generation=2, principal="another"), dict(newest, available=3),
+        ):
+            timeline[:] = [wrong, prior]
+            with pytest.raises(ValueError):
+                sdk.timeline()
+        # A pre-upgrade instruction has neither explicit linkage field.
+        legacy = deepcopy(prior)
+        del legacy["instruction"]["choice_id"], legacy["instruction"]["predecessor"]
+        timeline[:] = [newest, legacy]
+        assert sdk.timeline() == timeline
+        for wrong in (
+            dict(item_for("FENCED_UNUSED"), available=0, held_for_review=8),
+            dict(item_for("FENCED_UNUSED"), available=7),
+            dict(item_for("FENCED_UNUSED"), held_for_review=8),
+            dict(item_for(), available=-1),
+        ):
+            timeline[:] = [wrong]
+            with pytest.raises(ValueError):
+                sdk.timeline()
+
+
+def test_checkout_sdk_requires_the_requested_remedy():
+    reply = {}
+
+    def service(request):
+        assert request.url.path == f"{ROOT}/{A}/REVERSE"
+        return httpx.Response(200, json=reply)
+
+    with httpx.Client(base_url="http://testserver", transport=httpx.MockTransport(service)) as owner:
+        sdk = ClosureClient("test-grant", client=owner)
+        for disposition in ("FENCED_UNUSED", "EFFECT_FINAL", "EFFECT_REVERSED"):
+            reply = item_for(disposition)
+            reply["acknowledgement"] = {"request_id": f"REVERSE:{A}", "version": 1}
+            with pytest.raises(ValueError):
+                sdk.submit(A, "REVERSE", DIGEST)
+        reply["acknowledgement"]["version"] = 2
+        reply["history"][-1]["decision"]["request_id"] = "different-remedy"
+        with pytest.raises(ValueError):
+            sdk.submit(A, "REVERSE", DIGEST)
