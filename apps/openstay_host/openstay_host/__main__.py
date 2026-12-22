@@ -62,12 +62,19 @@ def main() -> None:
     token = os.environ.get("WWAA_CLOSE_TOKEN")
     if token and host != "127.0.0.1":
         raise ValueError("Local checkout requires a loopback listener")
+    checkout = None
+    if token:
+        owner_port = int(os.environ.get("WWAA_CLOSE_PORT", "8096"))
+        checkout = ClosureClient(token, owner_port=owner_port)
     app = create_app(
         settings.data_port(),
         public_origin=settings.public_origin,
-        closure=ClosureClient(token) if token else None,
+        closure=checkout,
     )
-    uvicorn.run(app, host=host, port=port)
+    if token and "WWAA_CLOSE_FD" in os.environ:
+        uvicorn.run(app, fd=int(os.environ["WWAA_CLOSE_FD"]), proxy_headers=False)
+    else:
+        uvicorn.run(app, host=host, port=port)
 
 
 if __name__ == "__main__":
