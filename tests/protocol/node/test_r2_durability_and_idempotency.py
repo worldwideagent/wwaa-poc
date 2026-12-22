@@ -23,6 +23,7 @@ from wwaa_services.agent_node.api_contract import (
     TermsDraftRequest,
 )
 from wwaa_services.isolated_signer.client import SignerCallResult
+from wwaa_services.ledger_node.contract import LedgerClientError
 
 from tests.protocol.node.conftest import NodeTestCluster
 from tests.stubnode.act1 import (
@@ -211,15 +212,23 @@ def test_r2_f14_crash_after_sign_restart_retry(fresh_real_cluster: NodeTestClust
     assert pay_ops[0]["dispatched_envelope"] is not None
     op_id = pay_ops[0]["operation_id"]
 
-    # Restart Sam on the same data_dir: retry/reconcile sends the saved signed envelope with ZERO second signature!
+    # A restart cannot prove whether the signed packet escaped. The duplicate
+    # draft and both lookups must preserve its identity, bytes and exposure.
     real_cluster.restart_node("sam")
     retried = real_cluster.sam.app_client.submit_draft(draft, idempotency_key="f14-crash-sig-1")
-    assert retried.operation_id == op_id
-    if retried.stage is Stage.UNKNOWN:
-        retried_op = real_cluster.sam.app_client.reconcile_operation(op_id, idempotency_key="f14-crash-sig-rec")
-        assert retried_op.stage is Stage.CONFIRMED
-    else:
-        assert retried.stage is Stage.CONFIRMED
+    assert retried.operation_id == op_id and retried.stage is Stage.UNKNOWN
+    for attempt in range(2):
+        lookup = real_cluster.sam.app_client.reconcile_operation(
+            op_id, idempotency_key=f"f14-crash-sig-rec-{attempt}",
+        )
+        assert lookup.stage is Stage.UNKNOWN
+    with pytest.raises(LedgerClientError) as missing:
+        real_cluster.ledger_client.get_ledger_operation(op_id, account_id="sam")
+    assert missing.value.status_code == 404
+    current = real_cluster.sam.engine.store.get_operation(op_id)
+    assert current is not None and current["dispatched_envelope"] == pay_ops[0]["dispatched_envelope"]
+    assert current["budget_reservation"] == pay_ops[0]["budget_reservation"]
+    assert any(int(b.unknown_amount) > 0 for b in real_cluster.sam.app_client.get_principal().budgets)
     assert real_cluster.sam.delegate_sign_count() - signer_before == 1
 
 
