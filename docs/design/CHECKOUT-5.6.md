@@ -18,7 +18,7 @@ python3.12 -m venv .venv/checkout
 make checkout
 ```
 
-Open the printed address. The launcher reserves two loopback ports and starts the owner and OpenStay in separate processes. It uses a fresh random token and a new private directory under `run/`. Ctrl+C stops both processes. It leaves the database and its adjacent writer file together. A new run starts with a new account. Other demos can remain running.
+Open the printed address. The launcher reserves two loopback ports and starts the owner and OpenStay in separate processes. It uses a fresh random token and a new private directory under the generated run directory. Ctrl+C stops both processes. It leaves the database and its adjacent writer file together. A new run starts with a new account. Other demos can remain running.
 
 For a noninteractive run, use `make checkout-check`. It uses a temporary directory, verifies the forms and downloads the evidence through the same browser routes. The launcher stops both services and discards these temporary records on exit.
 
