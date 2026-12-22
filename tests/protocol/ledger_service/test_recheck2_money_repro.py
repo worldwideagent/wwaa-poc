@@ -6,6 +6,10 @@ refused with FEE_LIMIT_EXCEEDED; decayed full-freeze settles with capped fee ins
 releasing to payer), S13 (terms with more than one rights dependency refused), and S12/S18
 (past-limit rebate fixed at limit epoch, explicit shortfall in effects, per-asset conservation
 across all blocks on sequencer and all 3 validator replicas).
+
+Each settlement fixture binds the dependency fee to Sam, who signs the
+terms. Alex receives the settlement. The Act 2 suite separately requires
+PRINCIPAL_MISMATCH when a dependency names Alex as payer.
 """
 
 from __future__ import annotations
@@ -194,7 +198,7 @@ def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt
                     "royalty_policy_digest": rpol_dig,
                     "bom_revision_digest": bom_dig,
                     "license_digest": lic_dig,
-                    "payer_account_id": "alex",
+                    "payer_account_id": "sam",
                     "fee": "10000000",
                 }
             ],
@@ -216,7 +220,7 @@ def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt
             ),
             idempotency_key="idem-s3-open",
         )
-        assert open_r.status == "FINAL"
+        assert open_r.status == "FINAL", open_r.reason_codes
 
         # Sam freezes 90,000,000, leaving exactly 10,000,000 (== fee) undisputed.
         frz_body = validate(
@@ -318,7 +322,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
                     "royalty_policy_digest": rpol_dig,
                     "bom_revision_digest": bom_dig,
                     "license_digest": lic_dig,
-                    "payer_account_id": "alex",
+                    "payer_account_id": "sam",
                     "fee": "10000000",
                 }
             ],
@@ -340,7 +344,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
             ),
             idempotency_key="idem-s4-open1",
         )
-        assert r_open1.status == "FINAL"
+        assert r_open1.status == "FINAL", r_open1.reason_codes
 
         snap_before = _snapshot_state(ledger, holds=("hold-s4-partial",))
         bad_frz = validate(
@@ -406,7 +410,7 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fe
                     "royalty_policy_digest": rpol_dig2,
                     "bom_revision_digest": bom_dig2,
                     "license_digest": lic_dig2,
-                    "payer_account_id": "alex",
+                    "payer_account_id": "sam",
                     "fee": "10000000",
                 }
             ],
@@ -526,14 +530,14 @@ def test_s13_terms_with_more_than_one_rights_dependency_refused(
                     "royalty_policy_digest": rpol1,
                     "bom_revision_digest": bom1,
                     "license_digest": lic1,
-                    "payer_account_id": "alex",
+                    "payer_account_id": "sam",
                     "fee": "5000000",
                 },
                 {
                     "royalty_policy_digest": rpol2,
                     "bom_revision_digest": bom2,
                     "license_digest": lic2,
-                    "payer_account_id": "alex",
+                    "payer_account_id": "sam",
                     "fee": "5000000",
                 },
             ],
@@ -612,7 +616,7 @@ def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_
                     "royalty_policy_digest": rpol_dig,
                     "bom_revision_digest": bom_dig,
                     "license_digest": lic_dig,
-                    "payer_account_id": "alex",
+                    "payer_account_id": "sam",
                     "fee": "10000000",
                 }
             ],
