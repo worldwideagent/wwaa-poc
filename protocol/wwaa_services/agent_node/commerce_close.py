@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -21,7 +22,7 @@ from uuid import uuid4
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from wwaa_core.canonical import dumps
+from wwaa_core.canonical import MAX_SAFE_INTEGER, dumps
 
 PROFILE = "WWAP-COMMERCE-CLOSE/1.0"
 DOMAIN = PROFILE.encode() + b"\x00"
@@ -76,12 +77,25 @@ CREATE TABLE IF NOT EXISTS review (
 );
 """
 
+_COMMANDS = """
+CREATE TABLE IF NOT EXISTS commands (
+    op TEXT NOT NULL REFERENCES operations, request_id TEXT NOT NULL,
+    action TEXT NOT NULL, intent_digest TEXT NOT NULL, version INTEGER NOT NULL,
+    PRIMARY KEY(op,request_id), FOREIGN KEY(op,version) REFERENCES decisions
+)
+"""
+
+
+def _now(sample: int | None) -> int:
+    # Calls from the listener sample the clock *after* taking the writer lock.
+    return int(time.time()) if sample is None else sample
+
 
 class LocalCommerce:
     """One exclusive choice, test asset and principal per new fixture file."""
 
     def __init__(self, path: Path, *, budget: int = 10, policy: str = "net") -> None:
-        if policy not in ("net", "gross") or budget < 0:
+        if policy not in ("net", "gross") or type(budget) is not int or not 0 <= budget <= MAX_SAFE_INTEGER:
             raise ValueError("Invalid mandate")
         self.path = path
         self.witness = path.with_name(path.name + ".writer.sqlite")
@@ -99,6 +113,8 @@ class LocalCommerce:
                     (Ed25519PrivateKey.generate().private_bytes_raw(), uuid4().hex, budget, policy, stamp),
                 )
                 db.execute("INSERT INTO witness.head VALUES (1,?)", (stamp,))
+            # Existing v5.6 journals keep their signed decisions unchanged.
+            db.execute(_COMMANDS)
             authority = db.execute("SELECT * FROM authority").fetchone()
             self._key = Ed25519PrivateKey.from_private_bytes(authority["signer"])
             self.public_key = base64.b64encode(self._key.public_key().public_bytes_raw()).decode()
@@ -160,30 +176,57 @@ class LocalCommerce:
             "expires": row["expires"],
             "recovery_until": row["recovery_until"],
             "generation": row["generation"],
+            "slice_id": "line-1",
+            "term_cid": _digest({"fee": min(2, row["units"]), "asset": "TEST", "policy": self.policy}),
+            "quote_digest": _digest(
+                {"provider": row["target"], "units": row["units"], "expires": row["expires"]}
+            ),
+            "owner_set_digest": _digest({"owner": self.public_key, "roles": list(ROLES), "children": []}),
         }
+        if "choice_id" in instruction:
+            binding.update(choice_id=self.scope, predecessor=row["predecessor"])
         if any(instruction.get(key) != value for key, value in binding.items()):
             raise Conflict("Instruction differs from reserved scope")
         return row
 
-    def _balance(self, db: sqlite3.Connection) -> int:
-        return (
-            self.budget
-            - db.execute(
-                "SELECT coalesce(sum(units),0) FROM journal WHERE kind!='REFUND' OR ?='net'", (self.policy,)
-            ).fetchone()[0]
-        )
+    def _funding(self, db: sqlite3.Connection) -> tuple[int, int]:
+        # The owner can release its reservation after the recovery deadline.
+        # The broker still has to retain that exposure for supervised review.
+        # UNION counts each disputed slot once, even with several contradictions.
+        retained = db.execute(
+            """SELECT coalesce(sum(units),0) FROM operations WHERE op IN (
+                   SELECT op FROM review UNION
+                   SELECT op FROM decisions WHERE json_extract(evidence, '$.recovery')='COVERAGE_BREACH'
+               )"""
+        ).fetchone()[0]
+        spent = db.execute(
+            "SELECT coalesce(sum(units),0) FROM journal WHERE kind!='REFUND' OR ?='net'", (self.policy,)
+        ).fetchone()[0]
+        return max(0, self.budget - spent - retained), retained
 
-    def prepare(self, target: str, now: int, *, previous: str | None = None, units: int = 8) -> str:
+    def prepare(
+        self, target: str, now: int | None = None, *, previous: str | None = None,
+        previous_generation: int | None = None, confirm_need: bool = False, units: int = 8,
+    ) -> str:
         """Reserve and sign an independent instruction, never dispatch it."""
         if target not in ("A", "B", "C") or type(units) is not int or not 0 <= units <= self.budget:
             raise Conflict("Invalid offer")
         with self.transaction() as db:
+            now = _now(now)
             head = db.execute("SELECT * FROM operations ORDER BY generation DESC LIMIT 1").fetchone()
             if (head["op"] if head else None) != previous:
                 raise Conflict("Choice already advanced")
-            if head and not self._view(db, self._current(db, head["op"]), now)["closed"]:
-                raise Conflict("Existing operation still excludes replacement")
-            if db.execute("SELECT 1 FROM review").fetchone() or self._balance(db) < units:
+            if head:
+                if type(previous_generation) is not int or previous_generation != head["generation"]:
+                    raise Conflict("Expected choice generation required")
+                if confirm_need is not True:
+                    raise Conflict("Confirm the remaining need before replacing")
+                if not self._view(db, self._current(db, head["op"]), now)["closed"]:
+                    raise Conflict("Existing operation still excludes replacement")
+            elif previous_generation is not None or confirm_need:
+                raise Conflict("Initial reservation cannot replace a choice")
+            available, retained = self._funding(db)
+            if retained or db.execute("SELECT 1 FROM review").fetchone() or available < units:
                 raise Conflict("Review pending or insufficient mandate")
             op = uuid4().hex
             generation = head["generation"] + 1 if head else 1
@@ -191,6 +234,8 @@ class LocalCommerce:
             instruction = {
                 "original_operation_id": op,
                 "principal_scope": self.scope,
+                "choice_id": self.scope,
+                "predecessor": previous,
                 "provider_id": target,
                 "slice_id": "line-1",
                 "term_cid": _digest({"fee": min(2, units), "asset": "TEST", "policy": self.policy}),
@@ -257,8 +302,8 @@ class LocalCommerce:
         }
         if outcome == REVERSED:
             body["effect_refs"].append(f"{role}:{op}:2")
-        if outcome == UNUSED:
-            body["close_request_id"] = f"close:{op}"
+        if outcome == UNUSED or (outcome == REVERSED and "request_id" in decision):
+            body["close_request_id"] = decision.get("request_id", f"close:{op}")
         if outcome in (FINAL, REVERSED):
             body["reservation_id"] = f"allocation:{op}"
             body["payment_operation_id"] = f"PAYMENT:{op}"
@@ -279,12 +324,36 @@ class LocalCommerce:
             if dumps(body) != dumps(expected):
                 raise Conflict("Evidence differs from the sealed decision")
 
-    def _view(self, db: sqlite3.Connection, row: sqlite3.Row, now: int) -> Record:
+    def _view(
+        self, db: sqlite3.Connection, row: sqlite3.Row, now: int, *, publish: bool = False,
+    ) -> Record:
         op = row["op"]
         records = db.execute("SELECT * FROM decisions WHERE op=? ORDER BY version", (op,)).fetchall()
         history = []
         for saved in records:
             decision, bundle = json.loads(saved["evidence"]), json.loads(saved["bundle"])
+            version = len(history) + 1
+            expected_prior = _digest(history[-1]["decision"]) if history else None
+            if (
+                saved["version"] != version
+                or any(saved[k] != decision.get(k) for k in ("op", "version", "disposition", "fee", "stamp"))
+                or decision.get("previous") != expected_prior
+                or (version == 1 and saved["disposition"] not in (FINAL, UNUSED))
+                or (version > 1 and (version != 2 or saved["disposition"] != REVERSED
+                                     or history[-1]["decision"]["disposition"] != FINAL))
+            ):
+                raise Conflict("Decision history does not match this operation")
+            if isinstance(bundle, dict):
+                # A crash between commit and delivery leaves a sealed outbox.
+                # STATUS can reconstruct identical receipts without a write.
+                bodies = [self._receipt_body(row, role, decision) for role in ROLES]
+                self._verify({"bodies": bodies}, bundle.get("seal", ""), b"demo-outbox\x00")
+                bundle = [self._receipt(row, role, decision) for role in ROLES]
+                if publish:
+                    db.execute(
+                        "UPDATE decisions SET bundle=? WHERE op=? AND version=?",
+                        (dumps(bundle).decode(), op, version),
+                    )
             self._validate(row, bundle, decision)
             history.append({"decision": decision, "receipts": bundle})
         if not records:
@@ -292,12 +361,22 @@ class LocalCommerce:
             history.append(
                 {"decision": observation, "receipts": [self._receipt(row, r, observation) for r in ROLES]}
             )
-        outcome = history[-1]["decision"]["disposition"]
+        latest = history[-1]["decision"]
+        outcome = latest["disposition"]
+        accounting = dict(db.execute("SELECT kind,units FROM journal WHERE op=?", (op,)))
+        expected = latest["accounting"] if records else {"RESERVE": row["units"]}
+        if accounting != expected:
+            raise Conflict("Accounting differs from the reserved or committed amount")
         state = "OK"
         if db.execute("SELECT 1 FROM review").fetchone():
             state = "REVIEW"
+        elif latest.get("recovery") == "COVERAGE_BREACH":
+            state = "COVERAGE_BREACH"
         elif outcome == PENDING:
             state = "COVERAGE_BREACH" if now >= row["recovery_until"] else "UNRESOLVED"
+        available, retained = self._funding(db)
+        if state == "COVERAGE_BREACH" and outcome == PENDING:
+            retained += row["units"]  # still reserved, already counted in available
         return {
             "operation_id": op,
             "profile": PROFILE,
@@ -307,14 +386,20 @@ class LocalCommerce:
             "closed": outcome in (UNUSED, REVERSED) and state == "OK",
             "current": not db.execute("SELECT 1 FROM operations WHERE predecessor=?", (op,)).fetchone(),
             "recovery": state,
+            "executable": state == "UNRESOLVED" and now < row["expires"],
+            "held_for_review": retained,
+            "replacement_funded": state == "OK" and available >= 8,
+            "review_evidence": [
+                json.loads(r[0]) for r in db.execute("SELECT evidence FROM review WHERE op=? ORDER BY evidence", (op,))
+            ],
             "next_check": _time(now + 60) if state != "OK" else None,
             "instruction": json.loads(row["instruction"]),
             "instruction_signature": row["signature"],
             "owner_key": self.public_key,
             "history": history,
-            "available": self._balance(db),
+            "available": available,
             "intent_digest": _digest(json.loads(row["instruction"])),
-            "accounting": dict(db.execute("SELECT kind,units FROM journal WHERE op=?", (op,))),
+            "accounting": accounting,
         }
 
     def status(self, op: str, now: int) -> Record:
@@ -328,28 +413,44 @@ class LocalCommerce:
                 for r in db.execute("SELECT op FROM operations ORDER BY generation DESC")
             ]
 
-    def submit(self, op: str, action: str, now: int, *, intent_digest: str) -> Record:
+    def submit(
+        self, op: str, action: str, now: int | None = None, *,
+        intent_digest: str, request_id: str | None = None,
+    ) -> Record:
         """Serialize every effect against the owner fence, replying only after commit."""
         if action not in ("EXECUTE", "CLOSE", "REVERSE"):
             raise Conflict("Unsupported action")
+        key = f"{action}:{op}" if request_id is None else request_id
+        if not isinstance(key, str) or not key.strip() or len(key) > 128:
+            raise Conflict("Invalid command identifier")
         with self.transaction() as db:
+            now = _now(now)
             row = self._current(db, op)
             if intent_digest != _digest(json.loads(row["instruction"])):
                 raise Conflict("Different original intent")
-            current = self._view(db, row, now)
+            saved = db.execute("SELECT * FROM commands WHERE op=? AND request_id=?", (op, key)).fetchone()
+            if saved and (saved["action"] != action or saved["intent_digest"] != intent_digest):
+                raise Conflict("Command identifier already bound to a different request")
+            current = self._view(db, row, now, publish=True)
             outcome = current["disposition"]
             if current["recovery"] == "REVIEW":
                 raise Conflict("Manual review required")
+            if saved:
+                return self._ack(current, request_id, saved["version"])
             fee = 0
             units = row["units"]
-            if action == "REVERSE" and outcome == FINAL:
+            if action == "REVERSE":
+                if outcome != FINAL:
+                    raise Conflict("A remedy requires a confirmed, unreversed effect")
                 result = REVERSED
                 fee = min(2, units)
                 db.execute("DELETE FROM inventory WHERE op=?", (op,))
                 db.execute("INSERT INTO journal VALUES (?, 'REFUND', ?)", (op, fee - units))
             elif outcome != PENDING:
                 # An old packet can recover the refusal but can never create a new effect.
-                return current
+                version = current["history"][-1]["decision"]["version"]
+                db.execute("INSERT INTO commands VALUES (?,?,?,?,?)", (op, key, action, intent_digest, version))
+                return self._ack(current, request_id, version)
             elif action == "CLOSE":
                 result = UNUSED
             elif action == "EXECUTE" and now < row["expires"]:
@@ -363,6 +464,7 @@ class LocalCommerce:
             version = 2 if result == REVERSED else 1
             decision = {
                 "op": op,
+                "request_id": key,
                 "version": version,
                 "stamp": now,
                 "disposition": result,
@@ -371,7 +473,10 @@ class LocalCommerce:
                 "previous": _digest(current["history"][-1]["decision"]) if version == 2 else None,
                 "accounting": dict(db.execute("SELECT kind,units FROM journal WHERE op=?", (op,))),
             }
-            bundle = [self._receipt(row, r, decision) for r in ROLES]
+            # Seal the exact response inputs under a private outbox domain.
+            # Owner receipts must never be signed before the effect is durable.
+            bodies = [self._receipt_body(row, role, decision) for role in ROLES]
+            outbox = {"seal": self._sign({"bodies": bodies}, b"demo-outbox\x00")}
             db.execute(
                 "INSERT INTO decisions VALUES (?,?,?,?,?,?,?)",
                 (
@@ -381,10 +486,20 @@ class LocalCommerce:
                     fee,
                     now,
                     dumps(decision).decode(),
-                    dumps(bundle).decode(),
+                    dumps(outbox).decode(),
                 ),
             )
-            view = self._view(db, row, now)
+            db.execute("INSERT INTO commands VALUES (?,?,?,?,?)", (op, key, action, intent_digest, version))
+        with self.transaction() as db:
+            view = self._view(db, self._current(db, op), now, publish=True)
+        return self._ack(view, request_id, version)
+
+    @staticmethod
+    def _ack(view: Record, request_id: str | None, version: int) -> Record:
+        # A retry after reversal acknowledges the original version while
+        # showing the newer state. Both signed decisions remain in history.
+        if request_id is not None:
+            view["acknowledgement"] = {"request_id": request_id, "version": version}
         return view
 
     def compare_export(self, op: str, evidence: list[Record], now: int) -> bool:
