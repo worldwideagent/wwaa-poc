@@ -148,7 +148,7 @@
       "slow_total_seconds": 7.3
     },
     "A1": {
-      "collected_count": 164,
+      "collected_count": 169,
       "container_count": 1,
       "fast_total_seconds": 5.87,
       "measured_total_seconds": 14.42,
@@ -561,7 +561,7 @@
       "slow_total_seconds": 9.41
     },
     "CLOSE": {
-      "collected_count": 16,
+      "collected_count": 23,
       "container_count": 1,
       "fast_total_seconds": 0.78,
       "measured_total_seconds": 0.78,
@@ -713,7 +713,7 @@
       "slow_total_seconds": 0
     },
     "DOCS": {
-      "collected_count": 50,
+      "collected_count": 51,
       "container_count": 1,
       "fast_total_seconds": 0.08,
       "measured_total_seconds": 0.08,
@@ -1046,7 +1046,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 122,
+      "collected_count": 123,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,

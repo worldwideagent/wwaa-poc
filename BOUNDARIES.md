@@ -1,7 +1,10 @@
 # Protocol / application boundaries
 
-This is a working concept of the WWAA v5.6 protocol by the specification's publisher, not a reference implementation. The process and bridge separation follows the public
-draft's CLI-001 and CLI-003 ideas (p.366); opaque application terms follow CLI-015 (p.369).
+The [WWAA v5.6 draft](docs/design/MIGRATION-5.6.md) separates model-facing code,
+brokers and keys and requires checks on proposals before signing (CLI-001 and
+CLI-003, p.381). The PoC keeps application terms opaque to the protocol. An
+application still needs to understand their critical semantics before acceptance
+(CLI-013 through CLI-016, p.384).
 The plane map, rule IDs, lints and canaries are design-brief mechanisms, not specification
 requirements or a conformance claim. Static lints are conservative tripwires. Runtime rules
 7-11, 14 and 15 are `make boundaries-stack` against a stack that is already running. Built-image
@@ -22,6 +25,20 @@ Any finding prints `file:line: RULE-ID explanation` and makes the command fail.
 projects. It runs the clock and approval probes after the audit because they change demo state.
 It checks disabled hooks with a separate genesis. Check the individual
 `hooks.enabled-network` result for harness reachability to the running services.
+
+## Opt-in checkout boundary
+
+OpenStay Host uses `sdk/wwaa_app_sdk/closure.py` for the separate
+`/agent/v1/commerce-close/1.0` listener. The SDK sends the local bearer grant
+and the selected operation to `protocol/wwaa_services/agent_node/close_service.py`.
+Only the owner service manages the signing key, reservations and journal.
+The UI can ask that service to prepare, execute, close or reverse a booking.
+Access to the UI therefore conveys real control over this disposable fixture.
+
+This hand-written adapter is outside the generated Local Agent API v1 contract.
+The existing Compose network and signer probes do not exercise the standalone
+listener. See the [checkout tests](docs/design/DELIVERY.md) for that path.
+The public `wwaa-sdk` is a comparison source outside this plane map.
 
 ## Plane map
 

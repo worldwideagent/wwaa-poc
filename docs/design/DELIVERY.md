@@ -4,7 +4,36 @@ This map follows the [plan](PLAN.md), [rulings](RULINGS.md) and [original test m
 Paths start at the repository root. The checks below describe what a run can establish.
 See the [limitations](../../LIMITATIONS_AND_RECONCILIATION.md) for departures from the design and [security notes](../../SECURITY.md) for trust assumptions.
 
-## Milestones
+## Standalone checkout and agent changes for v5.6
+
+Start with [booking recovery](CHECKOUT-5.6.md) for the local commands and
+[the source comparison](MIGRATION-5.6.md) for the pinned draft and public
+SDK. The checkout uses its own journal. The Compose checks and timings below
+cover a different workflow.
+
+| Check | What it exercises | Limit |
+|---|---|---|
+| `tests/protocol/commerce_close/test_closure.py`, CLS-T01–T08 | Delayed execution, lost replies, close races, explicit dispatch, owner completeness and restart. | All roles share one transaction. The writer witness must remain current. There is no delegated or offline executor. |
+| Same suite, CLS-T09–T14 | Charge versus close, partial reversal, competing successors, receipt binding, export and conflicting evidence. | One fixture key signs all three roles. Export checks local state. No second client takes over the checkout. |
+| Same suite, CLS-T15–T16 | Unresolved exposure, deadlines and further checks. | Fixed credits only. No indexed backing, third-party continuations or independent reviewer. |
+| `tests/apps/openstay_host/test_closure_ui.py` | Host opt-in, status reads and explicit closure through the SDK. | An in-process HTTP transport tests the UI contract. Use the walkthrough to exercise the listener. |
+| `tests/protocol/node/test_r10_operation_status_scope.py` | A lost `PAY_HOLD` submission remains unknown after connectivity returns. A different account's same operation identifier cannot resolve it. | This covers the existing node's reconciliation path. It cannot release a pending booking or authorize a replacement. |
+| `tests/protocol/node/test_r2_durability_and_idempotency.py` and `test_r13_ledger_wait_and_pending_sync.py` | Restart after signing retains the reservation. Delayed delivery of the original payment can settle without a second submission. | The original payment still needs to reach its owner. |
+
+On 21 December 2026, `make checkout-check WWAA_SPEC_DIR=../wwaa-spec/docs/v5.6`
+verified the downloaded receipts against the pinned schema. A delayed delivery
+left host A's refusal unchanged. The booking at host B and its partial refund
+left 8 of 10 credits available. At a 375 CSS pixel viewport in Chromium, all
+seven sampled screens fit the viewport and passed the touch target checks.
+Four temporary journals created with `f4a3d3f` retained their recorded history
+and balances when reopened, covering pending, fenced, paid and reversed orders.
+
+The CLS identifiers refer to local cases derived from the draft. The acceptance
+criteria also require adapter-specific evidence for each actual owner, its
+execution paths, recovery and funding. No result in this map establishes
+interoperability with the public SDK.
+
+## Compose milestones
 
 Start with `make setup` to build and check images. Use `make demo` for the first booking
 or `make story RUN_ID=story` for all four acts. Each starts a fresh isolated project.
