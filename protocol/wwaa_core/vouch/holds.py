@@ -566,7 +566,7 @@ def dispose_slice(
     payee_principal: int,
     payee_at_fault: bool = False,
 ) -> HoldResult:
-    """Dispose of a frozen slice exactly; the awards touch only the slice.
+    """Dispose of a frozen slice; the two awards add up to it and touch nothing else.
 
     When the slice is all that is left, the hold closes: the payer also gets
     the residual carry and the lien is freed. While undisputed principal is

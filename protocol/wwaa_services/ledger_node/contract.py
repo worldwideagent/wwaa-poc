@@ -809,6 +809,15 @@ class JournalEntryView(_StrictLedgerModel):
     checkpoint_seq: IndexStr | None = None
     recorded_epoch: IndexStr
     transaction: WireLedgerTransaction
+    payer_amount: AmountStr | None = Field(
+        default=None,
+        description=(
+            "What the payer of a hold got from this transaction as its payer: carry left over, an "
+            "award, a release or a refund. A share of the rights fee that the same account earned "
+            "is not in it; the postings do not say which credit is which. Null for a transaction "
+            "that pays nothing out of a hold."
+        ),
+    )
 
 
 class LedgerJournalPageResponse(_StrictLedgerModel):

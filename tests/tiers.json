@@ -89,7 +89,7 @@
       "slow_total_seconds": 1.09
     },
     "0S": {
-      "collected_count": 239,
+      "collected_count": 240,
       "container_count": 2,
       "counts_by_file": {
         "tests/protocol/api_contract/test_openapi_contract.py": 9,
@@ -99,7 +99,7 @@
         "tests/protocol/api_contract/test_round7_additions.py": 4,
         "tests/protocol/api_contract/test_router_behavior.py": 21,
         "tests/protocol/service_contracts/test_border_mesh_hooks.py": 5,
-        "tests/protocol/service_contracts/test_ledger_contracts.py": 6,
+        "tests/protocol/service_contracts/test_ledger_contracts.py": 7,
         "tests/protocol/service_contracts/test_round7_inspect_health.py": 2,
         "tests/protocol/service_contracts/test_round8_operation_account.py": 2,
         "tests/protocol/service_contracts/test_snapshots_and_boundaries.py": 31,
@@ -929,11 +929,11 @@
       "slow_total_seconds": 0
     },
     "LEDGER": {
-      "collected_count": 159,
+      "collected_count": 160,
       "container_count": 2,
       "counts_by_file": {
         "tests/protocol/journal/test_bond.py": 2,
-        "tests/protocol/journal/test_hold_fault.py": 15,
+        "tests/protocol/journal/test_hold_fault.py": 16,
         "tests/protocol/journal/test_hold_reference.py": 6,
         "tests/protocol/journal/test_hypothesis.py": 1,
         "tests/protocol/journal/test_invariants.py": 10,
@@ -1078,7 +1078,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 244,
+      "collected_count": 276,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1105,6 +1105,12 @@
         "tests/protocol/node/test_console_approves_an_action.py::test_what_the_owner_signs_on_the_console_counts_on_the_node",
         "tests/protocol/node/test_dispute_fault.py::test_a_node_does_not_keep_a_proposal_that_names_the_payer",
         "tests/protocol/node/test_dispute_fault.py::test_the_payers_loss_is_restored_only_when_both_sides_name_the_fault",
+        "tests/protocol/node/test_final_receipt.py::test_a_second_poll_in_between_tells_nothing_twice[_posted_figures]",
+        "tests/protocol/node/test_final_receipt.py::test_a_second_poll_in_between_tells_nothing_twice[verify_latest_checkpoint]",
+        "tests/protocol/node/test_final_receipt.py::test_a_stop_at_any_point_loses_and_doubles_nothing",
+        "tests/protocol/node/test_final_receipt.py::test_the_payee_hears_once_of_each_change",
+        "tests/protocol/node/test_final_receipt.py::test_without_a_verified_checkpoint_there_is_no_final_receipt_yet[out of reach]",
+        "tests/protocol/node/test_final_receipt.py::test_without_a_verified_checkpoint_there_is_no_final_receipt_yet[with a wrong signature]",
         "tests/protocol/node/test_hold_endings.py::test_a_coverage_breach_is_neither_settled_nor_returned",
         "tests/protocol/node/test_hold_endings.py::test_a_disposition_names_what_each_party_got",
         "tests/protocol/node/test_hold_endings.py::test_a_plain_release_still_names_only_what_came_back",

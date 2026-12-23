@@ -239,6 +239,12 @@ def test_act2_registered_use_and_one_block_split(crypto_rig: SessionCryptoRig, g
         assert postings["spendable:acoustic-lab"] == g["upstream_first"]
         assert postings["spendable:hvac-coop"] == g["upstream_second"]
         assert postings["commons:reserve"] == g["commons_net"]
+        # The same transaction also books the decay of the payer's own account, as a debit.
+        assert [row.payer_amount] == [
+            p["amount"] for p in row.transaction["postings"]
+            if (p["account_ref"], p["direction"]) == ("spendable:sam", "CREDIT")
+        ]
+        assert [e.payer_amount for e in client.get_ledger_journal(op=LedgerOp.HOLD_OPEN).entries] == [None]
         assert client.get_ledger_hold("licensed-line").bond_lien_released == str(g["bond_release"])
         budget = seq._journal.budget_for("sam", mandate)
         assert budget.in_flight == 0 and budget.cap - budget.spent == 190_000_000

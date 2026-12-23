@@ -71,7 +71,9 @@ def test_r14_bond_lien_released_on_settled_only(cluster: NodeTestCluster) -> Non
     def answer(op_name: str, credits: dict[str, str]) -> None:
         postings = [{"account_ref": "hold:hold-act1-primary", "direction": "DEBIT", "amount": "400313278"}]
         postings += [{"account_ref": ref, "direction": "CREDIT", "amount": amount} for ref, amount in credits.items()]
-        row = SimpleNamespace(checkpoint_seq="1", transaction={"op": op_name, "postings": postings})
+        row = SimpleNamespace(
+            checkpoint_seq="1", transaction={"op": op_name, "postings": postings}, payer_amount=credits["spendable:sam"]
+        )
         cluster.sam.engine.ledger.get_ledger_journal = lambda *, op, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
             entries=[row] if op.value == op_name else [], has_more=False
         )

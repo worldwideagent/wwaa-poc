@@ -1069,26 +1069,29 @@ class BorderIntake:
             principal = line["amount"]
             carry = prev["carry_amount"] if prev else "0"
             locked = prev["locked_amount"] if prev else principal
-            self._engine.store.upsert_known_hold(
-                {
-                    "hold_id": hid,
-                    "term_cid": term_cid,
-                    "payer_account_id": resolved_payer,
-                    "payee_account_id": self._engine.account_id,
-                    "asset_id": terms["asset_id"],
-                    "exponent": int(terms["exponent"]),
-                    "principal_amount": principal,
-                    "carry_amount": carry,
-                    "locked_amount": locked,
-                    "max_hold_epochs": line["max_hold_epochs"],
-                    "release_rule_digest": line["release_rule_digest"],
-                    "opened_epoch": ledger_epoch,
-                    "settled_at_epoch": None,
-                    "state": "OPEN",
-                    "operation_id": None,
-                    "last_event_state": None,
-                }
-            )
+            with self._engine.store.write_tx():
+                if self._engine.store.get_known_hold(hid) is not None:
+                    continue  # another message was faster, and the hold may have closed since
+                self._engine.store.upsert_known_hold(
+                    {
+                        "hold_id": hid,
+                        "term_cid": term_cid,
+                        "payer_account_id": resolved_payer,
+                        "payee_account_id": self._engine.account_id,
+                        "asset_id": terms["asset_id"],
+                        "exponent": int(terms["exponent"]),
+                        "principal_amount": principal,
+                        "carry_amount": carry,
+                        "locked_amount": locked,
+                        "max_hold_epochs": line["max_hold_epochs"],
+                        "release_rule_digest": line["release_rule_digest"],
+                        "opened_epoch": ledger_epoch,
+                        "settled_at_epoch": None,
+                        "state": "OPEN",
+                        "operation_id": None,
+                        "last_event_state": None,
+                    }
+                )
 
     def get_border_operation(self, operation_id: str) -> BorderOperationStatusResponse:
         inbound = self._engine.store.get_inbound_border_op(operation_id)

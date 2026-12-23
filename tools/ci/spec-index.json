@@ -181,6 +181,19 @@
       "requirements": [],
       "title": "Bound the index / protect the accepted future floor"
     },
+    "502": {
+      "requirements": [
+        "HLD-007"
+      ],
+      "title": "Size backing against the financial horizon"
+    },
+    "503": {
+      "requirements": [
+        "HLD-010",
+        "HLD-012"
+      ],
+      "title": "Close every outcome in the same share space"
+    },
     "511": {
       "requirements": [],
       "title": "One carry charge / consume the credit once"

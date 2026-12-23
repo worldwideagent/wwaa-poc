@@ -52,7 +52,13 @@ class _Endings:
         if self.history_fails:
             raise RuntimeError("ledger transport down")
         assert op is not None and after_seq is None and limit == 200
-        rows = [SimpleNamespace(checkpoint_seq="1", transaction=tx) for tx in self.txs if tx["op"] == op.value]
+        rows = [
+            SimpleNamespace(checkpoint_seq="1", transaction=tx, payer_amount=str(sum(
+                int(p["amount"]) for p in tx["postings"]
+                if (p["account_ref"], p["direction"]) == ("spendable:sam", "CREDIT")
+            )))
+            for tx in self.txs if tx["op"] == op.value
+        ]
         return SimpleNamespace(entries=rows, has_more=False, next_after_seq=None)
 
     def close(self, hold_id: str, state: str, *txs: dict[str, Any], **changes: Any) -> LedgerHoldResponse:

@@ -3199,14 +3199,16 @@ class SequencerService:
                 sum_ok = True
             except JournalError:
                 sum_ok = False
+            paid = [self._journal.paid_to_payer(r.transaction["tx_id"]) for r in rows]
         entries = [
             JournalEntryView(
                 seq=format_index(r.seq),
                 checkpoint_seq=format_index(r.checkpoint_seq),
                 recorded_epoch=format_index(r.recorded_epoch),
                 transaction=r.transaction,
+                payer_amount=None if amount is None else format_amount(amount),
             )
-            for r in rows
+            for r, amount in zip(rows, paid, strict=True)
         ]
         next_after = format_index(rows[-1].seq) if rows else after_seq
         return LedgerJournalPageResponse(

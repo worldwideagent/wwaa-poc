@@ -545,6 +545,18 @@ class Journal:
         row = self._conn.execute("SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)).fetchone()
         return None if row is None else StoredOperation(row)
 
+    def paid_to_payer(self, tx_id: str) -> int | None:
+        """What this operation gave the payer of its hold; ``None`` if it closed no part of a hold.
+
+        A share of the rights fee that the same account earned is not in it. The postings cannot
+        show the difference, because a posting does not say what it is for.
+        """
+        stored = self.operation(tx_id)
+        if stored is None:
+            return None
+        paid = loads_strict(stored.result_json.encode("utf-8"))["effects"].get("payer_amount")
+        return None if paid is None else int(paid)
+
     def operation_by_idem(self, principal_id: str, op: str, idem_key: str) -> StoredOperation | None:
         """The operation stored under this principal, opcode and idempotency key."""
         row = self._conn.execute(

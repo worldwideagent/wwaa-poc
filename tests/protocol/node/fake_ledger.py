@@ -1711,9 +1711,8 @@ class FakeLedgerSequencer:
             head = self._checkpoints[0] if self.checkpoint_fault == "regress_seq" else self._checkpoints[-1]
             raw = head.to_dict()
             if self.checkpoint_fault == "bad_sig" and raw.get("signatures"):
-                sig_hex = raw["signatures"][0]["sig"]
-                flipped = ("0" if sig_hex[0] != "0" else "1") + sig_hex[1:]
-                raw["signatures"][0]["sig"] = flipped
+                for vote in raw["signatures"]:
+                    vote["signature"]["sig"] = vote["signature"]["sig"][::-1]
             return FinalizedCheckpointView.model_validate(raw)
 
     def get_checkpoint(self, seq: str) -> FinalizedCheckpointView:
@@ -1853,12 +1852,14 @@ class FakeLedgerSequencer:
                 if op is not None and wire_tx["op"] != op.value:
                     continue
                 cp_seq = self._tx_checkpoint_seq[idx - 1]
+                paid = self.journal.paid_to_payer(wire_tx["tx_id"])
                 entries.append(
                     JournalEntryView(
                         seq=format_index(idx),
                         checkpoint_seq=None if cp_seq is None else format_index(cp_seq),
                         recorded_epoch=format_index(self._tx_recorded_epoch[idx - 1]),
                         transaction=copy.deepcopy(wire_tx),
+                        payer_amount=None if paid is None else format_amount(paid),
                     )
                 )
             has_more = len(entries) > limit

@@ -316,6 +316,19 @@
             ],
             "title": "Checkpoint Seq"
           },
+          "payer_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the payer of a hold got from this transaction as its payer: carry left over, an award, a release or a refund. A share of the rights fee that the same account earned is not in it; the postings do not say which credit is which. Null for a transaction that pays nothing out of a hold.",
+            "title": "Payer Amount"
+          },
           "recorded_epoch": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Recorded Epoch",

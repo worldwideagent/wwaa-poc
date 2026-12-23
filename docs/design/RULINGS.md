@@ -633,6 +633,11 @@ These were decided by the integrator when a merged package or a cross-check rais
       calculate them again from the terms. Until the postings are in a checkpoint and add up to the
       locked amount, it reports nothing. A hold that was divided or refunded names what the payee
       got and what the payer got back.
+      - A payer can also earn a share of the rights fee. That is income and makes the purchase no
+        cheaper: the charge, the fee and what is released are reconciled as separate events
+        (p.505a). A posting does not say what it is for, so the ledger names in `payer_amount`
+        what the payer got as payer. The cost that a node reports is then the same as the one the
+        ledger counts against the budget.
     - **A breach refund restores the original reference** [added 2026-12-23]. A hold stores the
       amount that a refund restores. A payout splits it as if the two parts had been separate
       holds: the part left open keeps its own share, by principal, of the loss so far, rounded up
@@ -664,7 +669,10 @@ These were decided by the integrator when a merged package or a cross-check rais
         units below the rounded share, because the open part is rounded first. After a full refund
         of the rest, the payer has at most one unit less than a refund of the whole hold gives, and
         after `n` such dispositions at most `n` units less. This bound is reached: tests show it for
-        one to four. The payer never gets more.
+        one to four. The payer never gets more. The seller keeps the missing unit, and no claim is
+        recorded for it. This is a departure from HLD-007, HLD-010 and HLD-012 (pp.502-503), kept on
+        purpose [2026-12-23]: to refuse such a disposition would withhold the whole restitution, and
+        a rule without the gap needs a larger opening lien.
       - **Known limit, older than this rule:** the nodes derive the case number only from the terms
         and the hold. A second disposition over the same amount of the same hold is therefore the
         same record as the first and is refused as a replay. Its slice closes only by its default,

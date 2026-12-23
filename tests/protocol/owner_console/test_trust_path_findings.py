@@ -609,6 +609,11 @@ def test_finding_4_epoch_bump_that_is_not_only_a_new_working_key_is_refused(
             r = client.get(f"/approve/{dig}")
             assert r.status_code == 422, r.text
             assert "Approve &amp; Sign" not in r.text
+            # The page of a refused card shows no key that the card names.
+            named = {resp.policy_card.new_delegate_key_id}
+            if resp.policy_card.new_delegate_key is not None:
+                named.add(key_id_for_record(resp.policy_card.new_delegate_key))
+            assert not [key_id for key_id in named if key_id in r.text]
     finally:
         for c in clients:
             c.close()
