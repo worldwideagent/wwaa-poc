@@ -15,7 +15,8 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, format_index, parse_index
+from wwaa_core.broker import OwnerActionApproval, action_approval_record, check_action_approval
+from wwaa_core.canonical import dumps, format_index, loads_strict, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, ReasonCode
 from wwaa_core.mandates import (
@@ -430,7 +431,24 @@ class ApprovalManager:
             )
 
         rec_digest = digest_text(record_digest(body.signed_record_type, body.signed_record))
-        if rec_digest != req["canonical_payload_digest"]:
+        expected_digest = req["canonical_payload_digest"]
+        if body.kind == "ACTION_APPROVAL":
+            # The owner signs a record that names the intent. The request keeps the intent itself.
+            intent = loads_strict(base64.b64decode(req["canonical_payload_b64"]), reject_noncanonical=True)
+            expected_digest = digest_text(record_digest("spine.owner_approval", action_approval_record(intent)))
+            why = check_action_approval(
+                OwnerActionApproval(body.signed_record, body.signature),
+                action_intent=intent,
+                cold_root_key=cold_root_key,
+                cold_root_key_id=cold_root_key_id,
+                policy_epoch=parse_index(status.policy_state["policy_epoch"]),
+                execution_domain_digest=status.execution_domain_digest,
+            )
+            if why:
+                raise ServiceProblemError.from_reason(
+                    why[0], "the signed approval is not one of exactly this action", extra_reasons=why
+                )
+        if rec_digest != expected_digest:
             raise ServiceProblemError.from_reason(
                 ReasonCode.EVIDENCE_SIGNATURE_INVALID,
                 "signed record digest does not match approval request canonical bytes",
