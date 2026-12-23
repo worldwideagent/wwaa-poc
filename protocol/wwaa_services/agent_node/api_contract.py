@@ -5,15 +5,15 @@ strict Pydantic request/response models, its bearer-token capability guard,
 and the ``NodeBackend`` protocol that the real agent node implements later.
 
 Design lineage (for honesty and auditability):
-- Spec CLI-001 / CLI-003 (p.366): untrusted application UIs never hold keys,
+- CLI-001 and CLI-003 (v5.6.2 folio 381): untrusted application UIs never hold keys,
   never sign, and never write directly to the ledger.
-- Spec RGT-012 (pp.110-111): three-way gate result (``ALLOW``, ``DENY``,
+- RGT-012 (v5.6.2 folio 125): three-way gate result (``ALLOW``, ``DENY``,
   ``INDETERMINATE``); anything other than ``ALLOW`` halts execution.
-- Spec p.369: pinned ``term_cid`` binds closed ``protocol_terms`` plus opaque
+- CLI-013 (v5.6.2 folio 384): pinned ``term_cid`` binds closed ``protocol_terms`` plus opaque
   ``app_terms``; the node canonicalises, hashes and signs terms drafts.
-- Spec p.431: operation stages and non-redispatching ``reconcile`` for
-  ``UNKNOWN`` outcomes.
-- Spec p.470: ``application/problem+json`` error payloads with closed codes.
+- FLW-011 (v5.6.2 folio 446): operation stages. ``reconcile`` asks for the outcome
+  and never sends anything. ``redeliver`` is the separate, explicit second send.
+- Appendix G (v5.6.2 folio 523): ``application/problem+json`` error payloads with closed codes.
 - Design brief & rulings: no webhooks (apps long-poll ``GET /agent/v1/events``);
   capabilities are exactly ``read``, ``draft``, ``ingest``, ``sealed.open``;
   one bearer token per app; FastAPI docs/redoc/openapi routes are disabled on
@@ -48,6 +48,10 @@ from wwaa_core.errors import (
 from wwaa_core.types.bundle import CAPABILITIES
 from wwaa_core.types.model import ASSET_PATTERN, ID_PATTERN
 from wwaa_core.types.refs import ACCOUNT_REF_PATTERN
+
+# The edition that the folio citations in this module refer to. The API follows
+# it in part. This is not a conformance claim.
+SPECIFICATION_EDITION = "v5.6.2"
 
 API_PREFIX = "/agent/v1"
 API_VERSION = "v1"
@@ -178,6 +182,7 @@ ROUTE_CAPABILITIES: dict[tuple[str, str], CapabilityName] = {
     ("GET", f"{API_PREFIX}/operations"): "read",
     ("GET", f"{API_PREFIX}/operations/{{operation_id}}"): "read",
     ("POST", f"{API_PREFIX}/operations/{{operation_id}}/reconcile"): "draft",
+    ("POST", f"{API_PREFIX}/operations/{{operation_id}}/redeliver"): "draft",
     ("GET", f"{API_PREFIX}/approvals/{{approval_request_digest}}"): "read",
     ("GET", f"{API_PREFIX}/events"): "read",
     ("POST", f"{API_PREFIX}/spine/episodes"): "ingest",
@@ -205,7 +210,7 @@ class _StrictModel(BaseModel):
 
 
 class ProblemDetail(_StrictModel):
-    """RFC 9457 problem+json error body carrying closed error codes (spec p.470)."""
+    """RFC 9457 problem+json error body carrying closed error codes (v5.6.2 folio 523)."""
 
     type: str
     title: str
@@ -229,7 +234,7 @@ class CallerAuth(_StrictModel):
 
 
 class MoneyAmount(_StrictModel):
-    """Typed value with base-10 integer amount string and node display string (spec p.463, rule 15, ruling 17)."""
+    """Typed value with base-10 integer amount string and node display string (v5.6.2 folio 516, rule 15, ruling 17)."""
 
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
@@ -238,7 +243,7 @@ class MoneyAmount(_StrictModel):
 
 
 class ApprovalHandoff(_StrictModel):
-    """Hand-off link to the owner console for owner-only actions (spec p.368)."""
+    """Hand-off link to the owner console for owner-only actions (CLI-011, v5.6.2 folio 383)."""
 
     approval_request_digest: DigestStr
     kind: ApprovalKindName
@@ -299,7 +304,7 @@ class TermsRightsDependency(_StrictModel):
 
 
 class ProtocolTermsInput(_StrictModel):
-    """Closed economic terms evaluated by the gate and ledger (spec p.369)."""
+    """Closed economic terms evaluated by the gate and ledger (CLI-013, v5.6.2 folio 384)."""
 
     asset_id: AssetIdStr
     exponent: int = Field(ge=0, le=18)
@@ -507,7 +512,7 @@ class MandateSummary(_StrictModel):
 
 
 class BudgetBreakdown(_StrictModel):
-    """Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367, ruling 17)."""
+    """Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (CLI-007, v5.6.2 folio 382, ruling 17)."""
 
     budget_authority_id: IdentStr
     asset_id: AssetIdStr
@@ -702,7 +707,7 @@ class DraftProposedParams(_StrictModel):
 
 
 class DraftIntentRequest(_StrictModel):
-    """Unsigned DraftIntent submitted by an app (spec p.555; node overwrites source digest)."""
+    """Unsigned DraftIntent submitted by an app (v5.6.2 folio 610; node overwrites source digest)."""
 
     proposal_id: IdentStr
     action_kind: ActionKind
@@ -715,7 +720,7 @@ class DraftIntentRequest(_StrictModel):
 
 
 class ReceiptSummary(_StrictModel):
-    """Finalised ledger receipt summary attached to an operation (spec p.463)."""
+    """Finalised ledger receipt summary attached to an operation (v5.6.2 folio 516)."""
 
     receipt_digest: DigestStr
     accepted_contract_digest: DigestStr
@@ -726,7 +731,7 @@ class ReceiptSummary(_StrictModel):
 
 
 class DraftDecisionResponse(_StrictModel):
-    """Evaluated gate outcome for a submitted DraftIntent (spec pp.110-111, 555)."""
+    """Evaluated gate outcome for a submitted DraftIntent (RGT-012, v5.6.2 folios 125 and 610)."""
 
     operation_id: IdentStr
     original_operation_id: IdentStr
@@ -744,7 +749,7 @@ class DraftDecisionResponse(_StrictModel):
 
 
 class OperationResponse(_StrictModel):
-    """Full read view of an operation, its stage, exposure and receipts (spec p.431)."""
+    """Full read view of an operation, its stage, exposure and receipts (FLW-011, v5.6.2 folio 446)."""
 
     operation_id: IdentStr
     original_operation_id: IdentStr
@@ -772,9 +777,20 @@ class OperationsListResponse(_StrictModel):
 
 
 class ReconcileRequest(_StrictModel):
-    """Optional note when requesting reconciliation of an UNKNOWN operation."""
+    """Optional note when asking for the recorded outcome of an UNKNOWN operation."""
 
     note: str | None = Field(default=None, max_length=256)
+
+
+class RedeliverRequest(_StrictModel):
+    """Explicit request to send the stored signed bytes of an UNKNOWN operation again.
+
+    The first copy may never have arrived, so this can be the first execution.
+    ``intent_digest`` is the ``action_intent_digest`` of the operation.
+    """
+
+    intent_digest: DigestStr
+    confirm_execute: Literal[True]
 
 
 class EventVerification(_StrictModel):
@@ -1054,7 +1070,7 @@ class EventFeedResponse(_StrictModel):
 
 
 class EpisodeIngestRequest(_StrictModel):
-    """Ingest external material as a captured, unpromoted Episode (spec p.101).
+    """Ingest external material as a captured, unpromoted Episode (v5.6.2 folio 116).
 
     Apps never supply source or taint labels: the node assigns them.
     """
@@ -1078,7 +1094,7 @@ class EpisodeIngestResponse(_StrictModel):
 
 
 class PromotionProposalRequest(_StrictModel):
-    """Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469)."""
+    """Request a SPINE promotion; commit is never exposed to apps (v5.6.2 folios 102 and 522)."""
 
     source_revision_digest: DigestStr
     target_object_id: IdentStr
@@ -1100,7 +1116,7 @@ class PromotionProposalResponse(_StrictModel):
 
 
 class SpineRevisionView(_StrictModel):
-    """Read view of one immutable SPINE revision and its derived status (spec pp.85-86)."""
+    """Read view of one immutable SPINE revision and its derived status (v5.6.2 folios 100 and 101)."""
 
     revision_digest: DigestStr
     object_id: IdentStr
@@ -1209,7 +1225,7 @@ class BomDraftRequest(_StrictModel):
 
 
 class BomResponse(_StrictModel):
-    """Immutable SPINE-BOM read model (spec pp.224, 416)."""
+    """Immutable SPINE-BOM read model (v5.6.2 folios 239 and 431)."""
 
     bom_revision_digest: DigestStr
     tenant: IdentStr
@@ -1271,7 +1287,7 @@ class SealedOpenResponse(_StrictModel):
 
 
 class BundleExportRequest(_StrictModel):
-    """Request active-state bundle export; always requires owner approval (spec p.370)."""
+    """Request active-state bundle export; always requires owner approval (CLI-017, v5.6.2 folio 385)."""
 
     target_delegate_key_id: DigestStr
     target_node_id: IdentStr
@@ -1559,6 +1575,15 @@ class NodeBackend(Protocol):
         caller: CallerAuth,
         operation_id: str,
         body: ReconcileRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse | Awaitable[OperationResponse]: ...
+
+    def redeliver_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+        body: RedeliverRequest,
         *,
         idempotency_key: str,
     ) -> OperationResponse | Awaitable[OperationResponse]: ...
@@ -2079,6 +2104,27 @@ def create_agent_api_router(backend: NodeBackend) -> APIRouter:
             idempotency_key=idempotency_key,
         )
 
+    @router.post(
+        "/operations/{operation_id}/redeliver",
+        operation_id="redeliver_operation",
+        response_model=OperationResponse,
+        responses=common_write_errors,
+        openapi_extra={"x-wwaa-capability": "draft"},
+    )
+    async def redeliver_operation(
+        operation_id: IdentStr,
+        body: RedeliverRequest,
+        caller: CallerAuth = Depends(draft_auth),
+        idempotency_key: str = Depends(_require_idempotency_key),
+    ) -> OperationResponse:
+        return await _invoke(
+            backend.redeliver_operation,
+            caller,
+            operation_id,
+            body,
+            idempotency_key=idempotency_key,
+        )
+
     @router.get(
         "/approvals/{approval_request_digest}",
         operation_id="get_approval",
@@ -2361,7 +2407,11 @@ def create_agent_api_app(backend: NodeBackend | None = None) -> FastAPI:
         version="1.0.0",
         description=(
             "Domain-agnostic Local Agent API v1: the sole bridge between untrusted "
-            "application code and an owner's protocol node."
+            "application code and an owner's protocol node. Requests are closed: the node "
+            "refuses a member it does not define. Responses and events are open: a client "
+            "ignores a member it does not know, passes on an event kind it does not know, "
+            "and refuses a body that names an entry in critical_extensions that it does not "
+            "implement. An unknown decision, stage or action stops the client."
         ),
         docs_url=None,
         redoc_url=None,
@@ -2526,6 +2576,7 @@ def export_openapi_schema() -> dict[str, Any]:
     app = create_agent_api_app()
     schema = app.openapi()
     schema["x-wwaa-capabilities"] = list(CAPABILITIES)
+    schema["info"]["x-specification-edition"] = SPECIFICATION_EDITION
 
     components = schema.setdefault("components", {})
     components["securitySchemes"] = {

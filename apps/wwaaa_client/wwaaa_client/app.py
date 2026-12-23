@@ -146,7 +146,7 @@ def _install_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(DraftStatusUnknown)
     async def draft_status_unknown(request: Request, exc: DraftStatusUnknown) -> HTMLResponse:
-        # The read timed out. The node may still be finishing the block.
+        # The node may still finish the write, so no page says that it failed.
         return render_page(
             request,
             "status_unknown.html",

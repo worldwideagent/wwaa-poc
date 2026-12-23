@@ -22,7 +22,10 @@ def item_for(disposition="PENDING", *, recovery=None, op=A, generation=1, princi
     recovery = recovery or ("UNRESOLVED" if pending else "OK")
     released = disposition in ("FENCED_UNUSED", "EFFECT_REVERSED") and recovery == "OK"
     history = []
-    scope = {"principal_scope": principal, "owner_set_digest": "owners", "slice_id": "line-1"}
+    scope = {
+        "principal_scope": principal, "owner_set_digest": "owners", "slice_id": "line-1",
+        "quote_digest": "quote", "term_cid": "terms",
+    }
     states = ["EFFECT_FINAL", disposition] if disposition == "EFFECT_REVERSED" else [disposition]
     for version, state in enumerate(states, start=0 if pending else 1):
         history.append({
@@ -42,6 +45,10 @@ def item_for(disposition="PENDING", *, recovery=None, op=A, generation=1, princi
                     "role": role,
                     "action_intent_digest": DIGEST,
                     "disposition": state,
+                    "owner_operation_id": f"{role}:{op}",
+                    "effect_refs": [f"{role}:1"] if state.startswith("EFFECT") else [],
+                    "evidence_digests": ["evidence"],
+                    "child_refs": [],
                     "signature": "opaque",
                 }
                 for role in ("ORDER", "INVENTORY", "PAYMENT")

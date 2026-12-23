@@ -4,7 +4,7 @@ This is a local demonstration that must not be used to protect anything of value
 
 ## Standalone checkout
 
-Run the [v5.6 checkout](docs/design/CHECKOUT-5.6.md) on a single-user machine.
+Run the [standalone checkout](docs/design/CHECKOUT-5.6.md) on a single-user machine.
 Keep both listeners on loopback. Anyone able to operate the host UI can act on
 the test account. The UI service holds the local bearer grant. Treat the grant,
 journal, writer witness and exported operation history as private demo data.

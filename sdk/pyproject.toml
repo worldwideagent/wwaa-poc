@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wwaa-app-sdk"
-version = "0.1.0"
-description = "Local Agent API v1 SDK and WWAA v5.6 checkout adapter for PoC applications"
+version = "0.2.0"
+description = "Local Agent API v1 SDK and WWAP-COMMERCE-CLOSE/1.0 checkout adapter for PoC applications"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 dependencies = [

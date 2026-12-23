@@ -466,6 +466,8 @@
         "docs/design/ACT1-MOBILE.md",
         "docs/design/DELIVERY.md",
         "tools/docs_check.py",
+        "tools/ci/pins.json",
+        "tools/ci/spec-index.json",
         "tests/docs/",
         "mk/DOCS.mk"
       ],

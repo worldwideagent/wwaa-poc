@@ -1,12 +1,20 @@
 # Architecture
 
-Current page references use the [WWAA v5.6 edition](docs/design/MIGRATION-5.6.md). The Compose deployment applies the separation described by CLI-001 and CLI-003 on p.381. Its control flow and container arrangement are local choices.
+Page references use the folios of the [current v5.6.2 edition](docs/design/MIGRATION-5.6.md). The Compose deployment applies the separation described by CLI-001 and CLI-003 on p.381. Its control flow and container arrangement are local choices.
 
 ## WWAA v5.6 checkout
 
-[Booking recovery](docs/design/CHECKOUT-5.6.md) adds a separate, opt-in loopback adapter. The host UI calls `sdk/wwaa_app_sdk/closure.py`. The service in `protocol/wwaa_services/agent_node/close_service.py` checks its fixture grant and delegates to `protocol/wwaa_services/agent_node/commerce_close.py`. The latter serializes the choice, reservation, order, inventory and accounting in SQLite. This service uses its own test database and a separate writer witness. The existing Local Agent API v1 snapshot stays unchanged.
+[Booking recovery](docs/design/CHECKOUT-5.6.md) adds a separate, opt-in loopback adapter. The host UI calls `sdk/wwaa_app_sdk/closure.py`. The service in `protocol/wwaa_services/agent_node/close_service.py` checks its fixture grant and delegates to `protocol/wwaa_services/agent_node/commerce_close.py`. The latter serializes the choice, reservation, order, inventory and accounting in SQLite. This service uses its own test database and a separate writer witness. The Local Agent API v1 does not contain these routes.
 
-The existing node also suppresses implicit re-dispatch for `QUOTE_ACCEPT` and `PAY_HOLD` reconciliation. Other message types retain their earlier delivery behavior.
+The existing node treats status and execution as separate requests for every action. Reconciliation asks the ledger or the peer what happened and sends nothing. An operation without a clear answer stays `UNKNOWN` and keeps its reservation. A second delivery needs its own request, `POST /agent/v1/operations/{operation_id}/redeliver`, with the original intent digest and `confirm_execute: true`. The node then looks up the outcome again, checks that the authority still holds and sends the stored signed bytes once.
+
+## What an application sees
+
+The SDK separates three results of a write. A typed error means the node answered and refused. `NodeUnreachable` means nothing was sent. `OutcomeUnknown` means the request may have arrived and the answer is missing or unusable. The application then checks the original operation. It does not send a new proposal. A repeat of the same request uses the same idempotency key.
+
+An event cursor moves only after the application has handled the event. `EventPoller.handle_page` offers a failing event again and sets it aside after ten attempts, with a log entry, so later events still arrive. While the node is busy or out of reach, the event also gets at least two minutes, so a restart of the node costs no event. `AgentClient.read_events` reads the whole feed in pages and reports whether it reached the end.
+
+Requests are closed and responses are open. The node refuses a request member that it does not define. The SDK ignores a response member that it does not know, passes on an unknown event kind and refuses a response that names a critical extension. An unknown decision, stage or action stops the call. The generated `SPECIFICATION_EDITION` names the edition behind the citations in the API models.
 
 The checkout trust boundary ends at one local writer. It signs order, inventory and payment records with the same disposable Ed25519 key. A second SQLite file detects a stale main journal while the writer witness remains current. The checkout has no path to the Compose validator set, balances, Nomad importer or public SDK broker.
 

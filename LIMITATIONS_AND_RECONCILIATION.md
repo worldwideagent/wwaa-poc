@@ -4,7 +4,7 @@
 
 OpenStay is a local proof of concept from the publisher of the WWAA specification. It is not a reference implementation of WWAA, and it has no affiliation with Airbnb, Mozilla or NIST. It is not production-ready, has not been audited, and makes no quantum-safe claim. It must not be used to protect anything of value.
 
-The [v5.6 checkout demo](docs/design/CHECKOUT-5.6.md) models a single choice and one authority for all three roles. It uses a disposable Ed25519 test key stored in its own database, outside the Compose signer. It cannot provide independent multi-owner guarantees, production key isolation, offline rights or funded recovery on a decaying asset. The existing Compose applications use their original ledger and signature profiles. The [migration notes](docs/design/MIGRATION-5.6.md) identify the v5.6 draft and public SDK used for comparison. The checkout has no supported cross-client import or external payment adapter.
+The [v5.6 checkout demo](docs/design/CHECKOUT-5.6.md) models a single choice and one authority for all three roles. It uses a disposable Ed25519 test key stored in its own database, outside the Compose signer. It cannot provide independent multi-owner guarantees, production key isolation, offline rights or funded recovery on a decaying asset. The existing Compose applications use their original ledger and signature profiles. The [migration notes](docs/design/MIGRATION-5.6.md) identify the v5.6.2 edition and public SDK used for comparison. The checkout has no supported cross-client import or external payment adapter.
 
 KNC here is a non-redeemable fixture credit with no value. The lock, sensors, physical access, organisational boundaries, and multi-party setting are local simulations. No real payment rail, identity system or multi-machine deployment is included. The optional local model profile requires a separately installed model.
 
@@ -14,9 +14,9 @@ The later scenarios cover one licensed procedure, one disputed stay transferred 
 
 ## Departures from the brief and the specification
 
-The table compares the original Compose brief with the current v5.6 draft. Page numbers here refer to v5.6. The linked project decisions retain the earlier v5.3 page numbers and rationale. In particular, the treatment of decaying balances changed between editions.
+The table compares the original Compose brief with the current v5.6.2 draft. Page numbers here are its folios, which it took over from v5.6. The linked project decisions retain the earlier v5.3 page numbers and rationale. In particular, the treatment of decaying balances changed between editions.
 
-| Original brief | WWAA v5.6 | Compose implementation | Historical decision |
+| Original brief | WWAA v5.6.2 | Compose implementation | Historical decision |
 |---|---|---|---|
 | SLH-DSA-128s/128f and FrodoKEM | Fresh stateless authority uses SLH-DSA-SHAKE-256s by default with a 256f option (pp.457, 481–482). Session protection is separate (p.459) | The category-1 signatures and sealed box use the original fixture suites. Container HTTP is plaintext | POC-DEC-01, POC-DEC-02, POC-DEC-26 |
 | A “PQ blockchain” with validators | Chapter 11 uses ordinary SQL and makes public chains optional (p.170). A checkpoint example appears on p.517 | SQLite double-entry journal (`protocol/wwaa_ledger/`), keyless sequencer, and three local SLH-DSA-SHAKE-128s validators providing two-of-three issuer finality exist and run in the compose stack; Act 1 runs end to end on the stack, and the M1 gate remains open | POC-DEC-04 |

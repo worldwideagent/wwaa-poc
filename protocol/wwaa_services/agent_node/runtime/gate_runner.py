@@ -12,15 +12,17 @@ Implements control flow steps 1-4 of ``docs/design/PLAN.md`` and Ruling 9:
 4. On ``ALLOW``: advance the operation state machine, reserve budget (for
    spending actions), send canonical signed-context bytes to the isolated
    signer ONCE, build the signed ``wwap.envelope``, dispatch it (to the peer's
-   border or to the ledger), and handle ``drop_ack_once`` -> ``UNKNOWN`` +
-   non-redispatching ``reconcile``.
+   border or to the ledger), and handle ``drop_ack_once`` -> ``UNKNOWN``.
+5. ``reconcile_operation`` only reads the recorded outcome. It never sends the
+   request. ``redeliver_operation`` sends the stored signed bytes again after an
+   explicit request, and that copy may be the first one to execute.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -39,7 +41,7 @@ from wwaa_core.canonical import dumps, format_index, parse_amount
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, HASH_SUITE, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
 from wwaa_core.mandates.models import AccountStateSnapshot, SignedMandate
-from wwaa_core.mandates.verify import asset_limits_map
+from wwaa_core.mandates.verify import asset_limits_map, verify_mandate_chain
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.wwap import (
     LookupAnswer,
@@ -77,6 +79,7 @@ from wwaa_services.agent_node.api_contract import (
     PinnedTermsResponse,
     ReceiptSummary,
     ReconcileRequest,
+    RedeliverRequest,
     TermsDraftRequest,
     TermsFeeLineView,
     TermsHoldLineView,
@@ -99,6 +102,41 @@ _DIGEST_RE = re.compile(DIGEST_PATTERN)
 
 if TYPE_CHECKING:
     from wwaa_services.agent_node.runtime.engine import AgentNodeEngine
+
+_RESOLVED_STAGES = frozenset({Stage.CONFIRMED.value, Stage.SETTLED.value, Stage.DENIED.value})
+
+
+def _redelivery_refused(
+    operation_id: str, detail: str, *, reasons: Sequence[ReasonCode] = ()
+) -> ApiProblemError:
+    return ApiProblemError.from_api_error(
+        ApiErrorCode.REVISION_CONFLICT, detail, reason_codes=reasons, operation_id=operation_id,
+    )
+
+
+def _peer_answer(peer: Any, operation_id: str) -> LookupAnswer:
+    """Classify a peer's answer about one operation. Only a confirmed effect is final."""
+    try:
+        found = peer.get_border_operation(operation_id)
+    except (ServiceClientError, httpx.HTTPError, OSError):
+        return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
+    if found.stage in {Stage.CONFIRMED, Stage.SETTLED}:
+        return LookupAnswer(verdict=LookupVerdict.FINAL, record={"stage": found.stage.value})
+    return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
+
+
+def _mandate_chain_for(row: dict[str, Any], by_digest: Mapping[str, dict[str, Any]]) -> tuple[SignedMandate, ...]:
+    """Return the root-to-leaf chain that ends at one stored mandate."""
+    chain: list[SignedMandate] = []
+    cur: dict[str, Any] | None = row
+    seen: set[str] = set()
+    while cur is not None and cur["mandate_digest"] not in seen:
+        seen.add(cur["mandate_digest"])
+        chain.append(SignedMandate(body=cur["body"], signature=cur["signature"]))
+        parent_d = cur.get("parent_digest")
+        cur = by_digest.get(parent_d) if parent_d else None
+    chain.reverse()
+    return tuple(chain)
 
 
 class GateRunner:
@@ -470,18 +508,6 @@ class GateRunner:
             return ()
         by_digest = {r["mandate_digest"]: r for r in rows}
 
-        def _chain_for(row: dict[str, Any]) -> tuple[SignedMandate, ...]:
-            chain: list[SignedMandate] = []
-            cur: dict[str, Any] | None = row
-            seen: set[str] = set()
-            while cur is not None and cur["mandate_digest"] not in seen:
-                seen.add(cur["mandate_digest"])
-                chain.append(SignedMandate(body=cur["body"], signature=cur["signature"]))
-                parent_d = cur.get("parent_digest")
-                cur = by_digest.get(parent_d) if parent_d else None
-            chain.reverse()
-            return tuple(chain)
-
         # Prefer a registered mandate granting both action_kind and recipient_authority_id.
         for row in reversed(rows):
             b = row["body"]
@@ -489,9 +515,9 @@ class GateRunner:
                 action_kind.value in b["allowed_actions"]
                 and recipient_authority_id in b["recipient_rules"]
             ):
-                return _chain_for(row)
+                return _mandate_chain_for(row, by_digest)
         # Fallback: latest registered active mandate so gate produces exact denial reasons.
-        return _chain_for(rows[-1])
+        return _mandate_chain_for(rows[-1], by_digest)
 
     def _build_proposed_effect(
         self,
@@ -1617,6 +1643,7 @@ class GateRunner:
         receipt_dict: dict[str, Any] | None,
         checkpoint_seq: str | None,
         ledger_epoch: int,
+        from_stage: Stage = Stage.UNKNOWN,
     ) -> None:
         op_id = op["operation_id"]
         op["stage"] = Stage.CONFIRMED.value
@@ -1626,7 +1653,7 @@ class GateRunner:
         op["reconciled"] = True
         self._engine.store.append_operation_history(
             operation_id=op_id,
-            from_stage=Stage.UNKNOWN.value,
+            from_stage=from_stage.value,
             to_stage=Stage.CONFIRMED.value,
             event_name=OpEvent.CONFIRM.value,
             epoch=ledger_epoch,
@@ -1669,9 +1696,10 @@ class GateRunner:
         *,
         reasons: list[ReasonCode],
         ledger_epoch: int,
+        from_stage: Stage = Stage.UNKNOWN,
     ) -> None:
         op_id = op["operation_id"]
-        op_state = apply_event(Operation(operation_id=op_id, stage=Stage.UNKNOWN), OpEvent.DENY)
+        op_state = apply_event(Operation(operation_id=op_id, stage=from_stage), OpEvent.DENY)
         self._release_budget_reservation(op.get("budget_reservation"))
         op["stage"] = op_state.stage.value
         op["decision"] = Decision.DENY.value
@@ -1682,7 +1710,7 @@ class GateRunner:
         op["exposure"] = []
         self._engine.store.append_operation_history(
             operation_id=op_id,
-            from_stage=Stage.UNKNOWN.value,
+            from_stage=from_stage.value,
             to_stage=op_state.stage.value,
             event_name=OpEvent.DENY.value,
             epoch=ledger_epoch,
@@ -1698,7 +1726,10 @@ class GateRunner:
         *,
         idempotency_key: str,
     ) -> OperationResponse:
-        """Reconcile an ``UNKNOWN`` operation via ``wwaa_core.wwap.reconcile`` with 0 signer calls."""
+        """Ask the ledger or the peer for the recorded outcome of an ``UNKNOWN`` operation.
+
+        This is a status query. It never signs and never sends the request again.
+        """
         body_digest = digest_text(
             digest(tag_for("draft_intent"), dumps({"op": operation_id, "body": body.model_dump(mode="json")}))
         )
@@ -1709,160 +1740,225 @@ class GateRunner:
         op = self._engine.store.get_operation(operation_id)
         if op is None:
             raise ApiProblemError.not_found(f"operation {operation_id} not found")
-
-        if op["stage"] in {Stage.CONFIRMED.value, Stage.SETTLED.value, Stage.DENIED.value}:
-            resp = self._op_row_to_response(op)
-            self._engine.store.save_idempotency(
-                "reconcile_operation", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
-            )
-            return resp
-
-        if op["stage"] != Stage.UNKNOWN.value:
+        if op["stage"] == Stage.UNKNOWN.value:
+            self._apply_recorded_outcome(op, self._engine.status.current_ledger_epoch(allow_cached=True))
+        elif op["stage"] not in _RESOLVED_STAGES:
             return self._op_row_to_response(op)
-
-        ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
-        target_kind = op.get("target_kind")
-        # A purchase status query must never initiate, or retry, an execution.
-        # Other legacy message types keep their original delivery behavior.
-        purchase = op.get("action_kind") in {ActionKind.PAY_HOLD.value, ActionKind.QUOTE_ACCEPT.value}
-        saved_env = None if purchase else op.get("dispatched_envelope")
-        op_state = Operation(operation_id=operation_id, stage=Stage.UNKNOWN)
-
-        if target_kind == "ledger":
-            ledger_accepted_pending = False
-
-            def _lookup_ledger(oid: str) -> LookupAnswer:
-                nonlocal ledger_accepted_pending
-                try:
-                    st_obj = self._engine.ledger.get_ledger_operation(
-                        oid,
-                        account_id=self._engine.account_id,
-                    )
-                except (LedgerClientError, httpx.HTTPError, OSError):
-                    return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
-                if st_obj.status == "FINAL":
-                    return LookupAnswer(
-                        verdict=LookupVerdict.FINAL,
-                        record={
-                            "receipt": st_obj.receipt,
-                            "checkpoint_seq": st_obj.checkpoint_seq,
-                        },
-                    )
-                if st_obj.status == "REJECTED":
-                    return LookupAnswer(
-                        verdict=LookupVerdict.REJECTION,
-                        record={"reason_codes": [r.value for r in st_obj.reason_codes]},
-                    )
-                if st_obj.status == "ACCEPTED":
-                    ledger_accepted_pending = True
-                return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
-
-            rec_res = wwap_reconcile(op_state, _lookup_ledger)
-            if rec_res.outcome is ReconcileOutcome.CONFIRMED and rec_res.effect is not None:
-                self._apply_ledger_reconcile_final(
-                    op,
-                    receipt_dict=rec_res.effect.get("receipt"),
-                    checkpoint_seq=rec_res.effect.get("checkpoint_seq"),
-                    ledger_epoch=ledger_epoch,
-                )
-            elif rec_res.outcome is ReconcileOutcome.DENIED:
-                raw_codes = (rec_res.effect or {}).get("reason_codes") or []
-                self._apply_ledger_reconcile_rejected(
-                    op,
-                    reasons=[ReasonCode(c) for c in raw_codes],
-                    ledger_epoch=ledger_epoch,
-                )
-            elif (
-                rec_res.outcome is ReconcileOutcome.REDISPATCH
-                and operation_id != self._engine.store.get_meta("transferred_operation")
-                and not ledger_accepted_pending
-                and saved_env is not None
-            ):
-                # Effect absent on ledger -> re-send ALREADY-SIGNED envelope ONCE (0 signer calls).
-                try:
-                    res = self._engine.ledger.submit_ledger_op(
-                        LedgerOpRequest(
-                            operation_id=operation_id,
-                            envelope=saved_env,
-                            await_finality=True,
-                            wait_ms=self._engine.config.ledger_wait_ms,
-                        ),
-                        idempotency_key=f"idem-{operation_id[:64]}",
-                    )
-                    if res.status == "FINAL":
-                        self._apply_ledger_reconcile_final(
-                            op,
-                            receipt_dict=res.receipt,
-                            checkpoint_seq=res.checkpoint_seq,
-                            ledger_epoch=ledger_epoch,
-                        )
-                    elif res.status == "REJECTED":
-                        self._apply_ledger_reconcile_rejected(
-                            op,
-                            reasons=list(res.reason_codes),
-                            ledger_epoch=ledger_epoch,
-                        )
-                except (LedgerClientError, httpx.HTTPError, OSError) as exc:
-                    logging.getLogger(__name__).debug("reconcile ledger redispatch failed: %s", exc)
-        else:
-            peer = self._engine.peer_client_for(str(op.get("target_endpoint") or ""))
-            if peer is not None:
-                def _lookup_peer(oid: str) -> LookupAnswer:
-                    try:
-                        st_b = peer.get_border_operation(oid)
-                    except (ServiceClientError, httpx.HTTPError, OSError):
-                        return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
-                    if st_b.stage in {Stage.CONFIRMED, Stage.SETTLED}:
-                        return LookupAnswer(
-                            verdict=LookupVerdict.FINAL,
-                            record={"stage": st_b.stage.value},
-                        )
-                    return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
-
-                rec_peer = wwap_reconcile(op_state, _lookup_peer)
-                confirmed_on_peer = rec_peer.outcome is ReconcileOutcome.CONFIRMED
-
-                if rec_peer.outcome is ReconcileOutcome.REDISPATCH and isinstance(saved_env, dict):
-                    # Admission of a nonce precedes application of the effect.
-                    # A replay requires a separate final operation observation.
-                    try:
-                        if target_kind == "border_interest":
-                            b_resp = peer.post_route_interest(saved_env)
-                        elif target_kind == "border_quotes":
-                            b_resp = peer.post_quotes(saved_env)
-                        elif target_kind == "border_spine":
-                            b_resp = peer.post_spine_episode(saved_env)
-                        else:
-                            b_resp = peer.post_consultations(saved_env)
-                        confirmed_on_peer = bool(b_resp.accepted)
-                    except ServiceClientError as exc:
-                        if ReasonCode.NONCE_REPLAY in exc.reason_codes:
-                            confirmed_on_peer = _lookup_peer(operation_id).verdict is LookupVerdict.FINAL
-                    except (httpx.HTTPError, OSError):
-                        confirmed_on_peer = False
-
-                if confirmed_on_peer:
-                    op["stage"] = Stage.CONFIRMED.value
-                    op["decision"] = Decision.ALLOW.value
-                    op["sub_state"] = None
-                    op["reason_codes"] = []
-                    op["reconciled"] = True
-                    self._engine.store.append_operation_history(
-                        operation_id=operation_id,
-                        from_stage=Stage.UNKNOWN.value,
-                        to_stage=Stage.CONFIRMED.value,
-                        event_name=OpEvent.CONFIRM.value,
-                        epoch=ledger_epoch,
-                    )
-                    self._engine.store.save_operation(op)
-                    self._run_peer_post_confirm_hooks(op, ledger_epoch)
-                    self._emit_reconciled_operation_event(op)
 
         resp = self._op_row_to_response(op)
         self._engine.store.save_idempotency(
             "reconcile_operation", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
         )
         return resp
+
+    def redeliver_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+        body: RedeliverRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse:
+        """Send the stored signed bytes of an ``UNKNOWN`` operation again, under the same operation id.
+
+        The first copy may never have arrived, so this call can be the first
+        execution. It therefore needs the original intent digest, an explicit
+        confirmation and authority that is still current. A refusal sends
+        nothing and leaves the operation ``UNKNOWN``.
+        """
+        body_digest = digest_text(
+            digest(tag_for("draft_intent"), dumps({"op": operation_id, "body": body.model_dump(mode="json")}))
+        )
+        cached = self._engine.check_idempotency("redeliver_operation", idempotency_key, body_digest)
+        if cached is not None:
+            return OperationResponse.model_validate(cached)
+
+        op = self._engine.store.get_operation(operation_id)
+        if op is None:
+            raise ApiProblemError.not_found(f"operation {operation_id} not found")
+        if op["action_intent_digest"] != body.intent_digest:
+            raise _redelivery_refused(
+                operation_id, "intent_digest is not the intent of this operation. Read the operation and try again."
+            )
+        if op["stage"] not in _RESOLVED_STAGES:
+            self._require_redeliverable(op)
+            ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+            still_running = self._apply_recorded_outcome(op, ledger_epoch)
+            if op["stage"] == Stage.UNKNOWN.value and not still_running:
+                self._require_current_authority(op)
+                self._send_again(op, ledger_epoch)
+
+        resp = self._op_row_to_response(op)
+        self._engine.store.save_idempotency(
+            "redeliver_operation", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
+        )
+        return resp
+
+    def _require_redeliverable(self, op: dict[str, Any]) -> None:
+        op_id = op["operation_id"]
+        if op["stage"] != Stage.UNKNOWN.value:
+            raise _redelivery_refused(
+                op_id, f"stage is {op['stage']}. Only an operation with an UNKNOWN outcome can be sent again."
+            )
+        if op_id == self._engine.store.get_meta("transferred_operation"):
+            raise _redelivery_refused(
+                op_id, "this payment was sent by the node it was transferred from. Reconcile it instead."
+            )
+        # A settlement from the evidence of both parties has an envelope without a signature.
+        envelope = op.get("dispatched_envelope")
+        if not isinstance(envelope, dict) or not envelope.get("att"):
+            raise _redelivery_refused(op_id, "this node holds no signed bytes for the operation. Reconcile it instead.")
+
+    def _require_current_authority(self, op: dict[str, Any]) -> None:
+        """Refuse unless the authority that signed the stored bytes still holds."""
+        op_id = op["operation_id"]
+        ctx = op["dispatched_envelope"]["att"][0]["ctx"]
+        account_state, watermark, ledger_epoch, _domain = self._engine.status.get_gate_context()
+        if (
+            account_state is None
+            or watermark is None
+            or not 0 <= ledger_epoch - watermark.observed_epoch <= watermark.max_status_age
+        ):
+            raise ApiProblemError.from_api_error(
+                ApiErrorCode.VERIFICATION_UNAVAILABLE,
+                "account status is not current, so nothing was sent. Try again when the ledger can be reached.",
+                reason_codes=(ReasonCode.STATUS_WATERMARK_STALE,),
+                operation_id=op_id,
+            )
+        reasons: list[ReasonCode] = []
+        if ledger_epoch >= int(ctx["validity_and_fence"]["expires_at"]):
+            reasons.append(ReasonCode.VALIDITY_EXPIRED)
+        if ctx["policy_epoch"] != account_state.policy_state["policy_epoch"]:
+            reasons.append(ReasonCode.POLICY_EPOCH_SUPERSEDED)
+        fence = account_state.active_writer_fence
+        if fence is not None and self._engine.store.get_meta("writer_fence") != fence:
+            reasons.append(ReasonCode.WRITER_FENCED)
+        rows = self._engine.store.list_mandates(active_only=True, registered_only=True)
+        by_digest = {r["mandate_digest"]: r for r in rows}
+        mandate = by_digest.get(str(ctx["mandate_digest"]))
+        if mandate is None:
+            reasons.append(ReasonCode.MANDATE_EXPIRED)
+        else:
+            checked = verify_mandate_chain(
+                _mandate_chain_for(mandate, by_digest), account_state, ledger_epoch=ledger_epoch,
+            )
+            reasons.extend(r for r in checked.reason_codes if r not in reasons)
+        if reasons:
+            raise _redelivery_refused(
+                op_id, "the authority behind this operation has ended. Nothing was sent.", reasons=reasons,
+            )
+
+    def _send_again(self, op: dict[str, Any], ledger_epoch: int) -> None:
+        """Send the stored bytes once and apply the answer. No clear answer leaves the row ``UNKNOWN``."""
+        op_id = op["operation_id"]
+        target_kind = str(op["target_kind"])
+        # The row remains UNKNOWN while the bytes are out, so a crash here loses nothing.
+        attempt = self._advance(
+            Operation(operation_id=op_id, stage=Stage.UNKNOWN), OpEvent.REDISPATCH, ledger_epoch
+        )
+        try:
+            answer = self._send_envelope(
+                op_id=op_id,
+                signed_env=op["dispatched_envelope"],
+                target_kind=target_kind,
+                target_account_id=str(op.get("target_endpoint") or ""),
+            )
+        except (httpx.HTTPError, LedgerClientError, ServiceClientError, OSError) as exc:
+            logging.getLogger(__name__).warning("redelivery of %s has no clear answer: %s", op_id, exc)
+            self._advance(attempt, OpEvent.LOSE_ACK, ledger_epoch)
+            # A peer refuses a nonce it has already seen, whether or not it applied the effect.
+            if ReasonCode.NONCE_REPLAY in getattr(exc, "reason_codes", ()):
+                self._apply_recorded_outcome(op, ledger_epoch)
+            return
+
+        if target_kind != "ledger":
+            if answer is not None and bool(answer.accepted):
+                self._apply_peer_confirmed(op, ledger_epoch=ledger_epoch, from_stage=attempt.stage)
+                return
+        elif answer is not None and answer.status == "FINAL":
+            self._apply_ledger_reconcile_final(
+                op,
+                receipt_dict=answer.receipt,
+                checkpoint_seq=answer.checkpoint_seq,
+                ledger_epoch=ledger_epoch,
+                from_stage=attempt.stage,
+            )
+            return
+        elif answer is not None and answer.status == "REJECTED":
+            self._apply_ledger_reconcile_rejected(
+                op, reasons=list(answer.reason_codes), ledger_epoch=ledger_epoch, from_stage=attempt.stage,
+            )
+            return
+        self._advance(attempt, OpEvent.LOSE_ACK, ledger_epoch)
+
+    def _apply_recorded_outcome(self, op: dict[str, Any], ledger_epoch: int) -> bool:
+        """Look up an ``UNKNOWN`` operation and apply a final answer to ``op``. Send nothing.
+
+        Return True when the ledger has accepted the operation but not finalised it.
+        """
+        op_state = Operation(operation_id=op["operation_id"], stage=Stage.UNKNOWN)
+        if op.get("target_kind") != "ledger":
+            peer = self._engine.peer_client_for(str(op.get("target_endpoint") or ""))
+            if peer is not None:
+                found = wwap_reconcile(op_state, lambda oid: _peer_answer(peer, oid))
+                if found.outcome is ReconcileOutcome.CONFIRMED:
+                    self._apply_peer_confirmed(op, ledger_epoch=ledger_epoch)
+            return False
+
+        accepted = False
+
+        def _lookup_ledger(oid: str) -> LookupAnswer:
+            nonlocal accepted
+            try:
+                status = self._engine.ledger.get_ledger_operation(oid, account_id=self._engine.account_id)
+            except (LedgerClientError, httpx.HTTPError, OSError):
+                return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
+            if status.status == "FINAL":
+                return LookupAnswer(
+                    verdict=LookupVerdict.FINAL,
+                    record={"receipt": status.receipt, "checkpoint_seq": status.checkpoint_seq},
+                )
+            if status.status == "REJECTED":
+                return LookupAnswer(
+                    verdict=LookupVerdict.REJECTION,
+                    record={"reason_codes": [r.value for r in status.reason_codes]},
+                )
+            accepted = status.status == "ACCEPTED"
+            return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
+
+        found = wwap_reconcile(op_state, _lookup_ledger)
+        if found.outcome is ReconcileOutcome.CONFIRMED and found.effect is not None:
+            self._apply_ledger_reconcile_final(
+                op,
+                receipt_dict=found.effect.get("receipt"),
+                checkpoint_seq=found.effect.get("checkpoint_seq"),
+                ledger_epoch=ledger_epoch,
+            )
+        elif found.outcome is ReconcileOutcome.DENIED:
+            raw_codes = (found.effect or {}).get("reason_codes") or []
+            self._apply_ledger_reconcile_rejected(
+                op, reasons=[ReasonCode(c) for c in raw_codes], ledger_epoch=ledger_epoch,
+            )
+        return accepted
+
+    def _apply_peer_confirmed(
+        self, op: dict[str, Any], *, ledger_epoch: int, from_stage: Stage = Stage.UNKNOWN
+    ) -> None:
+        op["stage"] = Stage.CONFIRMED.value
+        op["decision"] = Decision.ALLOW.value
+        op["sub_state"] = None
+        op["reason_codes"] = []
+        op["reconciled"] = True
+        self._engine.store.append_operation_history(
+            operation_id=op["operation_id"],
+            from_stage=from_stage.value,
+            to_stage=Stage.CONFIRMED.value,
+            event_name=OpEvent.CONFIRM.value,
+            epoch=ledger_epoch,
+        )
+        self._engine.store.save_operation(op)
+        self._run_peer_post_confirm_hooks(op, ledger_epoch)
+        self._emit_reconciled_operation_event(op)
 
     def list_operations(
         self,
@@ -1906,6 +2002,40 @@ class GateRunner:
         target_kind: str,
         ledger_epoch: int,
     ) -> Any:
+        # A registration for the ledger is also a PUBLISH. It is not an offer for other nodes.
+        if body.action_kind is ActionKind.PUBLISH and target_kind != "ledger":
+            self._engine.store.set_meta(
+                "latest_signed_advert_envelope",
+                dumps(signed_env).decode("utf-8"),
+            )
+        elif body.action_kind is ActionKind.QUOTE_OFFER and signed_env.get("type") == "commerce.quote":
+            q_payload = signed_env["payload"]
+            q_digest = digest_text(record_digest("commerce.quote", q_payload))
+            self._engine.store.save_quote(
+                quote_digest=q_digest,
+                term_cid=q_payload["term_cid"],
+                issuer_account_id=self._engine.account_id,
+                quote_payload=q_payload,
+                episode_digest=q_digest,
+                epoch=ledger_epoch,
+            )
+
+        return self._send_envelope(
+            op_id=op_id,
+            signed_env=signed_env,
+            target_kind=target_kind,
+            target_account_id=body.recipient_authority_id,
+        )
+
+    def _send_envelope(
+        self,
+        *,
+        op_id: str,
+        signed_env: dict[str, Any],
+        target_kind: str,
+        target_account_id: str,
+    ) -> Any:
+        """Send stored signed bytes to their one target. The first send and a redelivery share this path."""
         if target_kind == "ledger":
             if signed_env["type"] == "dispute.disposition":
                 prior = disputes.received(self._engine, signed_env["payload"])
@@ -1924,27 +2054,9 @@ class GateRunner:
                 idempotency_key=f"idem-{op_id[:64]}",
             )
 
-        if body.action_kind is ActionKind.PUBLISH:
-            self._engine.store.set_meta(
-                "latest_signed_advert_envelope",
-                dumps(signed_env).decode("utf-8"),
-            )
-        elif body.action_kind is ActionKind.QUOTE_OFFER and signed_env.get("type") == "commerce.quote":
-            q_payload = signed_env["payload"]
-            q_digest = digest_text(record_digest("commerce.quote", q_payload))
-            self._engine.store.save_quote(
-                quote_digest=q_digest,
-                term_cid=q_payload["term_cid"],
-                issuer_account_id=self._engine.account_id,
-                quote_payload=q_payload,
-                episode_digest=q_digest,
-                epoch=ledger_epoch,
-            )
-
-        peer = self._engine.peer_client_for(body.recipient_authority_id)
+        peer = self._engine.peer_client_for(target_account_id)
         if peer is None:
             return None
-
         if target_kind == "border_interest":
             resp = peer.post_route_interest(signed_env)
             if resp.reply_envelope is not None:
@@ -1956,6 +2068,8 @@ class GateRunner:
             return resp
         if target_kind == "border_quotes":
             return peer.post_quotes(signed_env)
+        if target_kind == "border_spine":
+            return peer.post_spine_episode(signed_env)
         return peer.post_consultations(signed_env)
 
     def _extract_ledger_receipts(self, ledger_resp: Any) -> list[dict[str, Any]]:

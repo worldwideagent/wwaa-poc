@@ -26,6 +26,9 @@
   {% if principal and principal.budget is none %}
     <p class="nm-alert">No mandate or budget reported by the node</p>
   {% endif %}
+  {% for notice in notices %}
+    <p class="nm-alert nm-alert-warn" role="status">{{ notice }}</p>
+  {% endfor %}
 
   <main class="nm-main" role="main">
     {% block content %}{% endblock %}

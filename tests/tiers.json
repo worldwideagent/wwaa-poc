@@ -89,7 +89,7 @@
       "slow_total_seconds": 1.09
     },
     "0S": {
-      "collected_count": 145,
+      "collected_count": 239,
       "container_count": 2,
       "counts_by_file": {
         "tests/protocol/api_contract/test_openapi_contract.py": 9,
@@ -106,6 +106,11 @@
         "tests/sdk/test_act1_roundtrip.py": 5,
         "tests/sdk/test_boundaries_and_snapshot.py": 7,
         "tests/sdk/test_errors_and_poller.py": 15,
+        "tests/sdk/test_fix_event_cursor.py": 24,
+        "tests/sdk/test_fix_open_responses.py": 12,
+        "tests/sdk/test_fix_read_events.py": 6,
+        "tests/sdk/test_fix_supplied_client.py": 11,
+        "tests/sdk/test_fix_unclear_outcomes.py": 41,
         "tests/sdk/test_round10_fresh_stub.py": 16,
         "tests/sdk/test_round6_events_and_raw.py": 4,
         "tests/sdk/test_round7_stub.py": 5,
@@ -148,7 +153,7 @@
       "slow_total_seconds": 7.3
     },
     "A1": {
-      "collected_count": 169,
+      "collected_count": 201,
       "container_count": 1,
       "fast_total_seconds": 5.87,
       "measured_total_seconds": 14.42,
@@ -255,7 +260,7 @@
       "slow_total_seconds": 8.55
     },
     "A2": {
-      "collected_count": 193,
+      "collected_count": 201,
       "container_count": 1,
       "fast_total_seconds": 4.32,
       "measured_total_seconds": 24.48,
@@ -316,7 +321,7 @@
       "slow_total_seconds": 20.16
     },
     "A3": {
-      "collected_count": 172,
+      "collected_count": 178,
       "container_count": 1,
       "fast_total_seconds": 11.67,
       "measured_total_seconds": 33.09,
@@ -449,7 +454,7 @@
       "slow_total_seconds": 21.42
     },
     "A4": {
-      "collected_count": 131,
+      "collected_count": 136,
       "container_count": 1,
       "fast_total_seconds": 1.76,
       "measured_total_seconds": 5.81,
@@ -561,7 +566,7 @@
       "slow_total_seconds": 9.41
     },
     "CLOSE": {
-      "collected_count": 23,
+      "collected_count": 35,
       "container_count": 1,
       "fast_total_seconds": 0.78,
       "measured_total_seconds": 0.78,
@@ -704,7 +709,7 @@
       "slow_total_seconds": 12.67
     },
     "DEMO": {
-      "collected_count": 10,
+      "collected_count": 12,
       "container_count": 1,
       "fast_total_seconds": 0.19,
       "measured_total_seconds": 0.19,
@@ -713,7 +718,7 @@
       "slow_total_seconds": 0
     },
     "DOCS": {
-      "collected_count": 51,
+      "collected_count": 62,
       "container_count": 1,
       "fast_total_seconds": 0.08,
       "measured_total_seconds": 0.08,
@@ -1046,7 +1051,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 123,
+      "collected_count": 144,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,

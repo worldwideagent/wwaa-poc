@@ -315,7 +315,7 @@
       },
       "ApprovalHandoff": {
         "additionalProperties": false,
-        "description": "Hand-off link to the owner console for owner-only actions (spec p.368).",
+        "description": "Hand-off link to the owner console for owner-only actions (CLI-011, v5.6.2 folio 383).",
         "properties": {
           "account_id": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
@@ -709,7 +709,7 @@
       },
       "BomResponse": {
         "additionalProperties": false,
-        "description": "Immutable SPINE-BOM read model (spec pp.224, 416).",
+        "description": "Immutable SPINE-BOM read model (v5.6.2 folios 239 and 431).",
         "properties": {
           "artifact": {
             "$ref": "#/components/schemas/BomArtifact"
@@ -983,7 +983,7 @@
       },
       "BudgetBreakdown": {
         "additionalProperties": false,
-        "description": "Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367, ruling 17).",
+        "description": "Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (CLI-007, v5.6.2 folio 382, ruling 17).",
         "properties": {
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
@@ -1077,7 +1077,7 @@
       },
       "BundleExportRequest": {
         "additionalProperties": false,
-        "description": "Request active-state bundle export; always requires owner approval (spec p.370).",
+        "description": "Request active-state bundle export; always requires owner approval (CLI-017, v5.6.2 folio 385).",
         "properties": {
           "target_delegate_key_id": {
             "pattern": "^s512:[0-9a-f]{128}$",
@@ -1258,7 +1258,7 @@
         "type": "object"
       },
       "Decision": {
-        "description": "Three-way result. Anything but ALLOW stops the operation (spec RGT-012, p.110).",
+        "description": "Three-way result. Anything but ALLOW stops the operation (RGT-012, v5.6.2 folio 125).",
         "enum": [
           "ALLOW",
           "DENY",
@@ -1478,7 +1478,7 @@
       },
       "DraftDecisionResponse": {
         "additionalProperties": false,
-        "description": "Evaluated gate outcome for a submitted DraftIntent (spec pp.110-111, 555).",
+        "description": "Evaluated gate outcome for a submitted DraftIntent (RGT-012, v5.6.2 folios 125 and 610).",
         "properties": {
           "action_intent_digest": {
             "anyOf": [
@@ -1596,7 +1596,7 @@
       },
       "DraftIntentRequest": {
         "additionalProperties": false,
-        "description": "Unsigned DraftIntent submitted by an app (spec p.555; node overwrites source digest).",
+        "description": "Unsigned DraftIntent submitted by an app (v5.6.2 folio 610; node overwrites source digest).",
         "properties": {
           "action_kind": {
             "$ref": "#/components/schemas/ActionKind"
@@ -1906,7 +1906,7 @@
       },
       "EpisodeIngestRequest": {
         "additionalProperties": false,
-        "description": "Ingest external material as a captured, unpromoted Episode (spec p.101).\n\nApps never supply source or taint labels: the node assigns them.",
+        "description": "Ingest external material as a captured, unpromoted Episode (v5.6.2 folio 116).\n\nApps never supply source or taint labels: the node assigns them.",
         "properties": {
           "app_schema_cid": {
             "pattern": "^s512:[0-9a-f]{128}$",
@@ -3054,7 +3054,7 @@
       },
       "MoneyAmount": {
         "additionalProperties": false,
-        "description": "Typed value with base-10 integer amount string and node display string (spec p.463, rule 15, ruling 17).",
+        "description": "Typed value with base-10 integer amount string and node display string (v5.6.2 folio 516, rule 15, ruling 17).",
         "properties": {
           "amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
@@ -3273,7 +3273,7 @@
       },
       "OperationResponse": {
         "additionalProperties": false,
-        "description": "Full read view of an operation, its stage, exposure and receipts (spec p.431).",
+        "description": "Full read view of an operation, its stage, exposure and receipts (FLW-011, v5.6.2 folio 446).",
         "properties": {
           "action_intent_digest": {
             "anyOf": [
@@ -3809,7 +3809,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "RFC 9457 problem+json error body carrying closed error codes (spec p.470).",
+        "description": "RFC 9457 problem+json error body carrying closed error codes (v5.6.2 folio 523).",
         "properties": {
           "code": {
             "enum": [
@@ -3909,7 +3909,7 @@
       },
       "PromotionProposalRequest": {
         "additionalProperties": false,
-        "description": "Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).",
+        "description": "Request a SPINE promotion; commit is never exposed to apps (v5.6.2 folios 102 and 522).",
         "properties": {
           "bom_revision_digest": {
             "anyOf": [
@@ -4034,7 +4034,7 @@
       },
       "ProtocolTermsInput": {
         "additionalProperties": false,
-        "description": "Closed economic terms evaluated by the gate and ledger (spec p.369).",
+        "description": "Closed economic terms evaluated by the gate and ledger (CLI-013, v5.6.2 folio 384).",
         "properties": {
           "asset_id": {
             "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
@@ -4418,7 +4418,7 @@
       },
       "ReceiptSummary": {
         "additionalProperties": false,
-        "description": "Finalised ledger receipt summary attached to an operation (spec p.463).",
+        "description": "Finalised ledger receipt summary attached to an operation (v5.6.2 folio 516).",
         "properties": {
           "accepted_contract_digest": {
             "pattern": "^s512:[0-9a-f]{128}$",
@@ -4474,7 +4474,7 @@
       },
       "ReconcileRequest": {
         "additionalProperties": false,
-        "description": "Optional note when requesting reconciliation of an UNKNOWN operation.",
+        "description": "Optional note when asking for the recorded outcome of an UNKNOWN operation.",
         "properties": {
           "note": {
             "anyOf": [
@@ -4490,6 +4490,28 @@
           }
         },
         "title": "ReconcileRequest",
+        "type": "object"
+      },
+      "RedeliverRequest": {
+        "additionalProperties": false,
+        "description": "Explicit request to send the stored signed bytes of an UNKNOWN operation again.\n\nThe first copy may never have arrived, so this can be the first execution.\n``intent_digest`` is the ``action_intent_digest`` of the operation.",
+        "properties": {
+          "confirm_execute": {
+            "const": true,
+            "title": "Confirm Execute",
+            "type": "boolean"
+          },
+          "intent_digest": {
+            "pattern": "^s512:[0-9a-f]{128}$",
+            "title": "Intent Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "intent_digest",
+          "confirm_execute"
+        ],
+        "title": "RedeliverRequest",
         "type": "object"
       },
       "RoyaltyPolicyResponse": {
@@ -4833,7 +4855,7 @@
       },
       "SpineRevisionView": {
         "additionalProperties": false,
-        "description": "Read view of one immutable SPINE revision and its derived status (spec pp.85-86).",
+        "description": "Read view of one immutable SPINE revision and its derived status (v5.6.2 folios 100 and 101).",
         "properties": {
           "author_principal": {
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
@@ -5539,9 +5561,10 @@
     }
   },
   "info": {
-    "description": "Domain-agnostic Local Agent API v1: the sole bridge between untrusted application code and an owner's protocol node.",
+    "description": "Domain-agnostic Local Agent API v1: the sole bridge between untrusted application code and an owner's protocol node. Requests are closed: the node refuses a member it does not define. Responses and events are open: a client ignores a member it does not know, passes on an event kind it does not know, and refuses a body that names an entry in critical_extensions that it does not implement. An unknown decision, stage or action stops the client.",
     "title": "WWAA PoC Local Agent API",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "x-specification-edition": "v5.6.2"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7541,6 +7564,159 @@
           }
         },
         "summary": "Reconcile Operation",
+        "x-wwaa-capability": "draft"
+      }
+    },
+    "/agent/v1/operations/{operation_id}/redeliver": {
+      "post": {
+        "operationId": "redeliver_operation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Caller-generated idempotency key required on every POST.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Caller-generated idempotency key required on every POST.",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeliverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Redeliver Operation",
         "x-wwaa-capability": "draft"
       }
     },

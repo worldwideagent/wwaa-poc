@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import threading
 from collections.abc import Callable
 from typing import TypeVar
 
 import httpx
+from pydantic import ValidationError
 from wwaa_app_sdk import (
     ActionKind,
     ActionLimitView,
@@ -28,6 +30,8 @@ from wwaa_app_sdk import (
     DraftIntentRequest,
     DraftProposedParams,
     EventPoller,
+    NodeUnreachable,
+    OutcomeUnknown,
     ProtocolTermsInput,
     TermsDraftRequest,
 )
@@ -129,6 +133,21 @@ class SdkNomadPort:
         self._poll_task: asyncio.Task[None] | None = None
         self._offers: dict[str, OfferView] = {}
         self._receipt_final_seen = False
+        self._history_cut_short = False
+
+    @property
+    def notices(self) -> list[str]:
+        """What the owner should know about events this app did not read or did not answer."""
+        found = []
+        if self._poller.parked:
+            names = ", ".join(sorted({item.event.kind for item in self._poller.parked}))
+            found.append(
+                f"Requests from your node without an answer: {len(self._poller.parked)} ({names}). "
+                "Restart Nomad to try again."
+            )
+        if self._history_cut_short:
+            found.append("Your node holds more events than Nomad reads. The newest ones are not shown.")
+        return found
 
     @property
     def polling(self) -> bool:
@@ -154,6 +173,17 @@ class SdkNomadPort:
     def _call(self, operation: str, call: Callable[[], T]) -> T:
         try:
             return call()
+        except NodeUnreachable as exc:
+            raise NodeConnectionError(
+                f"Not sent: Nomad could not reach the node for {operation}. Nothing was changed."
+            ) from exc
+        except OutcomeUnknown as exc:
+            raise NodeConnectionError(
+                f"The node gave no clear answer to {operation}. It may have been carried out. "
+                "Check the trip timeline before you do it again."
+            ) from exc
+        except ValidationError as exc:
+            raise NodeConnectionError(f"The node returned data that Nomad cannot read during {operation}.") from exc
         except AgentApiError as exc:
             if exc.status_code in {401, 403}:
                 message = (
@@ -175,16 +205,26 @@ class SdkNomadPort:
                 await asyncio.sleep(0.05)
             except NodeConnectionError:
                 await asyncio.sleep(1)
+            except Exception:
+                # A failing event is tried again. The loop must outlive it.
+                logging.getLogger(__name__).exception("event polling failed")
+                await asyncio.sleep(1)
 
     def poll_pending_events(self) -> None:
-        """Poll one page and answer safe request events with unsigned drafts."""
+        """Poll one page and answer safe request events with unsigned drafts.
+
+        An event that cannot be answered comes first in the next poll, and is
+        set aside after repeated failures. ``event_id`` is the idempotency key,
+        so a second answer to the same event has no further effect.
+        """
         with self._poll_lock:
-            page = self._call("event polling", self._poller.poll_once)
-        for event in page.events:
-            if event.kind == "receipt.final":
-                self._receipt_final_seen = True
-            if event.kind.startswith("request."):
-                self._answer_request(event)
+            self._call("event polling", lambda: self._poller.handle_page(self._handle_event))
+
+    def _handle_event(self, event: AgentEvent) -> None:
+        if event.kind == "receipt.final":
+            self._receipt_final_seen = True
+        if event.kind.startswith("request."):
+            self._answer_request(event)
 
     def _answer_request(self, event: AgentEvent) -> None:
         # Payment and acceptance always require a deliberate form submission.
@@ -433,17 +473,15 @@ class SdkNomadPort:
         )
         return operation_view(response)
 
-    def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage:
-        page = self._call(
-            "event feed",
-            lambda: self._client.get_events(cursor=cursor, wait_ms=0, limit=limit),
-        )
-        if any(item.kind == "receipt.final" for item in page.events):
+    def get_events(self, *, cursor: str | None = None) -> EventFeedPage:
+        """Read every event after ``cursor``. ``has_more`` is True when reading stopped early."""
+        history = self._call("event feed", lambda: self._client.read_events(cursor=cursor))
+        if any(item.kind == "receipt.final" for item in history.events):
             self._receipt_final_seen = True
         return EventFeedPage(
-            events=[event_view(item) for item in page.events],
-            next_cursor=page.next_cursor,
-            has_more=page.has_more,
+            events=[event_view(item) for item in history.events],
+            next_cursor=history.next_cursor or "0",
+            has_more=not history.complete,
             stream_complete=self._receipt_final_seen,
         )
 
@@ -509,11 +547,9 @@ class SdkNomadPort:
         return bom_view(response)
 
     def _all_events(self) -> list[AgentEvent]:
-        page = self._call(
-            "event history",
-            lambda: self._client.get_events(cursor=None, wait_ms=0, limit=50),
-        )
-        return list(page.events)
+        history = self._call("event history", self._client.read_events)
+        self._history_cut_short = not history.complete
+        return history.events
 
     def _event_amount(self, event: AgentEvent, index: int, field: str) -> AmountView | None:
         """Read one event display twin and preserve its exact response pointer."""

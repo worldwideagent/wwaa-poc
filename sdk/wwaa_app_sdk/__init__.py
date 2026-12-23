@@ -12,14 +12,16 @@ from pathlib import Path
 from typing import Any
 
 from wwaa_app_sdk.api import OPERATIONS, GeneratedApi
-from wwaa_app_sdk.client import AgentClient
+from wwaa_app_sdk.client import AgentClient, EventHistory
 from wwaa_app_sdk.errors import (
     ERROR_CLASS_BY_CODE,
     AgentApiError,
     CapabilityMissingError,
     IdempotencyKeyReusedError,
+    NodeUnreachable,
     NotFoundError,
     NotImplementedApiError,
+    OutcomeUnknown,
     ProposalTooLargeError,
     QuotaLimitError,
     RevisionConflictError,
@@ -31,6 +33,7 @@ from wwaa_app_sdk.errors import (
 )
 from wwaa_app_sdk.models import (
     CAPABILITIES,
+    SPECIFICATION_EDITION,
     ActionKind,
     ActionLimitView,
     AgentEvent,
@@ -95,6 +98,7 @@ from wwaa_app_sdk.models import (
     ReasonCode,
     ReceiptSummary,
     ReconcileRequest,
+    RedeliverRequest,
     RoyaltyPolicyResponse,
     RoyaltySplitWeight,
     SealedCreateRequest,
@@ -114,7 +118,7 @@ from wwaa_app_sdk.models import (
     TermsRightsDependency,
     TermsRightsDependencyView,
 )
-from wwaa_app_sdk.poller import EventKind, EventPoller
+from wwaa_app_sdk.poller import EventKind, EventPoller, ParkedEvent
 
 OPENAPI_SNAPSHOT_PATH = (
     Path(__file__).resolve().parent / "openapi" / "local_agent_api.v1.openapi.json"
@@ -170,6 +174,7 @@ __all__ = [
     "EpisodeIngestRequest",
     "EpisodeIngestResponse",
     "EventFeedResponse",
+    "EventHistory",
     "EventKind",
     "EventPoller",
     "EventVerification",
@@ -186,12 +191,15 @@ __all__ = [
     "MandateSummary",
     "MetaResponse",
     "MoneyAmount",
+    "NodeUnreachable",
     "NotFoundError",
     "NotImplementedApiError",
     "OPENAPI_SNAPSHOT_PATH",
     "OPERATIONS",
     "OperationResponse",
     "OperationsListResponse",
+    "OutcomeUnknown",
+    "ParkedEvent",
     "PeerEntry",
     "PeersResponse",
     "PinnedProtocolTermsView",
@@ -206,9 +214,11 @@ __all__ = [
     "ReasonCode",
     "ReceiptSummary",
     "ReconcileRequest",
+    "RedeliverRequest",
     "RevisionConflictError",
     "RoyaltyPolicyResponse",
     "RoyaltySplitWeight",
+    "SPECIFICATION_EDITION",
     "SchemaInvalidError",
     "SealedCreateRequest",
     "SealedCreateResponse",

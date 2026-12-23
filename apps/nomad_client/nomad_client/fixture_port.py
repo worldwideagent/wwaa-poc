@@ -1277,11 +1277,11 @@ class InMemoryNomadPort:
             return existing
         raise KeyError(f"unknown operation {operation_id}")
 
-    def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage:
+    def get_events(self, *, cursor: str | None = None) -> EventFeedPage:
         after_seq = 0
         if cursor and cursor.isdigit():
             after_seq = int(cursor)
-        filtered = [ev for ev in self._events if ev.seq > after_seq][:limit]
+        filtered = [ev for ev in self._events if ev.seq > after_seq]
         next_cursor = str(self._events[-1].seq) if self._events else "0"
         stream_complete = (
             self._stay is not None

@@ -13,7 +13,7 @@ dependencies = [
   "jinja2==3.1.6",
   "python-multipart==0.0.36",
   "uvicorn==0.58.0",
-  "wwaa-app-sdk==0.1.0",
+  "wwaa-app-sdk==0.2.0",
 ]
 
 [tool.setuptools.packages.find]

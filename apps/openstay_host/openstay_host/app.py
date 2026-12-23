@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
-from wwaa_app_sdk.closure import ClosureClient
+from wwaa_app_sdk.closure import ClosureClient, ClosureRefused
 
 from .fixture import InMemoryHostDataPort
 from .ids import operation_key
@@ -340,13 +340,16 @@ def create_app(
             return render(request, "_mutation.html", values)
         return render(request, "stays.html", values)
 
-    def error_page(request: Request, status_code: int, detail: object) -> Response:
+    def error_page(
+        request: Request, status_code: int, detail: object, *, heading: str = "Request refused"
+    ) -> Response:
         fragment = request.headers.get("hx-request") == "true"
         return render(
             request,
             "request_error.html",
             {
                 "layout": "_bare.html" if fragment else "base.html",
+                "heading": heading,
                 "detail": _detail_text(detail),
                 "back_href": _back_href(request.url.path),
                 "active_nav": None,
@@ -399,7 +402,8 @@ def create_app(
                 return render(
                     request, "closure.html", {"error": True, "active_nav": "stays"}, status_code=503
                 )
-            return render(request, "closure.html", {"timeline": timeline, "active_nav": "stays"})
+            context = {"timeline": timeline, "request_id": operation_key(), "active_nav": "stays"}
+            return render(request, "closure.html", context)
 
         @app.get("/stays/closure/{op}/evidence")
         async def export_evidence(op: str) -> Response:
@@ -424,12 +428,14 @@ def create_app(
             action = _form_text(data, "action")
             try:
                 if action == "PREPARE":
+                    # The page carries the identifier, so sending the same page again is a replay.
+                    request_id = _optional_form_text(data, "request_id", maximum=128)
                     op = _optional_form_text(data, "operation_id", maximum=32)
                     target = _form_text(data, "target")
                     if op is None:
                         if target != "A" or "previous_generation" in data or "confirm_need" in data:
                             raise HTTPException(422, "Invalid initial reservation")
-                        await run_in_threadpool(closure.prepare, target)
+                        await run_in_threadpool(closure.prepare, target, request_id=request_id)
                     else:
                         generation = _form_text(data, "previous_generation", maximum=19)
                         if (
@@ -441,13 +447,29 @@ def create_app(
                         ):
                             raise HTTPException(422, "Confirm the current stay before reserving a replacement")
                         await run_in_threadpool(
-                            closure.prepare, target, op, previous_generation=int(generation), confirm_need=True
+                            closure.prepare, target, op, previous_generation=int(generation),
+                            confirm_need=True, request_id=request_id,
                         )
                 else:
                     op = _form_text(data, "operation_id", maximum=32)
                     await run_in_threadpool(closure.submit, op, action, _form_text(data, "digest"))
-            except (httpx.HTTPError, ValueError) as exc:
-                raise HTTPException(409, "Check the original operation before any new request") from exc
+            except ClosureRefused as exc:
+                reason = exc.detail or f"HTTP {exc.status_code}"
+                raise HTTPException(
+                    409, f"The owner refused: {reason}. Check the original operation before any new request"
+                ) from exc
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                return error_page(
+                    request, 503, "The owner cannot be reached. Nothing was changed", heading="Not sent"
+                )
+            except (httpx.HTTPError, ValueError):
+                return error_page(
+                    request,
+                    409,
+                    "The owner gave no clear answer, so the request may have been carried out. "
+                    "Check the original operation before any new request",
+                    heading="Outcome unknown",
+                )
             return RedirectResponse("/stays/closure", status_code=303)
 
     @app.get("/", include_in_schema=False)

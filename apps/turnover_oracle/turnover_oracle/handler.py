@@ -16,6 +16,8 @@ Neither workflow ever hashes, signs, canonicalises, or touches money maths.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from dataclasses import dataclass
 from threading import Lock
 
@@ -43,6 +45,24 @@ from turnover_oracle.predicate import (
     UnsignedPredicateResult,
     evaluate_turnover_predicate,
 )
+
+_log = logging.getLogger(__name__)
+
+# The same event is tried this often before the loop goes on without it.
+_MAX_ATTEMPTS = 10
+# While the node is busy or out of reach, the event gets at least this long.
+_PATIENCE_SECONDS = 120.0
+
+
+def _is_temporary(error: Exception) -> bool:
+    # The idempotency key makes it safe to repeat an answer with an unknown outcome.
+    return isinstance(error, NodePortError) and (
+        error.retryable or error.code == "OUTCOME_UNKNOWN" or (error.status_code or 0) >= 500
+    )
+
+
+def _reason(error: Exception) -> str:
+    return error.message if isinstance(error, NodePortError) else f"Unexpected {type(error).__name__}."
 
 
 @dataclass(frozen=True)
@@ -198,6 +218,7 @@ class ConsultationHandlerLoop:
         self._handled: list[HandledConsultation] = []
         self._last_error: str | None = None
         self._poll_lock = Lock()
+        self._failing: tuple[str, int, float] = ("", 0, 0.0)
 
     @property
     def cursor(self) -> str | None:
@@ -307,11 +328,36 @@ class ConsultationHandlerLoop:
         self._last_error = None
         results: list[HandledConsultation] = []
         for event in batch.events:
-            if event.kind != "request.evaluation":
-                continue
-            results.append(self.handle_event(event))
+            if event.kind == "request.evaluation":
+                results.append(self._handle_or_park(event))
+            # An event that failed is not passed, so the next poll starts with it.
+            self._cursor = str(event.seq)
         self._cursor = batch.next_cursor
         return results
+
+    def _handle_or_park(self, event: AgentEvent) -> HandledConsultation:
+        """Handle one event, and give up on it after repeated failures so that later ones are answered."""
+        try:
+            return self.handle_event(event)
+        except Exception as exc:
+            now = time.monotonic()
+            event_id, failures, since = self._failing
+            if event_id != event.event_id:
+                failures, since = 0, now
+            failures += 1
+            self._failing = (event.event_id, failures, since)
+            if failures < _MAX_ATTEMPTS or (_is_temporary(exc) and now - since < _PATIENCE_SECONDS):
+                raise
+            _log.warning("evaluation request %s was not answered after %d attempts", event.event_id, failures)
+            record = HandledConsultation(
+                event_id=event.event_id,
+                request_operation_id=event.operation_id,
+                predicate_result=None,
+                submission=None,
+                error=f"Not answered after {failures} attempts. {_reason(exc)}",
+            )
+            self._handled.append(record)
+            return record
 
     async def run_forever(
         self,
@@ -324,8 +370,11 @@ class ConsultationHandlerLoop:
         while stop_event is None or not stop_event.is_set():
             try:
                 await asyncio.to_thread(self.process_once, wait_seconds=poll_wait_seconds)
-            except NodePortError as exc:
-                self._last_error = exc.message
+            except Exception as exc:
+                # The failed event comes first in the next poll. The loop must outlive it.
+                if not isinstance(exc, NodePortError):
+                    _log.exception("event polling failed")
+                self._last_error = _reason(exc)
             if stop_event is not None:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=poll_interval_seconds)

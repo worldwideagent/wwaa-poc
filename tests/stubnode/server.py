@@ -1260,6 +1260,9 @@ class StubNode:
         if op == "reconcile_operation":
             return self._handle_reconcile(params["operation_id"], raw_path, json_hdr)
 
+        if op == "redeliver_operation":
+            return self._handle_redeliver(params["operation_id"], body, raw_path, json_hdr)
+
         if op == "get_approval":
             found = self._approvals.get(params["approval_request_digest"])
             if found is None:
@@ -3117,6 +3120,25 @@ class StubNode:
                 self._pay_operation_ids[term_cid] = operation_id
                 self._notify_provider_holds_open(term_cid)
         return 200, copy.deepcopy(op_rec), json_hdr
+
+    def _handle_redeliver(
+        self,
+        operation_id: str,
+        body: dict[str, Any],
+        raw_path: str,
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        op_rec = self._operations.get(operation_id)
+        if op_rec is not None and body["intent_digest"] != op_rec["action_intent_digest"]:
+            return self._problem(
+                status=409,
+                code="REVISION_CONFLICT",
+                detail="intent_digest is not the intent of this operation",
+                operation_id=operation_id,
+                instance=raw_path,
+            )
+        # The stub always applied the first copy, so the second one finds its recorded effect.
+        return self._handle_reconcile(operation_id, raw_path, json_hdr)
 
     @staticmethod
     def _draft_decision_from_op(op_rec: dict[str, Any]) -> dict[str, Any]:

@@ -1,5 +1,6 @@
 """AgentClient-backed HostDataPort with lifecycle-managed EventPoller ingestion."""
 
+import logging
 import os
 from collections.abc import Callable
 from dataclasses import replace
@@ -21,6 +22,7 @@ from wwaa_app_sdk import (
     EventPoller,
     MandateRequestInput,
     MandateSummary,
+    NodeUnreachable,
     PrincipalResponse,
     PromotionProposalRequest,
     ProtocolTermsInput,
@@ -28,6 +30,7 @@ from wwaa_app_sdk import (
     TermsDraftRequest,
     TermsHoldLine,
 )
+from wwaa_app_sdk import OutcomeUnknown as SdkOutcomeUnknown
 
 from .models import (
     POSTING_FIELDS,
@@ -109,7 +112,7 @@ class NodeAdapterError(Exception):
 
 
 class OutcomeUnknown(Exception):
-    """A write timed out. The node may still complete the operation."""
+    """A write may have reached the node and has no usable answer. The node may still complete it."""
 
     def __init__(self) -> None:
         super().__init__("Outcome unknown: check the operation")
@@ -255,6 +258,13 @@ class SdkHostDataPort:
     def _call(self, call: Callable[[], _Result]) -> _Result:
         try:
             result = call()
+        except SdkOutcomeUnknown as exc:
+            self._record_error(None)
+            raise OutcomeUnknown() from exc
+        except NodeUnreachable as exc:
+            message = f"Not sent: no connection to the node at {self.node_url}. Nothing was changed."
+            self._record_error(message)
+            raise NodeAdapterError(message) from exc
         except AgentApiError as exc:
             if 400 <= exc.status_code < 500:
                 self._record_error(exc.detail)
@@ -264,12 +274,9 @@ class SdkHostDataPort:
             )
             self._record_error(message)
             raise NodeAdapterError(message, status_code=exc.status_code) from exc
-        except httpx.ReadTimeout as exc:
-            message = f"Node unreachable at {self.node_url}. Check the node connection, then retry."
-            self._record_error(message)
-            raise NodeAdapterError(message) from exc
         except httpx.HTTPError as exc:
-            message = f"Node unreachable at {self.node_url}. Check the node connection, then retry."
+            # Only reads get here. The SDK reports a failed write as not sent or as unknown.
+            message = f"Node unreachable at {self.node_url}. Check the node connection, then reload."
             self._record_error(message)
             raise NodeAdapterError(message) from exc
         except ValidationError as exc:
@@ -283,7 +290,7 @@ class SdkHostDataPort:
         """Run one ledger-bound call on the long-timeout client."""
         try:
             result = call()
-        except httpx.ReadTimeout as exc:
+        except SdkOutcomeUnknown as exc:
             self._record_error(None)
             raise OutcomeUnknown() from exc
         self._record_error(None)
@@ -294,20 +301,26 @@ class SdkHostDataPort:
         if self.is_polling:
             return
         self._stop.clear()
-        try:
-            self._connect_and_poll()
-        except NodeAdapterError:
-            pass
+        self._poll_and_survive()
         self._thread = Thread(target=self._run, name="openstay-host-events", daemon=True)
         self._thread.start()
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            try:
-                self._connect_and_poll()
-            except NodeAdapterError:
-                pass
-            self._stop.wait(0.05)
+            self._stop.wait(0.05 if self._poll_and_survive() else 1.0)
+
+    def _poll_and_survive(self) -> bool:
+        """Poll once. The page would show old data for good if a failure ended the worker."""
+        try:
+            self._connect_and_poll()
+        except (NodeAdapterError, OutcomeUnknown):
+            return False
+        except Exception:
+            if not self._stop.is_set():
+                self._record_error("The host page could not process the node's events. It tries again.")
+                logging.getLogger(__name__).exception("event polling failed")
+            return False
+        return True
 
     def _connect_and_poll(self) -> None:
         if self._node_id is None:

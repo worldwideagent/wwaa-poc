@@ -335,3 +335,13 @@ The addition is strictly **additive**. The ledger journal computes the figure; t
 ### 16a. Bond lien released on the hold read
 
 `LedgerHoldResponse` (`GET /ledger/v1/holds/{hold_id}`) gains optional `bond_lien_released` (`AmountStr | None`, default null). It is the amount of the payee's bond lien released when this hold reached a terminal state (`HOLD_SETTLE`, `HOLD_RELEASE` or the time-limit default), as the ledger journal computed it (`wwaa_ledger` `HoldResult.bond_release`). It is null while the hold is open or when the hold carried no lien. A payload that omits the field still validates. The model stays strict (`extra=forbid`).
+
+---
+
+## 17. Status and redelivery are separate requests
+
+`POST /agent/v1/operations/{operation_id}/reconcile` only asks the effect owner what happened. It sends no stored message, for any action kind. The result stays `UNKNOWN` when there is no clear answer.
+
+`POST /agent/v1/operations/{operation_id}/redeliver` is new. The body is `RedeliverRequest`: `intent_digest` (the `action_intent_digest` of the operation) and `confirm_execute: true`. The node looks up the outcome first. It sends the stored signed bytes once, under the same operation ID, only if the operation is still `UNKNOWN` and its authority is still current. This can be the first execution. A refusal sends nothing.
+
+The OpenAPI document names its specification edition in `info.x-specification-edition`.

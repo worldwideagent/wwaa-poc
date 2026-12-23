@@ -14,7 +14,7 @@ Set up Python 3.12 once from the repository root.
 
 ```sh
 python3.12 -m venv .venv/checkout
-.venv/checkout/bin/python -m pip install fastapi==0.168.1 uvicorn==0.58.0 httpx==0.29.0 pydantic==2.14.4 jinja2==3.1.6 python-multipart==0.0.36 'cryptography>=45,<47' rfc8785==0.1.4 pytest 'jsonschema>=4.18'
+.venv/checkout/bin/python -m pip install fastapi==0.168.1 uvicorn==0.58.0 httpx==0.29.0 pydantic==2.14.4 jinja2==3.1.6 python-multipart==0.0.36 'cryptography>=45,<47' rfc8785==0.1.4 pytest==9.2.0 'jsonschema>=4.18,<5'
 make checkout
 ```
 
@@ -38,12 +38,12 @@ The opt-in SDK extension uses `/agent/v1/commerce-close/1.0` with a single local
 | Request | Effect |
 | --- | --- |
 | GET base or GET `/{op}/status` | Inspect only. Pending observations grant no release. |
-| POST `/prepare` | Supply `target` and nullable `previous`. A successor must also present the current `previous_generation` and `confirm_need: true`. The owner checks closure and funding in the reservation transaction. |
+| POST `/prepare` | Supply `target`, nullable `previous` and a stored `request_id`. A successor must also present the current `previous_generation` and `confirm_need: true`. The owner checks closure and funding in the reservation transaction. The same request with the same ID returns the operation that the first one created. |
 | POST `/{op}/EXECUTE` | Supply the exact `intent_digest` and a stable `request_id`. Check expiry under the writer lock and apply at most once. |
 | POST `/{op}/CLOSE` | Supply the original digest and a separate request ID. Fence an unused operation or recover the actual effect. |
 | POST `/{op}/REVERSE` | Supply the original digest and a distinct remedy request ID. Compensate the known charge once under the pinned fee. |
 
-Each command ID is bound to its operation, action and original intent. Reusing it for a different command fails. A replay acknowledges the recorded decision version and returns the current history, including any later reversal. The owner commits the effect and a sealed record of the receipt inputs before signing the terminal reply. If delivery fails, status can reconstruct the same receipts from the committed decision without changing the journal.
+Each command ID is bound to its operation, action and original intent. Reusing it for a different command fails with HTTP 409. The refusal names the operation that stands in the way, if there is one. A replay acknowledges the recorded decision version and returns the current history, including any later reversal. The owner commits the effect and a sealed record of the receipt inputs before signing the terminal reply. If delivery fails, status can reconstruct the same receipts from the committed decision without changing the journal.
 
 The UI exports a JSON timeline with the original instruction, accounting and signed [owner receipts](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/conformance/receipts/receipt.schema.json). For this test adapter only, each detached signature is standard Base64 Ed25519 over the ASCII profile name, one zero byte and RFC 8785 JSON without the signature field. The fixture uses SHAKE256 with 48 output bytes for its local content digests. Trust the owner key independently. The key inside an export cannot establish its own authority.
 
@@ -58,6 +58,8 @@ make checkout-check WWAA_SPEC_DIR=../wwaa-spec/docs/v5.6
 
 The first command uses the existing offline protocol test image after `make setup`. To run directly in the Python environment use `PYTHONPATH=protocol .venv/checkout/bin/python -m pytest tests/protocol/commerce_close`. The optional schema check requires the [pinned v5.6 edition](MIGRATION-5.6.md#source-editions). It verifies the published file digest and validates each downloaded receipt locally. The schema checks structure. Signature and journal checks belong to the owner.
 
+The SDK client checks that one reply is consistent in itself. It refuses records for a different quote or different terms, open child operations, final records without evidence and effect references that do not match the outcome. It does not verify signatures or read the journal. Use it only with an owner that you trust.
+
 The first 16 tests mirror the chapter's case numbers. Additional regressions exercise interrupted delivery, command replay, delayed admission, stale replacement, conflicting evidence, missing history and late closure. The table distinguishes the supported local model from deployment work.
 
 | Cases | Exercised locally | Further evidence a deployment needs |
@@ -68,5 +70,5 @@ The first 16 tests mirror the chapter's case numbers. Additional regressions exe
 | CLS-T13–14 | Compare a read-only export with the live writer and quarantine a conflicting authenticated record | Portable writer transfer, evidence exchange and adjudication |
 | CLS-T15–16 | Unresolved exposure remains reserved, with a one-hour coverage breach that retains exposure and a suggested next check | Funded extensions, demurrage shares, liens, individual owner outages and automated review dispatch |
 
-The test fixture uses one principal, one SQLite writer, local wall-clock samples and attached rollback journals. It has no offline writers. A restored stale primary fails against the current writer file. Copying or reverting both stores falls outside that guarantee. The original Docker story does not expose these new owner endpoints. Its purchase reconciliation now checks the original operation without implicitly redispatching a payment hold or quote acceptance.
+The test fixture uses one principal, one SQLite writer, local wall-clock samples and attached rollback journals. It has no offline writers. A restored stale primary fails against the current writer file. Copying or reverting both stores falls outside that guarantee. The original Docker story does not expose these new owner endpoints. Its reconciliation checks the original operation and sends nothing.
 The local fixture assumes a trustworthy clock that never goes backwards across restarts. A read-only status response cannot durably latch an observed deadline. A clock reset can therefore make an expired pending instruction appear executable again. Disable automatic execution on hosts without time continuity and reconcile pending operations before resuming. A recorded late closure retains its review state.

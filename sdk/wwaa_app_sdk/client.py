@@ -2,21 +2,27 @@
 
 Wraps the generated ``GeneratedApi`` with bearer-token authentication,
 ``httpx.Client`` lifecycle management, typed problem+json error decoding, and
-an ``EventPoller`` helper. Performs no hashing, signing, canonicalisation, or
+an ``EventPoller`` helper.
+
+A failed read raises the ``httpx`` transport error. A failed write raises
+``NodeUnreachable`` when it was never sent, and ``OutcomeUnknown`` when it was
+sent and no usable answer came back. Performs no hashing, signing, canonicalisation, or
 arithmetic on amounts (boundary rule 4).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from types import TracebackType
-from typing import Literal
+from typing import Any, Literal, NamedTuple
 
 import httpx
 
-from wwaa_app_sdk.api import GeneratedApi
+from wwaa_app_sdk.api import OPERATIONS, GeneratedApi
 from wwaa_app_sdk.errors import error_from_response
 from wwaa_app_sdk.models import (
+    AgentEvent,
     AllocationResponse,
     ApprovalHandoff,
     AppSchemaRegisterRequest,
@@ -34,6 +40,7 @@ from wwaa_app_sdk.models import (
     EpisodeIngestRequest,
     EpisodeIngestResponse,
     EventFeedResponse,
+    EventKind,
     HealthResponse,
     HoldsResponse,
     MandateRequestInput,
@@ -47,6 +54,7 @@ from wwaa_app_sdk.models import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RedeliverRequest,
     RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
@@ -57,42 +65,63 @@ from wwaa_app_sdk.models import (
     Stage,
     TermsDraftRequest,
 )
-from wwaa_app_sdk.poller import EventKind, EventPoller
+from wwaa_app_sdk.poller import EventPoller
+
+_DEFAULT_TIMEOUT_SECONDS = 30.0
+_LARGEST_EVENT_PAGE = 200
+
+
+class EventHistory(NamedTuple):
+    """Events read in one pass. ``complete`` is False when more events remain after ``next_cursor``."""
+
+    events: list[AgentEvent]
+    next_cursor: str | None
+    complete: bool
 
 
 class AgentClient:
-    """Synchronous HTTP client for an owner's Local Agent API v1 listener."""
+    """Synchronous HTTP client for an owner's Local Agent API v1 listener.
+
+    ``http_client`` lets several users share connections. It is not changed and
+    not closed. The token goes only to ``base_url``, whatever address, headers,
+    credentials or redirect setting the supplied client has.
+    """
 
     def __init__(
         self,
         base_url: str,
         token: str,
         *,
-        timeout: float = 30.0,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
         transport: httpx.BaseTransport | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
         if not base_url or not base_url.strip():
             raise ValueError("base_url must be a non-empty URL")
+        address = httpx.URL(base_url.strip())
+        if address.scheme not in {"http", "https"} or not address.host:
+            raise ValueError("base_url must be a full address that starts with http:// or https://")
         if not token or not token.strip():
             raise ValueError("token must be a non-empty bearer token")
-        self._base_url = base_url.rstrip("/")
+        if http_client is not None and transport is not None:
+            raise ValueError("give either transport or http_client, not both")
+        self._base_url = base_url.strip().rstrip("/")
         self._owns_client = http_client is None
-        headers = {
-            "Authorization": f"Bearer {token.strip()}",
-            "Accept": "application/json, application/problem+json",
-        }
-        if http_client is not None:
-            self._http = http_client
-            self._http.headers.update(headers)
-        else:
-            self._http = httpx.Client(
-                base_url=self._base_url,
-                headers=headers,
-                timeout=timeout,
-                transport=transport,
-            )
-        self.api = GeneratedApi(self._http, error_from_response)
+        if http_client is None:
+            own_timeout = _DEFAULT_TIMEOUT_SECONDS if timeout is httpx.USE_CLIENT_DEFAULT else timeout
+            http_client = httpx.Client(timeout=own_timeout, transport=transport)
+        self._http = http_client
+        secret = token.strip()
+        self.api = GeneratedApi(
+            http_client,
+            partial(error_from_response, secret=secret),
+            base_url=self._base_url,
+            headers={
+                "Authorization": f"Bearer {secret}",
+                "Accept": "application/json, application/problem+json",
+            },
+            timeout=timeout,
+        )
 
     def __repr__(self) -> str:
         return f"AgentClient(base_url={self._base_url!r}, token='<redacted>')"
@@ -203,19 +232,7 @@ class AgentClient:
         parser is what refuses malformed, duplicate-key, or float-bearing
         AI-proposer payloads.
         """
-        if not isinstance(body, (bytes, bytearray)):
-            raise TypeError("body must be bytes")
-        response = self._http.post(
-            "/agent/v1/drafts",
-            content=bytes(body),
-            headers={
-                "Content-Type": "application/json",
-                "Idempotency-Key": idempotency_key,
-            },
-        )
-        if response.status_code not in (200, 202):
-            raise error_from_response(response)
-        return DraftDecisionResponse.model_validate(response.json())
+        return self.submit_raw_draft(body, idempotency_key=idempotency_key)
 
     def submit_raw_draft(
         self,
@@ -236,14 +253,16 @@ class AgentClient:
         headers = {"Content-Type": content_type}
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
-        response = self._http.post(
-            "/agent/v1/drafts",
-            content=bytes(body),
+        method, path, _capability = OPERATIONS["submit_draft"]
+        return self.api._send(
+            "submit_draft",
+            DraftDecisionResponse,
+            method,
+            path,
+            expected_statuses=(200, 202),
             headers=headers,
+            content=bytes(body),
         )
-        if response.status_code not in (200, 202):
-            raise error_from_response(response)
-        return DraftDecisionResponse.model_validate(response.json())
 
     def list_operations(
         self,
@@ -265,10 +284,39 @@ class AgentClient:
         idempotency_key: str,
         note: str | None = None,
     ) -> OperationResponse:
-        """Reconcile an ``UNKNOWN`` operation without re-dispatching it."""
+        """Ask the node for the recorded outcome of an ``UNKNOWN`` operation.
+
+        This is a status query. It never signs and never sends the request
+        again, so the operation stays ``UNKNOWN`` until an outcome is recorded.
+        """
         return self.api.reconcile_operation(
             operation_id,
             ReconcileRequest(note=note),
+            idempotency_key=idempotency_key,
+        )
+
+    def redeliver_operation(
+        self,
+        operation_id: str,
+        *,
+        intent_digest: str,
+        confirm_execute: bool,
+        idempotency_key: str,
+    ) -> OperationResponse:
+        """Send the stored signed bytes of an ``UNKNOWN`` operation again. This may be its first execution.
+
+        Call this only when the owner still wants the action. ``intent_digest``
+        is the ``action_intent_digest`` of the operation the owner looked at,
+        and ``confirm_execute`` must be True. The operation id does not change,
+        so a payment is applied once at most. The node refuses when the
+        authority behind the stored bytes has ended. Use a new
+        ``idempotency_key`` for each new attempt.
+        """
+        if confirm_execute is not True:
+            raise ValueError("confirm_execute must be True: this call may carry out the operation")
+        return self.api.redeliver_operation(
+            operation_id,
+            RedeliverRequest(intent_digest=intent_digest, confirm_execute=True),
             idempotency_key=idempotency_key,
         )
 
@@ -284,8 +332,33 @@ class AgentClient:
         limit: int = 50,
         kinds: list[EventKind] | None = None,
     ) -> EventFeedResponse:
-        """Long-poll the durable-cursor event feed."""
+        """Read one page of the durable-cursor event feed, waiting up to ``wait_ms`` for a first event."""
         return self.api.get_events(cursor=cursor, wait_ms=wait_ms, limit=limit, kinds=kinds)
+
+    def read_events(
+        self,
+        *,
+        cursor: str | None = None,
+        kinds: list[EventKind] | None = None,
+        max_events: int = 10_000,
+    ) -> EventHistory:
+        """Read every event after ``cursor`` that the node holds now, page by page.
+
+        Reading stops after ``max_events``. ``complete`` is then False, and the
+        caller must say so or go on from ``next_cursor``.
+        """
+        events: list[AgentEvent] = []
+        while len(events) < max_events:
+            size = min(_LARGEST_EVENT_PAGE, max_events - len(events))
+            page = self.get_events(cursor=cursor, limit=size, kinds=kinds)
+            events.extend(page.events)
+            moved = page.next_cursor != cursor
+            cursor = page.next_cursor
+            if not page.has_more:
+                return EventHistory(events, cursor, True)
+            if not moved:
+                break
+        return EventHistory(events, cursor, False)
 
     def ingest_episode(
         self,
@@ -415,4 +488,4 @@ class AgentClient:
         return self.api.get_allocation(allocation_digest)
 
 
-__all__ = ["AgentClient"]
+__all__ = ["AgentClient", "EventHistory"]

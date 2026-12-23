@@ -13,12 +13,35 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CAPABILITIES: tuple[str, ...] = ('read', 'draft', 'ingest', 'sealed.open')
+# The edition of the WWAA specification that this API follows in part. Not a conformance claim.
+SPECIFICATION_EDITION = 'v5.6.2'
 
 
 class _StrictSdkModel(BaseModel):
-    """Base for closed API models; rejects unexpected keys."""
+    """Base for request models; refuses members the node does not define."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class _ResponseSdkModel(BaseModel):
+    """Base for response models; ignores members that a newer node may add.
+
+    A member that must be understood is named in ``critical_extensions``. This
+    SDK implements none, so it refuses a response that names one.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_critical_extensions(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("critical_extensions"):
+            raise ValueError("unsupported critical extensions: %s" % (data["critical_extensions"],))
+        return data
+
+
+# Event kinds of this API version. ``AgentEvent.kind`` may also hold a newer one.
+EventKind = Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.acceptance', 'notice.dispute', 'operation.updated', 'approval.resolved', 'hold.updated', 'receipt.final', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
 
 
 class ActionKind(str, Enum):
@@ -43,7 +66,7 @@ class ActionKind(str, Enum):
 
 
 class Decision(str, Enum):
-    'Three-way result. Anything but ALLOW stops the operation (spec RGT-012, p.110).'
+    'Three-way result. Anything but ALLOW stops the operation (RGT-012, v5.6.2 folio 125).'
 
     ALLOW = 'ALLOW'
     DENY = 'DENY'
@@ -95,6 +118,16 @@ class ReasonCode(str, Enum):
     OPERATION_ID_MISMATCH = 'OPERATION_ID_MISMATCH'
     APPROVAL_CONSUMED = 'APPROVAL_CONSUMED'
 
+    @classmethod
+    def _missing_(cls, value: object) -> ReasonCode | None:
+        """Keep the text of a code that a newer node added."""
+        if not isinstance(value, str):
+            return None
+        member = str.__new__(cls, value)
+        member._name_ = value
+        member._value_ = value
+        return member
+
 
 class Stage(str, Enum):
     'Operation lifecycle stage. One spelling each (plan frozen names, C1 §9).'
@@ -126,7 +159,7 @@ class ActionLimitView(_StrictSdkModel):
     max_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class AllocationLeg(_StrictSdkModel):
+class AllocationLeg(_ResponseSdkModel):
     'One finalised payout leg per beneficiary as an integer micro-unit string.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -142,7 +175,7 @@ class AppSchemaRegisterRequest(_StrictSdkModel):
     schema_document: dict[str, Any]
 
 
-class AppSchemaRegisterResponse(_StrictSdkModel):
+class AppSchemaRegisterResponse(_ResponseSdkModel):
     'Canonical digest of a registered application schema.'
 
     app_schema_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -155,8 +188,14 @@ class AppTermsObject(_StrictSdkModel):
     body: dict[str, Any]
 
 
-class ApprovalHandoff(_StrictSdkModel):
-    'Hand-off link to the owner console for owner-only actions (spec p.368).'
+class AppTermsObjectRead(AppTermsObject, _ResponseSdkModel):
+    '``AppTermsObject`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+
+class ApprovalHandoff(_ResponseSdkModel):
+    'Hand-off link to the owner console for owner-only actions (CLI-011, v5.6.2 folio 383).'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     approval_request_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -174,7 +213,7 @@ class AssetLimitView(_StrictSdkModel):
     max_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class BalanceEntry(_StrictSdkModel):
+class BalanceEntry(_ResponseSdkModel):
     'One balance row as reported by the node (rule 15, ruling 17).'
 
     account_ref: str = Field(pattern='^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$')
@@ -197,6 +236,12 @@ class BomArtifact(_StrictSdkModel):
     revision_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
+class BomArtifactRead(BomArtifact, _ResponseSdkModel):
+    '``BomArtifact`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+
 class BomLimits(_StrictSdkModel):
     'Closure bounds declared on a SPINE-BOM manifest.'
 
@@ -204,6 +249,12 @@ class BomLimits(_StrictSdkModel):
     max_depth: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     max_edges: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     max_nodes: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
+
+
+class BomLimitsRead(BomLimits, _ResponseSdkModel):
+    '``BomLimits`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
 
 
 class BomRevisionRef(_StrictSdkModel):
@@ -214,12 +265,24 @@ class BomRevisionRef(_StrictSdkModel):
     revision_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
+class BomRevisionRefRead(BomRevisionRef, _ResponseSdkModel):
+    '``BomRevisionRef`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+
 class BomRights(_StrictSdkModel):
     'Rights metadata attached to one BOM dependency edge.'
 
     actions: list[ActionKind] = Field(default_factory=list)
     grant_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     license_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+
+
+class BomRightsRead(BomRights, _ResponseSdkModel):
+    '``BomRights`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
 
 
 class BomRoyalty(_StrictSdkModel):
@@ -229,6 +292,12 @@ class BomRoyalty(_StrictSdkModel):
     royalty_policy_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
+class BomRoyaltyRead(BomRoyalty, _ResponseSdkModel):
+    '``BomRoyalty`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+
 class BomUnknownDependency(_StrictSdkModel):
     'Unresolved dependency entry recorded in a SPINE-BOM manifest.'
 
@@ -236,8 +305,14 @@ class BomUnknownDependency(_StrictSdkModel):
     reason: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
-class BudgetBreakdown(_StrictSdkModel):
-    'Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (spec p.367, ruling 17).'
+class BomUnknownDependencyRead(BomUnknownDependency, _ResponseSdkModel):
+    '``BomUnknownDependency`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+
+
+class BudgetBreakdown(_ResponseSdkModel):
+    'Node-computed mandate budget breakdown; UNKNOWN exposure remains counted (CLI-007, v5.6.2 folio 382, ruling 17).'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     budget_authority_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -255,13 +330,13 @@ class BudgetBreakdown(_StrictSdkModel):
 
 
 class BundleExportRequest(_StrictSdkModel):
-    'Request active-state bundle export; always requires owner approval (spec p.370).'
+    'Request active-state bundle export; always requires owner approval (CLI-017, v5.6.2 folio 385).'
 
     target_delegate_key_id: str = Field(pattern='^s512:[0-9a-f]{128}$')
     target_node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
-class BundleImportReport(_StrictSdkModel):
+class BundleImportReport(_ResponseSdkModel):
     'Verification report comparing the node and independent verifier outputs.'
 
     items_verified: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -277,7 +352,7 @@ class BundleImportRequest(_StrictSdkModel):
     expected_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
-class DisputeNoticeProjection(_StrictSdkModel):
+class DisputeNoticeProjection(_ResponseSdkModel):
     'Structured dispute projection carried on ``notice.dispute`` events.'
 
     alleged_rule: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
@@ -315,7 +390,7 @@ class DisputeNoticeProjection(_StrictSdkModel):
         return data
 
 
-class EarningsPayeeTotal(_StrictSdkModel):
+class EarningsPayeeTotal(_ResponseSdkModel):
     'Cumulative settled-allocation credit for one payee and role.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -325,7 +400,7 @@ class EarningsPayeeTotal(_StrictSdkModel):
 
 
 class EpisodeIngestRequest(_StrictSdkModel):
-    'Ingest external material as a captured, unpromoted Episode (spec p.101).'
+    'Ingest external material as a captured, unpromoted Episode (v5.6.2 folio 116).'
 
     app_schema_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
     object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -335,7 +410,7 @@ class EpisodeIngestRequest(_StrictSdkModel):
     valid_to: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class EpisodeIngestResponse(_StrictSdkModel):
+class EpisodeIngestResponse(_ResponseSdkModel):
     'Captured Episode confirmation with node-assigned source label.'
 
     object_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -345,7 +420,7 @@ class EpisodeIngestResponse(_StrictSdkModel):
     status: Literal['CAPTURED'] = 'CAPTURED'
 
 
-class EventVerification(_StrictSdkModel):
+class EventVerification(_ResponseSdkModel):
     'Border verification metadata attached to each feed event.'
 
     checkpoint_seq: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -354,7 +429,7 @@ class EventVerification(_StrictSdkModel):
     verified: bool
 
 
-class FrozenSliceView(_StrictSdkModel):
+class FrozenSliceView(_ResponseSdkModel):
     'One provisionally frozen slice on an open hold.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -364,7 +439,7 @@ class FrozenSliceView(_StrictSdkModel):
     slice_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
-class HealthResponse(_StrictSdkModel):
+class HealthResponse(_ResponseSdkModel):
     'Node liveness and current watermark summary.'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -374,7 +449,7 @@ class HealthResponse(_StrictSdkModel):
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class HoldUpdatedPayload(_StrictSdkModel):
+class HoldUpdatedPayload(_ResponseSdkModel):
     'Payload of hold.updated. Each present amount requires its display twin.'
 
     bond_lien_released: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -412,7 +487,7 @@ class HoldUpdatedPayload(_StrictSdkModel):
         return data
 
 
-class MandateActionLimitView(_StrictSdkModel):
+class MandateActionLimitView(_ResponseSdkModel):
     'Response view of a mandate per-action spending cap with node-formatted display string.'
 
     action_kind: ActionKind
@@ -421,7 +496,7 @@ class MandateActionLimitView(_StrictSdkModel):
     max_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
 
 
-class MandateAssetLimitView(_StrictSdkModel):
+class MandateAssetLimitView(_ResponseSdkModel):
     'Response view of a mandate per-asset spending or fee cap with node-formatted display string.'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
@@ -429,7 +504,7 @@ class MandateAssetLimitView(_StrictSdkModel):
     max_amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
 
 
-class MetaResponse(_StrictSdkModel):
+class MetaResponse(_ResponseSdkModel):
     'API version, snapshot digest, closed action kinds and caller capabilities.'
 
     action_kinds: list[ActionKind]
@@ -438,8 +513,8 @@ class MetaResponse(_StrictSdkModel):
     openapi_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class MoneyAmount(_StrictSdkModel):
-    'Typed value with base-10 integer amount string and node display string (spec p.463, rule 15, ruling 17).'
+class MoneyAmount(_ResponseSdkModel):
+    'Typed value with base-10 integer amount string and node display string (v5.6.2 folio 516, rule 15, ruling 17).'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     amount_display: str = Field(pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
@@ -447,7 +522,7 @@ class MoneyAmount(_StrictSdkModel):
     exponent: int = Field(ge=0.0, le=18.0)
 
 
-class NoticeAcceptancePayload(_StrictSdkModel):
+class NoticeAcceptancePayload(_ResponseSdkModel):
     'Payload of notice.acceptance. max_total requires max_total_display.'
 
     max_total: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -472,7 +547,7 @@ class NoticeAcceptancePayload(_StrictSdkModel):
         return data
 
 
-class PeerEntry(_StrictSdkModel):
+class PeerEntry(_ResponseSdkModel):
     'One genesis owner account and the node that serves it.'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -480,7 +555,7 @@ class PeerEntry(_StrictSdkModel):
 
 
 class PromotionProposalRequest(_StrictSdkModel):
-    'Request a SPINE promotion; commit is never exposed to apps (spec pp.87, 469).'
+    'Request a SPINE promotion; commit is never exposed to apps (v5.6.2 folios 102 and 522).'
 
     bom_revision_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     expected_head_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
@@ -489,7 +564,7 @@ class PromotionProposalRequest(_StrictSdkModel):
     target_spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES']
 
 
-class ReceiptFinalPayload(_StrictSdkModel):
+class ReceiptFinalPayload(_ResponseSdkModel):
     'Payload of receipt.final. Each present amount requires its display twin.'
 
     bom_revision_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
@@ -519,8 +594,8 @@ class ReceiptFinalPayload(_StrictSdkModel):
         return data
 
 
-class ReceiptSummary(_StrictSdkModel):
-    'Finalised ledger receipt summary attached to an operation (spec p.463).'
+class ReceiptSummary(_ResponseSdkModel):
+    'Finalised ledger receipt summary attached to an operation (v5.6.2 folio 516).'
 
     accepted_contract_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     allocation_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -531,12 +606,19 @@ class ReceiptSummary(_StrictSdkModel):
 
 
 class ReconcileRequest(_StrictSdkModel):
-    'Optional note when requesting reconciliation of an UNKNOWN operation.'
+    'Optional note when asking for the recorded outcome of an UNKNOWN operation.'
 
     note: str | None = Field(default=None, max_length=256)
 
 
-class RoyaltySplitWeight(_StrictSdkModel):
+class RedeliverRequest(_StrictSdkModel):
+    'Explicit request to send the stored signed bytes of an UNKNOWN operation again.'
+
+    confirm_execute: Literal[True]
+    intent_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class RoyaltySplitWeight(_ResponseSdkModel):
     'One beneficiary split weight in basis points as an integer string.'
 
     basis_points: str = Field(pattern='^(0|[1-9][0-9]{0,3}|10000)$')
@@ -579,7 +661,7 @@ class SealedOpenRequest(_StrictSdkModel):
     purpose: str = Field(pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
-class SealedOpenResponse(_StrictSdkModel):
+class SealedOpenResponse(_ResponseSdkModel):
     'Decrypted opaque payload for the owner; served with Cache-Control: no-store.'
 
     episode_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -589,8 +671,8 @@ class SealedOpenResponse(_StrictSdkModel):
     term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class SpineRevisionView(_StrictSdkModel):
-    'Read view of one immutable SPINE revision and its derived status (spec pp.85-86).'
+class SpineRevisionView(_ResponseSdkModel):
+    'Read view of one immutable SPINE revision and its derived status (v5.6.2 folios 100 and 101).'
 
     author_principal: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     compartment: Literal['PRIVATE', 'MESH', 'PUBLIC_ADVISORY']
@@ -618,7 +700,7 @@ class TermsFeeLine(_StrictSdkModel):
     payee_account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
-class TermsFeeLineView(_StrictSdkModel):
+class TermsFeeLineView(_ResponseSdkModel):
     'Response view of one protocol-terms fee line with node-formatted display string.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -639,7 +721,7 @@ class TermsHoldLine(_StrictSdkModel):
     settle_slot: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
-class TermsHoldLineView(_StrictSdkModel):
+class TermsHoldLineView(_ResponseSdkModel):
     'Response view of one protocol-terms hold line with node-formatted display string.'
 
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -652,7 +734,7 @@ class TermsHoldLineView(_StrictSdkModel):
     settle_slot: str | None = Field(default=None, pattern='^[a-z][a-z0-9_-]{0,31}:[a-z0-9][a-z0-9_-]{0,63}$')
 
 
-class TermsHoldPreview(_StrictSdkModel):
+class TermsHoldPreview(_ResponseSdkModel):
     'Node-computed hold lock preview including carry buffer (rule 15, ruling 17).'
 
     carry_amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -675,7 +757,7 @@ class TermsRightsDependency(_StrictSdkModel):
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class TermsRightsDependencyView(_StrictSdkModel):
+class TermsRightsDependencyView(_ResponseSdkModel):
     'Response view of one rights/royalty dependency with node-formatted display string.'
 
     bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -686,14 +768,14 @@ class TermsRightsDependencyView(_StrictSdkModel):
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class TransferTarget(_StrictSdkModel):
+class TransferTarget(_ResponseSdkModel):
     'Standby runtime and delegate identity provisioned in genesis.'
 
     delegate_key_id: str = Field(pattern='^s512:[0-9a-f]{128}$')
     node_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
 
 
-class AllocationResponse(_StrictSdkModel):
+class AllocationResponse(_ResponseSdkModel):
     'Finalised ledger allocation legs bound to a royalty policy and BOM revision.'
 
     allocation_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
@@ -711,7 +793,7 @@ class AllocationResponse(_StrictSdkModel):
     utilization_event_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
-class BalancesResponse(_StrictSdkModel):
+class BalancesResponse(_ResponseSdkModel):
     "Account balances at the node's current watermark."
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -730,11 +812,27 @@ class BomDependency(_StrictSdkModel):
     royalty: BomRoyalty
 
 
+class BomDependencyRead(BomDependency, _ResponseSdkModel):
+    '``BomDependency`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+    ref: BomRevisionRefRead
+    rights: BomRightsRead
+    royalty: BomRoyaltyRead
+
+
 class BomRevokedDependency(_StrictSdkModel):
     'Revoked dependency entry recorded in a SPINE-BOM manifest.'
 
     ref: BomRevisionRef
     withdrawal_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
+
+
+class BomRevokedDependencyRead(BomRevokedDependency, _ResponseSdkModel):
+    '``BomRevokedDependency`` as received. Members that a newer node adds are ignored.'
+
+    model_config = ConfigDict(extra='ignore', from_attributes=True)
+    ref: BomRevisionRefRead
 
 
 class DraftProposedParams(_StrictSdkModel):
@@ -751,7 +849,7 @@ class DraftProposedParams(_StrictSdkModel):
     verdict: Literal['SATISFIED', 'NOT_SATISFIED', 'INDETERMINATE'] | None = None
 
 
-class EarningsResponse(_StrictSdkModel):
+class EarningsResponse(_ResponseSdkModel):
     'Cumulative per-payee credits across settled allocations at this watermark.'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -779,7 +877,7 @@ class EarningsResponse(_StrictSdkModel):
         return data
 
 
-class HoldEntry(_StrictSdkModel):
+class HoldEntry(_ResponseSdkModel):
     "One hold row as seen by the owner's node (rule 15, ruling 17)."
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
@@ -799,7 +897,7 @@ class HoldEntry(_StrictSdkModel):
     term_cid: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class HoldUpdatedEvent(_StrictSdkModel):
+class HoldUpdatedEvent(_ResponseSdkModel):
     'Agent event whose kind is hold.updated.'
 
     deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -830,7 +928,7 @@ class MandateRequestInput(_StrictSdkModel):
     window_epochs: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class MandateSummary(_StrictSdkModel):
+class MandateSummary(_ResponseSdkModel):
     "Read view of an active mandate as seen by the owner's node."
 
     allowed_actions: list[ActionKind]
@@ -851,7 +949,7 @@ class MandateSummary(_StrictSdkModel):
     recipient_rules: list[str]
 
 
-class NoticeAcceptanceEvent(_StrictSdkModel):
+class NoticeAcceptanceEvent(_ResponseSdkModel):
     'Agent event whose kind is notice.acceptance.'
 
     deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -867,14 +965,14 @@ class NoticeAcceptanceEvent(_StrictSdkModel):
     verification: EventVerification
 
 
-class PeersResponse(_StrictSdkModel):
+class PeersResponse(_ResponseSdkModel):
     'Owner accounts other than the caller that have a node. Identifiers only.'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     peers: list[PeerEntry]
 
 
-class PinnedProtocolTermsView(_StrictSdkModel):
+class PinnedProtocolTermsView(_ResponseSdkModel):
     'Response view of pinned protocol terms carrying node-formatted display strings (ruling 17).'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
@@ -891,7 +989,7 @@ class PinnedProtocolTermsView(_StrictSdkModel):
 
 
 class ProtocolTermsInput(_StrictSdkModel):
-    'Closed economic terms evaluated by the gate and ledger (spec p.369).'
+    'Closed economic terms evaluated by the gate and ledger (CLI-013, v5.6.2 folio 384).'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
     bond_ref: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
@@ -905,7 +1003,7 @@ class ProtocolTermsInput(_StrictSdkModel):
     rights_dependencies: list[TermsRightsDependency] = Field(default_factory=list)
 
 
-class ReceiptFinalEvent(_StrictSdkModel):
+class ReceiptFinalEvent(_ResponseSdkModel):
     'Agent event whose kind is receipt.final.'
 
     deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -921,7 +1019,7 @@ class ReceiptFinalEvent(_StrictSdkModel):
     verification: EventVerification
 
 
-class RoyaltyPolicyResponse(_StrictSdkModel):
+class RoyaltyPolicyResponse(_ResponseSdkModel):
     'Genesis schedule or registered royalty policy pinned to a BOM revision.'
 
     asset_id: str = Field(pattern='^[a-z0-9][a-z0-9:_-]{0,63}$')
@@ -935,14 +1033,14 @@ class RoyaltyPolicyResponse(_StrictSdkModel):
     royalty_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
 
 
-class SpineQueryResponse(_StrictSdkModel):
+class SpineQueryResponse(_ResponseSdkModel):
     "Matching SPINE revisions at the node's watermark."
 
     revisions: list[SpineRevisionView]
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class UntypedAgentEvent(_StrictSdkModel):
+class UntypedAgentEvent(_ResponseSdkModel):
     'Agent event whose payload carries no protocol amount.'
 
     deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
@@ -964,14 +1062,14 @@ _AMOUNT_EVENT_PAYLOADS: dict[str, type[BaseModel]] = {
     'receipt.final': ReceiptFinalPayload,
 }
 
-class AgentEvent(_StrictSdkModel):
+class AgentEvent(_ResponseSdkModel):
     'One durable-cursor event delivered by long-polling GET /agent/v1/events.'
 
     deadline: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
     dispute: DisputeNoticeProjection | None = None
     episode_id: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     event_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
-    kind: Literal['request.quote', 'request.sealed_delivery', 'request.observation', 'request.evaluation', 'notice.acceptance', 'notice.dispute', 'operation.updated', 'approval.resolved', 'hold.updated', 'receipt.final', 'sealed.received', 'episode.captured', 'spine.status_changed', 'policy.epoch_changed', 'writer.fenced', 'bundle.updated']
+    kind: str
     operation_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     payload: dict[str, Any] = Field(default_factory=dict)
     sealed_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -1014,30 +1112,30 @@ class BomDraftRequest(_StrictSdkModel):
     unknown_dependencies: list[BomUnknownDependency] = Field(default_factory=list)
 
 
-class BomResponse(_StrictSdkModel):
-    'Immutable SPINE-BOM read model (spec pp.224, 416).'
+class BomResponse(_ResponseSdkModel):
+    'Immutable SPINE-BOM read model (v5.6.2 folios 239 and 431).'
 
-    artifact: BomArtifact
+    artifact: BomArtifactRead
     bom_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     bom_revision: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     bom_revision_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
     completeness_label: Literal['COMPLETE_FOR_DECLARED_CLOSURE', 'TRUNCATED', 'MISSING_WITNESS', 'UNKNOWN_SOURCE']
-    dependencies: list[BomDependency]
+    dependencies: list[BomDependencyRead]
     evidence_as_of_position: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     evidence_at: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
     evidence_graph_root: str = Field(pattern='^s512:[0-9a-f]{128}$')
-    limits: BomLimits
+    limits: BomLimitsRead
     observer_policy_digest: str = Field(pattern='^s512:[0-9a-f]{128}$')
-    revoked_dependencies: list[BomRevokedDependency]
+    revoked_dependencies: list[BomRevokedDependencyRead]
     royalty_policy_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     supersedes_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     tenant: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
-    unknown_dependencies: list[BomUnknownDependency]
+    unknown_dependencies: list[BomUnknownDependencyRead]
     use_receipt_digests: list[str] = Field(default_factory=list)
 
 
 class DraftIntentRequest(_StrictSdkModel):
-    'Unsigned DraftIntent submitted by an app (spec p.555; node overwrites source digest).'
+    'Unsigned DraftIntent submitted by an app (v5.6.2 folio 610; node overwrites source digest).'
 
     action_kind: ActionKind
     data_scope: list[str]
@@ -1049,7 +1147,7 @@ class DraftIntentRequest(_StrictSdkModel):
     source_manifest_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
-class HoldsResponse(_StrictSdkModel):
+class HoldsResponse(_ResponseSdkModel):
     "Holds visible to the owner's node at the current watermark."
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -1057,11 +1155,11 @@ class HoldsResponse(_StrictSdkModel):
     watermark: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
 
 
-class PinnedTermsResponse(_StrictSdkModel):
+class PinnedTermsResponse(_ResponseSdkModel):
     'Canonical pinned terms returned by the node with its term_cid and totals.'
 
     all_in_total: MoneyAmount
-    app_terms: AppTermsObject
+    app_terms: AppTermsObjectRead
     carry_buffer_total: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})$')
     carry_buffer_total_display: str | None = Field(default=None, pattern='^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$')
     hash_suite: Literal['shake256-512'] = 'shake256-512'
@@ -1090,7 +1188,7 @@ class PinnedTermsResponse(_StrictSdkModel):
         return data
 
 
-class PrincipalResponse(_StrictSdkModel):
+class PrincipalResponse(_ResponseSdkModel):
     'Account policy epoch, watermark, active mandates and budget breakdowns.'
 
     account_id: str = Field(pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
@@ -1109,7 +1207,7 @@ class TermsDraftRequest(_StrictSdkModel):
     protocol_terms: ProtocolTermsInput
 
 
-class EventFeedResponse(_StrictSdkModel):
+class EventFeedResponse(_ResponseSdkModel):
     'Page of ordered events plus durable cursor for the next long-poll.'
 
     events: list[AgentEvent]
@@ -1117,13 +1215,13 @@ class EventFeedResponse(_StrictSdkModel):
     next_cursor: str
 
 
-class BundleImportsListResponse(_StrictSdkModel):
+class BundleImportsListResponse(_ResponseSdkModel):
     'Import bundle reports held by this node, ordered newest first.'
 
     imports: list[BundleResponse]
 
 
-class BundleResponse(_StrictSdkModel):
+class BundleResponse(_ResponseSdkModel):
     'Status and opaque payload/report of an active-state bundle operation.'
 
     approval: ApprovalHandoff | None = None
@@ -1135,8 +1233,8 @@ class BundleResponse(_StrictSdkModel):
     status: Literal['NEEDS_APPROVAL', 'PENDING', 'READY', 'IMPORTED', 'REJECTED']
 
 
-class DraftDecisionResponse(_StrictSdkModel):
-    'Evaluated gate outcome for a submitted DraftIntent (spec pp.110-111, 555).'
+class DraftDecisionResponse(_ResponseSdkModel):
+    'Evaluated gate outcome for a submitted DraftIntent (RGT-012, v5.6.2 folios 125 and 610).'
 
     action_intent_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     approval: ApprovalHandoff | None = None
@@ -1153,7 +1251,7 @@ class DraftDecisionResponse(_StrictSdkModel):
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
-class MandateRequestResponse(_StrictSdkModel):
+class MandateRequestResponse(_ResponseSdkModel):
     'Always returns INDETERMINATE/NEEDS_APPROVAL with an owner-console hand-off link.'
 
     approval: ApprovalHandoff
@@ -1162,8 +1260,8 @@ class MandateRequestResponse(_StrictSdkModel):
     sub_state: Literal['NEEDS_APPROVAL'] = 'NEEDS_APPROVAL'
 
 
-class OperationResponse(_StrictSdkModel):
-    'Full read view of an operation, its stage, exposure and receipts (spec p.431).'
+class OperationResponse(_ResponseSdkModel):
+    'Full read view of an operation, its stage, exposure and receipts (FLW-011, v5.6.2 folio 446).'
 
     action_intent_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     action_kind: ActionKind
@@ -1184,14 +1282,14 @@ class OperationResponse(_StrictSdkModel):
     term_cid: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
 
 
-class OperationsListResponse(_StrictSdkModel):
+class OperationsListResponse(_ResponseSdkModel):
     'List of operations known to the node.'
 
     operations: list[OperationResponse]
 
 
-class ProblemDetail(_StrictSdkModel):
-    'RFC 9457 problem+json error body carrying closed error codes (spec p.470).'
+class ProblemDetail(_ResponseSdkModel):
+    'RFC 9457 problem+json error body carrying closed error codes (v5.6.2 folio 523).'
 
     code: Literal['SCHEMA_INVALID', 'TOKEN_INVALID', 'CAPABILITY_MISSING', 'IDEMPOTENCY_KEY_REUSED', 'REVISION_CONFLICT', 'PROPOSAL_TOO_LARGE', 'UNSUPPORTED_APP_SCHEMA', 'QUOTA_LIMIT', 'VERIFICATION_UNAVAILABLE', 'NOT_FOUND', 'NOT_IMPLEMENTED']
     detail: str
@@ -1205,7 +1303,7 @@ class ProblemDetail(_StrictSdkModel):
     type: str
 
 
-class PromotionProposalResponse(_StrictSdkModel):
+class PromotionProposalResponse(_ResponseSdkModel):
     'Status of a promotion proposal and optional owner-console hand-off.'
 
     approval: ApprovalHandoff | None = None
@@ -1217,7 +1315,7 @@ class PromotionProposalResponse(_StrictSdkModel):
     target_spine_class: Literal['STATE', 'PROCEDURES', 'INVARIANTS', 'NOTES']
 
 
-class SealedCreateResponse(_StrictSdkModel):
+class SealedCreateResponse(_ResponseSdkModel):
     'Outcome of a broker-checked sealed delivery request.'
 
     decision: Decision
@@ -1231,6 +1329,7 @@ class SealedCreateResponse(_StrictSdkModel):
 
 __all__ = [
     'CAPABILITIES',
+    'EventKind',
     'ActionKind',
     'Decision',
     'ReasonCode',
@@ -1272,6 +1371,7 @@ __all__ = [
     'ReceiptFinalPayload',
     'ReceiptSummary',
     'ReconcileRequest',
+    'RedeliverRequest',
     'RoyaltySplitWeight',
     'SealedCreateRequest',
     'SealedOpenRequest',
@@ -1321,4 +1421,13 @@ __all__ = [
     'ProblemDetail',
     'PromotionProposalResponse',
     'SealedCreateResponse',
+    'AppTermsObjectRead',
+    'BomArtifactRead',
+    'BomLimitsRead',
+    'BomRevisionRefRead',
+    'BomRightsRead',
+    'BomRoyaltyRead',
+    'BomUnknownDependencyRead',
+    'BomDependencyRead',
+    'BomRevokedDependencyRead',
 ]

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import logging
 import re
 import secrets
 import threading
@@ -23,6 +24,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 from wwaa_app_sdk import (
     ActionKind,
     AgentClient,
@@ -41,7 +43,9 @@ from wwaa_app_sdk.errors import (
     AgentApiError,
     CapabilityMissingError,
     IdempotencyKeyReusedError,
+    NodeUnreachable,
     NotFoundError,
+    OutcomeUnknown,
     SchemaInvalidError,
     TokenInvalidError,
 )
@@ -124,6 +128,9 @@ _REPLY_ACTIONS = {
 _SCHEMA_DOCUMENT = {"type": "object", "additionalProperties": True}
 
 
+_log = logging.getLogger(__name__)
+
+
 class NodeAccessError(Exception):
     """The node could not be used. Sample data is not a substitute."""
 
@@ -134,7 +141,7 @@ class NodeAccessError(Exception):
 
 
 class DraftStatusUnknown(Exception):
-    """A draft submit's read timed out. The node may still finish the block."""
+    """A write may have reached the node and has no usable answer. The node may still finish it."""
 
     message = "Status unknown: checking, not retrying"
 
@@ -443,6 +450,15 @@ class NodeInbox:
         self._port = port
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        client = port._inbox_client
+        # The node wakes a waiting poll when an event arrives. Keep the idle
+        # interval below stop()'s join deadline instead of polling every 50 ms.
+        self._poller = client.poller(wait_ms=1000, limit=50) if client is not None else None
+
+    @property
+    def unanswered(self) -> int:
+        """Requests this loop gave up on after repeated failures."""
+        return len(self._poller.parked) if self._poller is not None else 0
 
     @property
     def running(self) -> bool:
@@ -469,44 +485,42 @@ class NodeInbox:
         self._port.close()
 
     def _loop(self) -> None:
-        client = self._port._inbox_client
-        if client is None:
+        if self._poller is None:
             return
-        # The node wakes a waiting poll when an event arrives. Keep the idle
-        # interval below stop()'s join deadline instead of polling every 50 ms.
-        poller = client.poller(wait_ms=1000, limit=50)
         backoff = 0.1
         while not self._stop.is_set():
             try:
                 if self._port._inbox_client is None:
                     return
-                page = poller.poll_once()
-            except (AgentApiError, httpx.HTTPError):
+                seen = self._poller.handle_page(self._handle)
+            except Exception as exc:
+                # The event that failed comes first in the next poll. The poller
+                # sets it aside after repeated failures, so the loop never ends here.
+                if self._stop.is_set():
+                    return
+                _log.info("event poll will be repeated: %s", type(exc).__name__)
                 with self._port._lock:
                     self._port._node_contact_succeeded = False
                 if self._stop.wait(backoff):
                     return
                 backoff = min(1.0, backoff * 2)
                 continue
-            if self._stop.is_set():
-                return
             backoff = 0.1
             with self._port._lock:
                 self._port._node_contact_succeeded = True
-            for event in page.events:
-                kind = str(event.kind)
-                if not kind.startswith("request."):
-                    continue
-                # The Check out button is the guest's observation. Answering
-                # request.observation here would send a second OBSERVE.
-                if kind == "request.observation":
-                    continue
-                try:
-                    self._port.answer_request(event)
-                except (AgentApiError, httpx.HTTPError, NodeAccessError, PortConflict, ValueError):
-                    continue
-            if not page.events and self._stop.wait(0.05):
+            if not seen and self._stop.wait(0.05):
                 return
+
+    def _handle(self, event: AgentEvent) -> None:
+        """Answer one request. The event id is the idempotency key, so a repeat has no further effect."""
+        # The Check out button is the guest's observation. Answering
+        # request.observation here would send a second OBSERVE.
+        if not event.kind.startswith("request.") or event.kind == "request.observation":
+            return
+        try:
+            self._port.answer_request(event)
+        except PortConflict:
+            _log.info("request %s already has an answer", event.event_id)
 
 
 @dataclasses.dataclass
@@ -547,6 +561,7 @@ class SdkLocalAgentPort:
         self._lock = threading.Lock()
         self._schema_cid: str | None = None
         self._node_contact_succeeded = False
+        self._history_complete = True
         self._drafts: dict[str, dict[str, Any]] = {}
         self._export: ExportHandoff | None = None
         self._opened: dict[str, dict[str, str]] = {}
@@ -576,6 +591,19 @@ class SdkLocalAgentPort:
             )
         self._client = self._read
         self.inbox = NodeInbox(self)
+
+    @property
+    def notices(self) -> tuple[str, ...]:
+        """Lines for the top of every page about events that were not answered or not read."""
+        lines: list[str] = []
+        waiting = self.inbox.unanswered if self.inbox is not None else 0
+        if waiting:
+            lines.append(
+                f"This app could not answer {waiting} request(s) from your node. Restart the app to try again."
+            )
+        if not self._history_complete:
+            lines.append("Your node holds more events than this app reads. The newest ones are missing here.")
+        return tuple(lines)
 
     @property
     def node_contact_succeeded(self) -> bool:
@@ -615,8 +643,8 @@ class SdkLocalAgentPort:
             except CapabilityMissingError as exc:
                 self._node_contact_succeeded = False
                 raise NodeAccessError(403, REFUSED_APP) from exc
-            except DraftStatusUnknown:
-                raise
+            except OutcomeUnknown as exc:
+                raise DraftStatusUnknown() from exc
             except SchemaInvalidError as exc:
                 # Only the raw-draft probe consumes the parser's full problem record.
                 # A screen needs a safe, fixed message even when the node echoes input.
@@ -627,6 +655,12 @@ class SdkLocalAgentPort:
             except IdempotencyKeyReusedError as exc:
                 self._node_contact_succeeded = False
                 raise PortConflict(exc.detail) from exc
+            except ValidationError as exc:
+                self._node_contact_succeeded = False
+                raise NodeAccessError(503, "The node returned data this app cannot read.") from exc
+            except NodeUnreachable as exc:
+                self._node_contact_succeeded = False
+                raise NodeAccessError(503, UNREACHABLE + " The request was not sent.") from exc
             except AgentApiError as exc:
                 self._node_contact_succeeded = False
                 raise NodeAccessError(exc.status_code, _NODE_REFUSED) from exc
@@ -712,10 +746,7 @@ class SdkLocalAgentPort:
                     term_cid=hold.term_cid, hold_id=hold.hold_id, amount=actions.dispute_limit.amount,
                 ),
             )
-            try:
-                decision = self._write_api().submit_draft(body, idempotency_key=idempotency_key)
-            except httpx.ReadTimeout as exc:
-                raise DraftStatusUnknown() from exc
+            decision = self._write_api().submit_draft(body, idempotency_key=idempotency_key)
             draft = body.model_dump(mode="json")
             self._drafts[decision.operation_id] = draft
             return self._from_decision(decision, draft)
@@ -781,18 +812,12 @@ class SdkLocalAgentPort:
 
     def submit_draft(self, draft: dict[str, Any], *, idempotency_key: str) -> OperationView:
         with self._guard():
-            try:
-                return self._submit(draft, idempotency_key)
-            except httpx.ReadTimeout as exc:
-                raise DraftStatusUnknown() from exc
+            return self._submit(draft, idempotency_key)
 
     def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
         """Pass raw draft bytes to the SDK when its pending raw-submission method exists."""
         with self._guard(raw_draft=True):
-            try:
-                return self._submit_raw(raw, idempotency_key)
-            except httpx.ReadTimeout as exc:
-                raise DraftStatusUnknown() from exc
+            return self._submit_raw(raw, idempotency_key)
 
     def operation(self, operation_id: str) -> OperationView | None:
         with self._guard():
@@ -996,34 +1021,15 @@ class SdkLocalAgentPort:
         return labels
 
     def _raw_events(self, cursor: str | None) -> tuple[AgentEvent, ...]:
-        client = self._api()
-        found: list[AgentEvent] = []
-        current = cursor or None
-        while True:
-            page = client.get_events(cursor=current, wait_ms=0, limit=50)
-            found.extend(page.events)
-            if not page.has_more or not page.events or page.next_cursor == current:
-                break
-            current = page.next_cursor
-        return tuple(found)
+        history = self._api().read_events(cursor=cursor or None)
+        if not cursor:
+            self._history_complete = history.complete
+        return tuple(history.events)
 
     def _events(self, cursor: str | None) -> EventPage:
-        # The amount pointer is an index in one events page. Act 1 fits in one page.
-        client = self._api()
-        views: list[EventView] = []
-        current = cursor or None
-        last = cursor or ""
-        while True:
-            page = client.get_events(cursor=current, wait_ms=0, limit=50)
-            for index, row in enumerate(page.events):
-                views.append(self._event_view(row, index))
-                last = row.seq
-            if not page.has_more or not page.events or page.next_cursor == current:
-                break
-            current = page.next_cursor
-        if not views:
-            return EventPage((), cursor or "")
-        return EventPage(tuple(views), last)
+        # An amount pointer counts from the first event after the cursor.
+        views = tuple(self._event_view(row, index) for index, row in enumerate(self._raw_events(cursor)))
+        return EventPage(views, views[-1].seq_label if views else cursor or "")
 
     def _event_view(self, event: AgentEvent, index: int) -> EventView:
         payload = event.payload if isinstance(event.payload, dict) else {}
@@ -1400,7 +1406,8 @@ class SdkLocalAgentPort:
         self._drafts[decision.operation_id] = stored
         try:
             operation = client.get_operation(decision.operation_id)
-        except NotFoundError:
+        except (AgentApiError, httpx.HTTPError):
+            # The node has decided. A failed read afterwards does not change that.
             return self._from_decision(decision, stored)
         return self._from_operation(operation, stored)
 
@@ -1417,7 +1424,7 @@ class SdkLocalAgentPort:
         self._drafts[decision.operation_id] = stored
         try:
             operation = client.get_operation(decision.operation_id)
-        except NotFoundError:
+        except (AgentApiError, httpx.HTTPError):
             return self._from_decision(decision, stored)
         return self._from_operation(operation, stored)
 
@@ -1589,8 +1596,8 @@ class SdkLocalAgentPort:
             operation = client.get_operation(operation_id)
         except NotFoundError:
             return None
-        # Pointers name an index in the default events page. Act 1 fits in one page.
-        events = list(client.get_events(wait_ms=0, limit=50).events)
+        # A pointer counts from the first event of the feed.
+        events = list(self._raw_events(None))
         finals = [
             (index, event)
             for index, event in enumerate(events)

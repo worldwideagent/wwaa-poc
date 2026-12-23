@@ -74,6 +74,7 @@ from wwaa_services.agent_node.api_contract import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RedeliverRequest,
     RoyaltyPolicyResponse,
     RoyaltySplitWeight,
     SealedCreateRequest,
@@ -234,7 +235,7 @@ class AgentNodeEngine:
         self.memory.load_seeded_procedures()
 
         # Crash recovery on startup (Finding #14): any op left in DISPATCHED becomes UNKNOWN
-        # with its signed envelope and reservation preserved so reconcile/retry never re-signs.
+        # with its signed envelope and reservation preserved, so a later redelivery uses the same bytes.
         self._recover_inflight_operations()
 
     def _recover_inflight_operations(self) -> None:
@@ -803,6 +804,18 @@ class AgentNodeEngine:
         idempotency_key: str,
     ) -> OperationResponse:
         return self.gate_runner.reconcile_operation(
+            caller, operation_id, body, idempotency_key=idempotency_key
+        )
+
+    def redeliver_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+        body: RedeliverRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse:
+        return self.gate_runner.redeliver_operation(
             caller, operation_id, body, idempotency_key=idempotency_key
         )
 

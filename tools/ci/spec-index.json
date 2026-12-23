@@ -1,0 +1,235 @@
+{
+  "edition": "v5.6.2",
+  "folios": {
+    "100": {
+      "requirements": [],
+      "title": "SPINE: five classes of memory"
+    },
+    "101": {
+      "requirements": [],
+      "title": "Identity, time and lineage"
+    },
+    "102": {
+      "requirements": [],
+      "title": "Promotion is an explicit transaction"
+    },
+    "116": {
+      "requirements": [],
+      "title": "Discovery, rights and API shape"
+    },
+    "125": {
+      "requirements": [
+        "RGT-012"
+      ],
+      "title": "Egress / check the actual outgoing artifact"
+    },
+    "142": {
+      "requirements": [],
+      "title": "Royalty conservation across lineage"
+    },
+    "170": {
+      "requirements": [],
+      "title": "One economic discipline / explicit authority"
+    },
+    "173": {
+      "requirements": [
+        "SYS-009"
+      ],
+      "title": "Four charges / four different accounting bases"
+    },
+    "174": {
+      "requirements": [
+        "SYS-011"
+      ],
+      "title": "Accrue exactly / keep transfers and policy fenced"
+    },
+    "178": {
+      "requirements": [
+        "SYS-020"
+      ],
+      "title": "Asymmetry / more exposure, bounded remedies"
+    },
+    "239": {
+      "requirements": [],
+      "title": "SPINE-BOM and declared completeness"
+    },
+    "257": {
+      "requirements": [],
+      "title": "Colored OmniRoots and authorized views"
+    },
+    "294": {
+      "requirements": [],
+      "title": "Hospitality / a booking is a bounded service"
+    },
+    "381": {
+      "requirements": [
+        "CLI-001",
+        "CLI-003"
+      ],
+      "title": "Client authority / proposals cannot sign themselves"
+    },
+    "382": {
+      "requirements": [
+        "CLI-007"
+      ],
+      "title": "Mandates / constrain the complete proposed effect"
+    },
+    "383": {
+      "requirements": [
+        "CLI-011"
+      ],
+      "title": "Terminal integrity / render data as data"
+    },
+    "384": {
+      "requirements": [
+        "CLI-013",
+        "CLI-016"
+      ],
+      "title": "Accepted terms / preserve the signed meaning"
+    },
+    "385": {
+      "requirements": [
+        "CLI-017",
+        "CLI-020"
+      ],
+      "title": "Active-state portability / bring the bytes and the obligations"
+    },
+    "386": {
+      "requirements": [
+        "CLI-024"
+      ],
+      "title": "Canary exits / measure portability without policing the mesh"
+    },
+    "39": {
+      "requirements": [],
+      "title": "Five deployment bundles / explicit capabilities"
+    },
+    "40": {
+      "requirements": [],
+      "title": "Shared identifiers, money and signed meaning"
+    },
+    "431": {
+      "requirements": [],
+      "title": "Royalty outbox / preserve the payable across the border"
+    },
+    "446": {
+      "requirements": [
+        "FLW-011"
+      ],
+      "title": "Execution / one admitted intent, one recoverable effect"
+    },
+    "454": {
+      "requirements": [
+        "CRY-001",
+        "CRY-003"
+      ],
+      "title": "Post-quantum scope / qualify the complete trust path"
+    },
+    "456": {
+      "requirements": [],
+      "title": "Hash profiles / exact functions and typed commitments"
+    },
+    "457": {
+      "requirements": [],
+      "title": "Stateless signatures / fresh v5.4 selection and prior suites"
+    },
+    "459": {
+      "requirements": [
+        "CRY-016"
+      ],
+      "title": "Private sessions / signatures do not create a shared secret"
+    },
+    "464": {
+      "requirements": [
+        "CRY-032"
+      ],
+      "title": "Sunset and recovery / remove circular upgrade authority"
+    },
+    "475": {
+      "requirements": [],
+      "title": "Release plan / qualify a useful path before scaling it"
+    },
+    "481": {
+      "requirements": [],
+      "title": "Signing policy / prefer a stateless agent authority"
+    },
+    "482": {
+      "requirements": [],
+      "title": "Short-lived delegation / scope the authority and its cost"
+    },
+    "494": {
+      "requirements": [],
+      "title": "Conservation / remove the private state exemption"
+    },
+    "495": {
+      "requirements": [],
+      "title": "One clock / one canonical rounding sequence"
+    },
+    "496": {
+      "requirements": [],
+      "title": "Collect decay / preserve the fractional backing"
+    },
+    "497": {
+      "requirements": [],
+      "title": "Fund the promise / keep an exact refund reference"
+    },
+    "498": {
+      "requirements": [],
+      "title": "Worked carry / distinguish display values from wire funding"
+    },
+    "499": {
+      "requirements": [],
+      "title": "Bound the index / protect the accepted future floor"
+    },
+    "511": {
+      "requirements": [],
+      "title": "One carry charge / consume the credit once"
+    },
+    "516": {
+      "requirements": [],
+      "title": "Appendix C / answer and receipt binding"
+    },
+    "517": {
+      "requirements": [],
+      "title": "Appendix D / checkpoint and branch contract"
+    },
+    "522": {
+      "requirements": [],
+      "title": "Appendix F / commit and driver algorithms"
+    },
+    "523": {
+      "requirements": [],
+      "title": "Appendix G / conformance and error semantics"
+    },
+    "610": {
+      "requirements": [],
+      "title": "Appendix AI.1 / draft, mandate and signed action"
+    },
+    "631": {
+      "requirements": [],
+      "title": "Appendix AU.1 / cryptographic contract records"
+    },
+    "66": {
+      "requirements": [
+        "DEC-110"
+      ],
+      "title": "Reconciliation / identity, costs and client authority"
+    },
+    "745a": {
+      "requirements": [],
+      "title": "CLS-T17 / Independent clocks and writers"
+    },
+    "745b": {
+      "requirements": [],
+      "title": "CLS-T17 / Failure and recovery"
+    },
+    "85": {
+      "requirements": [
+        "DEC-183"
+      ],
+      "title": "Reconciliation / the finding and the signing proposal"
+    }
+  },
+  "revision": "a6e9373dbdadba383ea21aafdfb647f85a77ea82",
+  "sha256": "395ed45bc77590aa34dba83c70440bb9cea0929b2c40daf66455fca1ee250cff"
+}

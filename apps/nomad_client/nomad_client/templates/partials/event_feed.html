@@ -17,6 +17,9 @@
     {% endif %}
   </div>
 
+  {% if has_more %}
+    <p class="nm-alert nm-alert-warn">Your node holds more events than this page reads. The newest ones are not shown.</p>
+  {% endif %}
   {% if events %}
     <ol class="nm-timeline">
       {% for ev in events %}
