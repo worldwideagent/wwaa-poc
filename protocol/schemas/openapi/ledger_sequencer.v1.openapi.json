@@ -556,7 +556,7 @@
             "type": "string"
           },
           "open_claims": {
-            "description": "The unpaid part of each award when the hold closed with less than it owed (coverage breach); empty otherwise. No operation of this ledger pays such a claim, and no lien or bond secures it.",
+            "description": "The unpaid part of each award when the hold closed with less than it owed (state COVERAGE_BREACH); empty otherwise. No operation of this ledger pays such a claim later.",
             "items": {
               "$ref": "#/components/schemas/LedgerOpenClaim"
             },
@@ -583,7 +583,8 @@
               "OPEN",
               "FROZEN",
               "SETTLED",
-              "RELEASED"
+              "RELEASED",
+              "COVERAGE_BREACH"
             ],
             "title": "State",
             "type": "string"
@@ -840,6 +841,13 @@
           "amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Amount",
+            "type": "string"
+          },
+          "secured_amount": {
+            "default": "0",
+            "description": "The part of the amount that a lien or bond still secures. This ledger keeps none.",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Secured Amount",
             "type": "string"
           }
         },

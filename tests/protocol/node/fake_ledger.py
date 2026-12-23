@@ -56,11 +56,13 @@ from wwaa_ledger.checkpoint import (
 from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.sql import SCHEMA_SQL
+from wwaa_ledger.sql.effects import open_claims_wire
 from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import LedgerOp
 from wwaa_services.agent_node.api_contract import ProblemDetail
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.contract import (
+    CLOSED_LEDGER_HOLD_STATES,
     AccountStatusResponse,
     FinalizedCheckpointView,
     InclusionProofResponse,
@@ -1776,13 +1778,10 @@ class FakeLedgerSequencer:
             if row is None:
                 raise LedgerProblemError.not_found(f"hold {hold_id} not found")
             now_epoch = self.journal.clock()
-            state_map = {
-                "open": "OPEN",
-                "frozen": "FROZEN",
-                "settled": "SETTLED",
-                "released": "RELEASED",
-                "refunded": "RELEASED",
-            }
+            if row.status == "open":
+                state = "FROZEN" if row.frozen_slice else "OPEN"
+            else:
+                state = CLOSED_LEDGER_HOLD_STATES[row.status]
             live = (
                 0
                 if row.booked == 0
@@ -1811,9 +1810,11 @@ class FakeLedgerSequencer:
                 booked=format_amount(row.booked),
                 ref_epoch=format_index(row.ref_epoch),
                 live_amount=format_amount(live),
-                state=state_map.get(row.status, "OPEN"),  # type: ignore[arg-type]
+                state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
                 frozen_slices=slices,
+                bond_lien_released=None if row.bond_lien_released is None else format_amount(row.bond_lien_released),
+                open_claims=open_claims_wire(row.open_claims),  # type: ignore[arg-type]
             )
 
     def get_ledger_journal(

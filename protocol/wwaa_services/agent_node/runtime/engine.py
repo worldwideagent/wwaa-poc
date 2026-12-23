@@ -58,6 +58,7 @@ from wwaa_services.agent_node.api_contract import (
     FrozenSliceView,
     HealthResponse,
     HoldEntry,
+    HoldOpenClaimView,
     HoldsResponse,
     MandateActionLimitView,
     MandateAssetLimitView,
@@ -703,6 +704,16 @@ class AgentNodeEngine:
                     )
                     for s in lh.frozen_slices
                 ]
+                open_claims = [
+                    HoldOpenClaimView(
+                        account_ref=claim.account_ref,
+                        amount=claim.amount,
+                        amount_display=display_amount(claim.amount, lh.asset_id),
+                        secured_amount=claim.secured_amount,
+                        secured_amount_display=display_amount(claim.secured_amount, lh.asset_id),
+                    )
+                    for claim in lh.open_claims
+                ]
             except Exception:
                 continue
             asset_id = row["asset_id"]
@@ -723,6 +734,7 @@ class AgentNodeEngine:
                     state=state,
                     max_hold_epochs=row["max_hold_epochs"],
                     frozen_slices=frozen_slices,
+                    open_claims=open_claims,
                 )
             )
         return HoldsResponse(

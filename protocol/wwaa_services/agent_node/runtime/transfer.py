@@ -14,6 +14,7 @@ from wwaa_core.types import record_digest, validate
 from wwaa_core.wwap import pin
 
 from wwaa_services.agent_node.api_contract import (
+    CLOSED_HOLD_STATES,
     ApiProblemError,
     BundleExportRequest,
     BundleImportReport,
@@ -47,7 +48,7 @@ def _state(engine: AgentNodeEngine, caller: CallerAuth) -> dict[str, Any]:
     store = engine.store
     active = []
     for row in store.list_known_holds():
-        if row["payer_account_id"] != engine.account_id or row["state"] in {"SETTLED", "RELEASED"}:
+        if row["payer_account_id"] != engine.account_id or row["state"] in CLOSED_HOLD_STATES:
             continue
         hold = engine.ledger.get_ledger_hold(row["hold_id"])
         if hold.state in {"OPEN", "FROZEN"}:

@@ -2230,6 +2230,14 @@
             "title": "Max Hold Epochs",
             "type": "string"
           },
+          "open_claims": {
+            "description": "Unpaid parts of awards when the state is COVERAGE_BREACH; empty otherwise.",
+            "items": {
+              "$ref": "#/components/schemas/HoldOpenClaimView"
+            },
+            "title": "Open Claims",
+            "type": "array"
+          },
           "principal_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Principal Amount",
@@ -2242,11 +2250,13 @@
             "type": "string"
           },
           "state": {
+            "description": "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; part of an award is still unpaid.",
             "enum": [
               "OPEN",
               "FROZEN",
               "SETTLED",
-              "RELEASED"
+              "RELEASED",
+              "COVERAGE_BREACH"
             ],
             "title": "State",
             "type": "string"
@@ -2274,6 +2284,49 @@
           "max_hold_epochs"
         ],
         "title": "HoldEntry",
+        "type": "object"
+      },
+      "HoldOpenClaimView": {
+        "additionalProperties": false,
+        "description": "The unpaid part of one award after a coverage breach.",
+        "properties": {
+          "account_ref": {
+            "description": "Ledger account that is still owed the amount.",
+            "title": "Account Ref",
+            "type": "string"
+          },
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.402792 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Amount Display",
+            "type": "string"
+          },
+          "secured_amount": {
+            "description": "The part of the amount that a lien or bond still secures.",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Secured Amount",
+            "type": "string"
+          },
+          "secured_amount_display": {
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.402792 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+            "title": "Secured Amount Display",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_ref",
+          "amount",
+          "amount_display",
+          "secured_amount",
+          "secured_amount_display"
+        ],
+        "title": "HoldOpenClaimView",
         "type": "object"
       },
       "HoldUpdatedEvent": {
@@ -2387,6 +2440,12 @@
           "bond_lien_released": [
             "bond_lien_released_display"
           ],
+          "breach_open": [
+            "breach_open_display"
+          ],
+          "breach_secured": [
+            "breach_secured_display"
+          ],
           "demurrage": [
             "demurrage_display"
           ],
@@ -2434,6 +2493,62 @@
             "default": null,
             "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.402792 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
             "title": "Bond Lien Released Display"
+          },
+          "breach_open": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "COVERAGE_BREACH only: what all awards together are still owed.",
+            "title": "Breach Open"
+          },
+          "breach_open_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.402792 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Breach Open Display"
+          },
+          "breach_secured": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "COVERAGE_BREACH only: the part of breach_open that a lien or bond still secures.",
+            "title": "Breach Secured"
+          },
+          "breach_secured_display": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})\\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Node-formatted exact decimal display value with all six decimal places, a single space, and the asset's display label from the registry (for the fixture asset, KNC), with no rounding and no thousands separator (for example '500.402792 KNC' or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) (ruling 17); applications render this string verbatim.",
+            "title": "Breach Secured Display"
           },
           "demurrage": {
             "anyOf": [
@@ -2627,11 +2742,13 @@
             "title": "Returned Display"
           },
           "state": {
+            "description": "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; part of an award is still unpaid.",
             "enum": [
               "OPEN",
               "FROZEN",
               "SETTLED",
-              "RELEASED"
+              "RELEASED",
+              "COVERAGE_BREACH"
             ],
             "title": "State",
             "type": "string"

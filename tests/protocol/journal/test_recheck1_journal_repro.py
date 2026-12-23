@@ -77,7 +77,9 @@ def test_r1_frozen_slice_does_not_stop_clock_and_dispose_past_limit_conserves(
         {"payer_principal": amount(10_000_000), "payee_principal": amount(0)},
     )
     hold = journal.hold("hold-r1-j")
-    assert hold is not None and hold.status == "disposed"
+    # These terms name no claim window, so the slice was funded until the limit only. An hour later it is short.
+    assert hold is not None and hold.status == "breached"
+    assert [account for account, _ in hold.open_claims] == [PAYER]
     journal.verify()
 
 

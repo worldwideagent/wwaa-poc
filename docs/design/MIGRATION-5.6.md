@@ -56,13 +56,16 @@ demo's data. To look at an old history, use the revision that wrote it.
 |---|---|
 | A breach refund restored only what the hold held after its last payout. After an early disposition of a disputed slice the payer lost the decay from before it, although the seller's lien covered that. | A hold keeps its original reference. The rest of the hold gets its full share of the loss back from the lien. |
 | After the time limit, the payer's rebate came before the awards. A disputed slice could be paid short while the hold still had carry. | The awards come first and are paid in full while the hold can fund them. The payer gets what is left. |
-| If the hold could not pay all awards, one side bore the whole gap. The effects of the transaction called it `shortfall`. | What is there is split over all awards in proportion. `coverage_breach_open` in the effects names the open amount, and `open_claims` on the hold names each claim. Nothing pays a claim later. |
+| The payer's carry and the seller's lien lasted to the time limit. | They last through the claim window as well. A line with a window therefore locks a little more. The damage hold of the first act now locks 100.089514 KNC. |
+| Time limit and claim window had no upper bound. | Together they are at most 8,760 hours in this ledger. |
+| If the hold could not pay all awards, one side bore the whole gap. The effects of the transaction called it `shortfall`. | The hold ends as `COVERAGE_BREACH`, not as settled or released. What is there is split over all awards in proportion. `coverage_breach_open` in the effects names the open amount, and `open_claims` on the hold names each claim. Nothing pays a claim later. |
+| The node calculated the figures of a closed hold from the terms. A divided hold read as returned in full. | The figures come from the ledger's postings. `RELEASED` events of a divided or refunded hold also carry `payee_amount`. |
 | The settle amount of a late slice was its decayed balance. | It is the principal of the slice. |
 | The ledger accepted a slice freeze with a balanced pair of postings from older blocks. | A freeze carries no postings. |
 
 `genesis.ledger.hold_rules_version` carries the version. It is also part of the
 execution domain, so signatures from an older ledger do not verify in a new one.
-The amounts of the four-act story do not change.
+In the four-act story only the amounts of the damage hold change, and the totals that contain it.
 
 ## Where the rules apply
 

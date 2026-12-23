@@ -576,19 +576,58 @@ These were decided by the integrator when a merged package or a cross-check rais
         all awards in proportion, by largest remainder; the payees come before the payer when
         remainders are equal. The commons fee gets nothing. The specification forbids keeping one
         floor by shaving another and names no split. This split is a rule of the PoC.
-      - The hold row keeps the unpaid part of each award as an open claim. The claims are in the
-        state digest and in the public view of the hold. No operation pays such a claim later.
+      - A breach is not a successful close. The hold ends in its own state, `COVERAGE_BREACH`,
+        whatever operation closed it. The hold row keeps the unpaid part of each award as an open
+        claim, with the part of it that is still secured. The claims are in the state digest and
+        in the public view of the hold. The node tells both parties the open and the secured
+        amount. The payment gets no final receipt and does not become `SETTLED`. No screen calls
+        such a hold settled or returned.
+      - **Known limit: no operation of this ledger pays an open claim later.** The claim stays on
+        the record, and the parties must settle it outside the ledger. A fee recipient who is not
+        a party to the hold is not told by a node. The ledger's view of the hold shows the claim.
       - The seller's lien returns to the bond as before. It secures a proven fault of the seller,
         and the terms name nobody who owes the decay after the funded time. The effects record the
         open amount and that none of it is secured.
       - A fee is not cut down to a decayed balance (finding S4). It is limited to the principal of
         a slice that is left on its own, so that a late use receipt cannot stop the clock.
+    - **Carry and lien are funded through the claim window** [added 2026-12-23]. HLD-017 (p.505)
+      asks for funding to the end of the last dispute and settlement step. A slice can stay frozen
+      until the time limit plus the line's `claim_window_epochs`, so the payer's carry and the
+      seller's lien are sized for that epoch when the hold opens.
+      - The reserve for rounding comes from a count. A payout that leaves part of the principal
+        open books the live balance anew and loses less than one unit. Only one such payout cannot
+        be refused: the default at the time limit, when it leaves a frozen slice behind. So a line
+        with a claim window is funded for its principal plus one unit at the end of the window.
+        Any earlier payout that would use up this unit is refused. This also refuses an early
+        disposition of a few units, which waits for the default instead. A line without a claim
+        window needs no such reserve and is funded for exactly its principal, as before.
+      - No default is ever refused for lack of funds, so the clock never stops. The clock advances
+        one hour at a time and executes each default in the hour in which it is due. With a funded
+        window a slice is therefore paid in full. A coverage breach remains possible only for a
+        history in which a hold is closed later than its funded epoch.
+      - **Limit of this demo ledger:** time limit plus claim window may be 8,760 hours at most,
+        one year. The ledger, the node and the terms draft refuse more. This is a bound of the
+        demo and not a rule of the protocol.
+      - At the time limit a slice keeps at least the carry it needs to the end of the window. The
+        release default returns the rest to the payer at once; the settle default leaves it with
+        the slice, and the payer gets it when the slice closes.
+    - **A node reports what the ledger posted** [added 2026-12-23]. The figures of a closed hold
+      come from the postings of every transaction that paid something out of it. The node does not
+      calculate them again from the terms. Until the postings add up to the locked amount, it
+      reports nothing. A hold that was divided or refunded names what the payee got and what the
+      payer got back.
     - **A breach refund restores the original reference** [added 2026-12-23]. A hold stores the
       amount that a refund restores. A payout splits it as if the two parts had been separate
       holds: the part left open keeps its own share, by principal, of the loss so far, rounded up
       at the cost of the lien (IDX-014 p.497, HLD-012 p.503). Decay that came back as a fee credit
       is not restored again. Unused carry of the part that left stays in the hold and belongs to
-      the payer, so a later refund also restores the decay on that carry.
+      the payer, so a later refund also restores the decay on that carry. Three limits:
+      - The loss on unused carry is not kept apart. If a second slice leaves, it takes its share,
+        by principal, of that loss as well, and the refund of the rest is smaller by that share.
+      - A breach refund is refused while a slice is frozen, and nothing unfreezes a slice that is
+        left on its own. For such a slice the stored reference is information only.
+      - The commons fee is credited only with decay since the last payout. An early disposition
+        therefore ends the credit for the decay before it.
     - **Histories are not converted** [added 2026-12-23]. The rules for a hold have a version
       number. It stands in genesis, in the execution domain and in every journal file. A service or
       an audit refuses a history with another number, or without one, and names the reason. Nothing

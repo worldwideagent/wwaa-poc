@@ -109,6 +109,7 @@ def _apply_ledger(
 def _claims(journal: Journal, hold_id: str) -> tuple[tuple[str, int], ...]:
     hold = journal.hold(hold_id)
     assert hold is not None and hold.status != "open"
+    assert (hold.status == "breached") is bool(hold.open_claims)
     return hold.open_claims
 
 

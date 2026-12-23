@@ -70,6 +70,7 @@ from wwaa_services.ledger_node.config import (
     install_json_request_logging,
 )
 from wwaa_services.ledger_node.contract import (
+    CLOSED_LEDGER_HOLD_STATES,
     AccountStatusResponse,
     CompartmentManifestView,
     FinalizedCheckpointView,
@@ -3117,11 +3118,8 @@ class SequencerService:
             if row.status == "open":
                 state = "FROZEN" if row.frozen_slice > 0 else "OPEN"
                 live_amt = value_at(Account(row.booked, row.ref_epoch), epoch)
-            elif row.status == "settled":
-                state = "SETTLED"
-                live_amt = 0
             else:
-                state = "RELEASED"
+                state = CLOSED_LEDGER_HOLD_STATES[row.status]
                 live_amt = 0
 
             frozen_slices: list[LedgerFrozenSlice] = []

@@ -338,7 +338,22 @@ The addition is strictly **additive**. The ledger journal computes the figure; t
 
 ### 16b. Open claims on the hold read
 
-The same response gains `open_claims`, a list of `{account_ref, amount}` with an empty default. It holds the unpaid part of each award when a hold closed with less than it owed (ruling 20 as amended). The journal computes it and stores it on the hold row. No operation pays such a claim. The Local Agent API does not carry the field.
+The same response gains `open_claims`, a list of `{account_ref, amount}` with an empty default. It holds the unpaid part of each award when a hold closed with less than it owed (ruling 20 as amended). The journal computes it and stores it on the hold row. No operation pays such a claim.
+
+### 16c. A coverage breach is a state of its own
+
+`LedgerHoldStateName` and `HoldStateName` gain `COVERAGE_BREACH`. A hold that closed with less than it owed has this state, whatever operation closed it (ruling 20 as amended). It is final, and it is neither settled nor returned.
+
+- `LedgerOpenClaim` gains `secured_amount`, the part of the claim that a lien or bond still secures. It is `0` in this ledger.
+- `HoldEntry` gains `open_claims`: `account_ref`, `amount` and `secured_amount`, each amount with its display twin. The list is empty for every other state.
+- `HoldUpdatedPayload` gains optional `breach_open` and `breach_secured` with display twins, for this state only. Both parties' nodes emit the event.
+- The payment operation keeps its stage, its `exposure` becomes empty and no `receipt.final` follows.
+
+A new value in an existing list of states is not strictly additive: an application must not treat an unknown final state as settled.
+
+### 16d. The figures of a closed hold are the ledger's postings
+
+`hold.updated` for a closed hold is sent once the ledger's journal accounts for the whole locked amount. A `RELEASED` hold that was divided by a disposition or refunded after a breach also carries `payee_amount` and, when the ledger names it, `bond_lien_released`. A plain release carries neither, as before.
 
 ---
 

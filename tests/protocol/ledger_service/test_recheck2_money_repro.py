@@ -494,6 +494,19 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_full_freeze_pays_the_fee_af
         assert _spendable_live(ledger, "sam") == value_at(Account(sam_before, 0), 48) + left_over
         _assert_all_blocks_conserve_and_agree(ledger)
 
+        # The clock pays every slice in time, so no request leads to a breach here. A row that has one is
+        # shown with its own state and its claims, never as settled or released.
+        with ledger._sequencer._journal.connection as connection:  # noqa: SLF001
+            connection.execute(
+                "UPDATE holds SET status = 'breached', open_claims = ? WHERE hold_id = 'hold-s4-full'",
+                ('[{"account_ref":"spendable:maya","amount":"7"}]',),
+            )
+        breached = client.get_ledger_hold("hold-s4-full")
+        assert (breached.state, breached.live_amount) == ("COVERAGE_BREACH", "0")
+        assert [claim.model_dump() for claim in breached.open_claims] == [
+            {"account_ref": "spendable:maya", "amount": "7", "secured_amount": "0"}
+        ]
+
 
 def test_late_receipt_charges_a_small_slice_no_more_than_its_principal(crypto_rig: SessionCryptoRig) -> None:
     """The remainder went back without a fee, then a receipt came. The fee is larger than the slice that is left."""

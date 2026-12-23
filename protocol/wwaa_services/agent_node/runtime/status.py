@@ -12,17 +12,17 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.canonical import format_index, parse_amount, parse_index
-from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
 from wwaa_core.spine.model import KeySnapshot
 from wwaa_core.types import record_digest
-from wwaa_core.vouch.holds import open_hold, settle
 from wwaa_core.wwap import AccountSnapshot
 from wwaa_ledger.checkpoint import FinalizedCheckpoint
 from wwaa_ledger.quorum import SigningProfile, verify_quorum
+from wwaa_ledger.txtypes import LedgerOp
 
+from wwaa_services.agent_node.api_contract import CLOSED_HOLD_STATES
 from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
 from wwaa_services.ledger_node.contract import (
@@ -35,6 +35,14 @@ if TYPE_CHECKING:
 
 # Default optimistic claim window after primary settlement (hours) per Ruling 9 / Act 1.
 DEFAULT_CLAIM_WINDOW_EPOCHS = 24
+
+# Every operation that pays something out of a hold.
+_PAYOUT_OPS = (
+    LedgerOp.HOLD_SETTLE,
+    LedgerOp.HOLD_RELEASE,
+    LedgerOp.HOLD_DISPOSE,
+    LedgerOp.HOLD_REFUND_BREACH,
+)
 
 
 class StatusUnavailableError(Exception):
@@ -393,7 +401,7 @@ class StatusTracker:
         observed: dict[str, LedgerHoldResponse] = {}
         for hold in holds:
             updated = dict(hold)
-            if hold["state"] in {"SETTLED", "RELEASED"} and hold.get("last_event_state") == hold["state"]:
+            if hold["state"] in CLOSED_HOLD_STATES and hold.get("last_event_state") == hold["state"]:
                 by_term.setdefault(hold["term_cid"], []).append(updated)
                 continue
             try:
@@ -418,8 +426,15 @@ class StatusTracker:
                 ):
                     self._emit_hold_open_event(updated)
                     updated["last_event_state"] = "OPEN"
-                elif new_state in {"SETTLED", "RELEASED"} and hold.get("last_event_state") != new_state:
-                    self._emit_hold_terminal_event(updated, ledger_hold, ledger_epoch)
+                elif new_state in CLOSED_HOLD_STATES and hold.get("last_event_state") != new_state:
+                    try:
+                        figures = self._posted_figures(hold, ledger_hold)
+                    except StatusUnavailableError as exc:
+                        # Say nothing rather than a guess. The next poll reads the postings again.
+                        logging.getLogger(__name__).debug("hold %s: %s", hold["hold_id"], exc)
+                        by_term.setdefault(hold["term_cid"], []).append(dict(hold))
+                        continue
+                    self._emit_hold_terminal_event(updated, ledger_hold, figures)
                     updated["last_event_state"] = new_state
                 self._engine.store.upsert_known_hold(updated)
             by_term.setdefault(updated["term_cid"], []).append(updated)
@@ -428,111 +443,77 @@ class StatusTracker:
         for term_cid, term_holds in by_term.items():
             if not term_holds:
                 continue
-            if all(h["state"] in {"SETTLED", "RELEASED"} for h in term_holds):
+            if all(h["state"] in CLOSED_HOLD_STATES for h in term_holds):
                 op_id = term_holds[0].get("operation_id")
                 if op_id:
                     self._finalize_operation_after_holds(op_id, term_cid, term_holds, ledger_epoch, observed)
         return observed
 
+    def _hold_payouts(self, hold_account: str) -> list[dict[str, Any]]:
+        """Return every final transaction that paid something out of this hold."""
+        payouts: list[dict[str, Any]] = []
+        for op in _PAYOUT_OPS:
+            cursor = None
+            while True:
+                try:
+                    page = self._engine.ledger.get_ledger_journal(after_seq=cursor, limit=200, op=op)
+                except Exception as exc:
+                    raise StatusUnavailableError(f"hold history unavailable: {exc}") from exc
+                payouts.extend(
+                    row.transaction
+                    for row in page.entries
+                    if row.checkpoint_seq is not None
+                    and any(
+                        p["account_ref"] == hold_account and p["direction"] == "DEBIT"
+                        for p in row.transaction["postings"]
+                    )
+                )
+                if not page.has_more:
+                    break
+                if not page.next_after_seq or page.next_after_seq == cursor:
+                    raise StatusUnavailableError("incomplete hold history")
+                cursor = page.next_after_seq
+        return payouts
+
     def _posted_figures(
         self, hold: dict[str, Any], ledger_hold: LedgerHoldResponse,
     ) -> dict[str, str]:
-        """Read the gross credits across every final payout of this hold.
+        """Name what a closed hold paid, read from the ledger's postings and from nothing else.
 
-        The spendable accounts' separate decay debits are unrelated to this
-        purchase. A disposition can follow a partial settlement in a later block.
+        A hold can close in several steps: a settlement around a frozen slice, a disposition,
+        a default, a refund after a breach. Their credits are added up over all of them. The
+        payer's credits include what the seller's lien restored, so ``demurrage`` is what the
+        locked money lost and nobody made good. The spendable accounts' own decay does not
+        belong to this purchase.
         """
-        cursor = None
+        payouts = self._hold_payouts(ledger_hold.hold_account)
         credits: dict[str, int] = {}
         debited = 0
-        while True:
-            page = self._engine.ledger.get_ledger_journal(after_seq=cursor, limit=200)
-            for row in page.entries:
-                tx = row.transaction
-                if row.checkpoint_seq is None or tx["op"] not in {"HOLD_SETTLE", "HOLD_DISPOSE", "HOLD_RELEASE"}:
-                    continue
-                outflow = sum(parse_amount(p["amount"]) for p in tx["postings"]
-                              if p["account_ref"] == ledger_hold.hold_account and p["direction"] == "DEBIT")
-                if not outflow:
-                    continue
-                debited += outflow
-                for p in tx["postings"]:
-                    ref = p["account_ref"]
-                    if p["direction"] == "CREDIT" and (ref.startswith("spendable:") or ref == "commons:reserve"):
-                        credits[ref] = credits.get(ref, 0) + parse_amount(p["amount"])
-            if not page.has_more:
-                break
-            if not page.next_after_seq or page.next_after_seq == cursor:
-                raise StatusUnavailableError("incomplete hold history")
-            cursor = page.next_after_seq
+        for tx in payouts:
+            for p in tx["postings"]:
+                ref, amount = p["account_ref"], parse_amount(p["amount"])
+                if p["direction"] == "DEBIT" and ref == ledger_hold.hold_account:
+                    debited += amount
+                elif p["direction"] == "CREDIT" and (ref.startswith("spendable:") or ref == "commons:reserve"):
+                    credits[ref] = credits.get(ref, 0) + amount
         if debited != parse_amount(hold["locked_amount"]) or sum(credits.values()) > debited:
             raise StatusUnavailableError("unreconciled hold payments")
-        payer_key = "rebate" if ledger_hold.state == "SETTLED" else "returned"
+        state = ledger_hold.state
         figures = {
-            "payee_amount": str(credits.get("spendable:" + hold["payee_account_id"], 0)),
-            payer_key: str(credits.get(ledger_hold.payer_account, 0)),
             "demurrage": str(debited - sum(credits.values())),
+            "rebate" if state == "SETTLED" else "returned": str(credits.get(ledger_hold.payer_account, 0)),
         }
+        if state == "RELEASED" and all(tx["op"] == LedgerOp.HOLD_RELEASE.value for tx in payouts):
+            # The whole hold went back to the payer; there is no payee and no lien figure to name.
+            return figures
+        figures["payee_amount"] = str(credits.get(f"spendable:{hold['payee_account_id']}", 0))
         if ledger_hold.bond_lien_released is not None:
             figures["bond_lien_released"] = ledger_hold.bond_lien_released
+        if state == "COVERAGE_BREACH":
+            claims = ledger_hold.open_claims
+            figures["breach_open"] = str(sum(parse_amount(claim.amount) for claim in claims))
+            figures["breach_secured"] = str(sum(parse_amount(claim.secured_amount) for claim in claims))
         return figures
-
-    def _compute_hold_settlement_figures(
-        self,
-        hold: dict[str, Any],
-        ledger_hold: LedgerHoldResponse,
-    ) -> dict[str, str]:
-        """Derive exact integer settlement/release figures from the hold's opening terms and ref epoch."""
-        principal = parse_amount(hold["principal_amount"])
-        pinned = self._engine.store.get_pinned_terms(ledger_hold.term_cid)
-        if ((pinned and pinned["terms"].get("rights_dependencies"))
-                or parse_amount(ledger_hold.principal_amount) != principal):
-            return self._posted_figures(hold, ledger_hold)
-        carry = parse_amount(hold["carry_amount"])
-        locked = parse_amount(hold["locked_amount"])
-        opened_epoch = int(hold["opened_epoch"])
-        terminal_epoch = parse_index(ledger_hold.ref_epoch)
-        live_at_term = value_at(Account(locked, opened_epoch), terminal_epoch)
-        hold_decay = locked - live_at_term
-        if ledger_hold.state == "SETTLED":
-            rebate = carry - hold_decay
-            figures = {
-                "payee_amount": str(principal),
-                "demurrage": str(hold_decay),
-                "rebate": str(max(0, rebate)),
-            }
-            # RELEASED omits this pair. Prefer the ledger's figure; while that
-            # field is still null, recompute the same HoldResult.bond_release.
-            lien_released = self._bond_lien_released_figure(hold, ledger_hold)
-            if lien_released is not None:
-                figures["bond_lien_released"] = lien_released
-            return figures
-        return {
-            "demurrage": str(hold_decay),
-            "returned": str(live_at_term),
-        }
-
-    def _bond_lien_released_figure(
-        self,
-        hold: dict[str, Any],
-        ledger_hold: LedgerHoldResponse,
-    ) -> str | None:
-        """Lien live at settlement (``HoldResult.bond_release``), SETTLED only."""
-        if ledger_hold.state != "SETTLED":
-            return None
-        if ledger_hold.bond_lien_released is not None:
-            return str(ledger_hold.bond_lien_released)
-        try:
-            opened = open_hold(
-                parse_amount(hold["principal_amount"]),
-                int(hold["opened_epoch"]),
-                parse_index(str(hold["max_hold_epochs"])),
-                default="settle",
-            )
-            result = settle(opened.hold, parse_index(ledger_hold.ref_epoch))
-        except (ValueError, ArithmeticError):
-            return None
-        return str(result.bond_release)
 
     def _emit_hold_open_event(self, hold: dict[str, Any]) -> None:
         asset_id = str(hold["asset_id"])
@@ -568,9 +549,8 @@ class StatusTracker:
         self,
         hold: dict[str, Any],
         ledger_hold: LedgerHoldResponse,
-        ledger_epoch: int,
+        figures: dict[str, str],
     ) -> None:
-        figures = self._compute_hold_settlement_figures(hold, ledger_hold)
         asset_id = str(hold["asset_id"])
         payload: dict[str, Any] = {
             "hold_id": hold["hold_id"],
@@ -614,6 +594,11 @@ class StatusTracker:
         op = self._engine.store.get_operation(operation_id)
         if op is None or op["stage"] == "SETTLED":
             return
+        # An unpaid award is no successful settlement. The payment then keeps its stage and gets no
+        # final receipt; what it cost is known all the same, and no money of the payer is locked.
+        breached = any(h["state"] == "COVERAGE_BREACH" for h in term_holds)
+        if breached and not op["exposure"]:
+            return
 
         total_locked = sum(parse_amount(h["locked_amount"]) for h in term_holds)
         total_returned = 0
@@ -625,12 +610,12 @@ class StatusTracker:
                 return
             if lh.hold_id != h["hold_id"] or lh.term_cid != term_cid or lh.state != h["state"]:
                 return
-            figs = self._compute_hold_settlement_figures(h, lh)
+            try:
+                figs = self._posted_figures(h, lh)
+            except StatusUnavailableError:
+                return
             total_payee += parse_amount(figs.get("payee_amount", "0"))
-            if lh.state == "SETTLED":
-                total_returned += parse_amount(figs["rebate"])
-            else:
-                total_returned += parse_amount(figs["returned"])
+            total_returned += parse_amount(figs["rebate" if lh.state == "SETTLED" else "returned"])
         payer_net_cost = max(0, total_locked - total_returned)
 
         # Confirm the budget reservation with the exact integer payer_net_cost.
@@ -648,6 +633,11 @@ class StatusTracker:
                 self._engine.store.save_budget_ledger(updated_budget)
             except BudgetError:
                 pass
+
+        if breached:
+            op["exposure"] = []
+            self._engine.store.save_operation(op)
+            return
 
         # Refresh latest quorum-verified checkpoint info for the final receipt.
         cp_seq = str(self._cached_checkpoint_seq)

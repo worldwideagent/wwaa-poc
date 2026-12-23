@@ -35,12 +35,16 @@ def test_terminal_payouts_include_both_partial_settlement_and_disposition():
             {"direction": "CREDIT", "account_ref": recipient, "amount": amount},
             {"direction": "CREDIT", "account_ref": "commons:collector", "amount": str(int(outgoing) - int(amount))},
         ]})
-    page = SimpleNamespace(has_more=False, entries=[
+    rows = [
         row("HOLD_SETTLE", "350134292", "spendable:provider", "350000000"),
         row("HOLD_DISPOSE", "50178986", "spendable:payer", "50177115"),
-    ])
+    ]
+
+    def journal(*, op, **_kwargs):
+        return SimpleNamespace(has_more=False, entries=[entry for entry in rows if entry.transaction["op"] == op.value])
+
     tracker = StatusTracker(SimpleNamespace(
-        ledger=SimpleNamespace(get_ledger_journal=lambda **_kwargs: page),
+        ledger=SimpleNamespace(get_ledger_journal=journal),
         genesis=SimpleNamespace(ledger=SimpleNamespace(genesis_checkpoint_digest="head")),
     ))
     result = tracker._posted_figures(

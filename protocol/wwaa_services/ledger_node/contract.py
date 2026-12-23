@@ -107,7 +107,15 @@ LedgerAccountKindName = Literal[
     "issuer",
     "suspense",
 ]
-LedgerHoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED"]
+LedgerHoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED", "COVERAGE_BREACH"]
+# How the hold row's final status reads in the API. A status that is missing here is an error, not RELEASED.
+CLOSED_LEDGER_HOLD_STATES: dict[str, LedgerHoldStateName] = {
+    "settled": "SETTLED",
+    "released": "RELEASED",
+    "refunded": "RELEASED",
+    "disposed": "RELEASED",
+    "breached": "COVERAGE_BREACH",
+}
 PolicyUpdateRecordType = Literal["auth.policy_update", "client.rebind"]
 LedgerEvidenceRecordType = Literal["wwap.envelope", "obs.cosigned", "equivocation.evidence"]
 LEDGER_EVIDENCE_ENVELOPE_TYPES: frozenset[str] = frozenset(
@@ -689,6 +697,10 @@ class LedgerOpenClaim(_StrictLedgerModel):
 
     account_ref: AccountRefStr
     amount: AmountStr
+    secured_amount: AmountStr = Field(
+        default="0",
+        description="The part of the amount that a lien or bond still secures. This ledger keeps none.",
+    )
 
 
 class LedgerHoldResponse(_StrictLedgerModel):
@@ -722,8 +734,8 @@ class LedgerHoldResponse(_StrictLedgerModel):
         default_factory=list,
         description=(
             "The unpaid part of each award when the hold closed with less than it owed "
-            "(coverage breach); empty otherwise. No operation of this ledger pays such a "
-            "claim, and no lien or bond secures it."
+            "(state COVERAGE_BREACH); empty otherwise. No operation of this ledger pays such "
+            "a claim later."
         ),
     )
 

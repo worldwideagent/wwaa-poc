@@ -404,6 +404,7 @@ def test_awards_come_first_and_a_breach_is_shared_in_proportion(
     assert result.payee_amount + result.payer_amount + result.commons_fee == live
     assert (result.bond_release, result.hold_decay) == (lien_live, opened.payer_lock - live)
     assert close.open_total == max(0, owed - live)
+    assert result.hold.status == ("breached" if close.open_total else "disposed")
     if live >= owed:
         assert close.payee_paid == tuple(awards)
         assert result.payer_amount >= rest

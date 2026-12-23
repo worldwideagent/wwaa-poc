@@ -92,7 +92,12 @@ AccountKindName = Literal[
     "issuer",
     "suspense",
 ]
-HoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED"]
+HoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED", "COVERAGE_BREACH"]
+CLOSED_HOLD_STATES: frozenset[str] = frozenset({"SETTLED", "RELEASED", "COVERAGE_BREACH"})
+HOLD_STATE_DESCRIPTION = (
+    "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; "
+    "part of an award is still unpaid."
+)
 DisputeStateName = Literal[
     "OPEN",
     "PROVISIONAL_HOLD",
@@ -641,6 +646,16 @@ class FrozenSliceView(_StrictModel):
     amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
 
 
+class HoldOpenClaimView(_StrictModel):
+    """The unpaid part of one award after a coverage breach."""
+
+    account_ref: str = Field(description="Ledger account that is still owed the amount.")
+    amount: AmountStr
+    amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+    secured_amount: AmountStr = Field(description="The part of the amount that a lien or bond still secures.")
+    secured_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
+
+
 class HoldEntry(_StrictModel):
     """One hold row as seen by the owner's node (rule 15, ruling 17)."""
 
@@ -656,9 +671,13 @@ class HoldEntry(_StrictModel):
     locked_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
     live_amount: AmountStr
     live_amount_display: DisplayAmountStr = Field(description=DISPLAY_AMOUNT_DESCRIPTION)
-    state: HoldStateName
+    state: HoldStateName = Field(description=HOLD_STATE_DESCRIPTION)
     max_hold_epochs: IndexStr
     frozen_slices: list[FrozenSliceView] = Field(default_factory=list)
+    open_claims: list[HoldOpenClaimView] = Field(
+        default_factory=list,
+        description="Unpaid parts of awards when the state is COVERAGE_BREACH; empty otherwise.",
+    )
 
 
 class HoldsResponse(_StrictModel):
@@ -893,6 +912,8 @@ _HOLD_UPDATED_DISPLAY_TWINS: dict[str, list[str]] = {
     "rebate": ["rebate_display"],
     "returned": ["returned_display"],
     "bond_lien_released": ["bond_lien_released_display"],
+    "breach_open": ["breach_open_display"],
+    "breach_secured": ["breach_secured_display"],
 }
 _RECEIPT_FINAL_DISPLAY_TWINS: dict[str, list[str]] = {
     "payer_net_cost": ["payer_net_cost_display"],
@@ -920,7 +941,7 @@ class HoldUpdatedPayload(_StrictModel):
 
     hold_id: IdentStr | None = None
     hold_ids: list[IdentStr] | None = None
-    state: HoldStateName
+    state: HoldStateName = Field(description=HOLD_STATE_DESCRIPTION)
     term_cid: DigestStr | None = None
     principal_amount: AmountStr | None = None
     principal_amount_display: DisplayAmountStr | None = Field(
@@ -954,6 +975,22 @@ class HoldUpdatedPayload(_StrictModel):
     )
     bond_lien_released: AmountStr | None = None
     bond_lien_released_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    breach_open: AmountStr | None = Field(
+        default=None,
+        description="COVERAGE_BREACH only: what all awards together are still owed.",
+    )
+    breach_open_display: DisplayAmountStr | None = Field(
+        default=None,
+        description=DISPLAY_AMOUNT_DESCRIPTION,
+    )
+    breach_secured: AmountStr | None = Field(
+        default=None,
+        description="COVERAGE_BREACH only: the part of breach_open that a lien or bond still secures.",
+    )
+    breach_secured_display: DisplayAmountStr | None = Field(
         default=None,
         description=DISPLAY_AMOUNT_DESCRIPTION,
     )

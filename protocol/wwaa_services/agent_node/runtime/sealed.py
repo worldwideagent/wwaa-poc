@@ -34,6 +34,7 @@ from wwaa_core.wwap import open_sealed as wwap_open_sealed
 from wwaa_core.wwap.messages import sealed_delivery as build_sealed_envelope
 
 from wwaa_services.agent_node.api_contract import (
+    CLOSED_HOLD_STATES,
     ApiProblemError,
     CallerAuth,
     DraftIntentRequest,
@@ -64,7 +65,7 @@ class SealedManager:
             for row in known:
                 try:
                     lh = self._engine.ledger.get_ledger_hold(row["hold_id"])
-                    if lh.state in {"OPEN", "FROZEN", "SETTLED", "RELEASED"}:
+                    if lh.state in {"OPEN", "FROZEN", *CLOSED_HOLD_STATES}:
                         return True
                 except Exception:
                     continue
@@ -74,7 +75,7 @@ class SealedManager:
             for line in pinned["terms"].get("holds", []):
                 try:
                     lh = self._engine.ledger.get_ledger_hold(line["hold_id"])
-                    if lh.term_cid == term_cid and lh.state in {"OPEN", "FROZEN", "SETTLED", "RELEASED"}:
+                    if lh.term_cid == term_cid and lh.state in {"OPEN", "FROZEN", *CLOSED_HOLD_STATES}:
                         return True
                 except Exception:
                     continue

@@ -255,6 +255,7 @@ def test_rule_checks(golden: dict) -> None:
     assert short.payee_paid == (breached["payee_paid"],)
     assert short.result.payer_amount == breached["payer_paid"]
     assert (short.payee_open, short.payer_open) == ((breached["payee_open"],), breached["payer_open"])
+    assert (whole_awards.result.hold.status, short.result.hold.status) == ("settled", "breached")
 
     uneven = checks["uneven_split"]
     weights = tuple(PolicyWeight(f"share-{position}", weight) for position, weight in enumerate(uneven["weights"]))

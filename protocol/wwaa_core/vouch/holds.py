@@ -26,7 +26,10 @@ HLD-007, HLD-012). It never follows the decaying balance down. When part of the
 principal leaves an open hold, backing and accrued loss are split by principal,
 as if the two parts had been separate holds from the start; what remains keeps its
 own backing plus its own share of the loss. Unused carry of the part that left
-remains in the hold and still belongs to the payer.
+remains in the hold and still belongs to the payer. Its loss is not kept apart:
+if another part leaves later, that part takes its share of this loss too. The
+reference of a slice that is left on its own pays nothing, because a breach
+refund is refused while a slice is frozen.
 """
 
 from dataclasses import dataclass, replace
@@ -51,7 +54,7 @@ LIMIT_ROUNDINGS = 1
 MAX_FUNDED_EPOCHS = 8760
 
 Default = Literal["release", "settle"]
-Status = Literal["open", "settled", "released", "refunded", "disposed"]
+Status = Literal["open", "settled", "released", "refunded", "disposed", "breached"]
 
 
 @dataclass(frozen=True)
@@ -548,7 +551,9 @@ def close_slice(
     them; what is then left is the payer's. After the funded time the hold can
     be below the awards. That is a coverage breach (WWAA v5.6 HLD-011): what is
     there is split over all awards in proportion, and the unpaid part of each
-    award remains an open claim. The proportional split is a rule of this PoC;
+    award remains an open claim. The hold then ends as ``breached`` whatever
+    ``status`` says, because an unpaid award is no successful settlement
+    (Appendix BD). The proportional split is a rule of this PoC;
     the specification fixes no order. The commons fee gets nothing in a breach,
     because the decay already taken exceeds it. The lien returns to the bond:
     it secures a proven fault of the seller, not these claims.
@@ -570,9 +575,10 @@ def close_slice(
     lien_decay = hold.lien.booked - lien_live
     owed = sum(awards)
     if live >= owed:
-        paid = awards
+        paid, end = awards, status
         net_fee = commons_share - min(commons_share, hold_decay)
     else:
+        end = "breached"
         paid = largest_remainder(live, tuple(PolicyWeight(str(n), award) for n, award in enumerate(awards)))
         net_fee = 0
     surplus = live - sum(paid) - net_fee
@@ -587,7 +593,7 @@ def close_slice(
         carry=0,
         reference=0,
         frozen_slice=0,
-        status=status,
+        status=end,
     )
     postings = _legs(
         Leg("hold", -hold.account.booked),
