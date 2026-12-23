@@ -64,7 +64,8 @@ def test_accrual_carries_integer_remainder() -> None:
 @pytest.mark.skip(
     reason="documented gap: SYS-T03's 'claims unchanged, no reserve increase' and SYS-T04's 'replay "
     "unchanged; changed-body key conflicts; closure reserve' describe a journal (accrual keys, "
-    "idempotent replay, reserves), which a pure function cannot show and the notes do not specify"
+    "idempotent replay, reserves), which a pure function cannot show and the notes do not specify; "
+    "SYS-011's rate cap and maximum interval are policy values that the notes do not record"
 )
 def test_spec_fixture_clauses_outside_a_pure_function() -> None:
     """Placeholder that keeps the uncovered clauses of SYS-T03 and SYS-T04 visible in every run."""

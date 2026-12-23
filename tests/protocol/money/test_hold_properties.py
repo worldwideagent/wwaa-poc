@@ -101,7 +101,7 @@ def _assert_default_runs_around_slice(principal: int, frozen_amount: int, time_l
         moved = result.payer_amount + result.payee_amount + result.commons_amount
         assert moved + result.hold.account.booked == opened.payer_lock
 
-        # With only the slice left, the limit has nothing more to execute; the disposition closes it.
+        # With only the slice left, its default waits for a claim window that a hold does not carry.
         with pytest.raises(ValueError, match="only the frozen slice is left"):
             time_limit_default(result.hold, time_limit)
         closed = resolve_slice(result.hold, time_limit, Disposition(0, frozen_amount))

@@ -37,6 +37,7 @@ def test_act_one(golden: dict) -> None:
     assert opened.hold.carry == first["carry"]
     result = settle(opened.hold, first["terminal_epoch"])
     assert value_at(opened.hold.account, first["terminal_epoch"]) == first["hold_live"]
+    assert value_at(opened.hold.lien, first["terminal_epoch"]) == first["lien_live"]
     assert result.hold_decay == first["hold_decay"]
     assert result.lien_decay == first["lien_decay"]
     assert result.bond_release == first["bond_release"]
@@ -50,6 +51,9 @@ def test_act_one(golden: dict) -> None:
     assert opened_second.seller_lien == second["lien"]
     assert opened_second.hold.carry == second["carry"]
     released = release(opened_second.hold, second["terminal_epoch"])
+    assert value_at(opened_second.hold.account, second["terminal_epoch"]) == second["hold_live"]
+    assert value_at(opened_second.hold.lien, second["terminal_epoch"]) == second["lien_live"]
+    assert released.payee_amount == second["payee_amount"] == 0
     assert released.payer_amount == second["payer_returned"]
     assert released.hold_decay == second["hold_decay"]
     assert released.lien_decay == second["lien_decay"]
@@ -89,7 +93,10 @@ def test_act_two(golden: dict) -> None:
         commons_share=expected["commons_gross"],
     )
     fee = commons_leg(expected["commons_gross"], result.hold_decay)
+    assert expected["base_payee_amount"] == expected["principal"] - allocation.total
+    assert result.payee_amount == expected["principal"] - allocation.amount_for("commons")
     assert value_at(opened.hold.account, expected["terminal_epoch"]) == expected["hold_live"]
+    assert value_at(opened.hold.lien, expected["terminal_epoch"]) == expected["lien_live"]
     assert result.hold_decay == expected["hold_decay"]
     assert result.lien_decay == expected["lien_decay"]
     assert result.bond_release == expected["bond_release"]
@@ -140,7 +147,10 @@ def test_attack_five(golden: dict) -> None:
     assert result.hold_decay == expected["hold_decay"]
     assert result.lien_decay == expected["lien_decay"]
     assert result.payer_amount == expected["payer_recovered"]
-    assert result.bond_release == expected["seller_returned"]
+    # The fixture's bond_release is the live lien before the breach takes the loss out of it.
+    # The function reports what is left for the seller, which the fixture calls seller_returned.
+    assert value_at(opened.hold.lien, expected["terminal_epoch"]) == expected["lien_live"] == expected["bond_release"]
+    assert result.bond_release == expected["seller_returned"] == expected["lien_live"] - expected["hold_decay"]
     assert result.commons_decay == expected["pair_loss"]
     assert legs_sum(result.postings) == 0
 
@@ -207,6 +217,8 @@ def test_rule_checks(golden: dict) -> None:
     assert allocation.amount_for("first-retained") == nested["first_retained"]
     assert allocation.amount_for("first-forwarded") == nested["first_forwarded"]
     assert allocation.amount_for("second") == nested["second"]
+    upstream = ("first-retained", "first-forwarded", "second")
+    assert sum(allocation.amount_for(name) for name in upstream) == nested["upstream_pool"]
     assert allocation.amount_for("clearing") == nested["clearing"]
     assert allocation.total == nested["total"]
 

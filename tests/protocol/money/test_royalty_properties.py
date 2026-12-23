@@ -49,11 +49,16 @@ def test_equal_remainders_use_fixed_policy_order() -> None:
 def test_nested_policy_conserves_and_names_leaf_shares() -> None:
     policy = RoyaltyPolicy((
         PolicyWeight("direct", 1),
-        PolicyWeight("pool", 1, (PolicyWeight("left", 1), PolicyWeight("right", 1))),
+        PolicyWeight("pool", 1, (PolicyWeight("left", 3), PolicyWeight("right", 1))),
     ))
-    allocation = allocate(5, policy)
-    assert allocation.total == 5
-    assert allocation.shares == allocation.shares
+    allocation = allocate(10, policy)
+    assert allocation.total == 10
+    # Leaves only, in policy order: the pool is divided and does not appear itself.
+    assert [(share.beneficiary, share.amount) for share in allocation.shares] == [
+        ("direct", 5),
+        ("left", 4),
+        ("right", 1),
+    ]
     assert legs_sum(allocation.postings()) == 0
 
 

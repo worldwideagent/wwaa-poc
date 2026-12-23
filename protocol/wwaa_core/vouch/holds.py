@@ -7,10 +7,12 @@ pp. 158-159. No operation performs storage, signature, or authorization work.
 
 A frozen slice is a flag on part of the principal. While it is set, the
 undisputed remainder moves only around the slice (settlement, or the pinned
-default at the time limit) and the slice closes only by its disposition; a
-release or a breach refund of the whole hold is refused. Every operation here
-runs at or before the time limit. What happens to a slice that outlives the
-limit is decided by the ledger's own rule and is not computed in this module.
+default at the time limit); a release or a breach refund of the whole hold is
+refused. The slice closes by its disposition, or by the pinned default once the
+time limit and the claim window of its terms (zero when absent) have passed. A
+``Hold`` does not carry that window, so the ledger runs the slice's default and
+this module computes only the disposition. Every operation here runs at or
+before the time limit.
 """
 
 from dataclasses import dataclass, replace
@@ -485,7 +487,9 @@ def time_limit_default(
     """Execute the default pinned in the terms at exactly T_max.
 
     With a frozen slice, the default applies to the undisputed remainder only
-    and runs around the slice, which remains frozen for its disposition.
+    and runs around the slice, which remains frozen. A slice left on its own is
+    refused here: when its default is due depends on the claim window, which
+    the ledger knows and a ``Hold`` does not.
     """
     if hold.status != "open":
         raise ValueError("hold is already closed")
@@ -493,7 +497,7 @@ def time_limit_default(
         raise ValueError("time-limit default must execute at the pinned epoch")
     if hold.frozen_slice:
         if hold.principal == hold.frozen_slice:
-            raise ValueError("only the frozen slice is left; it closes by its disposition")
+            raise ValueError("only the frozen slice is left; its default depends on the claim window")
         if hold.default == "settle":
             return settle_around_slice(hold, epoch, payee_amount=payee_amount, commons_share=commons_share)
         return release_around_slice(hold, epoch)
