@@ -30,6 +30,7 @@ PURE_IMPORTS = frozenset({
     "wwaa_core.demurrage_q64",
     "wwaa_core.vouch",
     "wwaa_core.vouch.holds",
+    "wwaa_core.vouch.royalty",
 })
 TOOL_IMPORTS = frozenset({"argparse", "json", "pathlib"})
 

@@ -11,7 +11,7 @@ from collections import defaultdict
 from typing import Any
 
 import pytest
-from wwaa_core.canonical import format_amount, parse_amount
+from wwaa_core.canonical import parse_amount
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_core.vouch.holds import carry_buffer, carry_lien

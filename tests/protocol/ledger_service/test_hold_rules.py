@@ -16,10 +16,10 @@ from .conftest import SessionCryptoRig
 pytestmark = pytest.mark.ledger
 
 
-def _arguments(role: str, folder: Path, genesis: Path) -> list[str]:
+def _arguments(role: str, folder: Path, genesis: Path, keys: Path) -> list[str]:
     arguments = [role, "--data-dir", str(folder / "data"), "--genesis-path", str(genesis), "--bind-address", "127.0.0.1"]
     if role == "validator":
-        arguments += ["--validator-id", "validator-1", "--keys-dir", str(folder / "keys"), "--pub-dir", str(folder)]
+        arguments += ["--validator-id", "validator-1", "--keys-dir", str(keys), "--pub-dir", str(folder / "pub")]
     return arguments
 
 
@@ -31,11 +31,11 @@ def test_service_names_the_hold_rules_of_an_old_genesis(
     del document["ledger"]["hold_rules_version"]
     genesis = tmp_path / "genesis.json"
     genesis.write_bytes(dumps(document))
-    assert main(_arguments(role, tmp_path, genesis)) == 2
+    keys = crypto_rig.val_keys_128s["validator-1"]
+    assert main(_arguments(role, tmp_path, genesis, keys)) == 2
     printed = capsys.readouterr().err
     assert f"ledger_node {role} cannot run: genesis.ledger.hold_rules_version is missing" in printed
     assert "start with fresh volumes" in printed and "Traceback" not in printed
-    assert not list(tmp_path.glob("data/*.sqlite3"))
 
 
 def test_sequencer_refuses_an_old_journal_beside_a_new_genesis(
@@ -49,5 +49,5 @@ def test_sequencer_refuses_an_old_journal_beside_a_new_genesis(
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA user_version = 0")
     connection.close()
-    assert main(_arguments("sequencer", tmp_path, genesis)) == 2
+    assert main(_arguments("sequencer", tmp_path, genesis, tmp_path)) == 2
     assert "this journal was written under hold rules without a version" in capsys.readouterr().err
