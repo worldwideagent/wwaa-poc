@@ -34,8 +34,10 @@ from wwaa_services.agent_node.api_contract import (
     TermsRightsDependency,
 )
 from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
+from wwaa_services.ledger_node.contract import LedgerOpenClaim
 
 from tests.protocol.node.conftest import NodeTestCluster
+from tests.protocol.node.test_hold_endings import _Endings, _tx
 from tests.stubnode.act1 import (
     ACT1_DEFAULT_APP_TERMS,
     ACT1_PRIMARY_BOND_LIEN_RELEASED,
@@ -649,6 +651,30 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
         acc_ev.payload, inherited_asset_id=FIXTURE_ASSET_ID, checked=checked_ev
     )
     covered.add(("NoticeAcceptancePayload", "max_total_display"))
+
+    # A further hold that closed with less than it owed: its open claims, and the two breach amounts of its event.
+    breach = {"hold_id": "hold-r4-breach", "term_cid": "s512:" + "3" * 128}
+    store = cluster.sam.engine.store
+    row = next(hold for hold in store.list_known_holds() if hold["hold_id"] == "hold-act1-secondary")
+    store.upsert_known_hold({**row, **breach, "operation_id": None, "state": "OPEN", "last_event_state": "OPEN"})
+    endings = _Endings(cluster)
+    endings.holds[breach["hold_id"]] = endings.original(row["hold_id"]).model_copy(
+        update={
+            **breach,
+            "hold_account": f"hold:{breach['hold_id']}",
+            "state": "COVERAGE_BREACH",
+            "open_claims": [LedgerOpenClaim(account_ref="spendable:alex", amount="25000", secured_amount="10000")],
+        }
+    )
+    endings.txs.append(
+        _tx("HOLD_DISPOSE", breach["hold_id"], parse_amount(row["locked_amount"]), {"spendable:alex": 99_975_000})
+    )
+    listed = cluster.sam.app_client.list_holds().model_dump(mode="json")["holds"]
+    claims = next(hold for hold in listed if hold["hold_id"] == breach["hold_id"])["open_claims"]
+    checked_claims: list[tuple[str, str, str]] = []
+    _assert_display_twins_in_payload(claims, inherited_asset_id=FIXTURE_ASSET_ID, checked=checked_claims)
+    assert [text for _, _, text in checked_claims] == ["0.025000 KNC", "0.010000 KNC"]
+    covered.update(("HoldOpenClaimView", disp_key) for _, disp_key, _ in checked_claims)
 
     sam_events = cluster.sam.app_client.get_events(limit=200).events
     settled_payloads = [

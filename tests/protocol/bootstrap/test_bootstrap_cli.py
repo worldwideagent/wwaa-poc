@@ -158,8 +158,19 @@ def test_bootstrap_names_the_hold_rules_of_an_old_genesis(holder_cluster: Holder
     assert refused.returncode != 0
     log = json.loads(refused.stdout.strip())
     assert (log["ok"], log["event"], log["error_type"]) == (False, "genesis_error", "HoldRulesError")
-    assert "made under other hold rules" in log["error"] and "make down VOLUMES=1" in log["error"]
+    assert "made under other hold rules" in log["error"] and "start a new stack with fresh volumes" in log["error"]
+    # The command depends on how the stack was started; a wrong one deletes the data of another stack.
+    assert "make " not in log["error"]
     assert genesis_file.read_bytes() == old
+
+    # A file that is no genesis at all is a conflict, not an old history, and never a crash.
+    for other in (b"[]", b"null", b'"text"', b"{}", b"not json"):
+        genesis_file.unlink()
+        genesis_file.write_bytes(other)
+        refused = _run_cli(args)
+        assert refused.returncode != 0 and "Traceback" not in refused.stderr
+        assert json.loads(refused.stdout.strip())["event"] == "genesis_conflict"
+        assert genesis_file.read_bytes() == other
 
 
 @pytest.mark.crypto

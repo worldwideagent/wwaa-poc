@@ -53,3 +53,30 @@ def test_terminal_payouts_include_both_partial_settlement_and_disposition():
                         bond_lien_released=None),
     )
     assert result == {"returned": "50177115", "payee_amount": "350000000", "demurrage": "136163"}
+
+
+def test_an_early_disposition_of_a_settled_hold_is_no_rebate():
+    """Only the settlement gives unused carry back. What a decision returned before it has its own name."""
+    def row(op, outgoing, credits):
+        return SimpleNamespace(checkpoint_seq="1", transaction={"op": op, "postings": [
+            {"direction": "DEBIT", "account_ref": "hold:part", "amount": outgoing},
+            *({"direction": "CREDIT", "account_ref": ref, "amount": amount} for ref, amount in credits.items()),
+        ]})
+    rows = [
+        row("HOLD_DISPOSE", "300", {"spendable:payer": "200", "spendable:provider": "90", "commons:collector": "10"}),
+        row("HOLD_SETTLE", "700", {"spendable:provider": "600", "spendable:payer": "75", "commons:collector": "25"}),
+    ]
+
+    def journal(*, op, **_kwargs):
+        return SimpleNamespace(has_more=False, entries=[entry for entry in rows if entry.transaction["op"] == op.value])
+
+    tracker = StatusTracker(SimpleNamespace(
+        ledger=SimpleNamespace(get_ledger_journal=journal),
+        genesis=SimpleNamespace(ledger=SimpleNamespace(genesis_checkpoint_digest="head")),
+    ))
+    result = tracker._posted_figures(
+        {"payee_account_id": "provider", "locked_amount": "1000"},
+        SimpleNamespace(state="SETTLED", payer_account="spendable:payer", hold_account="hold:part",
+                        bond_lien_released=None),
+    )
+    assert result == {"returned": "200", "rebate": "75", "payee_amount": "690", "demurrage": "35"}

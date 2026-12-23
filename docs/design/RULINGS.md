@@ -568,8 +568,9 @@ These were decided by the integrator when a merged package or a cross-check rais
     - **Past a hold's limit, awards come first and a breach is recorded** [S12, S18; amended
       2026-12-23]. The first version fixed the payer's rebate at the limit epoch and let later
       decay fall on whoever the slice was paid to. The published specification stands above a
-      local ruling, and it asks for something else (WWAA v5.6 HLD-007 p.502, HLD-011 p.503, and
-      p.507: when closure outlasts the funded time, record the breach and keep the claim).
+      local ruling, and it asks for something else (WWAA v5.6 HLD-011 p.503, HLD-020 p.505, p.507
+      and Appendix BD p.649: when closure outlasts the funded time, record the breach, keep the
+      claim, and do not call it a successful settlement).
       - Every award is paid in full, at any epoch, as long as the hold can fund it. The payer
         gets what is left after the awards and the net commons fee.
       - If the hold cannot pay all awards, that is a coverage breach. What is there is split over
@@ -593,6 +594,9 @@ These were decided by the integrator when a merged package or a cross-check rais
         and that none of it is secured. HLD-020 (p.505) asks to retain claims **and
         encumbrances** when committed funding fails. The PoC keeps the claim and not the lien. This
         is a departure from HLD-020: no operation could use or free such a lien later.
+      - Terms whose rights dependency names a fee of zero are refused when a line of them can
+        settle. A settlement cannot record a split of nothing, so the default of such a line failed
+        at its time limit and stopped the clock for every account.
       - A fee is not cut down to a decayed balance (finding S4). It is limited to the principal of
         a slice that is left on its own, so that a late use receipt cannot stop the clock.
     - **Carry and lien are funded through the claim window** [added 2026-12-23]. HLD-017 (p.505)

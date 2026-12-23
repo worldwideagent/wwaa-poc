@@ -485,24 +485,32 @@ class StatusTracker:
         payer's credits include what the seller's lien restored, so ``demurrage`` is what the
         locked money lost and nobody made good. The spendable accounts' own decay does not
         belong to this purchase.
+
+        ``rebate`` is only the carry that a settlement gave back. What the payer got from an
+        earlier step of a settled hold is ``returned``, as for every other ending.
         """
         payouts = self._hold_payouts(ledger_hold.hold_account)
+        state = ledger_hold.state
         credits: dict[str, int] = {}
-        debited = 0
+        debited = rebate = 0
         for tx in payouts:
+            settles = state == "SETTLED" and tx["op"] == LedgerOp.HOLD_SETTLE.value
             for p in tx["postings"]:
                 ref, amount = p["account_ref"], parse_amount(p["amount"])
                 if p["direction"] == "DEBIT" and ref == ledger_hold.hold_account:
                     debited += amount
                 elif p["direction"] == "CREDIT" and (ref.startswith("spendable:") or ref == "commons:reserve"):
                     credits[ref] = credits.get(ref, 0) + amount
+                    if settles and ref == ledger_hold.payer_account:
+                        rebate += amount
         if debited != parse_amount(hold["locked_amount"]) or sum(credits.values()) > debited:
             raise StatusUnavailableError("unreconciled hold payments")
-        state = ledger_hold.state
-        figures = {
-            "demurrage": str(debited - sum(credits.values())),
-            "rebate" if state == "SETTLED" else "returned": str(credits.get(ledger_hold.payer_account, 0)),
-        }
+        figures = {"demurrage": str(debited - sum(credits.values()))}
+        returned = credits.get(ledger_hold.payer_account, 0) - rebate
+        if state == "SETTLED":
+            figures["rebate"] = str(rebate)
+        if state != "SETTLED" or returned:
+            figures["returned"] = str(returned)
         if state == "RELEASED" and all(tx["op"] == LedgerOp.HOLD_RELEASE.value for tx in payouts):
             # The whole hold went back to the payer; there is no payee and no lien figure to name.
             return figures
@@ -615,7 +623,7 @@ class StatusTracker:
             except StatusUnavailableError:
                 return
             total_payee += parse_amount(figs.get("payee_amount", "0"))
-            total_returned += parse_amount(figs["rebate" if lh.state == "SETTLED" else "returned"])
+            total_returned += parse_amount(figs.get("rebate", "0")) + parse_amount(figs.get("returned", "0"))
         payer_net_cost = max(0, total_locked - total_returned)
 
         # Confirm the budget reservation with the exact integer payer_net_cost.

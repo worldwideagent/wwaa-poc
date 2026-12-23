@@ -1,6 +1,6 @@
 """Journal-level reproduction tests for Round 6 Part B money findings (S12, S18; Ruling 20).
 
-Verifies exact arithmetic, explicit ``shortfall`` in transaction ``effects``,
+Verifies exact arithmetic, the open amount of a coverage breach in transaction ``effects``,
 and exact per-asset posting conservation for past-limit slice settlement and
 past-limit slice disposal.
 """

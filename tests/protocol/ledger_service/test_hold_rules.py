@@ -35,19 +35,20 @@ def test_service_names_the_hold_rules_of_an_old_genesis(
     assert main(_arguments(role, tmp_path, genesis, keys)) == 2
     printed = capsys.readouterr().err
     assert f"ledger_node {role} cannot run: genesis.ledger.hold_rules_version is missing" in printed
-    assert "start with fresh volumes" in printed and "Traceback" not in printed
+    assert "start a new stack with fresh volumes" in printed and "Traceback" not in printed
 
 
-def test_sequencer_refuses_an_old_journal_beside_a_new_genesis(
-    crypto_rig: SessionCryptoRig, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(("role", "name"), [("sequencer", "sequencer.sqlite3"), ("validator", "replica.sqlite3")])
+def test_service_refuses_an_old_journal_beside_a_new_genesis(
+    crypto_rig: SessionCryptoRig, tmp_path: Path, capsys: pytest.CaptureFixture[str], role: str, name: str
 ) -> None:
     genesis = tmp_path / "genesis.json"
-    genesis.write_bytes(crypto_rig.genesis_128f.canonical_bytes)
+    genesis.write_bytes(crypto_rig.genesis_128s.canonical_bytes)
     (tmp_path / "data").mkdir()
-    path = tmp_path / "data" / "sequencer.sqlite3"
+    path = tmp_path / "data" / name
     Journal.open(path).close()
     connection = sqlite3.connect(path)
     connection.execute("PRAGMA user_version = 0")
     connection.close()
-    assert main(_arguments("sequencer", tmp_path, genesis, tmp_path)) == 2
+    assert main(_arguments(role, tmp_path, genesis, crypto_rig.val_keys_128s["validator-1"])) == 2
     assert "this journal was written under hold rules without a version" in capsys.readouterr().err

@@ -46,11 +46,14 @@ implementations because both source trees define `wwaa_core`.
 
 ## Changes to holds on the Compose ledger (hold rules version 2)
 
-**An existing Compose stack cannot be continued.** Its genesis, journals and
-exported bundles were made under the earlier rules. The services refuse them at
-start and say why. There is no conversion, and nothing guesses from old postings
-which rule applied. Begin again with `make down VOLUMES=1`, which deletes the
-demo's data. To look at an old history, use the revision that wrote it.
+**An existing Compose stack cannot be continued.** Its genesis and journals were
+made under the earlier rules. The services refuse them at start and say why. A
+bundle exported from such a stack is refused at import, with the general message
+that its verification failed. There is no conversion, and nothing guesses from old
+postings which rule applied. Begin again with fresh volumes. This deletes the
+demo's data, and the command depends on how the stack was started: `make down
+VOLUMES=1` for the stack of `make up` and `make web`, `make demo-down RUN_ID=…` for
+an isolated run. To look at an old history, use the revision that wrote it.
 
 | Before | Now |
 |---|---|
@@ -61,6 +64,7 @@ demo's data. To look at an old history, use the revision that wrote it.
 | If the hold could not pay all awards, one side bore the whole gap. The effects of the transaction called it `shortfall`. | The hold ends as `COVERAGE_BREACH`, not as settled or released. What is there is split over all awards in proportion. `coverage_breach_open` in the effects names the open amount, and `open_claims` on the hold names each claim. Nothing pays a claim later. |
 | A dispute made the seller's fault cheaper: a breach refund restored the payer's loss from the seller's lien, a disposition did not. | A disposition can name the payee of the hold in `fault_authority_id`. The lien then restores the payer's share of the loss. Without the field nothing changes. |
 | The node calculated the figures of a closed hold from the terms. A divided hold read as returned in full. | The figures come from the ledger's postings. `RELEASED` events of a divided or refunded hold also carry `payee_amount`. |
+| Terms with a rights fee of zero were accepted. The settle default of such a hold then failed and stopped the clock. | Such terms are refused when a line of them can settle. |
 | The settle amount of a late slice was its decayed balance. | It is the principal of the slice. |
 | The ledger accepted a slice freeze with a balanced pair of postings from older blocks. | A freeze carries no postings. |
 

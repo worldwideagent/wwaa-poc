@@ -25,6 +25,7 @@ from wwaa_core.mandates import (
 )
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignerResult
+from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 from wwaa_core.wwap import (
     AccountSnapshot,
     MemoryNonceStore,
@@ -41,7 +42,6 @@ from wwaa_ledger.quorum import (
     validator_set_digest,
     verify_quorum,
 )
-from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 from wwaa_ledger.txtypes import PAYLOAD_TYPE, LedgerOp
 from wwaa_services.bootstrap import (
     GenesisError,
@@ -681,7 +681,7 @@ def test_validate_genesis_rejects_tampering(bootstrapped_genesis_128s: Path) -> 
             del bad["ledger"]["hold_rules_version"]
         else:
             bad["ledger"]["hold_rules_version"] = other
-        with pytest.raises(HoldRulesError, match="made under other hold rules .* start with fresh volumes"):
+        with pytest.raises(HoldRulesError, match="made under other hold rules .* start a new stack with fresh volumes"):
             validate_genesis(bad)
 
     # Non-canonical bytes rejected

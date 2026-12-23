@@ -195,4 +195,4 @@ def test_history_under_other_hold_rules_is_named_and_not_called_tampering(audit)
                          capture_output=True, text=True)
     assert run.returncode == 1
     assert "audit failed – genesis.ledger.hold_rules_version is missing" in run.stderr
-    assert "start with fresh volumes" in run.stderr and "invalid or missing evidence" not in run.stderr
+    assert "start a new stack with fresh volumes" in run.stderr and "invalid or missing evidence" not in run.stderr

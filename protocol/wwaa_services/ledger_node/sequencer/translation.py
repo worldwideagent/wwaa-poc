@@ -3011,6 +3011,13 @@ def _dispatch_authenticated_envelope(
                 line_amt = parse_amount(line["amount"])
                 line_default = str(line.get("default_action", "release"))
                 line_settleable = line_default == "settle" or line.get("settle_slot") is not None
+                if line_settleable and total_dep_fee == 0:
+                    # A settlement cannot record a split of nothing. The default of this line would
+                    # fail at its time limit and hold up the clock of every account.
+                    raise TranslationRejected(
+                        ReasonCode.GRANT_RESTRICTED,
+                        f"the rights dependency of hold {line['hold_id']!r} names no fee",
+                    )
                 if line_settleable and total_dep_fee > line_amt:
                     raise TranslationRejected(
                         ReasonCode.FEE_LIMIT_EXCEEDED,

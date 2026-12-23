@@ -14,7 +14,7 @@ The later scenarios cover one licensed procedure, one disputed stay transferred 
 
 ## Departures from the brief and the specification
 
-The table compares the original Compose brief with the current v5.6.2 draft. Page numbers here are its folios, which it took over from v5.6. The linked project decisions retain the earlier v5.3 page numbers and rationale. In particular, the treatment of decaying balances changed between editions.
+The table compares the original Compose brief with the current v5.6.2 draft. Page numbers here are its folios, which it took over from v5.6. The linked project decisions retain the earlier v5.3 page numbers and rationale, except POC-DEC-07, which also cites v5.6. In particular, the treatment of decaying balances changed between editions.
 
 | Original brief | WWAA v5.6.2 | Compose implementation | Historical decision |
 |---|---|---|---|

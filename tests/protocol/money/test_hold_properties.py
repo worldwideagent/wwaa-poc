@@ -1,5 +1,7 @@
 """Randomized hold conservation, solvency, and frozen-slice properties."""
 
+from dataclasses import replace
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -631,6 +633,22 @@ def test_a_settlement_that_would_leave_the_slice_short_waits_for_the_limit() -> 
     alone = settle_around_slice(frozen, 24)
     assert alone.payee_amount == 99
     assert dispose_slice(alone.hold, 24, payer_principal=0, payee_principal=1).payee_amount == 1
+
+
+def test_the_last_unit_of_a_breach_goes_to_the_payee() -> None:
+    """Equal awards and an odd balance: the payees come before the payer."""
+    hold = freeze_slice(open_hold(300_000, 0, 24).hold, 300_000)
+    odd = next(epoch for epoch in range(25, 200) if value_at(hold.account, epoch) % 2)
+    closing = close_slice(hold, odd, payee_awards=(150_000,), payer_award=150_000, status="disposed")
+    live = value_at(hold.account, odd)
+    assert live < 300_000 and closing.result.hold.status == "breached"
+    assert (closing.payee_paid, closing.result.payer_amount) == ((live // 2 + 1,), live // 2)
+
+
+def test_an_open_hold_cannot_owe_less_than_it_holds() -> None:
+    hold = open_hold(300_000, 0, 24).hold
+    with pytest.raises(ValueError, match="reference is below"):
+        replace(hold, reference=hold.account.booked - 1)
 
 
 def _missing_after(hold: Hold, parts: list[tuple[int, int]], refund_epoch: int) -> int:

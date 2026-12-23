@@ -240,7 +240,7 @@ def check_hold_rules(document: Mapping[str, Any]) -> None:
         raise HoldRulesError(
             f"genesis.ledger.hold_rules_version is {named}, this code has version {HOLD_RULES_VERSION}: "
             "the history was made under other hold rules and cannot be opened or replayed; "
-            "start with fresh volumes (make down VOLUMES=1)"
+            "start a new stack with fresh volumes"
         )
 
 
