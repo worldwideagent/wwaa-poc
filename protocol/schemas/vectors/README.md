@@ -36,3 +36,16 @@ Run locally (Python 3.9+ standard library only):
 ```bash
 make vectors-check
 ```
+
+That check is offline: it compares the vendored files with the hashes in
+`SOURCES.json` and checks their format. To compare the vendored FIPS 205 cases
+with the upstream file itself, download it from the `url` recorded in
+`SOURCES.json` into an empty directory outside the repository (it is about
+31 MB and is data only; nothing in it is executed) and pass its path:
+
+```bash
+python3 tools/vectors.py check --raw-acvp /path/to/internalProjection.json
+```
+
+The upstream file marks itself as a sample (`"isSample": true`); it is the
+example output of NIST's ACVP server, not a validation record.

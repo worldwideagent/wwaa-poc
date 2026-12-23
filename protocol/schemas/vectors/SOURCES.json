@@ -7,6 +7,8 @@
       "repository": "usnistgov/ACVP-Server",
       "tag": "v1.1.0.42",
       "path": "gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json",
+      "url": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/v1.1.0.42/gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json",
+      "bytes": 30731848,
       "sha256": "a013fc2104f4ed4799d96d51141f65b965969b2cf10646626a021b6d456ce792",
       "licence": "US Government work, public domain (17 U.S.C. 105)",
       "vendored_into": "fips205_sigver.v1.json",
