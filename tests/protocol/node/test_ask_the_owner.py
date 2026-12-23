@@ -128,13 +128,12 @@ class Dispute:
     def use_limit(self, amount: int) -> None:
         """Let another purchase of Alex's agent hold ``amount`` of the same limit, or free it again with 0."""
         store = self.cluster.alex.engine.store
-        if amount == 0:
-            store.save_budget_ledger(release(store.load_budget_ledger("alex"), "res:other"))
-            return
         other = BudgetReservation(
             reservation_id="res:other", key=KEY, operation_id="other", amount=amount, fee_amount=0, term_cid=None
         )
-        store.save_budget_ledger(reserve(store.load_budget_ledger("alex"), other, PRINCIPAL))
+        with store.write_tx():
+            ledger = store.load_budget_ledger("alex")
+            store.save_budget_ledger(reserve(ledger, other, PRINCIPAL) if amount else release(ledger, "res:other"))
 
     def use_no_from_an_earlier_policy_epoch(self) -> None:
         store = self.cluster.alex.engine.store
@@ -545,10 +544,11 @@ def test_while_the_ledger_is_gone_the_amount_remains_open(
     assert f"Epoch 0 ( {NOW} hours ago by the ledger's clock)" in page("?owner=sam")
     # The page and the limit count the same amounts. A fee is a part of the amount and not added to it.
     store = cluster.sam.engine.store
-    ledger = store.load_budget_ledger("sam")
-    store.save_budget_ledger(replace(
-        ledger, reservations=tuple((name, replace(res, fee_amount=7)) for name, res in ledger.reservations)
-    ))
+    with store.write_tx():
+        ledger = store.load_budget_ledger("sam")
+        store.save_budget_ledger(replace(
+            ledger, reservations=tuple((name, replace(res, fee_amount=7)) for name, res in ledger.reservations)
+        ))
     listed = cluster.sam.owner_client.list_approval_requests().open_amounts
     held_by_sam = store.load_budget_ledger("sam").reservations
     assert listed and sorted(int(row.amount) for row in listed) == sorted(res.amount for _, res in held_by_sam)

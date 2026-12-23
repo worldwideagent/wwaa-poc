@@ -639,16 +639,17 @@ class StatusTracker:
         if res_info and res_info.get("reservation_id"):
             from wwaa_core.broker.budget import BudgetError, confirm
 
-            budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
-            try:
-                updated_budget = confirm(
-                    budget_ledger,
-                    str(res_info["reservation_id"]),
-                    settled_amount=payer_net_cost,
-                )
-                self._engine.store.save_budget_ledger(updated_budget)
-            except BudgetError:
-                pass
+            with self._engine.store.write_tx():
+                budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
+                try:
+                    updated_budget = confirm(
+                        budget_ledger,
+                        str(res_info["reservation_id"]),
+                        settled_amount=payer_net_cost,
+                    )
+                    self._engine.store.save_budget_ledger(updated_budget)
+                except BudgetError:
+                    pass
 
         if breached:
             op["exposure"] = []

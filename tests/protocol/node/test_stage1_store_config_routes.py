@@ -115,9 +115,15 @@ def test_a_reservation_made_again_is_stored_as_it_is_now(tmp_path: Path) -> None
             made = BudgetReservation(
                 reservation_id="res:op", key=key, operation_id="op", amount=amount, fee_amount=1, term_cid=None
             )
-            store.save_budget_ledger(reserve(BudgetLedger.empty(), made, 10))
+            with store.write_tx():
+                store.save_budget_ledger(reserve(BudgetLedger.empty(), made, 10))
             assert store.load_budget_ledger("alex").reservations == (("res:op", made),)
-            store.save_budget_ledger(BudgetLedger.empty())
+            # Outside of a transaction another thread could reserve between the load and the save.
+            with pytest.raises(RuntimeError, match="in one write_tx"):
+                store.save_budget_ledger(BudgetLedger.empty())
+            assert store.load_budget_ledger("alex").reservations == (("res:op", made),)
+            with store.write_tx():
+                store.save_budget_ledger(BudgetLedger.empty())
             assert store.load_budget_ledger("alex").reservations == ()
     finally:
         store.close()

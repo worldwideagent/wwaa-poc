@@ -1121,7 +1121,14 @@ class NodeStore:
             )
 
     def save_budget_ledger(self, ledger: BudgetLedger) -> None:
-        with self.write_tx():
+        """Replace the whole budget record. The caller loads, changes and saves it in one ``write_tx()``.
+
+        Every reservation that is not in ``ledger`` ends here. If the caller had loaded the record
+        before its transaction, a reservation that another thread made since then would be lost.
+        """
+        with self._lock:
+            if not self._conn.in_transaction:
+                raise RuntimeError("load, change and save the budget in one write_tx()")
             # Map confirmed ids and confirmed term_cids onto spent keys for reload completeness.
             confirmed_list = sorted(ledger.confirmed_ids)
             confirmed_by_key: dict[tuple[str, str], list[str]] = {}

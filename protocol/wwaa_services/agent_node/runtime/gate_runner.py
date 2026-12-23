@@ -1003,12 +1003,13 @@ class GateRunner:
         """Release a single budget reservation idempotently when signing or ledger execution fails."""
         if not reservation_record or not reservation_record.get("reservation_id"):
             return
-        budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
-        try:
-            updated = budget_release(budget_ledger, str(reservation_record["reservation_id"]))
-            self._engine.store.save_budget_ledger(updated)
-        except BudgetError:
-            pass
+        with self._engine.store.write_tx():
+            budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
+            try:
+                updated = budget_release(budget_ledger, str(reservation_record["reservation_id"]))
+                self._engine.store.save_budget_ledger(updated)
+            except BudgetError:
+                pass
 
     def _settle_fault_reservation(self, op: dict[str, Any], fault_cost: str | None) -> None:
         """The ledger has booked an admitted fault: what it did cost is spent, the rest is free again.
