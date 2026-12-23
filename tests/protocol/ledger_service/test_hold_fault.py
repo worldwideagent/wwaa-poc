@@ -9,6 +9,7 @@ from wwaa_core.canonical import parse_amount
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import validate
+from wwaa_ledger.evidence import build_equivocation_evidence
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_ledger.txtypes import LedgerOp
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
@@ -17,6 +18,7 @@ from wwaa_services.ledger_node.contract import LedgerOpRequest
 from .conftest import SessionCryptoRig, register_account_mandate, sign_wwap_envelope
 from .test_recheck2_money_repro import _assert_all_blocks_conserve_and_agree
 from .test_recheck2_repro import _sign_bilateral_disposition
+from .test_review1_auth_repro import _sign_obs_statement
 from .test_round9_repro import _hold_terms
 
 pytestmark = pytest.mark.ledger
@@ -121,5 +123,40 @@ def test_a_signed_disposition_names_only_the_payee(crypto_rig: SessionCryptoRig,
         # The finding is booked once, also when both parties sign it a second time.
         again = submit("op-fault-again", "alex", cost * 2)
         assert again.status == "REJECTED" and client.get_ledger_hold("hold-fault") == closed
+
+        # For the same contract Alex has signed two statements that contradict each other. That is a
+        # duty of its own with an agreed loss of its own. Alex's bond pays it to the destination that
+        # its terms name, once, and Sam gets nothing on top of what the lien has paid.
+        said = [
+            _sign_obs_statement(
+                crypto_rig, ledger.genesis, account_id="alex", subject_ref=term_cid, slot="poc:completion",
+                kind="poc:completion", measurement_tag=tag, operation_id=f"op-said-{tag.decode()}",
+            )
+            for tag in (b"a", b"b", b"c")
+        ]
+        key = ledger.genesis.all_keys_for_account("alex")[said[0][1]["key_id"]]
+
+        def report(first: int, second: int) -> Any:
+            (one, sig_one, _), (two, sig_two, _) = said[first], said[second]
+            evidence = build_equivocation_evidence(
+                one, sig_one, two, sig_two, key, signing_profile=SigningProfile.TEST_128F
+            )
+            operation_id = f"op-report-{first}{second}"
+            envelope = sign_wwap_envelope(
+                crypto_rig, ledger.genesis, account_id="sam", payload_type="equivocation.evidence",
+                payload={**evidence, "first_statement": one, "second_statement": two}, operation_id=operation_id,
+            )
+            request = LedgerOpRequest(operation_id=operation_id, envelope=envelope, wait_ms=0)
+            answer = client.submit_ledger_op(request, idempotency_key=f"idem-{operation_id}")
+            hooks.advance_clock(ClockAdvanceRequest(hours=1, reason="answer"), idempotency_key=f"clk-{operation_id}")
+            return answer
+
+        assert report(0, 1).status == "FINAL"
+        for pair in ((0, 2), (1, 2)):
+            refused = report(*pair)
+            assert (refused.status, refused.reason_codes) == ("REJECTED", [ReasonCode.COORDINATE_ALREADY_SIGNED])
+        (slash,) = client.get_ledger_journal(op=LedgerOp.BOND_SLASH).entries
+        credited = {p["account_ref"] for p in slash.transaction["postings"] if p["direction"] == "CREDIT"}
+        assert "commons:reserve" in credited and credited <= {"commons:reserve", "commons:collector"}
         # Every validator replays the block with the same result.
         _assert_all_blocks_conserve_and_agree(ledger)

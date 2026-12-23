@@ -69,7 +69,7 @@ from wwaa_core.wwap import (
 )
 from wwaa_ledger.apply import ApplyResult
 from wwaa_ledger.checkpoint import canonical_leaf_bytes
-from wwaa_ledger.evidence import verify_equivocation_evidence
+from wwaa_ledger.evidence import checkpoint_coordinate, verify_equivocation_evidence
 from wwaa_ledger.handlers.books import kind_of
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import Journal, JournalError
@@ -3696,7 +3696,7 @@ def _plan_equivocation_evidence(
     journal: Journal,
     meta: ReplicaMetadata,
 ) -> EnvelopePlan:
-    """Verify equivocation evidence WITH both signed bodies and deduplicate findings (Ruling 12, finding 11)."""
+    """Verify equivocation evidence WITH both signed bodies. One finding per owner and coordinate (Ruling 12)."""
     key_id = str(payload["key_id"])
     owner_id: str | None = None
     key_rec: dict[str, Any] | None = None
@@ -3736,12 +3736,19 @@ def _plan_equivocation_evidence(
     if not ev_result.is_equivocation:
         raise TranslationRejected(ev_result.reason_code, ev_result.detail)
 
-    d_lo, d_hi = sorted((d1, d2))
-    finding_key = (key_id, d_lo, d_hi)
+    # The duty is one statement for each coordinate, and the bond pays the agreed loss for it once.
+    # A third statement for the same coordinate makes two more pairs, but no new loss.
+    # Role and kind of an observation are free labels, so they make no slot of their own.
+    slot_type = str(payload.get("slot_type", "checkpoint"))
+    if slot_type == "observation":
+        at = (first_body["subject_ref"], first_body["observation_slot"])
+    else:
+        at = checkpoint_coordinate(first_body)
+    finding_key = (owner_id, slot_type, digest_text(digest(tag_for("equivocation.evidence"), dumps(list(at)))))
     if finding_key in meta.equivocation_findings:
         raise TranslationRejected(
             ReasonCode.COORDINATE_ALREADY_SIGNED,
-            "equivocation finding already recorded for this key and body pair",
+            "the bond has already answered for contradicting statements at this coordinate",
         )
     meta.equivocation_findings.add(finding_key)
 

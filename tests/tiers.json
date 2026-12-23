@@ -729,7 +729,7 @@
       "slow_total_seconds": 0
     },
     "DRILLS": {
-      "collected_count": 12,
+      "collected_count": 17,
       "container_count": 1,
       "fast_total_seconds": 0.7,
       "measured_total_seconds": 51.2,
