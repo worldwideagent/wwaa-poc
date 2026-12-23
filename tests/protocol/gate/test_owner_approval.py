@@ -194,7 +194,7 @@ def test_one_unit_beyond_the_limit_asks_the_owner(
     # What else happens to the limit between the owner's answer and the booking does not matter,
     # not even if the limit would be enough by then: one action has one basis.
     for later in (0, LIMIT // 2, LIMIT):
-        allowed = decide(cost, budget_ledger=used(later), owner_approval=approval)
+        allowed = decide(cost, budget_ledger=used(later), owner_approvals=(approval,))
         assert allowed.decision is Decision.ALLOW, allowed.reason_codes
         assert allowed.authorization["binding_kind"] == "APPROVAL"
         assert allowed.budget_reservation is None
@@ -218,7 +218,7 @@ def test_the_owners_no_is_final_and_ends_the_agents_own_say(
     # Another finding on the same hold goes to the owner even when the limit would cover it.
     asked = decide(1, owner_decides=True)
     assert asked.reason_codes == (ReasonCode.APPROVAL_REQUIRED,)
-    allowed = decide(1, owner_decides=True, owner_approval=approve(keyring, asked.approval_intent))
+    allowed = decide(1, owner_decides=True, owner_approvals=(approve(keyring, asked.approval_intent),))
     assert allowed.decision is Decision.ALLOW and allowed.authorization["binding_kind"] == "APPROVAL"
 
 
@@ -266,9 +266,12 @@ def test_only_the_owners_approval_of_exactly_this_action_counts(
     asked = decide(LIMIT + 1)
     good = approve(keyring, asked.approval_intent)
     bad = approve(keyring, asked.approval_intent, **SPOILED[name])
-    assert decide(LIMIT + 1, owner_approval=bad).reason_codes == (ReasonCode.APPROVAL_REQUIRED,)
-    allowed = decide(LIMIT + 1, owner_approval=good)
-    assert recheck(keyring, allowed) == []
+    assert decide(LIMIT + 1, owner_approvals=(bad,)).reason_codes == (ReasonCode.APPROVAL_REQUIRED,)
+    # Beside the right one it does no harm, whichever comes first.
+    for given in ((good,), (bad, good), (good, bad)):
+        allowed = decide(LIMIT + 1, owner_approvals=given)
+        assert allowed.owner_approval is good
+        assert recheck(keyring, allowed) == []
     assert recheck(
         keyring, allowed, owner_approval=bad.record, owner_approval_signature=bad.signature,
         authorization={**allowed.authorization, "binding_digest": bad.digest},
@@ -278,7 +281,7 @@ def test_only_the_owners_approval_of_exactly_this_action_counts(
 def test_the_signer_takes_nothing_on_trust(keyring: GateKeyRing, decide: Callable[..., GateEvaluation]) -> None:
     asked = decide(LIMIT + 1)
     approval = approve(keyring, asked.approval_intent)
-    allowed = decide(LIMIT + 1, owner_approval=approval)
+    allowed = decide(LIMIT + 1, owner_approvals=(approval,))
     mandate = {
         "authorization": {
             **allowed.authorization, "binding_kind": "MANDATE", "binding_digest": keyring_digest(keyring)
@@ -293,11 +296,11 @@ def test_the_signer_takes_nothing_on_trust(keyring: GateKeyRing, decide: Callabl
         keyring, allowed, authorization={**allowed.authorization, "binding_digest": keyring_digest(keyring)}
     )
     # Another draft for the same finding needs its own approval.
-    other = decide(LIMIT + 1, proposal_id="admit-again", owner_approval=approval)
+    other = decide(LIMIT + 1, proposal_id="admit-again", owner_approvals=(approval,))
     assert other.reason_codes == (ReasonCode.APPROVAL_REQUIRED,)
 
     # An intent that tells the owner less than the record costs is not signed, on either way.
-    for cost, given in ((LIMIT + 1, {"owner_approval": approval}), (LIMIT, {})):
+    for cost, given in ((LIMIT + 1, {"owner_approvals": (approval,)}), (LIMIT, {})):
         good = decide(cost, **given)
         for told in ([], [{"asset_id": FIXTURE_ASSET_ID, "max_amount": str(cost - 1)}]):
             intent = {**good.action_intent, "all_in_asset_limits": told}

@@ -239,8 +239,12 @@ def test_beyond_the_limit_only_the_owner_admits_it(dispute: Dispute) -> None:
     assert [row.status for row in dispute.questions()] == ["APPROVED"] * 3
 
 
-def test_a_question_that_ended_can_be_asked_again(dispute: Dispute) -> None:
-    """The draft and the finding are the same, so it is the same question, and it has the same digest."""
+@pytest.mark.parametrize("other_too", [False, True], ids=["only the first", "both"])
+def test_a_question_that_ended_can_be_asked_again(dispute: Dispute, other_too: bool) -> None:
+    """The draft and the finding are the same, so it is the same question, and it has the same digest.
+
+    If the owner has approved the other question meanwhile, the approval of the first one still counts.
+    """
     cluster, alex = dispute.cluster, dispute.cluster.alex
     told = dispute.propose()
     asked = []
@@ -252,10 +256,14 @@ def test_a_question_that_ended_can_be_asked_again(dispute: Dispute) -> None:
             waiting.approval.approval_request_digest
         ]
         asked.append(waiting.approval.approval_request_digest)
+        if other_too and len(asked) == 2:
+            cluster.approve_via_owner_console(alex, asked[1])
     assert asked[0] == asked[2] != asked[1]
     cluster.approve_via_owner_console(alex, asked[0])
     done = dispute.accept(told)
-    assert (done.stage, dispute.budget()) == (Stage.CONFIRMED, (0, 0))
+    assert (done.stage, dispute.budget()) == (Stage.CONFIRMED, (0, 0)), done.reason_codes
+    used = alex.app_client.get_operation(done.operation_id).approval
+    assert used is not None and used.approval_request_digest == asked[0]
 
 
 def test_the_owners_no_cannot_be_talked_around(dispute: Dispute) -> None:

@@ -376,18 +376,20 @@ class ApprovalManager:
         A "no" refuses this disposition under any proposal id. Every other one on the same
         hold then goes to the owner too, or a slightly lower amount would get past that "no".
         Neither ends with a new mandate or policy epoch: nobody has asked the owner again.
+
+        One operation can have several approvals: a new mandate gives the same draft another
+        intent, and a later one can bring the first back. The gate takes the one that fits.
         """
         subject = digest_text(record_digest("dispute.disposition", dict(disposition)))
         rows = self._fault_questions(str(disposition["hold_id"]))
         refused = [row["card"]["disposition_digest"] for row in rows if row["status"] == "REJECTED"]
-        approved = [
-            row for row in rows if row["status"] == "APPROVED" and row["card"]["operation_id"] == operation_id
-        ]
         return {
             "owner_refused": subject in refused,
             "owner_decides": bool(refused),
-            "owner_approval": (
-                OwnerActionApproval(approved[0]["signed_record"], approved[0]["signature"]) if approved else None
+            "owner_approvals": tuple(
+                OwnerActionApproval(row["signed_record"], row["signature"])
+                for row in rows
+                if row["status"] == "APPROVED" and row["card"]["operation_id"] == operation_id
             ),
         }
 

@@ -135,7 +135,8 @@ class GateSnapshot:
       matching and signed-context ``policy_epoch``.
 
     An admitted fault (a disposition that names this principal) also reads:
-    - ``owner_approval``: the owner's approval of one exact intent, if there is one.
+    - ``owner_approvals``: what the owner has approved for this operation. Each approval is one of
+      one exact intent, and the gate takes the one of the intent that it has just built.
     - ``owner_refused``: the owner has refused this disposition.
     - ``owner_decides``: the owner has refused another one on the same hold. The limit
       then no longer speaks for the owner, however low the cost is.
@@ -170,7 +171,7 @@ class GateSnapshot:
     signing_suite_id: str = CHILD_SIGN_SUITE
     proposed_effect: ProposedEffect | None = None
     ledger_issuer: str = "ledger"
-    owner_approval: OwnerActionApproval | None = None
+    owner_approvals: tuple[OwnerActionApproval, ...] = ()
     owner_refused: bool = False
     owner_decides: bool = False
     counterparty_expires_at: int | None = None
@@ -206,7 +207,7 @@ class GateSnapshot:
         ledger_issuer: str = "ledger",
         *,
         current_epoch: int | None = None,
-        owner_approval: OwnerActionApproval | None = None,
+        owner_approvals: tuple[OwnerActionApproval, ...] = (),
         owner_refused: bool = False,
         owner_decides: bool = False,
         counterparty_expires_at: int | None = None,
@@ -247,7 +248,7 @@ class GateSnapshot:
         object.__setattr__(self, "signing_suite_id", signing_suite_id)
         object.__setattr__(self, "proposed_effect", proposed_effect)
         object.__setattr__(self, "ledger_issuer", ledger_issuer)
-        object.__setattr__(self, "owner_approval", owner_approval)
+        object.__setattr__(self, "owner_approvals", owner_approvals)
         object.__setattr__(self, "owner_refused", owner_refused)
         object.__setattr__(self, "owner_decides", owner_decides)
         object.__setattr__(self, "counterparty_expires_at", counterparty_expires_at)
@@ -960,19 +961,20 @@ def _finalize_allow(
 
     # An approval that the owner has given is used even if the limit would be enough by now.
     # Otherwise a retry could change from the one to the other while the action is on its way.
-    approval = snapshot.owner_approval if admits_fault else None
-    if approval is not None:
+    approval: OwnerActionApproval | None = None
+    for given in snapshot.owner_approvals if admits_fault else ():
         assert snapshot.account_state is not None
         cold_root_key_id = str(snapshot.account_state.keyset["cold_root_key_id"])
-        if check_action_approval(
-            approval,
+        if not check_action_approval(
+            given,
             action_intent=action_intent,
             cold_root_key=snapshot.account_state.keys.get(cold_root_key_id),
             cold_root_key_id=cold_root_key_id,
             policy_epoch=parse_index(policy_state["policy_epoch"]),
             execution_domain_digest=snapshot.execution_domain_digest,
         ):
-            approval = None
+            approval = given
+            break
     if needs_owner and approval is None:
         return replace(
             _finalize_stop(
