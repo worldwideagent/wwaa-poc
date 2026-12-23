@@ -220,19 +220,43 @@ def test_beyond_the_limit_only_the_owner_admits_it(dispute: Dispute) -> None:
     assert alex.app_client.get_operation(asked.operation_id).approval.status == "APPROVED"
 
     dispute.use_limit(HIGHEST - 1)
-    # The approval is one of the first draft only.
-    assert dispute.accept(told, "accept-other").sub_state is SubState.NEEDS_APPROVAL
-    # A second finding has its own question now. Its approval does not hide the first one.
-    second = dispute.accept(shorter, "accept-shorter").approval.approval_request_digest
-    assert second != request
-    cluster.approve_via_owner_console(alex, second)
+    # The approval is one of the first draft only. Nobody may ever send that one again, so another
+    # draft of the same finding is a question of its own, and so is a second finding.
+    given = {request}
+    for proposal, name in ((told, "accept-other"), (shorter, "accept-shorter")):
+        waiting = dispute.accept(proposal, name)
+        assert (waiting.sub_state, waiting.approval.status) == (SubState.NEEDS_APPROVAL, "PENDING")
+        assert waiting.approval.approval_request_digest not in given
+        given.add(waiting.approval.approval_request_digest)
+        cluster.approve_via_owner_console(alex, waiting.approval.approval_request_digest)
+    # Now the same finding is approved twice. It is booked once.
     done = dispute.accept(told)
     assert (done.decision, done.stage) == (Decision.ALLOW, Stage.CONFIRMED), done.reason_codes
     assert dispute.hold().frozen_slices == []
     # What the owner approved on its own takes nothing from the limit.
     assert dispute.budget() == (0, HIGHEST - 1)
     assert dispute.accept(told, "accept-other").decision is Decision.DENY
-    assert [row.status for row in dispute.questions()] == ["APPROVED", "APPROVED"]
+    assert dispute.accept(shorter, "accept-shorter").decision is Decision.DENY
+    assert [row.status for row in dispute.questions()] == ["APPROVED"] * 3
+
+
+def test_a_question_that_ended_can_be_asked_again(dispute: Dispute) -> None:
+    """The draft and the finding are the same, so it is the same question, and it has the same digest."""
+    cluster, alex = dispute.cluster, dispute.cluster.alex
+    told = dispute.propose()
+    asked = []
+    for expires_at in ("240", "150", "240"):
+        dispute.limit(alex, 1, expires_at=expires_at)
+        waiting = dispute.accept(told)
+        assert (waiting.sub_state, waiting.approval.status) == (SubState.NEEDS_APPROVAL, "PENDING"), asked
+        assert [row.approval_request_digest for row in dispute.questions() if row.status == "PENDING"] == [
+            waiting.approval.approval_request_digest
+        ]
+        asked.append(waiting.approval.approval_request_digest)
+    assert asked[0] == asked[2] != asked[1]
+    cluster.approve_via_owner_console(alex, asked[0])
+    done = dispute.accept(told)
+    assert (done.stage, dispute.budget()) == (Stage.CONFIRMED, (0, 0))
 
 
 def test_the_owners_no_cannot_be_talked_around(dispute: Dispute) -> None:
@@ -508,6 +532,12 @@ def test_while_the_ledger_is_gone_the_amount_remains_open(
 
     # The ledger is back. It never got the answer, so the node sends the same bytes once more.
     monkeypatch.undo()
+    if asked:
+        # The approved answer may have been booked. Until that is known, nobody asks the owner again.
+        dispute.use_limit(1)
+        assert dispute.accept(told, "accept-other").approval.approval_request_digest == request
+        assert len(dispute.questions()) == 1
+        dispute.use_limit(0)
     assert dispute.send_again(lost).stage is Stage.CONFIRMED
     assert dispute.budget() == ((0, 0) if asked else (REAL, 0))
     assert "Open Amounts" not in page("?owner=alex")

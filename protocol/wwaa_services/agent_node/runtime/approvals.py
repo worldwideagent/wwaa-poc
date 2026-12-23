@@ -295,7 +295,8 @@ class ApprovalManager:
         """Put one admitted fault before the owner.
 
         While a question about the same hold is open, no second one is asked. Otherwise a
-        payer could fill the owner's inbox with one proposal after another.
+        payer could fill the owner's inbox with one proposal after another. An approved
+        finding is not asked about again once the approved draft has gone ahead.
         """
         intent, disposition = gate_eval.approval_intent, gate_eval.approval_payload
         assert intent is not None and disposition is not None
@@ -319,7 +320,11 @@ class ApprovalManager:
                     )
                     continue
                 asked_for = self._engine.store.get_operation(row["card"]["operation_id"])
-                if asked_for is None or asked_for["stage"] != Stage.DENIED.value:
+                stage = Stage.DRAFT.value if asked_for is None else asked_for["stage"]
+                # The app may have lost an approved draft that it never sent again. Another draft
+                # cannot use that approval, so it must not wait for it either.
+                over = {Stage.DENIED.value} if row["status"] == "PENDING" else {Stage.DENIED.value, Stage.DRAFT.value}
+                if stage not in over:
                     return self.get_approval_handoff(row["approval_request_digest"])
             card = ActionApprovalCard(
                 action_kind=ActionKind(intent["action_kind"]),
@@ -334,22 +339,25 @@ class ApprovalManager:
                 expires_at=intent["expires_at"],
                 disposition=disposition,
             )
+            question = {
+                "operation_id": operation_id,
+                "policy_epoch": policy_epoch,
+                "disposition_digest": subject,
+                "action": card.model_dump(mode="json"),
+            }
             self._engine.store.save_approval_request(
                 approval_request_digest=request,
                 kind="ACTION_APPROVAL",
                 subject_digest=request,
                 status="PENDING",
                 expires_at=intent["expires_at"],
-                card={
-                    "operation_id": operation_id,
-                    "policy_epoch": policy_epoch,
-                    "disposition_digest": subject,
-                    "action": card.model_dump(mode="json"),
-                },
+                card=question,
                 canonical_payload_b64=base64.b64encode(dumps(intent)).decode("ascii"),
                 canonical_payload_digest=request,
                 epoch=ledger_epoch,
             )
+            # The same intent has the same digest, also after its question was withdrawn.
+            self._engine.store.ask_again(request, card=question, epoch=ledger_epoch)
             return self.get_approval_handoff(request)
 
     def approval_in_use(self, gate_eval: GateEvaluation, *, operation_id: str) -> ApprovalHandoff | None:

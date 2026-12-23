@@ -1079,13 +1079,14 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 189,
+      "collected_count": 191,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/node/test_ask_the_owner.py::test_a_crash_neither_loses_nor_doubles_a_reservation",
+        "tests/protocol/node/test_ask_the_owner.py::test_a_question_that_ended_can_be_asked_again",
         "tests/protocol/node/test_ask_the_owner.py::test_after_a_crash_the_reservation_follows_what_counts_now",
         "tests/protocol/node/test_ask_the_owner.py::test_an_answer_that_comes_too_late_admits_nothing",
         "tests/protocol/node/test_ask_the_owner.py::test_beyond_the_limit_only_the_owner_admits_it",

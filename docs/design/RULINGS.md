@@ -709,7 +709,9 @@ These were decided by the integrator when a merged package or a cross-check rais
           enough by then: one action has one basis. The isolated signer checks the approval again
           and signs no fault above the limit without it.
         - While a question about a hold is open, the owner gets no second one about that hold.
-          Otherwise a payer could fill the inbox with one proposal after another.
+          Otherwise a payer could fill the inbox with one proposal after another. An approval that
+          was not used holds up no other draft: that draft has its own question. A question that
+          the node withdrew, because the draft had another intent for a while, can be asked again.
         - The approval lifts only the asset limit. The action cap still bounds the slice.
         - A refusal is final for that disposition. Every later fault on the same hold then goes to
           the owner, even one that the limit would cover, and also after a new mandate or a new

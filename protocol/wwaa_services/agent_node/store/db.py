@@ -647,6 +647,15 @@ class NodeStore:
                 )
             return cur.rowcount == 1
 
+    def ask_again(self, approval_request_digest: str, *, card: Mapping[str, Any], epoch: int) -> None:
+        """Open a withdrawn request once more. An answer of the owner is never taken back here."""
+        with self.write_tx():
+            self._conn.execute(
+                "UPDATE approvals SET status = 'PENDING', card_jcs = ?, recorded_epoch = ? "
+                "WHERE approval_request_digest = ? AND status = 'EXPIRED'",
+                (dumps(dict(card)), epoch, approval_request_digest),
+            )
+
     # -- operations, stage history & flow log ---------------------------------
 
     _ALLOWED_STAGE_TRANSITIONS: dict[str, frozenset[str]] = {

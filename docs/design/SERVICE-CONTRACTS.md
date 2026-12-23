@@ -362,7 +362,7 @@ A new value in an existing list of states is not strictly additive: an applicati
 The owner is asked when the fault can cost more than the mandate's limit has left (ruling 20):
 
 - The draft answers `INDETERMINATE` with `sub_state` `NEEDS_APPROVAL`, reason `APPROVAL_REQUIRED` and an `approval` handoff, as other approvals do. Nothing is signed and nothing is reserved. While the question is open, other drafts that need the owner for a fault on the same hold get the same question.
-- After `approval.resolved` the application sends the same draft again, with the same `proposal_id` and a new idempotency key. Another draft needs its own approval. A changed proposal does too.
+- After `approval.resolved` the application sends the same draft again, with the same `proposal_id` and a new idempotency key. Another draft needs its own approval. A changed proposal does too. After a new policy epoch an approval that was not used is void, although the handoff still says `APPROVED`: the application then sends a new draft with a new `proposal_id`.
 - The border refuses a proposal whose `max_fault_cost` is not the amount that the node works out itself, with `BUDGET_EXCEEDED`. The application hears nothing of it.
 - A refused proposal answers `DENY` with `GRANT_RESTRICTED`. An expired signature of the payer answers `VALIDITY_EXPIRED`.
 - `ActionApprovalCard` gains optional `disposition`, the record that the intent binds. The console shows the fault only from a record whose digest, party, terms and amount agree with the signed intent, and refuses the card otherwise. It no longer accepts an `ACTION_APPROVAL` that shows only the digest of an intent.

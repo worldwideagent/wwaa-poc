@@ -123,6 +123,26 @@ def test_a_reservation_made_again_is_stored_as_it_is_now(tmp_path: Path) -> None
         store.close()
 
 
+def test_only_a_withdrawn_question_is_asked_again(tmp_path: Path) -> None:
+    """What the owner has answered remains answered, also if the answer arrives while the node asks."""
+    store = NodeStore(tmp_path / "node.sqlite3")
+    try:
+        for answer, later in (("PENDING", "PENDING"), ("EXPIRED", "PENDING"), ("APPROVED",) * 2, ("REJECTED",) * 2):
+            store.save_approval_request(
+                approval_request_digest=answer, kind="ACTION_APPROVAL", subject_digest=answer, status="PENDING",
+                expires_at="9", card={}, canonical_payload_b64="", canonical_payload_digest=answer, epoch=1,
+            )
+            if answer != "PENDING":
+                assert store.resolve_approval(approval_request_digest=answer, status=answer)
+            store.ask_again(answer, card={"operation_id": "op"}, epoch=2)
+            row = store.get_approval(answer)
+            assert row is not None
+            asked = answer == "EXPIRED"
+            assert (row["status"], row["recorded_epoch"], bool(row["card"])) == (later, 2 if asked else 1, asked)
+    finally:
+        store.close()
+
+
 def test_stage1_store_append_only_triggers(tmp_path: Path) -> None:
     """Evidence tables (flow_log, events, operation_history, hook_log) refuse UPDATE and DELETE."""
     store = NodeStore(tmp_path / "node.sqlite3")
