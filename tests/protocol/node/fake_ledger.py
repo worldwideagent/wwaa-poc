@@ -456,7 +456,7 @@ class FakeLedgerSequencer:
             return self._bond_by_terms_digest[bond_ref]
         if self._default_bond_account is not None:
             return self._default_bond_account
-        raise LedgerProblemError.from_reason(ReasonCode.BOND_NOT_POSTED, "no bond posted on ledger")
+        raise LedgerProblemError.from_reason(ReasonCode.TERMS_NOT_PINNED, "no bond posted on ledger")
 
     # -- SequencerBackend methods ----------------------------------------------
 
@@ -795,7 +795,7 @@ class FakeLedgerSequencer:
         holds = list(terms.get("holds") or [])
         if not holds:
             raise LedgerProblemError.from_reason(
-                ReasonCode.AMOUNT_EXCEEDS_TERMS, "terms record contains no holds", operation_id=operation_id
+                ReasonCode.TERMS_NOT_PINNED, "terms record contains no holds", operation_id=operation_id
             )
 
         last_tx_id: str | None = None
@@ -1168,7 +1168,7 @@ class FakeLedgerSequencer:
                 )
             if str(instruction["amount"]) != format_amount(primary.principal):  # type: ignore[index]
                 return self._rejected_op_response(
-                    operation_id, ReasonCode.AMOUNT_EXCEEDS_TERMS, account_scope=account_scope
+                    operation_id, ReasonCode.UNTYPED_PROPOSAL, account_scope=account_scope
                 )
         else:
             # Select the primary hold (prefer "primary" in hold_id, else first open).
@@ -1317,7 +1317,7 @@ class FakeLedgerSequencer:
                 res = apply_ledger_op(self.journal, tx_header, lp, supplement={})
             except JournalError as exc:
                 raise LedgerProblemError.from_reason(
-                    exc.reason or ReasonCode.INVARIANT_VIOLATION, str(exc), operation_id=operation_id
+                    exc.reason or ReasonCode.EFFECT_UNKNOWN, str(exc), operation_id=operation_id
                 ) from exc
             wire_tx = self._record_committed_tx(tx_header, res)
             tx_idx = len(self._all_txs) - 1
@@ -1416,7 +1416,7 @@ class FakeLedgerSequencer:
                 res = apply_ledger_op(self.journal, tx_header, lp)
             except JournalError as exc:
                 raise LedgerProblemError.from_reason(
-                    exc.reason or ReasonCode.INVARIANT_VIOLATION, str(exc), operation_id=operation_id
+                    exc.reason or ReasonCode.EFFECT_UNKNOWN, str(exc), operation_id=operation_id
                 ) from exc
             wire_tx = self._record_committed_tx(tx_header, res)
             tx_idx = len(self._all_txs) - 1
