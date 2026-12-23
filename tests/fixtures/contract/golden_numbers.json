@@ -209,6 +209,29 @@
       "payee_amount": 50000000,
       "payer_amount": 177115
     },
+    "slice_closed_late": {
+      "breached": {
+        "payee_award": 60000000,
+        "payee_open": 6710,
+        "payee_paid": 59993290,
+        "payer_award": 40000000,
+        "payer_open": 4474,
+        "payer_paid": 39995526
+      },
+      "epoch": 48,
+      "hold_live": 99988816,
+      "principal": 100000000,
+      "time_limit": 24,
+      "with_fee": {
+        "commons_gross": 200000,
+        "commons_net": 177631,
+        "payee_awards": [
+          90000000,
+          9800000
+        ],
+        "payer_amount": 11185
+      }
+    },
     "uneven_split": {
       "shares": [
         7000001,

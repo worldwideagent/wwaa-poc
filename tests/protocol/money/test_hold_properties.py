@@ -7,6 +7,7 @@ from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.vouch import legs_sum
 from wwaa_core.vouch.dispute import Disposition, resolve_slice
 from wwaa_core.vouch.holds import (
+    close_slice,
     dispose_slice,
     freeze_slice,
     open_hold,
@@ -329,3 +330,80 @@ def test_slice_disposed_before_settlement_leaves_the_remainder_open() -> None:
     assert settled.bond_release == value_at(opened.hold.lien, 72)
     assert legs_sum(settled.postings) == 0
     _assert_slice_disposed_first(400_000_000, 50_000_000, 168, 48, 72, 20_000_000)
+
+
+@settings(max_examples=200)
+@given(
+    data=st.data(),
+    principal=st.integers(min_value=1, max_value=10**12),
+    time_limit=st.integers(min_value=1, max_value=200),
+    late=st.integers(min_value=0, max_value=400),
+)
+def test_awards_come_first_and_a_breach_is_shared_in_proportion(
+    data: st.DataObject, principal: int, time_limit: int, late: int
+) -> None:
+    """A slice closed at any epoch, also long after its funded time (IDX-014, HLD-011)."""
+    commons = data.draw(st.integers(min_value=0, max_value=principal))
+    rest, awards = principal - commons, []
+    for _ in range(data.draw(st.integers(min_value=0, max_value=4))):
+        awards.append(data.draw(st.integers(min_value=0, max_value=rest)))
+        rest -= awards[-1]
+    opened = open_hold(principal, 0, time_limit)
+    epoch = time_limit + late
+    live = value_at(opened.hold.account, epoch)
+    lien_live = value_at(opened.hold.lien, epoch)
+    close = close_slice(
+        freeze_slice(opened.hold, principal),
+        epoch,
+        payee_awards=tuple(awards),
+        payer_award=rest,
+        commons_share=commons,
+        status="disposed",
+    )
+    result, owed = close.result, sum(awards) + rest
+
+    # Nothing is made or lost, and nobody is debited beyond the hold and its lien.
+    assert legs_sum(result.postings) == 0
+    assert result.payee_amount == sum(close.payee_paid)
+    assert result.payee_amount + result.payer_amount + result.commons_fee == live
+    assert (result.bond_release, result.hold_decay) == (lien_live, opened.payer_lock - live)
+    assert close.open_total == max(0, owed - live)
+    if live >= owed:
+        assert close.payee_paid == tuple(awards)
+        assert result.payer_amount >= rest
+        assert result.commons_fee == max(0, commons - result.hold_decay)
+        return
+    # A breach. No payer refund and no fee stand before an award, and no award before another.
+    assert result.commons_fee == 0
+    paid = (*close.payee_paid, result.payer_amount)
+    unpaid = (*close.payee_open, close.payer_open)
+    for award, part, open_part in zip((*awards, rest), paid, unpaid, strict=True):
+        assert part + open_part == award
+        assert award * live // owed <= part <= -(-award * live // owed)
+
+
+def test_carry_left_after_the_limit_still_pays_the_award_in_full() -> None:
+    """400 with 100 frozen for 24 hours; the 300 are settled at hour 10 and the slice closes at hour 30."""
+    opened = open_hold(400_000_000, 0, 24)
+    around = settle_around_slice(freeze_slice(opened.hold, 100_000_000), 10)
+    live = value_at(around.hold.account, 30)
+    assert live > 100_000_000
+    close = close_slice(around.hold, 30, payee_awards=(90_000_000, 10_000_000), status="settled")
+    assert (close.payee_paid, close.open_total) == ((90_000_000, 10_000_000), 0)
+    assert close.result.payer_amount == live - 100_000_000
+
+
+def test_close_slice_refuses_what_is_not_a_slice_on_its_own() -> None:
+    hold = open_hold(100, 0, 24).hold
+    with pytest.raises(ValueError, match="still open beside"):
+        close_slice(hold, 30, payee_awards=(100,), status="settled")
+    with pytest.raises(ValueError, match="still open beside"):
+        close_slice(freeze_slice(hold, 40), 30, payee_awards=(40,), status="settled")
+    frozen = freeze_slice(hold, 100)
+    with pytest.raises(ValueError, match="must exhaust"):
+        close_slice(frozen, 30, payee_awards=(99,), status="settled")
+    with pytest.raises(ValueError, match="non-negative"):
+        close_slice(frozen, 30, payee_awards=(101, -1), status="settled")
+    # Up to the limit the disposition never meets a breach; the ledger closes a late slice.
+    with pytest.raises(ValueError, match="past the pinned time limit"):
+        dispose_slice(frozen, 30, payer_principal=0, payee_principal=100)

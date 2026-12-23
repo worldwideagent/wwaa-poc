@@ -14,8 +14,9 @@ import pytest
 from wwaa_core.canonical import format_amount, parse_amount
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.types.ledger import LEDGER_PRINCIPAL
-from wwaa_core.vouch.holds import carry_buffer
+from wwaa_core.vouch.holds import carry_buffer, carry_lien
 from wwaa_ledger.journal import Journal
+from wwaa_ledger.state import substate_digests
 
 from tests.protocol.journal.conftest import Script, amount, index, marker, pack
 
@@ -105,6 +106,12 @@ def _apply_ledger(
     return res
 
 
+def _claims(journal: Journal, hold_id: str) -> tuple[tuple[str, int], ...]:
+    hold = journal.hold(hold_id)
+    assert hold is not None and hold.status != "open"
+    return hold.open_claims
+
+
 def _advance_clock(script: Script, to_epoch: int) -> None:
     cur = script.journal.clock()
     for e in range(cur, to_epoch):
@@ -115,8 +122,8 @@ def _advance_clock(script: Script, to_epoch: int) -> None:
         )
 
 
-def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> None:
-    """S12: Past-limit rights settle fixes payer rebate at limit_epoch; post-limit offset returns to payee."""
+def test_s12_journal_past_limit_rights_settle_pays_awards_first_and_shares_a_breach() -> None:
+    """S12 as amended: a late rights settle pays the awards first; the payer gets only what is left."""
     principal = 100_000_000
     fee = 10_000_000
     carry = carry_buffer(principal, 0, 24)
@@ -146,7 +153,7 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
                 "hold_id": "h-s12-commons",
                 "hold_account": "hold:h-s12-commons",
                 "payee_account": "spendable:alex",
-                "amount": format_amount(live_at_48),
+                "amount": amount(principal),
                 "basis_digest": marker("s12-basis-1"),
             },
             {
@@ -160,12 +167,13 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
         _assert_postings_conserve(res1.postings)
         j1.verify_conservation()
 
-        # Payer's rebate MUST stay fixed at epoch 24's 11,185 (NEVER 22,369!).
+        # The payer gets what the awards and the net fee leave over.
         assert res1.effects["payer_amount"] == 11_185
-        # Post-limit offset returns to payee: Alex gets 90,000,000 + Maya gets 9,800,000 = 99,800,000.
+        # The hold is below its principal, but both awards are still whole: 90,000,000 + 9,800,000.
         assert res1.effects["payee_amount"] == 99_800_000
         assert res1.effects["commons_fee"] == 200_000 - 22_369
-        assert res1.effects["shortfall"] == 0
+        assert "coverage_breach_open" not in res1.effects
+        assert _claims(j1, "h-s12-commons") == ()
         credits_by_acct = {
             p["account_ref"]: parse_amount(p["amount"])
             for p in res1.postings
@@ -179,7 +187,7 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
     finally:
         j1.close()
 
-    # Case 2: 0% commons (100% maya): post-limit decay falls on payee Alex, and shortfall == 11,184 is recorded!
+    # Case 2: 0% commons (100% maya): 11,184 are missing. Alex and Maya share that 90 to 10.
     j2 = Journal.open(":memory:", ledger_principal=LEDGER_PRINCIPAL)
     try:
         s2 = _seed_funded_hold_with_full_freeze(
@@ -198,7 +206,7 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
                 "hold_id": "h-s12-nocommons",
                 "hold_account": "hold:h-s12-nocommons",
                 "payee_account": "spendable:alex",
-                "amount": format_amount(live_at_48),
+                "amount": amount(principal),
                 "basis_digest": marker("s12-basis-2"),
             },
             {
@@ -211,27 +219,29 @@ def test_s12_journal_past_limit_rights_settle_fixes_payer_rebate_at_limit() -> N
 
         assert res2.effects["payer_amount"] == 0
         assert res2.effects["payee_amount"] == live_at_48
-        assert res2.effects["shortfall"] == principal - live_at_48 == 11_184
+        assert res2.effects["coverage_breach_open"] == principal - live_at_48 == 11_184
+        assert res2.effects["coverage_breach_secured"] == 0
         credits2 = {
             p["account_ref"]: parse_amount(p["amount"])
             for p in res2.postings
             if p["direction"] == "CREDIT"
         }
-        assert credits2["spendable:alex"] == 89_988_816
-        assert credits2["spendable:maya"] == 10_000_000
+        assert credits2["spendable:alex"] == 89_989_934
+        assert credits2["spendable:maya"] == 9_998_882
+        assert _claims(j2, "h-s12-nocommons") == (("spendable:alex", 10_066), ("spendable:maya", 1_118))
     finally:
         j2.close()
 
 
-def test_s18_journal_past_limit_dispose_records_explicit_shortfall() -> None:
-    """S18: Past-limit HOLD_DISPOSE records explicit shortfall against the award in effects and conserves value."""
+def test_s18_journal_past_limit_dispose_records_the_coverage_breach() -> None:
+    """S18 as amended: a late HOLD_DISPOSE that cannot pay its awards shares what is there and keeps the claims."""
     principal = 100_000_000
     booked = principal + carry_buffer(principal, 0, 24)
     live_at_48 = value_at(Account(booked, 0), 48)
     expected_shortfall = principal - live_at_48
     assert expected_shortfall == 11_184
 
-    # Case A: 100% payee award -> payee absorbs post-limit decay, shortfall == 11,184 recorded.
+    # Case A: 100% payee award.
     ja = Journal.open(":memory:", ledger_principal=LEDGER_PRINCIPAL)
     try:
         sa = _seed_funded_hold_with_full_freeze(
@@ -262,13 +272,12 @@ def test_s18_journal_past_limit_dispose_records_explicit_shortfall() -> None:
         ja.verify_conservation()
         assert ra.effects["payee_amount"] == live_at_48
         assert ra.effects["payer_amount"] == 0
-        assert ra.effects["shortfall"] == expected_shortfall
-        assert ra.effects["payee_shortfall"] == expected_shortfall
-        assert ra.effects["payer_shortfall"] == 0
+        assert ra.effects["coverage_breach_open"] == expected_shortfall
+        assert _claims(ja, "h-s18-payee") == (("spendable:alex", expected_shortfall),)
     finally:
         ja.close()
 
-    # Case B: 100% payer award -> payer absorbs post-limit decay, shortfall == 11,184 recorded.
+    # Case B: 100% payer award.
     jb = Journal.open(":memory:", ledger_principal=LEDGER_PRINCIPAL)
     try:
         sb = _seed_funded_hold_with_full_freeze(
@@ -298,8 +307,45 @@ def test_s18_journal_past_limit_dispose_records_explicit_shortfall() -> None:
         jb.verify_conservation()
         assert rb.effects["payer_amount"] == live_at_48
         assert rb.effects["payee_amount"] == 0
-        assert rb.effects["shortfall"] == expected_shortfall
-        assert rb.effects["payer_shortfall"] == expected_shortfall
-        assert rb.effects["payee_shortfall"] == 0
+        assert rb.effects["coverage_breach_open"] == expected_shortfall
+        assert _claims(jb, "h-s18-payer") == (("spendable:sam", expected_shortfall),)
     finally:
         jb.close()
+
+    # Case C: 60 to 40. Neither side bears the breach alone, and every replica keeps the claims.
+    jc = Journal.open(":memory:", ledger_principal=LEDGER_PRINCIPAL)
+    try:
+        sc = _seed_funded_hold_with_full_freeze(
+            jc,
+            prefix="s18c",
+            hold_id="h-s18-both",
+            principal=principal,
+            max_hold_epochs=24,
+            default_action="release",
+        )
+        _advance_clock(sc, 48)
+        lien_live = value_at(Account(carry_lien(principal, 0, 24), 0), 48)
+        rc = _apply_ledger(
+            sc,
+            "HOLD_DISPOSE",
+            {
+                "hold_id": "h-s18-both",
+                "disposition_digest": marker("s18-disp-c"),
+                "frozen_account": "lien:slice-h-s18-both",
+                "amount": amount(principal),
+            },
+            {"payer_principal": "40000000", "payee_principal": "60000000", "payee_account": "spendable:alex"},
+        )
+        _assert_postings_conserve(rc.postings)
+        jc.verify_conservation()
+        assert (rc.effects["payee_amount"], rc.effects["payer_amount"]) == (59_993_290, 39_995_526)
+        assert _claims(jc, "h-s18-both") == (("spendable:alex", 6_710), ("spendable:sam", 4_474))
+        # The lien goes back to the seller. It never secured these claims, and the effects say so.
+        assert rc.effects["bond_release"] == lien_live
+        assert rc.effects["coverage_breach_secured"] == 0
+        digests = substate_digests(jc)
+        with jc.connection as connection:
+            connection.execute("UPDATE holds SET open_claims = '[]' WHERE hold_id = 'h-s18-both'")
+        assert substate_digests(jc)["holds"] != digests["holds"]
+    finally:
+        jc.close()

@@ -213,6 +213,13 @@ def rule_checks():
 
     posted, liens = 150000000, 313524 + 78382
     free_live = live(posted - liens, 0, 96)
+
+    # A slice of 100 funded for 24 hours and closed at hour 48. The hold is then below its
+    # principal, but a commons fee larger than the decay still leaves the awards whole.
+    _, slice_locked, _ = opened(100000000, 24)
+    late_live = live(slice_locked, 0, 48)
+    fee_net = 200000 - (slice_locked - late_live)
+    late_paid = split(late_live, [60000000, 40000000])
     return {
         "at_limit": at_limit,
         "fee_offset_boundary": {
@@ -238,6 +245,26 @@ def rule_checks():
             "hold_live": open_live,
             "paid_by_lien": reference - open_live,
             "bond_release": live(lien, 0, 120) - (reference - open_live),
+        },
+        "slice_closed_late": {
+            "principal": 100000000,
+            "time_limit": 24,
+            "epoch": 48,
+            "hold_live": late_live,
+            "with_fee": {
+                "payee_awards": [90000000, 9800000],
+                "commons_gross": 200000,
+                "commons_net": fee_net,
+                "payer_amount": late_live - 99800000 - fee_net,
+            },
+            "breached": {
+                "payee_award": 60000000,
+                "payer_award": 40000000,
+                "payee_paid": late_paid[0],
+                "payer_paid": late_paid[1],
+                "payee_open": 60000000 - late_paid[0],
+                "payer_open": 40000000 - late_paid[1],
+            },
         },
         "uneven_split": {
             "total": 10000001,

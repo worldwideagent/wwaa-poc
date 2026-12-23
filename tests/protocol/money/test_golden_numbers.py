@@ -10,6 +10,7 @@ from wwaa_core.vouch import legs_sum
 from wwaa_core.vouch.bond import BondTerms, forfeit, free_cover, freeze, lien, post, scheduled_loss
 from wwaa_core.vouch.dispute import Disposition, resolve_slice
 from wwaa_core.vouch.holds import (
+    close_slice,
     freeze_slice,
     open_hold,
     refund_on_breach,
@@ -210,6 +211,31 @@ def test_rule_checks(golden: dict) -> None:
     assert refund.payer_amount == breach["payer_refund"] == breach["hold_live"] + breach["paid_by_lien"]
     assert refund.bond_release == breach["bond_release"]
     assert legs_sum(refund.postings) == 0
+
+    late = checks["slice_closed_late"]
+    alone = freeze_slice(open_hold(late["principal"], 0, late["time_limit"]).hold, late["principal"])
+    assert value_at(alone.account, late["epoch"]) == late["hold_live"] < late["principal"]
+    fee, breached = late["with_fee"], late["breached"]
+    whole_awards = close_slice(
+        alone,
+        late["epoch"],
+        payee_awards=tuple(fee["payee_awards"]),
+        commons_share=fee["commons_gross"],
+        status="settled",
+    )
+    assert (whole_awards.payee_paid, whole_awards.open_total) == (tuple(fee["payee_awards"]), 0)
+    assert whole_awards.result.commons_fee == fee["commons_net"]
+    assert whole_awards.result.payer_amount == fee["payer_amount"]
+    short = close_slice(
+        alone,
+        late["epoch"],
+        payee_awards=(breached["payee_award"],),
+        payer_award=breached["payer_award"],
+        status="disposed",
+    )
+    assert short.payee_paid == (breached["payee_paid"],)
+    assert short.result.payer_amount == breached["payer_paid"]
+    assert (short.payee_open, short.payer_open) == ((breached["payee_open"],), breached["payer_open"])
 
     uneven = checks["uneven_split"]
     weights = tuple(PolicyWeight(f"share-{position}", weight) for position, weight in enumerate(uneven["weights"]))

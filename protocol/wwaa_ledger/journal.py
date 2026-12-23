@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from wwaa_core.canonical import dumps, loads_strict, parse_amount
 from wwaa_core.errors import ReasonCode
 
 from wwaa_ledger.sql import SCHEMA_SQL
@@ -31,6 +32,7 @@ from wwaa_ledger.sql.effects import (
     HoldDraft,
     PolicyDraft,
     PostingDraft,
+    open_claims_wire,
 )
 
 _ISSUER = "issuer"
@@ -191,6 +193,10 @@ def _hold_draft(row: sqlite3.Row) -> HoldDraft:
         budget_authority_id=row["budget_authority_id"],
         bond_lien_released=(
             None if row["bond_lien_released"] is None else int(row["bond_lien_released"])
+        ),
+        open_claims=tuple(
+            (claim["account_ref"], parse_amount(claim["amount"]))
+            for claim in loads_strict(row["open_claims"].encode("ascii"), reject_noncanonical=True)
         ),
     )
 
@@ -845,8 +851,8 @@ class Journal:
                 bond_account, principal, carry, reference, booked, ref_epoch, lien_booked, lien_ref,
                 opened_epoch, limit_epoch, default_action, frozen_slice, slice_id,
                 frozen_account, status, term_cid, dispatch_digest, budget_authority_id,
-                bond_lien_released
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                bond_lien_released, open_claims
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(hold_id) DO UPDATE SET
                 payee_account = excluded.payee_account,
                 principal = excluded.principal,
@@ -862,7 +868,8 @@ class Journal:
                 frozen_account = excluded.frozen_account,
                 status = excluded.status,
                 budget_authority_id = excluded.budget_authority_id,
-                bond_lien_released = excluded.bond_lien_released
+                bond_lien_released = excluded.bond_lien_released,
+                open_claims = excluded.open_claims
             """,
             (
                 hold.hold_id,
@@ -890,6 +897,7 @@ class Journal:
                 hold.dispatch_digest,
                 hold.budget_authority_id,
                 hold.bond_lien_released,
+                dumps(open_claims_wire(hold.open_claims)).decode("ascii"),
             ),
         )
 

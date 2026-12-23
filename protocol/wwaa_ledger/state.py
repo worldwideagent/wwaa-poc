@@ -18,6 +18,7 @@ from wwaa_core.canonical import dumps, format_amount, format_index
 from wwaa_core.dst import digest, digest_text, tag_for
 
 from wwaa_ledger.journal import Journal
+from wwaa_ledger.sql.effects import open_claims_wire
 
 _TAGS = {
     "balances": tag_for("ledger.substate.balances"),
@@ -73,6 +74,7 @@ def _holds(journal: Journal) -> dict[str, Any]:
                 "lien_booked": format_amount(row.lien_booked),
                 "lien_ref": format_index(row.lien_ref),
                 "limit_epoch": format_index(row.limit_epoch),
+                "open_claims": open_claims_wire(row.open_claims),
                 "opened_epoch": format_index(row.opened_epoch),
                 "payee_account": row.payee_account,
                 "payer_account": row.payer_account,

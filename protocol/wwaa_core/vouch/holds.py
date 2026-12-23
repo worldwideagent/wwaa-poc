@@ -10,9 +10,9 @@ undisputed remainder moves only around the slice (settlement, or the pinned
 default at the time limit); a release or a breach refund of the whole hold is
 refused. The slice closes by its disposition, or by the pinned default once the
 time limit and the claim window of its terms (zero when absent) have passed. A
-``Hold`` does not carry that window, so the ledger runs the slice's default and
-this module computes only the disposition. Every operation here runs at or
-before the time limit.
+``Hold`` does not carry that window, so the ledger decides when the slice's
+default is due and calls ``close_slice`` for the amounts. Every other operation
+here runs at or before the time limit.
 
 ``Hold.reference`` is what a breach refund restores (WWAA v5.6 IDX-014,
 HLD-007, HLD-012). It never follows the decaying balance down. When part of the
@@ -28,6 +28,7 @@ from typing import Literal
 from wwaa_core.demurrage_q64 import Account, decay_at, index_at, value_at
 
 from . import Leg
+from .royalty import PolicyWeight, largest_remainder
 
 Default = Literal["release", "settle"]
 Status = Literal["open", "settled", "released", "refunded", "disposed"]
@@ -96,6 +97,21 @@ class HoldResult:
     def payer_rebate(self) -> int:
         """Name the payer leg as a rebate for terminal settlement callers."""
         return self.payer_amount
+
+
+@dataclass(frozen=True)
+class SliceClose:
+    """The close of a frozen slice and the claims that a coverage breach left open."""
+
+    result: HoldResult
+    payee_paid: tuple[int, ...]
+    payee_open: tuple[int, ...]
+    payer_open: int
+
+    @property
+    def open_total(self) -> int:
+        """Return what the hold could not pay; zero unless coverage was breached."""
+        return sum(self.payee_open) + self.payer_open
 
 
 def _ceil_div(numerator: int, denominator: int) -> int:
@@ -473,13 +489,61 @@ def dispose_slice(
         raise ValueError("disposition must exhaust the frozen principal")
     if hold.principal > hold.frozen_slice:
         return _dispose_before_remainder(hold, epoch, payer_principal, payee_principal)
+    close = close_slice(
+        hold, epoch, payee_awards=(payee_principal,), payer_award=payer_principal, status="disposed"
+    )
+    if close.open_total:
+        raise ArithmeticError("frozen slice is below its awards")
+    return close.result
+
+
+def close_slice(
+    hold: Hold,
+    epoch: int,
+    *,
+    payee_awards: tuple[int, ...],
+    status: Literal["settled", "disposed"],
+    payer_award: int = 0,
+    commons_share: int = 0,
+) -> SliceClose:
+    """Close a hold of which only the frozen slice is left, at any later epoch.
+
+    The awards come first and are paid in full as long as the hold can fund
+    them; what is then left is the payer's. After the funded time the hold can
+    be below the awards. That is a coverage breach (WWAA v5.6 HLD-011): what is
+    there is split over all awards in proportion, and the unpaid part of each
+    award stays an open claim. The proportional split is a rule of this PoC;
+    the specification fixes no order. The commons fee gets nothing in a breach,
+    because the decay already taken exceeds it. The lien returns to the bond:
+    it secures a proven fault of the seller, not these claims.
+    """
+    if hold.status != "open":
+        raise ValueError("hold is already closed")
+    if epoch < hold.account.ref:
+        raise ValueError("epoch precedes the hold reference")
+    if not hold.frozen_slice or hold.principal != hold.frozen_slice:
+        raise ValueError("undisputed principal is still open beside the slice")
+    awards = (*payee_awards, payer_award)
+    if min(*awards, commons_share) < 0:
+        raise ValueError("awards and commons share must be non-negative")
+    if sum(awards) + commons_share != hold.frozen_slice:
+        raise ValueError("awards and commons share must exhaust the frozen slice")
     live = value_at(hold.account, epoch)
     hold_decay = hold.account.booked - live
     lien_live = value_at(hold.lien, epoch)
     lien_decay = hold.lien.booked - lien_live
-    if live < payee_principal:
-        raise ArithmeticError("frozen remainder is below the payee award")
-    payer = live - payee_principal
+    owed = sum(awards)
+    if live >= owed:
+        paid = awards
+        net_fee = commons_share - min(commons_share, hold_decay)
+    else:
+        paid = largest_remainder(live, tuple(PolicyWeight(str(n), award) for n, award in enumerate(awards)))
+        net_fee = 0
+    surplus = live - sum(paid) - net_fee
+    if surplus < 0:
+        raise ArithmeticError("hold cannot fund the net commons fee")
+    payer = paid[-1] + surplus
+    payees = sum(paid[:-1])
     closed = replace(
         hold,
         account=Account(0, epoch),
@@ -487,27 +551,30 @@ def dispose_slice(
         carry=0,
         reference=0,
         frozen_slice=0,
-        status="disposed",
+        status=status,
     )
     postings = _legs(
         Leg("hold", -hold.account.booked),
         Leg("lien", -hold.lien.booked),
         Leg("commons:decay", hold_decay + lien_decay),
-        Leg("payee", payee_principal),
+        Leg("payee", payees),
+        Leg("commons:fee", net_fee),
         Leg("payer", payer),
         Leg("bond:free", lien_live),
     )
-    return HoldResult(
+    result = HoldResult(
         closed,
         payer,
-        payee_principal,
+        payees,
         hold_decay + lien_decay,
-        0,
+        net_fee,
         lien_live,
         hold_decay,
         lien_decay,
         postings,
     )
+    unpaid = tuple(award - part for award, part in zip(awards, paid, strict=True))
+    return SliceClose(result, paid[:-1], unpaid[:-1], unpaid[-1])
 
 
 def time_limit_default(

@@ -684,6 +684,13 @@ class LedgerFrozenSlice(_StrictLedgerModel):
     amount: AmountStr
 
 
+class LedgerOpenClaim(_StrictLedgerModel):
+    """What one account is still owed from a hold whose coverage was breached."""
+
+    account_ref: AccountRefStr
+    amount: AmountStr
+
+
 class LedgerHoldResponse(_StrictLedgerModel):
     """Single hold view returned by ``GET /ledger/v1/holds/{hold_id}``."""
 
@@ -709,6 +716,14 @@ class LedgerHoldResponse(_StrictLedgerModel):
             "terminal state (HOLD_SETTLE, HOLD_RELEASE or the time-limit default), as "
             "the ledger journal computed it (wwaa_ledger HoldResult.bond_release); null "
             "while the hold is open or when the hold carried no lien."
+        ),
+    )
+    open_claims: list[LedgerOpenClaim] = Field(
+        default_factory=list,
+        description=(
+            "The unpaid part of each award when the hold closed with less than it owed "
+            "(coverage breach); empty otherwise. No operation of this ledger pays such a "
+            "claim, and no lien or bond secures it."
         ),
     )
 

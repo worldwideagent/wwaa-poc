@@ -1085,7 +1085,6 @@ def _plan_due_slice_default(
             f"pinned terms missing for due frozen slice {hold_row.hold_id!r}",
         )
     ledger_id = LEDGER_PRINCIPAL
-    live = value_at(Account(hold_row.booked, hold_row.ref_epoch), epoch)
 
     if hold_row.default_action == "settle":
         # Ruling 20 (S3): a rights fee is charged at most once per hold line; if the line's
@@ -1097,60 +1096,58 @@ def _plan_due_slice_default(
         else:
             rights_ok, supplement = _find_unused_rights_split(pinned, meta, consume=False)
         if rights_ok and supplement is not None:
-            settle_basis = min(hold_row.frozen_slice, live)
-            if settle_basis > 0:
-                _, supplement = _find_unused_rights_split(pinned, meta, consume=True)
-                assert supplement is not None
-                # Ruling 20 (S4 decay variant): if post-limit decay reduced live below the pinned
-                # fee, cap the fee at settle_basis instead of falling through to release to payer.
-                if parse_amount(supplement["fee"]) > settle_basis:
-                    supplement = validate(
-                        "ledger.supplement.hold_settle",
-                        {
-                            "schema": "wwaa-poc/ledger.supplement.hold_settle/1",
-                            "fee": format_amount(settle_basis),
-                            "weights": supplement["weights"],
-                        },
-                    )
-                meta.rights_fee_charged_holds.add(hold_row.hold_id)
-                derived_id = derive_system_tx_id("slice-limit-settle", hold_row.hold_id, str(epoch))
-                final_tx_id = tx_id or derived_id
-                final_idem = idem_key or derived_id
-                basis = digest_text(
-                    digest(
-                        tag_for("ledger.payload.hold_settle"),
-                        f"slice-limit:{hold_row.hold_id}:{epoch}".encode("ascii"),
-                    )
-                )
-                settle_payload = validate(
-                    PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
+            _, supplement = _find_unused_rights_split(pinned, meta, consume=True)
+            assert supplement is not None
+            # The remainder can have been released without its fee, for lack of a receipt, before
+            # one arrived. The slice then bears the fee, but never more than its own principal.
+            if parse_amount(supplement["fee"]) > hold_row.frozen_slice:
+                supplement = validate(
+                    "ledger.supplement.hold_settle",
                     {
-                        "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE]}/1",
-                        "asset_id": hold_row.asset_id,
-                        "exponent": genesis.ledger.exponent,
-                        "hold_id": hold_row.hold_id,
-                        "hold_account": hold_row.hold_account,
-                        "payee_account": f"spendable:{pinned.payee_id}",
-                        "amount": format_amount(settle_basis),
-                        "basis_digest": basis,
+                        "schema": "wwaa-poc/ledger.supplement.hold_settle/1",
+                        "fee": format_amount(hold_row.frozen_slice),
+                        "weights": supplement["weights"],
                     },
                 )
-                p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
-                return PlannedTx(
-                    tx_header={
-                        "schema": "wwaa-poc/ledger.transaction/1",
-                        "tx_id": final_tx_id,
-                        "op": LedgerOp.HOLD_SETTLE.value,
-                        "idem_key": final_idem,
-                        "principal_id": ledger_id,
-                        "payload_digest": p_digest,
-                        "reversal_of": None,
-                        "decision_ref": None,
-                        "postings": [],
-                    },
-                    payload=settle_payload,
-                    supplement=supplement,
+            meta.rights_fee_charged_holds.add(hold_row.hold_id)
+            derived_id = derive_system_tx_id("slice-limit-settle", hold_row.hold_id, str(epoch))
+            final_tx_id = tx_id or derived_id
+            final_idem = idem_key or derived_id
+            basis = digest_text(
+                digest(
+                    tag_for("ledger.payload.hold_settle"),
+                    f"slice-limit:{hold_row.hold_id}:{epoch}".encode("ascii"),
                 )
+            )
+            settle_payload = validate(
+                PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE],
+                {
+                    "schema": f"wwaa-poc/{PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE]}/1",
+                    "asset_id": hold_row.asset_id,
+                    "exponent": genesis.ledger.exponent,
+                    "hold_id": hold_row.hold_id,
+                    "hold_account": hold_row.hold_account,
+                    "payee_account": f"spendable:{pinned.payee_id}",
+                    "amount": format_amount(hold_row.frozen_slice),
+                    "basis_digest": basis,
+                },
+            )
+            p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_SETTLE], settle_payload))
+            return PlannedTx(
+                tx_header={
+                    "schema": "wwaa-poc/ledger.transaction/1",
+                    "tx_id": final_tx_id,
+                    "op": LedgerOp.HOLD_SETTLE.value,
+                    "idem_key": final_idem,
+                    "principal_id": ledger_id,
+                    "payload_digest": p_digest,
+                    "reversal_of": None,
+                    "decision_ref": None,
+                    "postings": [],
+                },
+                payload=settle_payload,
+                supplement=supplement,
+            )
         elif rights_ok and supplement is None:
             # Settle default with no rights dependency -> dispose full frozen slice to payee.
             derived_id = derive_system_tx_id("slice-limit-dispose-settle", hold_row.hold_id, str(epoch))

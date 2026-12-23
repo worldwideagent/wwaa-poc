@@ -84,7 +84,9 @@ CREATE TABLE holds (
     bond_lien_released INTEGER CHECK (
         bond_lien_released IS NULL
         OR (typeof(bond_lien_released) = 'integer' AND bond_lien_released >= 0)
-    )
+    ),
+    -- Canonical JSON list of {account_ref, amount}; '[]' unless coverage was breached.
+    open_claims TEXT NOT NULL
 );
 
 CREATE TABLE bonds (

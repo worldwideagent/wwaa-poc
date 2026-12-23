@@ -51,6 +51,7 @@ from wwaa_ledger.checkpoint import (
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import ClockRejected, JournalError
 from wwaa_ledger.quorum import QuorumError, checkpoint_slot_id, verify_validator_vote
+from wwaa_ledger.sql.effects import open_claims_wire
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, LedgerOp, is_exempt
 
 from wwaa_services.agent_node.border_contract import ServiceProblemError
@@ -3156,6 +3157,7 @@ class SequencerService:
                 state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
                 frozen_slices=frozen_slices,
+                open_claims=open_claims_wire(row.open_claims),  # type: ignore[arg-type]
                 **extra_hold_fields,
             )
 
