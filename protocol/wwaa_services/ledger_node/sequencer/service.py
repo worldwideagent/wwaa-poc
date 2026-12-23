@@ -592,21 +592,26 @@ class SequencerService:
 
     def _run_validator_sync(self, vid: str) -> None:
         client = self._validators[vid]
+        target_seq = -1
+        progressed = True
         try:
-            while not self._closed:
-                with self._sync_cond:
-                    target_seq = self._validator_target_seq.get(vid, -1)
-                if target_seq < 0:
-                    break
-                progressed = self._catch_up_validator_to(vid, client, target_seq)
+            while True:
                 with self._sync_cond:
                     latest_target = self._validator_target_seq.get(vid, -1)
-                    if not progressed or latest_target <= target_seq or self._closed:
-                        break
-        finally:
+                    if self._closed or not progressed or latest_target <= target_seq:
+                        # Stop being active under the same lock as this last look at the target, so
+                        # that a block scheduled right after it starts a new worker.
+                        self._validator_sync_active.discard(vid)
+                        self._sync_cond.notify_all()
+                        return
+                target_seq = latest_target
+                progressed = self._catch_up_validator_to(vid, client, target_seq)
+        except BaseException:
+            # Unexpected error: this worker is still active, so free the validator for the next one.
             with self._sync_cond:
                 self._validator_sync_active.discard(vid)
                 self._sync_cond.notify_all()
+            raise
 
     def _catch_up_validator_to(
         self, vid: str, client: ValidatorClient, target_seq: int
