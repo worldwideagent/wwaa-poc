@@ -824,6 +824,7 @@ def test_cr_ledger_r12_01_hold_records_bond_lien_released_on_terminal_close(
             hold_id="cr12-release",
             amount=secondary["principal"],
             max_hold_epochs=secondary["time_limit"],
+            claim_window_epochs=secondary["claim_window"],
             default_action="release",
         )
         t_limit, _ = _hold_terms(

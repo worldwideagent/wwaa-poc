@@ -51,8 +51,12 @@ def _issue_and_bond(script: Script, payer_amount: int, bonds: list[tuple[str, in
         )
 
 
-def _open(script: Script, hold_id: str, principal: int, limit: int, bond: str, default: str, cap: int | None) -> None:
+def _open(
+    script: Script, hold_id: str, principal: int, limit: int, bond: str, default: str, cap: int | None, window: int = 0
+) -> None:
     supplement: dict = {"bond_account": bond, "default_action": default}
+    if window:
+        supplement["claim_window_epochs"] = index(window)
     if cap is not None:
         budget_digest = marker("payer-budget")
         script.journal.register_budget("payer-1", budget_digest, FIXTURE_ASSET_ID, cap)
@@ -118,7 +122,16 @@ def _play_act1(journal: Journal, golden: dict) -> None:
     assert opened.effects["lien"] == primary["lien"]
     assert opened.effects["locked"] == primary["locked"]
     assert opened.effects["limit_epoch"] - opened.effects["opened_epoch"] == primary["time_limit"]
-    second = _open(script, "secondary-1", secondary["principal"], secondary["time_limit"], "bond_free:cover-b", "release", 600_000_000)
+    second = _open(
+        script,
+        "secondary-1",
+        secondary["principal"],
+        secondary["time_limit"],
+        "bond_free:cover-b",
+        "release",
+        600_000_000,
+        secondary["claim_window"],
+    )
     assert second.effects["carry"] == secondary["carry"]
     assert second.effects["lien"] == secondary["lien"]
     assert second.effects["locked"] == secondary["locked"]

@@ -57,8 +57,8 @@ def test_reserve_confirm_release_and_never_reset() -> None:
     # Reserve 50_000_000 alongside res1, then release it
     res2 = BudgetReservation("res-2", key, "op-2", 50_000_000)
     ledger2 = reserve(ledger1, res2, limit)
-    assert in_flight_for(ledger2, key) == 550_391_598
-    assert remaining_for(ledger2, key, limit) == 49_608_402
+    assert in_flight_for(ledger2, key) == 550_402_792
+    assert remaining_for(ledger2, key, limit) == 49_597_208
 
     ledger3 = release(ledger2, "res-2")
     assert in_flight_for(ledger3, key) == 500_402_792

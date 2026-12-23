@@ -487,7 +487,9 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_full_freeze_pays_the_fee_af
         settled = client.get_ledger_hold("hold-s4-full")
         assert settled.state == "SETTLED"
         assert settled.open_claims == []
-        assert _spendable_live(ledger, "maya") == value_at(Account(maya_before, 0), 48) + 10_000_000
+        # Maya's first fee came from hold-s4-partial, which settled at its limit of 24 hours.
+        maya_at_24 = value_at(Account(maya_before, 0), 24) + 10_000_000
+        assert _spendable_live(ledger, "maya") == value_at(Account(maya_at_24, 24), 48) + 10_000_000
         # Sam gets the last units of the carry, not the slice.
         assert _spendable_live(ledger, "sam") == value_at(Account(sam_before, 0), 48) + left_over
         _assert_all_blocks_conserve_and_agree(ledger)

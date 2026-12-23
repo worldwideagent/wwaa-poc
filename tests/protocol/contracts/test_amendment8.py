@@ -26,7 +26,7 @@ from wwaa_core.types import REGISTRY, example_for, record_digest, validate
 pytestmark = pytest.mark.unit
 
 _GOLDEN = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "contract" / "golden_numbers.json"
-_EPOCH_KEYS = frozenset({"terminal_epoch", "time_limit"})
+_EPOCH_KEYS = frozenset({"claim_window", "terminal_epoch", "time_limit"})
 _WIRE = re.compile(r"^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$")
 _CHECKPOINT_DIGEST = (
     "s512:71cebbd3dedad18bc83d195ab0cf1454c260e737dc5d92f7841e29d7b15f11dc"
@@ -63,7 +63,7 @@ _ACT1_DISPLAY = {
     "secondary.hold_decay": "0.044767 KNC",
     "secondary.hold_live": "100.044747 KNC",
     "secondary.lien": "0.089595 KNC",
-    "secondary.lien_decay": "0.000036 KNC",
+    "secondary.lien_decay": "0.000041 KNC",
     "secondary.lien_live": "0.089554 KNC",
     "secondary.locked": "100.089514 KNC",
     "secondary.payee_amount": "0.000000 KNC",
@@ -97,7 +97,7 @@ _BAD_TEXT = (
     "500.402792",
     "500402792 KNC",
     "0500.402792 KNC",
-    "500.3915980 KNC",
+    "500.4027920 KNC",
     "1" + ("0" * 20) + ".000000 KNC",
 )
 
@@ -147,10 +147,10 @@ def test_act1_golden_numbers_match_the_story() -> None:
 
 def test_epoch_counts_are_not_display_amounts() -> None:
     amounts = _amount_fields(_golden()["act1"])
-    assert "primary.terminal_epoch" not in amounts
-    assert "primary.time_limit" not in amounts
-    assert "secondary.terminal_epoch" not in amounts
-    assert "secondary.time_limit" not in amounts
+    for hold in ("primary", "secondary"):
+        for key in ("claim_window", "terminal_epoch", "time_limit"):
+            assert key in _golden()["act1"][hold]
+            assert f"{hold}.{key}" not in amounts
 
 
 @pytest.mark.parametrize("amount", [-1, True, False, 1.0, "0", None, 10**20])

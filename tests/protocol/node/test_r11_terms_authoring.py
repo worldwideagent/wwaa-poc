@@ -94,7 +94,7 @@ def test_unissued_terms_references(cluster: NodeTestCluster) -> None:
     raw["protocol_terms"]["holds"][-1].update(max_hold_epochs="8737", claim_window_epochs="24")
     with pytest.raises(LocalApiError) as too_long:
         client.submit_terms_draft(TermsDraftRequest.model_validate(raw), idempotency_key="issue-terms")
-    assert (too_long.value.status_code, too_long.value.body["code"]) == (422, "SCHEMA_INVALID")
+    assert (too_long.value.status_code, too_long.value.body["code"]) == (400, "SCHEMA_INVALID")
     assert node.engine.store.list_pinned_terms() == before
     pinned = client.submit_terms_draft(valid, idempotency_key="issue-terms")
     assert client.submit_terms_draft(valid, idempotency_key="issue-terms") == pinned
