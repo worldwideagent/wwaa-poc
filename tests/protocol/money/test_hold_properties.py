@@ -1,5 +1,6 @@
 """Randomized hold conservation, solvency, and frozen-slice properties."""
 
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -199,6 +200,47 @@ def _assert_slice_disposed_first(
     assert paid_out + disposed.hold_decay + settled.hold_decay == opened.payer_lock
 
 
+def _assert_only_the_close_is_left(left: Hold, epoch: int) -> None:
+    """Once the undisputed part is paid, nothing books the slice anew: every operation but its close is refused."""
+    moves: tuple[tuple[str, Callable[[], object]], ...] = (
+        ("already present", lambda: freeze_slice(left, 1)),
+        ("settle around a frozen slice", lambda: settle(left, epoch)),
+        ("no undisputed principal", lambda: settle_around_slice(left, epoch)),
+        ("frozen slice is closed by its disposition", lambda: release(left, epoch)),
+        ("frozen slice is closed by its disposition", lambda: refund_on_breach(left, epoch)),
+        ("no undisputed principal", lambda: release_around_slice(left, left.limit_epoch)),
+        ("only the frozen slice is left", lambda: time_limit_default(left, left.limit_epoch)),
+    )
+    for reason, move in moves:
+        with pytest.raises(ValueError, match=reason):
+            move()
+
+
+def test_an_early_settlement_may_use_the_reserved_unit_and_an_early_disposition_may_not() -> None:
+    """7 with 3 frozen, limit 2, window 1. After the settlement of the 4 only the close of the 3 can follow."""
+    for default in ("release", "settle"):
+        frozen = freeze_slice(open_hold(7, 0, 2, claim_window=1, default=default).hold, 3)
+        # The rest stays open here. Another slice can be frozen, and the default at the limit needs the unit.
+        with pytest.raises(ValueError, match="short when its carry ends"):
+            dispose_slice(frozen, 1, payer_principal=3, payee_principal=0)
+
+        left = settle_around_slice(frozen, 1).hold
+        assert value_at(left.account, left.funded_epoch) == left.principal == left.frozen_slice == 3
+        for epoch in range(1, left.funded_epoch + 1):
+            _assert_only_the_close_is_left(left, min(epoch, left.limit_epoch))
+            for payer_award in range(4):
+                close = close_slice(
+                    left,
+                    epoch,
+                    payee_awards=(3 - payer_award,),
+                    payer_award=payer_award,
+                    status="disposed",
+                    payee_at_fault=True,
+                )
+                assert (close.payee_paid, close.open_total, close.result.hold.status) == ((3 - payer_award,), 0, "disposed")
+                assert legs_sum(close.result.postings) == 0
+
+
 @settings(max_examples=100)
 @given(
     data=st.data(),
@@ -259,6 +301,7 @@ def test_frozen_slice_settles_around_and_disposes_exactly(
     assert partial.hold.account.booked >= frozen_amount
     assert legs_sum(partial.postings) == 0
     _assert_slice_is_whole_at_its_end(partial.hold, frozen_amount)
+    _assert_only_the_close_is_left(partial.hold, second_epoch)
 
     disposed = resolve_slice(
         partial.hold,

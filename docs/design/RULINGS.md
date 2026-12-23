@@ -607,9 +607,17 @@ These were decided by the integrator when a merged package or a cross-check rais
         open books the live balance anew and loses less than one unit. Only one such payout cannot
         be refused: the default at the time limit, when it leaves a frozen slice behind. So a line
         with a claim window is funded for its principal plus one unit at the end of the window.
-        Any earlier payout that would use up this unit is refused. This also refuses an early
-        disposition of a few units, which waits for the default instead. A line without a claim
+        An earlier payout that would use up this unit is refused as long as another payout can
+        still come before the last slice closes. That is so after an early disposition: the rest
+        stays open, and another slice of it can be frozen. An early disposition of a few units can
+        therefore be refused, and its slice waits for the default instead. A line without a claim
         window needs no such reserve and is funded for exactly its principal, as before.
+      - A settlement around a frozen slice may use the unit [corrected 2026-12-23]. It pays the
+        whole undisputed part, and only the close of the slice is left then. Nothing frees such a
+        slice, no second one can be frozen beside it, and the default at the time limit finds
+        nothing left to pay. So nothing is rounded again before the slice closes, and it is paid in
+        full. To refuse the settlement would hold back money that is owed, and a release default
+        could even return it to the payer.
       - No default is ever refused for lack of funds, so the clock never stops. The clock advances
         one hour at a time and executes each default in the hour in which it is due. With a funded
         window a slice is therefore paid in full. A coverage breach remains possible only for a

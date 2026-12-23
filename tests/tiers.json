@@ -912,7 +912,7 @@
       "slow_total_seconds": 0
     },
     "LEDGER": {
-      "collected_count": 152,
+      "collected_count": 153,
       "container_count": 2,
       "counts_by_file": {
         "tests/protocol/journal/test_bond.py": 2,
@@ -933,7 +933,7 @@
         "tests/protocol/ledger_service/test_property_differential.py": 2,
         "tests/protocol/ledger_service/test_quorum_and_validators.py": 5,
         "tests/protocol/ledger_service/test_recheck1_repro.py": 15,
-        "tests/protocol/ledger_service/test_recheck2_money_repro.py": 5,
+        "tests/protocol/ledger_service/test_recheck2_money_repro.py": 6,
         "tests/protocol/ledger_service/test_recheck2_repro.py": 14,
         "tests/protocol/ledger_service/test_recheck3_repro.py": 10,
         "tests/protocol/ledger_service/test_recheck4_repro.py": 5,
@@ -978,6 +978,7 @@
         "tests/protocol/ledger_service/test_recheck1_repro.py::test_r8_early_disposition_touches_only_frozen_slice",
         "tests/protocol/ledger_service/test_recheck1_repro.py::test_r9_cobatched_registration_and_clock_advance_agree_across_replicas",
         "tests/protocol/ledger_service/test_recheck1_repro.py::test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused",
+        "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_an_early_settlement_leaves_only_the_close_of_the_slice",
         "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_late_receipt_charges_a_small_slice_no_more_than_its_principal",
         "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_conservation",
         "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt",
@@ -1043,7 +1044,7 @@
       "slow_total_seconds": 759.9
     },
     "MONEY": {
-      "collected_count": 75,
+      "collected_count": 76,
       "container_count": 1,
       "fast_total_seconds": 0.69,
       "measured_total_seconds": 2.42,

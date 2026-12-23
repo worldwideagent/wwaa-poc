@@ -25,16 +25,19 @@ from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest, validate
 from wwaa_core.vouch.holds import open_hold
 from wwaa_ledger.quorum import SigningProfile
+from wwaa_ledger.txtypes import LedgerOp
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
 from wwaa_services.ledger_node.contract import LedgerOpRequest
 from wwaa_services.ledger_node.sequencer.translation import ReplicaMetadata, replica_substates
 
 from .conftest import (
     SessionCryptoRig,
+    build_cosigned_observation_envelope,
     register_account_mandate,
     sign_wwap_envelope,
 )
 from .test_recheck1_repro import _make_terms, _snapshot_state
+from .test_round9_repro import _hold_terms
 
 
 def _assert_all_blocks_conserve_and_agree(ledger: Any) -> None:
@@ -669,6 +672,139 @@ def test_s13_terms_with_more_than_one_rights_dependency_refused(
         assert rej.status == "REJECTED"
         assert ReasonCode.GRANT_RESTRICTED in rej.reason_codes
         assert _snapshot_state(ledger, holds=("hold-s13-multi",)) == snap_before
+        _assert_all_blocks_conserve_and_agree(ledger)
+
+
+def test_an_early_settlement_leaves_only_the_close_of_the_slice(crypto_rig: SessionCryptoRig) -> None:
+    """7 units with 3 frozen: the settlement of the 4 uses up the reserved unit, and the 3 are still paid in full."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client, hooks, seq = ledger.client, ledger.hooks_client, ledger._sequencer  # noqa: SLF001
+        assert hooks is not None and seq is not None
+        mandate = register_account_mandate(
+            crypto_rig,
+            ledger,
+            account_id="sam",
+            max_amount=500_000_000,
+            mandate_id="m-early-sam",
+            operation_id="op-early-m-sam",
+        )
+
+        def instruct(hold_id: str, op: str, amount: str, basis: str, operation_id: str) -> Any:
+            instruction = validate(
+                "vouch.instruction",
+                {
+                    "schema": "wwaa-poc/vouch.instruction/1",
+                    "asset_id": FIXTURE_ASSET_ID,
+                    "exponent": FIXTURE_ASSET_EXPONENT,
+                    "hold_id": hold_id,
+                    "op": op,
+                    "amount": amount,
+                    "basis_digest": basis,
+                },
+            )
+            envelope = sign_wwap_envelope(
+                crypto_rig,
+                ledger.genesis,
+                account_id="alex",
+                payload_type="vouch.instruction",
+                payload=instruction,
+                operation_id=operation_id,
+            )
+            request = LedgerOpRequest(operation_id=operation_id, envelope=envelope, wait_ms=0)
+            return client.submit_ledger_op(request, idempotency_key=f"idem-{operation_id}")
+
+        def freeze(hold_id: str, term_cid: str, case_id: str, amount: str) -> dict[str, Any]:
+            return validate(
+                "dispute.case_intent",
+                {
+                    "schema": "wwaa-poc/dispute.case_intent/1",
+                    "case_id": case_id,
+                    "term_cid": term_cid,
+                    "hold_id": hold_id,
+                    "claimant_authority_id": "sam",
+                    "respondent_authority_id": "alex",
+                    "alleged_rule": "poc:rule",
+                    "asset_id": FIXTURE_ASSET_ID,
+                    "exponent": FIXTURE_ASSET_EXPONENT,
+                    "held_amount": amount,
+                    "evidence_digest": digest_text(digest("wwaa-poc/v1/dispute.case_intent", case_id.encode("ascii"))),
+                    "opened_at": "0",
+                },
+            )
+
+        basis = digest_text(digest("wwaa-poc/v1/ledger.payload.hold_release", b"early"))
+        term_cids = {}
+        for default in ("release", "settle"):
+            hold_id = f"early-{default}"
+            terms, term_cid = _hold_terms(
+                ledger.genesis,
+                hold_id=hold_id,
+                amount=7,
+                max_hold_epochs=2,
+                default_action=default,
+                claim_window_epochs=1,
+                settle_slot="poc:completion",
+            )
+            term_cids[hold_id] = term_cid
+            _submit(crypto_rig, ledger, "sam", "terms", terms, f"op-{hold_id}-open", mandate_digest=mandate)
+            case = freeze(hold_id, term_cid, f"case-{hold_id}", "3")
+            _submit(crypto_rig, ledger, "sam", "dispute.case_intent", case, f"op-{hold_id}-frz")
+        hooks.advance_clock(ClockAdvanceRequest(hours=1, reason="early: settle"), idempotency_key="clk-early-1")
+
+        for hold_id, term_cid in term_cids.items():
+            observed, observed_digest = build_cosigned_observation_envelope(
+                crypto_rig,
+                ledger.genesis,
+                carrier_account_id="alex",
+                signer_a="sam",
+                signer_b="alex",
+                subject_ref=term_cid,
+                slot="poc:completion",
+                observed_at=1,
+                operation_id=f"op-{hold_id}-obs",
+            )
+            request = LedgerOpRequest(operation_id=f"op-{hold_id}-obs", envelope=observed, wait_ms=0)
+            assert client.submit_ledger_op(request, idempotency_key=f"idem-{hold_id}-obs").status == "FINAL"
+            settled = instruct(hold_id, "HOLD_SETTLE", "4", observed_digest, f"op-{hold_id}-settle")
+            assert settled.status == "FINAL", settled.reason_codes
+
+            left = seq._journal.hold(hold_id)  # noqa: SLF001
+            assert left is not None
+            assert (left.principal, left.frozen_slice, left.ref_epoch, left.limit_epoch, left.funded_epoch) == (3, 3, 1, 2, 3)
+            # Nothing of the reserved unit is left at the end of the window. Nothing may book the slice anew.
+            assert value_at(Account(left.booked, 1), 3) == 3
+            again = sign_wwap_envelope(
+                crypto_rig,
+                ledger.genesis,
+                account_id="sam",
+                payload_type="dispute.case_intent",
+                payload=freeze(hold_id, term_cid, f"case-{hold_id}-2", "1"),
+                operation_id=f"op-{hold_id}-frz2",
+            )
+            request = LedgerOpRequest(operation_id=f"op-{hold_id}-frz2", envelope=again, wait_ms=0)
+            refused = [client.submit_ledger_op(request, idempotency_key=f"idem-{hold_id}-frz2")]
+            for op, amount in (("HOLD_SETTLE", "3"), ("HOLD_RELEASE", "4"), ("HOLD_REFUND_BREACH", "5")):
+                refused.append(instruct(hold_id, op, amount, basis, f"op-{hold_id}-{op.lower()}-2"))
+            assert [answer.status for answer in refused] == ["REJECTED"] * 4
+            assert seq._journal.hold(hold_id) == left  # noqa: SLF001
+
+        # The default at the time limit finds nothing left to pay and leaves both slices alone.
+        before = [seq._journal.hold(hold_id) for hold_id in term_cids]  # noqa: SLF001
+        hooks.advance_clock(ClockAdvanceRequest(hours=1, reason="early: limit"), idempotency_key="clk-early-2")
+        assert [seq._journal.hold(hold_id) for hold_id in term_cids] == before  # noqa: SLF001
+
+        hooks.advance_clock(ClockAdvanceRequest(hours=1, reason="early: window"), idempotency_key="clk-early-3")
+        for hold_id, payee in (("early-release", "spendable:sam"), ("early-settle", "spendable:alex")):
+            closed = client.get_ledger_hold(hold_id)
+            assert closed.state != "COVERAGE_BREACH" and closed.booked == "0" and closed.open_claims == []
+            closing = [
+                entry.transaction["postings"]
+                for entry in client.get_ledger_journal(op=LedgerOp.HOLD_DISPOSE).entries
+                if any(posting["account_ref"] == f"hold:{hold_id}" for posting in entry.transaction["postings"])
+            ]
+            assert len(closing) == 1
+            paid = {p["account_ref"]: p["amount"] for p in closing[0] if p["direction"] == "CREDIT"}
+            assert paid[payee] == "3" and not {"spendable:sam", "spendable:alex"} - {payee} & set(paid)
         _assert_all_blocks_conserve_and_agree(ledger)
 
 

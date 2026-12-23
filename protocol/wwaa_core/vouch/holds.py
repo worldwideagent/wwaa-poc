@@ -17,9 +17,11 @@ payout that leaves part of the principal open books the live balance anew and
 so drops less than one unit. One such payout can never be refused: the default
 at the time limit, which leaves at most the frozen slice open. Afterwards
 nothing but the close of that slice is left. So a hold with a claim window is
-funded for its principal plus ``LIMIT_ROUNDINGS`` units. An earlier payout is
-refused if it would use up that allowance. Without a window nothing has to last
-beyond the limit, and no allowance is needed.
+funded for its principal plus ``LIMIT_ROUNDINGS`` units. An earlier disposition
+is refused if it would use up that allowance: the rest is still open, and another
+slice of it can be frozen. An earlier settlement around a slice may use it up,
+because only the close of that slice is left then. Without a window nothing has
+to last beyond the limit, and no allowance is needed.
 
 ``Hold.reference`` is what a breach refund restores (WWAA v5.6 IDX-014,
 HLD-007, HLD-012). It never follows the decaying balance down. When part of the
@@ -335,6 +337,7 @@ def settle_around_slice(
     if remaining < hold.frozen_slice:
         raise ValueError("frozen remainder is below its principal")
     # At the limit this cannot fail for a hold that the operations here have led there.
+    # The allowance may be used up here: nothing books the slice anew before it closes.
     if epoch < hold.limit_epoch and value_at(Account(remaining, epoch), hold.funded_epoch) < hold.frozen_slice:
         raise ValueError("frozen remainder would be short when its carry ends")
     updated = replace(
