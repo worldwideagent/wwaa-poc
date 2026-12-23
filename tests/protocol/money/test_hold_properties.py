@@ -7,11 +7,13 @@ from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.vouch import legs_sum
 from wwaa_core.vouch.dispute import Disposition, resolve_slice
 from wwaa_core.vouch.holds import (
+    dispose_slice,
     freeze_slice,
     open_hold,
     outstanding_decay,
     refund_on_breach,
     release,
+    release_around_slice,
     settle,
     settle_around_slice,
     time_limit_default,
@@ -74,6 +76,84 @@ def test_release_and_breach_refund_are_balanced(
     assert legs_sum(refunded.postings) == 0
 
 
+def _assert_default_runs_around_slice(principal: int, frozen_amount: int, time_limit: int, commons: int) -> None:
+    """At the limit the pinned default moves the undisputed remainder only; the slice is left frozen."""
+    undisputed = principal - frozen_amount
+    for default in ("release", "settle"):
+        opened = open_hold(principal, 0, time_limit, default=default)
+        frozen = freeze_slice(opened.hold, frozen_amount)
+        result = time_limit_default(frozen, time_limit, commons_share=commons if default == "settle" else 0)
+        assert legs_sum(result.postings) == 0
+        assert result.hold.status == "open"
+        assert result.hold.frozen_slice == result.hold.principal == frozen_amount
+        assert result.hold.lien == opened.hold.lien
+        assert result.bond_release == result.lien_decay == 0
+        assert value_at(result.hold.account, time_limit) >= frozen_amount
+        if default == "settle":
+            assert result.payer_amount == 0
+            assert result.payee_amount + commons == undisputed
+            assert result.commons_fee == max(0, commons - result.hold_decay)
+        else:
+            assert result.payee_amount == result.commons_fee == 0
+            assert result.payer_amount == value_at(opened.hold.account, time_limit) - frozen_amount
+            assert result.payer_amount >= undisputed
+            assert result.hold.carry == 0
+        moved = result.payer_amount + result.payee_amount + result.commons_amount
+        assert moved + result.hold.account.booked == opened.payer_lock
+
+        # With only the slice left, the limit has nothing more to execute; the disposition closes it.
+        with pytest.raises(ValueError, match="only the frozen slice is left"):
+            time_limit_default(result.hold, time_limit)
+        closed = resolve_slice(result.hold, time_limit, Disposition(0, frozen_amount))
+        assert closed.hold.status == "disposed"
+        assert closed.payee_amount == frozen_amount
+        assert legs_sum(closed.postings) == 0
+
+
+def _assert_slice_disposed_first(
+    principal: int,
+    frozen_amount: int,
+    time_limit: int,
+    first_epoch: int,
+    second_epoch: int,
+    payer_principal: int,
+) -> None:
+    """A disposition before any settlement pays the two awards and nothing else."""
+    undisputed = principal - frozen_amount
+    opened = open_hold(principal, 0, time_limit)
+    frozen = freeze_slice(opened.hold, frozen_amount)
+    remaining = value_at(frozen.account, first_epoch) - frozen_amount
+    if value_at(Account(remaining, first_epoch), time_limit) < undisputed:
+        # Paying the awards re-anchors the hold; a rounding that would leave it short is refused.
+        with pytest.raises(ValueError, match="short at the time limit"):
+            dispose_slice(
+                frozen,
+                first_epoch,
+                payer_principal=payer_principal,
+                payee_principal=frozen_amount - payer_principal,
+            )
+        return
+
+    disposed = resolve_slice(frozen, first_epoch, Disposition(payer_principal, frozen_amount - payer_principal))
+    assert legs_sum(disposed.postings) == 0
+    assert disposed.payer_amount == payer_principal
+    assert disposed.payee_amount == frozen_amount - payer_principal
+    assert disposed.hold.status == "open"
+    assert disposed.hold.frozen_slice == 0
+    assert disposed.hold.principal == undisputed
+    assert disposed.hold.lien == opened.hold.lien
+    assert disposed.bond_release == disposed.lien_decay == 0
+    assert value_at(disposed.hold.account, time_limit) >= undisputed
+
+    # The remainder then moves by its own settlement and is never short.
+    settled = settle(disposed.hold, second_epoch)
+    assert settled.payee_amount == undisputed
+    assert settled.payer_amount >= 0
+    assert legs_sum(settled.postings) == 0
+    paid_out = disposed.payer_amount + disposed.payee_amount + settled.payer_amount + settled.payee_amount
+    assert paid_out + disposed.hold_decay + settled.hold_decay == opened.payer_lock
+
+
 @settings(max_examples=100)
 @given(
     data=st.data(),
@@ -93,6 +173,28 @@ def test_frozen_slice_settles_around_and_disposes_exactly(
     frozen = freeze_slice(opened.hold, frozen_amount)
     assert frozen.account == opened.hold.account
     assert outstanding_decay(frozen, first_epoch) == outstanding_decay(opened.hold, first_epoch)
+
+    # No exit of the whole hold may carry the disputed slice with it.
+    for whole_hold_exit in (release, refund_on_breach, settle):
+        with pytest.raises(ValueError, match="frozen slice"):
+            whole_hold_exit(frozen, first_epoch)
+
+    if frozen_amount == principal:
+        # Nothing is undisputed, so a settlement would only re-anchor the hold: refused untouched.
+        with pytest.raises(ValueError, match="no undisputed principal"):
+            settle_around_slice(frozen, first_epoch)
+        disposed = resolve_slice(frozen, second_epoch, Disposition(payer_principal, principal - payer_principal))
+        assert disposed.payee_amount == principal - payer_principal
+        assert disposed.payer_amount + disposed.payee_amount + disposed.hold_decay == opened.payer_lock
+        assert legs_sum(disposed.postings) == 0
+        return
+
+    commons = data.draw(st.integers(min_value=0, max_value=principal - frozen_amount))
+    _assert_default_runs_around_slice(principal, frozen_amount, time_limit, commons)
+    _assert_slice_disposed_first(principal, frozen_amount, time_limit, first_epoch, second_epoch, payer_principal)
+    if first_epoch < time_limit:
+        with pytest.raises(ValueError, match="only at the pinned time limit"):
+            release_around_slice(frozen, first_epoch)
 
     remaining = value_at(frozen.account, first_epoch) - (principal - frozen_amount)
     at_limit = value_at(Account(remaining, first_epoch), time_limit)
@@ -116,3 +218,46 @@ def test_frozen_slice_settles_around_and_disposes_exactly(
     assert disposed.payer_amount >= 0
     assert legs_sum(disposed.postings) == 0
     assert disposed.payer_amount + disposed.payee_amount + disposed.hold_decay == partial.hold.account.booked
+
+
+def test_frozen_slice_is_left_alone_by_every_exit_of_the_whole_hold() -> None:
+    """The story's third hold: 400 with 50 frozen. Only the undisputed 350 may move around the slice."""
+    principal, frozen_amount, limit = 400_000_000, 50_000_000, 168
+    for default in ("release", "settle"):
+        opened = open_hold(principal, 0, limit, default=default)
+        frozen = freeze_slice(opened.hold, frozen_amount)
+        for whole_hold_exit in (release, refund_on_breach, settle):
+            with pytest.raises(ValueError, match="frozen slice"):
+                whole_hold_exit(frozen, 72)
+        with pytest.raises(ValueError, match="only at the pinned time limit"):
+            release_around_slice(frozen, 72)
+
+        result = time_limit_default(frozen, limit)
+        # The carry is exactly used up at the limit, so the undisputed 350 moves whole and the slice keeps 50.
+        assert result.hold_decay == opened.hold.carry == 313_278
+        assert (result.payer_amount, result.payee_amount) == ((350_000_000, 0) if default == "release" else (0, 350_000_000))
+        assert result.hold.account == Account(frozen_amount, limit)
+        assert (result.hold.status, result.hold.frozen_slice, result.hold.principal) == ("open", frozen_amount, frozen_amount)
+        assert result.hold.lien == opened.hold.lien
+        assert legs_sum(result.postings) == 0
+    _assert_default_runs_around_slice(principal, frozen_amount, limit, 200_000)
+
+
+def test_slice_disposed_before_settlement_leaves_the_remainder_open() -> None:
+    """Dispose of the 50 at +48 h, split 20/30, then settle the open 350 at +72 h."""
+    opened = open_hold(400_000_000, 0, 168)
+    frozen = freeze_slice(opened.hold, 50_000_000)
+    disposed = resolve_slice(frozen, 48, Disposition(20_000_000, 30_000_000))
+    assert (disposed.payer_amount, disposed.payee_amount) == (20_000_000, 30_000_000)
+    assert disposed.hold_decay == 400_313_278 - 400_223_745
+    assert disposed.hold.account == Account(350_223_745, 48)
+    assert (disposed.hold.status, disposed.hold.principal, disposed.hold.frozen_slice) == ("open", 350_000_000, 0)
+    assert disposed.hold.lien == opened.hold.lien
+    assert legs_sum(disposed.postings) == 0
+
+    settled = settle(disposed.hold, 72)
+    assert settled.payee_amount == 350_000_000
+    assert settled.payer_rebate == value_at(disposed.hold.account, 72) - 350_000_000
+    assert settled.bond_release == value_at(opened.hold.lien, 72)
+    assert legs_sum(settled.postings) == 0
+    _assert_slice_disposed_first(400_000_000, 50_000_000, 168, 48, 72, 20_000_000)

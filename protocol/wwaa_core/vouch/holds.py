@@ -4,6 +4,13 @@ These operations are deliberately different from WWAA v5.3 SYS-009, which
 excludes several held funds from demurrage. The PoC decays holds and liens and
 pre-funds the shortfall; see the design plan and public-spec discussion at
 pp. 158-159. No operation performs storage, signature, or authorization work.
+
+A frozen slice is a flag on part of the principal. While it is set, the
+undisputed remainder moves only around the slice (settlement, or the pinned
+default at the time limit) and the slice closes only by its disposition; a
+release or a breach refund of the whole hold is refused. Every operation here
+runs at or before the time limit. What happens to a slice that outlives the
+limit is decided by the ledger's own rule and is not computed in this module.
 """
 
 from dataclasses import dataclass, replace
@@ -96,6 +103,11 @@ def _check_open(hold: Hold, epoch: int) -> None:
         raise ValueError("operation is past the pinned time limit")
 
 
+def _check_unfrozen(hold: Hold) -> None:
+    if hold.frozen_slice:
+        raise ValueError("a frozen slice is closed by its disposition")
+
+
 def carry_buffer(principal: int, opened_epoch: int, time_limit: int) -> int:
     """Return the minimal integer carry that covers principal through T_max."""
     if principal < 0 or opened_epoch < 0 or time_limit <= 0:
@@ -172,6 +184,8 @@ def settle(
     offset = min(commons_share, hold_decay)
     net_fee = commons_share - offset
     rebate = hold.carry - hold_decay + offset
+    if rebate < 0:
+        raise ArithmeticError("hold is below the principal it must pay")
     lien_live = value_at(hold.lien, epoch)
     lien_decay = hold.lien.booked - lien_live
     closed = replace(
@@ -216,6 +230,9 @@ def settle_around_slice(
     if not hold.frozen_slice:
         raise ValueError("no frozen slice to settle around")
     undisputed = hold.principal - hold.frozen_slice
+    if undisputed == 0:
+        # Re-anchoring with nothing to pay is a mid-life touch, which can cost the slice a unit.
+        raise ValueError("no undisputed principal to settle around the slice")
     payees = undisputed - commons_share if payee_amount is None else payee_amount
     if payees < 0 or commons_share < 0 or payees + commons_share != undisputed:
         raise ValueError("payee and commons legs must exhaust the undisputed principal")
@@ -257,6 +274,7 @@ def settle_around_slice(
 def release(hold: Hold, epoch: int) -> HoldResult:
     """Return the full live hold and free the live lien."""
     _check_open(hold, epoch)
+    _check_unfrozen(hold)
     live = value_at(hold.account, epoch)
     hold_decay = hold.account.booked - live
     lien_live = value_at(hold.lien, epoch)
@@ -290,8 +308,13 @@ def release(hold: Hold, epoch: int) -> HoldResult:
 
 
 def refund_on_breach(hold: Hold, epoch: int) -> HoldResult:
-    """Restore the payer's original lock and return only unused lien value."""
+    """Restore the payer's lock from the hold and the lien; free unused lien value.
+
+    The payer receives the amount booked at the hold's last anchor: the whole
+    original lock for a hold no payout has touched.
+    """
     _check_open(hold, epoch)
+    _check_unfrozen(hold)
     live = value_at(hold.account, epoch)
     hold_decay = hold.account.booked - live
     lien_live = value_at(hold.lien, epoch)
@@ -328,6 +351,71 @@ def refund_on_breach(hold: Hold, epoch: int) -> HoldResult:
     )
 
 
+def release_around_slice(hold: Hold, epoch: int) -> HoldResult:
+    """At the time limit, return everything but the frozen slice to the payer.
+
+    The slice is left with exactly its principal and no carry, so the payer's
+    rebate is fixed here. The lien is kept until the slice itself closes. This
+    runs only at the limit: earlier, a slice without carry would be short.
+    """
+    _check_open(hold, epoch)
+    if epoch != hold.limit_epoch:
+        raise ValueError("release around a slice runs only at the pinned time limit")
+    if not hold.frozen_slice:
+        raise ValueError("no frozen slice to release around")
+    if hold.principal == hold.frozen_slice:
+        raise ValueError("no undisputed principal to release around the slice")
+    live = value_at(hold.account, epoch)
+    hold_decay = hold.account.booked - live
+    if live < hold.frozen_slice:
+        raise ArithmeticError("hold is below its frozen slice")
+    payer = live - hold.frozen_slice
+    updated = replace(
+        hold,
+        principal=hold.frozen_slice,
+        account=Account(hold.frozen_slice, epoch),
+        carry=0,
+    )
+    postings = _legs(
+        Leg("hold", -(hold.account.booked - hold.frozen_slice)),
+        Leg("commons:decay", hold_decay),
+        Leg("payer", payer),
+    )
+    return HoldResult(updated, payer, 0, hold_decay, 0, 0, hold_decay, 0, postings)
+
+
+def _dispose_before_remainder(
+    hold: Hold,
+    epoch: int,
+    payer_principal: int,
+    payee_principal: int,
+) -> HoldResult:
+    """Pay the two awards and leave the undisputed remainder open and unfrozen."""
+    undisputed = hold.principal - hold.frozen_slice
+    live = value_at(hold.account, epoch)
+    hold_decay = hold.account.booked - live
+    remaining = live - hold.frozen_slice
+    if remaining < undisputed:
+        raise ArithmeticError("undisputed remainder is below its principal")
+    # Paying the awards re-anchors the hold; refuse if that rounding would leave it short later.
+    if value_at(Account(remaining, epoch), hold.limit_epoch) < undisputed:
+        raise ValueError("undisputed remainder would be short at the time limit")
+    updated = replace(
+        hold,
+        principal=undisputed,
+        account=Account(remaining, epoch),
+        carry=remaining - undisputed,
+        frozen_slice=0,
+    )
+    postings = _legs(
+        Leg("hold", -(hold.account.booked - remaining)),
+        Leg("commons:decay", hold_decay),
+        Leg("payee", payee_principal),
+        Leg("payer", payer_principal),
+    )
+    return HoldResult(updated, payer_principal, payee_principal, hold_decay, 0, 0, hold_decay, 0, postings)
+
+
 def dispose_slice(
     hold: Hold,
     epoch: int,
@@ -335,7 +423,13 @@ def dispose_slice(
     payer_principal: int,
     payee_principal: int,
 ) -> HoldResult:
-    """Dispose of a frozen slice exactly, returning all residual carry."""
+    """Dispose of a frozen slice exactly; the awards touch only the slice.
+
+    When the slice is all that is left, the hold closes: the payer also gets
+    the residual carry and the lien is freed. While undisputed principal is
+    still open, the two awards are paid and the remainder is left open with its
+    carry and its lien, to move by its own settlement, release or default.
+    """
     _check_open(hold, epoch)
     if not hold.frozen_slice:
         raise ValueError("no frozen slice to dispose")
@@ -343,6 +437,8 @@ def dispose_slice(
         raise ValueError("disposition amounts must be non-negative")
     if payer_principal + payee_principal != hold.frozen_slice:
         raise ValueError("disposition must exhaust the frozen principal")
+    if hold.principal > hold.frozen_slice:
+        return _dispose_before_remainder(hold, epoch, payer_principal, payee_principal)
     live = value_at(hold.account, epoch)
     hold_decay = hold.account.booked - live
     lien_live = value_at(hold.lien, epoch)
@@ -386,11 +482,21 @@ def time_limit_default(
     payee_amount: int | None = None,
     commons_share: int = 0,
 ) -> HoldResult:
-    """Execute the default pinned in the terms at exactly T_max."""
+    """Execute the default pinned in the terms at exactly T_max.
+
+    With a frozen slice, the default applies to the undisputed remainder only
+    and runs around the slice, which remains frozen for its disposition.
+    """
     if hold.status != "open":
         raise ValueError("hold is already closed")
     if epoch != hold.limit_epoch:
         raise ValueError("time-limit default must execute at the pinned epoch")
+    if hold.frozen_slice:
+        if hold.principal == hold.frozen_slice:
+            raise ValueError("only the frozen slice is left; it closes by its disposition")
+        if hold.default == "settle":
+            return settle_around_slice(hold, epoch, payee_amount=payee_amount, commons_share=commons_share)
+        return release_around_slice(hold, epoch)
     if hold.default == "settle":
         return settle(hold, epoch, payee_amount=payee_amount, commons_share=commons_share)
     return release(hold, epoch)
