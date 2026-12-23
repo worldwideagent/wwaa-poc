@@ -6,7 +6,7 @@
   {% if watermark %}
     <p>Check-out time reached (epoch {{ watermark }})</p>
   {% endif %}
-  <p>This signs a zero-value end-of-stay observation. The host co-signs. The stay hold{% if stay and stay.display %} (<span data-wwaa-amount="{{ stay.display }}" data-wwaa-node-route="{{ stay.route }}" data-wwaa-node-pointer="{{ stay.pointer }}">{{ stay.display }}</span>){% endif %} is paid to the host. The refundable hold stays held{% if refundable and refundable.display %} (<span data-wwaa-amount="{{ refundable.display }}" data-wwaa-node-route="{{ refundable.route }}" data-wwaa-node-pointer="{{ refundable.pointer }}">{{ refundable.display }}</span>){% endif %}.</p>
+  <p>This signs a zero-value end-of-stay observation. The host co-signs.{% if "Stay" not in ended_apart %} The stay hold{% if stay and stay.display %} (<span data-wwaa-amount="{{ stay.display }}" data-wwaa-node-route="{{ stay.route }}" data-wwaa-node-pointer="{{ stay.pointer }}">{{ stay.display }}</span>){% endif %} is paid to the host.{% endif %}{% if "Refundable damage hold" not in ended_apart %} The refundable hold stays held{% if refundable and refundable.display %} (<span data-wwaa-amount="{{ refundable.display }}" data-wwaa-node-route="{{ refundable.route }}" data-wwaa-node-pointer="{{ refundable.pointer }}">{{ refundable.display }}</span>){% endif %}.{% endif %}</p>
   {% if not ready %}
     <p>Checkout waits until the booking is confirmed.</p>
   {% else %}

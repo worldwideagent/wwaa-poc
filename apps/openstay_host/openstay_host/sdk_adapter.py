@@ -33,7 +33,7 @@ from wwaa_app_sdk import (
 from wwaa_app_sdk import OutcomeUnknown as SdkOutcomeUnknown
 
 from .models import (
-    POSTING_FIELDS,
+    DIVIDED_PAYEE_LABEL,
     ApprovalCard,
     AppTerms,
     Calendar,
@@ -45,12 +45,14 @@ from .models import (
     HoldView,
     LienView,
     Listing,
+    OpenClaimView,
     Operation,
     PostingView,
     SealedDeliveryRequest,
     Terms,
     TermsDraft,
     hold_role,
+    posting_fields,
 )
 from .modules import MODULE_ID, ModuleStatus, read_module, single_hold_offer
 from .offer_terms import (
@@ -862,9 +864,30 @@ class SdkHostDataPort:
                     hold.frozen_slices[0].amount_display, "GET /agent/v1/holds",
                     f"/holds/{index}/frozen_slices/0/amount_display",
                 ) if len(hold.frozen_slices) == 1 else None,
+                open_claims=tuple(
+                    OpenClaimView(
+                        owed_to=self._party(claim.account_ref),
+                        amount=display_amount(
+                            claim.amount_display,
+                            "GET /agent/v1/holds",
+                            f"/holds/{index}/open_claims/{position}/amount_display",
+                        ),
+                        secured=display_amount(
+                            claim.secured_amount_display,
+                            "GET /agent/v1/holds",
+                            f"/holds/{index}/open_claims/{position}/secured_amount_display",
+                        ),
+                    )
+                    for position, claim in enumerate(hold.open_claims)
+                ),
             )
             for index, hold in enumerate(holds)
         )
+
+    def _party(self, account_ref: str) -> str:
+        """Name the owner of one ledger account, as ``you`` for this node's own account."""
+        account = account_ref.partition(":")[2] or account_ref
+        return "you" if account == self._account_id else account
 
     def refund_frozen_slice(self, term_cid: str, slice_id: str, *, operation_key: str) -> Operation:
         """Confirm the displayed slice against a fresh ledger read and co-sign the refund."""
@@ -900,7 +923,7 @@ class SdkHostDataPort:
         for event in ranked:
             raw_hold = event.payload.get("hold_id")
             hold_id = raw_hold if isinstance(raw_hold, str) else ""
-            for key, label, audience in POSTING_FIELDS:
+            for key, label, audience in posting_fields(event.payload):
                 display = event.payload.get(f"{key}_display")
                 if not isinstance(display, str):
                     continue
@@ -938,7 +961,12 @@ class SdkHostDataPort:
             events = tuple(sorted(self._events.values(), key=lambda event: event.seq))
         postings = self._postings(events)
         settled_total = next(
-            (item.amount for item in postings if item.label == "Stay settlement to Alex"),
+            (
+                item.amount
+                for label in ("Stay settlement to Alex", DIVIDED_PAYEE_LABEL)
+                for item in postings
+                if item.label == label and item.audience == "payee"
+            ),
             None,
         )
         return Earnings(

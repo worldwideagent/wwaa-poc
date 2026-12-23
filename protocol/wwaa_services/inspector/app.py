@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,9 +25,12 @@ from .anchors import VerificationAnchors
 from .journal import (
     JOURNAL_PAGE_SIZE,
     JOURNAL_SCAN_MAX_PAGES,
+    CoverageBreach,
     JournalTxItem,
     collapse_clock_advances,
+    coverage_breach,
     format_amount,
+    last_lien_payouts,
     matching_transactions,
     op_counts_by_checkpoint,
     scan_journal,
@@ -43,6 +47,8 @@ _JOURNAL_OP_FILTERS: tuple[LedgerOp, ...] = (
     LedgerOp.HOLD_OPEN,
     LedgerOp.HOLD_SETTLE,
     LedgerOp.HOLD_RELEASE,
+    LedgerOp.HOLD_DISPOSE,
+    LedgerOp.HOLD_REFUND_BREACH,
 )
 
 
@@ -178,6 +184,29 @@ def create_app(
             lambda: ledger.get_ledger_journal(after_seq=after_seq, limit=_JOURNAL_PAGE_SIZE, op=op)
         )
 
+    def read_breach(hold_id: str) -> CoverageBreach | None:
+        try:
+            return coverage_breach(upstream(lambda: ledger.get_ledger_hold(hold_id)))
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # The page itself exists. What is missing is a hold that its transactions name.
+            detail = "A hold that this page names was not found, so its coverage cannot be shown"
+            raise HTTPException(status_code=503, detail=detail) from exc
+
+    def coverage_breaches(entries: Iterable[Any]) -> dict[str, CoverageBreach]:
+        """Find the transactions that closed a hold with less than it owed.
+
+        The operation name and the postings do not show it: a breach has the same
+        operations as a full payment. The hold itself carries the open claims.
+        """
+        found = {}
+        for hold_id, (_seq, epoch, tx_id) in last_lien_payouts(entries).items():
+            breach = read_breach(hold_id)
+            if breach is not None and breach.closed_epoch == epoch:
+                found[tx_id] = breach
+        return found
+
     @app.get("/", include_in_schema=False)
     def home(request: Request) -> Response:
         latest = _wire(upstream(ledger.get_latest_checkpoint))
@@ -222,7 +251,11 @@ def create_app(
             request,
             "accounts.html",
             "accounts",
-            {"page": page, "summary": summarize_journal(page.entries)},
+            {
+                "page": page,
+                "summary": summarize_journal(page.entries),
+                "breaches": coverage_breaches(page.entries),
+            },
         )
 
     @app.get("/ledger/journal", include_in_schema=False)
@@ -267,6 +300,9 @@ def create_app(
             "journal",
             {
                 "items": items,
+                "breaches": coverage_breaches(
+                    item.entry for item in items if isinstance(item, JournalTxItem)
+                ),
                 "summary": summary,
                 "order": effective_order,
                 "selected_op": selected_op,
@@ -287,6 +323,12 @@ def create_app(
         rows = [checkpoint(seq) for seq in range(latest_seq + 1)]
         scan = scan_journal(journal, max_pages=_JOURNAL_SCAN_MAX_PAGES)
         op_counts = op_counts_by_checkpoint(scan.entries)
+        breaches = coverage_breaches(scan.entries)
+        breaches_by_checkpoint: dict[str, list[CoverageBreach]] = {}
+        for entry in scan.entries:
+            breach = breaches.get(entry["transaction"]["tx_id"])
+            if breach is not None:
+                breaches_by_checkpoint.setdefault(str(entry["checkpoint_seq"]), []).append(breach)
         block_rows = []
         for block in reversed(rows):
             seq = block_sequence(block)
@@ -297,6 +339,7 @@ def create_app(
                     "is_latest": seq == latest_seq,
                     "epoch": block["body"]["epoch"],
                     "op_counts": op_counts.get(seq, ()),
+                    "breaches": breaches_by_checkpoint.get(str(seq), ()),
                     "scan_incomplete": scan.truncated
                     and (scan.max_checkpoint_seq is None or seq >= scan.max_checkpoint_seq),
                 }
@@ -333,6 +376,7 @@ def create_app(
                 "signatures": signature_rows(block),
                 "validator_set": app.state.anchors.validator_set if app.state.anchors else None,
                 "block_items": block_items,
+                "breaches": coverage_breaches(scan.entries),
                 "block_tx_count": len(scan.entries),
                 "scan_truncated": scan.truncated,
                 "scan_max_rows": _JOURNAL_SCAN_MAX_PAGES * _JOURNAL_PAGE_SIZE,
@@ -430,19 +474,31 @@ def create_app(
                 "event_id": utilization_event_id,
                 "entries": matches,
                 "summary": summary,
+                "breaches": coverage_breaches(matches),
             },
         )
 
     @app.get("/effects", include_in_schema=False)
     def effects(request: Request) -> Response:
-        responses, retired = {}, []
+        responses, retired, breaches = {}, [], {}
         for node_id, client in sorted(readers.items()):
             record = read_node(node_id, client.get_inspect_effects)
             if isinstance(record, RetiredWriter):
                 retired.append(record)
             else:
                 responses[node_id] = record
-        return render(request, "effects.html", "effects", {"responses": responses, "retirements": retired})
+                breaches[node_id] = [
+                    breach
+                    for hold in record.summary["holds"]
+                    if hold["state"] == "COVERAGE_BREACH"
+                    and (breach := read_breach(hold["hold_id"])) is not None
+                ]
+        return render(
+            request,
+            "effects.html",
+            "effects",
+            {"responses": responses, "retirements": retired, "breaches": breaches},
+        )
 
     @app.get("/imports/{bundle_id}", include_in_schema=False)
     def imports(request: Request, bundle_id: str) -> Response:

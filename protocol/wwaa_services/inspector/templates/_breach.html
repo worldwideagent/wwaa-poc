@@ -1,0 +1,10 @@
+{# A coverage breach has the same operation names as a full payment, so it always gets its own red label. #}
+{% macro breach_badge(breach) %}<span class="badge bad">COVERAGE BREACH · open {{ money(breach.open_amount, breach.exponent) }} · secured {{ money(breach.secured_amount, breach.exponent) }}</span>{% endmacro %}
+{% macro breach_notice(breach) %}<section>
+  <p class="warning-text">COVERAGE BREACH · the ledger reports that hold <span class="mono">{{ breach.hold_id }}</span> closed with less than it owed. The open amount is unpaid.</p>
+  <dl>
+    <div><dt>Open amount</dt><dd>{{ money(breach.open_amount, breach.exponent) }} <span class="meta">{{ breach.asset_id }}</span></dd></div>
+    <div><dt>Secured part of it</dt><dd>{{ money(breach.secured_amount, breach.exponent) }} <span class="meta">{{ breach.asset_id }}</span></dd></div>
+    {% for claim in breach.claims %}<div><dt>Owed to</dt><dd><span class="mono">{{ claim.account_ref }}</span> · open {{ money(claim.open_amount, breach.exponent) }} · secured {{ money(claim.secured_amount, breach.exponent) }}</dd></div>{% endfor %}
+  </dl>
+</section>{% endmacro %}

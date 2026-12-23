@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from conftest import D1, D2, FakeNode, GenesisPair, KeyMaterial, _journal_transactions, _operation
+from conftest import D1, D2, FakeNode, GenesisPair, KeyMaterial, _journal_transactions, _operation, read_hold
 from fastapi.testclient import TestClient
 from wwaa_core.canonical import format_amount, format_index, parse_index
 from wwaa_core.crypto_pq.secret import sign
@@ -32,6 +32,7 @@ from wwaa_services.ledger_node.contract import (
     FinalizedCheckpointView,
     JournalEntryView,
     LedgerClientError,
+    LedgerHoldResponse,
     LedgerJournalPageResponse,
     SequencerHealthResponse,
 )
@@ -66,6 +67,7 @@ class RecordedTimeline:
     anchors: VerificationAnchors
     blocks: tuple[FinalizedCheckpoint, ...]
     entries: tuple[JournalEntryView, ...]
+    holds: dict[str, LedgerHoldResponse]
 
 
 class TimelineLedger:
@@ -96,6 +98,9 @@ class TimelineLedger:
             if block.body["sequence"] == seq:
                 return FinalizedCheckpointView.model_validate(block.to_dict())
         raise LedgerClientError(status_code=404, code="NOT_FOUND", detail="missing checkpoint")
+
+    def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
+        return self.timeline.holds[hold_id]
 
     def get_ledger_journal(
         self,
@@ -294,6 +299,7 @@ def recorded_timeline(
         book.verify()
         operations = book.operations()
         wire_txs = _journal_transactions(book)
+        holds = {hold_id: read_hold(book, hold_id) for hold_id in ("hold-primary", "hold-secondary")}
     finally:
         book.close()
 
@@ -355,7 +361,7 @@ def recorded_timeline(
                 )
             )
     assert len(entries) == 102
-    return RecordedTimeline(anchors=anchors, blocks=tuple(blocks), entries=tuple(entries))
+    return RecordedTimeline(anchors=anchors, blocks=tuple(blocks), entries=tuple(entries), holds=holds)
 
 
 @pytest.fixture

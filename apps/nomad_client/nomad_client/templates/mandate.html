@@ -27,7 +27,7 @@
       <dd>{{ amount(principal.budget.cap_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
-      <dt>Settled</dt>
+      <dt>{% if holds | selectattr("breached") | list %}Spent{% else %}Settled{% endif %}</dt>
       <dd>{{ amount(principal.budget.settled_micro) }}</dd>
     </div>
     <div class="nm-kv-row">

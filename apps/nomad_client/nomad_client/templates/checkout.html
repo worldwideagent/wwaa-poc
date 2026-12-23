@@ -1,9 +1,14 @@
 {% extends "base.html" %}
 {% from "partials/amount.html" import show as amount %}
+{% from "partials/coverage_breach.html" import show as coverage_breach %}
+{# With a breach and no other hold of these terms still open, checkout can pay nothing more. #}
+{% set all_closed = stay and stay.breached_holds and not holds | selectattr("term_cid", "equalto", stay.term_cid) | selectattr("state", "in", ("OPEN", "FROZEN")) | list %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Checkout — Undisputed Part</h1>
-  {% if not standalone_mode and stay and stay.source_kind == 'IMPORTED' %}
+  {% if all_closed %}
+  <p class="nm-lead">This stay has a coverage breach and no open hold. Checkout cannot pay what is still owed.</p>
+  {% elif not standalone_mode and stay and stay.source_kind == 'IMPORTED' %}
   <p class="nm-lead">
     Send the checkout observation for the imported terms. The frozen slice stays in dispute
     until the parties agree on its disposition.
@@ -57,7 +62,10 @@
       {% endif %}
     </dl>
 
-    {% if not standalone_mode and stay.source_kind == 'IMPORTED' and stay.undisputed_settled %}
+    {{ coverage_breach(stay.breached_holds) }}
+    {% if all_closed %}
+      <a class="nm-link-btn nm-btn-secondary" href="/stay/receipt">Receipt &amp; BOM</a>
+    {% elif not standalone_mode and stay.source_kind == 'IMPORTED' and stay.undisputed_settled %}
       <div class="nm-alert nm-alert-ok" role="status">The node confirmed the checkout observation.</div>
       <a class="nm-link-btn nm-btn-accent" href="/stay/dispute">Review partial dispute</a>
     {% elif stay.undisputed_settled %}

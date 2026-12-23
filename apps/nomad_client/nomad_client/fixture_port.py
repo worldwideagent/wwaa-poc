@@ -992,6 +992,8 @@ class InMemoryNomadPort:
             remaining_micro=_fa("remaining_micro", "99597208", "99.597208 KNC"),
             mandate_id="m1-sam-nomad",
         )
+        # One sample hold stands for two lines, 400 and 100 KNC: its carry, locked total and lien are
+        # the sums of the two. A single 500 KNC line would have other figures.
         self._holds = [
             HoldView(
                 hold_id="h1-nomad-direct",

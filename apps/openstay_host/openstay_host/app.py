@@ -21,6 +21,7 @@ from .fixture import InMemoryHostDataPort
 from .ids import operation_key
 from .inbox import project_inbox
 from .models import (
+    COVERAGE_BREACH,
     AppTerms,
     Decision,
     DraftIntent,
@@ -51,8 +52,11 @@ _REASON_LINES = {
 }
 
 _RELEASE_NOT_SETTLED = "The stay hold is not settled yet"
+_RELEASE_STAY_BREACH = "The stay hold closed without full payment"
+_RELEASE_STAY_DIVIDED = "The stay hold closed without a settlement"
 _RELEASE_NOT_OPEN = "The refundable hold is not open"
 _RELEASE_ALREADY = "The refundable hold is already released"
+_RELEASE_BREACH = "The refundable hold closed, but part of what it owed was not paid"
 _RELEASE_NO_GUEST = "No accepted quote names the guest"
 _RELEASE_UNPUBLISHED = "Publish the offer before releasing a hold"
 _RELEASE_NO_LINE = "The pinned terms have no refundable hold."
@@ -166,9 +170,9 @@ class ReleaseForm:
     term_cid: str
 
 
-def _event_hold_state(events: tuple[Event, ...] | list[Event], term_cid: str, hold_id: str) -> str | None:
-    """Latest hold.updated state for one hold, used when the hold list is behind the feed."""
-    found: str | None = None
+def _event_hold(events: tuple[Event, ...] | list[Event], term_cid: str, hold_id: str) -> Mapping[str, Any]:
+    """Latest hold.updated payload for one hold, used when the hold list is behind the feed."""
+    found: Mapping[str, Any] = {}
     for event in events:
         if event.kind != "hold.updated" or event.term_cid != term_cid:
             continue
@@ -183,7 +187,7 @@ def _event_hold_state(events: tuple[Event, ...] | list[Event], term_cid: str, ho
             continue
         state = event.payload.get("state")
         if isinstance(state, str) and state:
-            found = state
+            found = event.payload
     return found
 
 
@@ -209,9 +213,16 @@ def _release_panel(
     term_holds = [hold for hold in holds if hold.term_cid == listing.term_cid]
     settle_row = next((hold for hold in term_holds if settle is not None and hold.hold_id == settle.hold_id), None)
     release_row = next((hold for hold in term_holds if hold.hold_id == release.hold_id), None)
+    reported = _event_hold(events, listing.term_cid, release.hold_id).get("state")
+    stay = _event_hold(events, listing.term_cid, settle.hold_id) if settle is not None else {}
+    if COVERAGE_BREACH in {reported, release_row.state if release_row else None}:
+        return None, _RELEASE_BREACH
+    if COVERAGE_BREACH in {stay.get("state"), settle_row.state if settle_row else None}:
+        return None, _RELEASE_STAY_BREACH
+    if stay.get("state") == "RELEASED" and stay.get("payee_amount") is not None:
+        return None, _RELEASE_STAY_DIVIDED
     if settle_row is None or settle_row.state != "SETTLED":
         return None, _RELEASE_NOT_SETTLED
-    reported = _event_hold_state(events, listing.term_cid, release.hold_id)
     if reported == "RELEASED" or (release_row is not None and release_row.state == "RELEASED"):
         return None, _RELEASE_ALREADY
     if release_row is None or release_row.state != "OPEN":

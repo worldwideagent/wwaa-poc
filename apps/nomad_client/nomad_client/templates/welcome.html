@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/amount.html" import show as amount %}
+{% from "partials/coverage_breach.html" import show as coverage_breach %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Move your live stay, keep your guarantees</h1>
@@ -53,6 +54,7 @@
     </div>
     {% endif %}
   </dl>
+  {{ coverage_breach(stay.breached_holds) }}
 
   <div class="nm-btn-row">
     <a class="nm-link-btn" href="/stay">Trip timeline</a>

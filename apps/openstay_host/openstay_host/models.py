@@ -243,6 +243,15 @@ class Calendar:
 
 
 @dataclass(frozen=True, slots=True)
+class OpenClaimView:
+    """What one party is still owed after a coverage breach."""
+
+    owed_to: str
+    amount: DisplayAmount
+    secured: DisplayAmount
+
+
+@dataclass(frozen=True, slots=True)
 class HoldView:
     """Node-reported hold state for display."""
 
@@ -254,6 +263,7 @@ class HoldView:
     role_label: str = "Hold"
     frozen_slice_id: str | None = None
     frozen_amount: DisplayAmount | None = None
+    open_claims: tuple[OpenClaimView, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +286,9 @@ class PostingView:
     audience: str = "payee"
 
 
+# The hold closed with less than it owed. It is final, but neither settled nor returned.
+COVERAGE_BREACH = "COVERAGE_BREACH"
+
 EVENT_LABELS = {
     "request.quote": "Quote request received",
     "request.sealed_delivery": "Sealed-delivery request received",
@@ -296,6 +309,8 @@ EVENT_DISPLAY_LABELS = {
     "returned_display": "Refundable hold returned",
     "rebate_display": "Carry returned to guest",
     "bond_lien_released_display": "Bond lien released",
+    "breach_open_display": "Still owed in total",
+    "breach_secured_display": "Secured part of what is owed",
     "payer_net_cost_display": "Payer net cost",
 }
 
@@ -308,6 +323,33 @@ POSTING_FIELDS = (
     ("payer_net_cost", "Payer net cost", "guest"),
     ("bond_lien_released", "Bond lien released", "bond"),
 )
+# A hold that a decision divided pays both parties, so neither amount is the whole hold.
+DIVIDED_PAYEE_LABEL = "Paid to Alex from the hold"
+_DIVIDED_LABELS = {"payee_amount": DIVIDED_PAYEE_LABEL, "returned": "Returned to guest from the hold"}
+_DIVIDED_POSTING_FIELDS = tuple(
+    (key, _DIVIDED_LABELS.get(key, label), audience) for key, label, audience in POSTING_FIELDS
+)
+_BREACH_POSTING_FIELDS = (
+    ("breach_open", "Still owed in total", "breach"),
+    ("breach_secured", "Secured part of what is owed", "breach"),
+    *(
+        (key, label, audience if audience == "bond" else "breach")
+        for key, label, audience in _DIVIDED_POSTING_FIELDS
+    ),
+)
+
+
+def posting_fields(payload: Mapping[str, Any]) -> tuple[tuple[str, str, str], ...]:
+    """Pick the labels for one event. A breach is kept apart from settled and returned amounts."""
+    state = payload.get("state")
+    if state == COVERAGE_BREACH:
+        return _BREACH_POSTING_FIELDS
+    if state == "RELEASED" and payload.get("payee_amount") is not None:
+        return _DIVIDED_POSTING_FIELDS
+    if state == "SETTLED" and payload.get("returned") is not None:
+        # A decision gave the guest a part before the rest settled.
+        return _DIVIDED_POSTING_FIELDS
+    return POSTING_FIELDS
 
 
 def event_label(kind: str) -> str:

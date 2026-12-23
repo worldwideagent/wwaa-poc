@@ -67,6 +67,10 @@
     <div class="hold-line">
       <p>{{ hold.note }} <span data-wwaa-amount="{{ hold.amount.display }}" data-wwaa-node-route="{{ hold.amount.route }}" data-wwaa-node-pointer="{{ hold.amount.pointer }}">{{ hold.amount.display }}</span></p>
       <p class="state-chip" data-state="{{ hold.state }}"><span class="mark" aria-hidden="true">{{ state_mark(hold.state) }}</span> {{ hold.state }}</p>
+      {% for claim in hold.open_claims %}
+        <p>Still owed to {{ claim.account }} <span data-wwaa-amount="{{ claim.amount.display }}" data-wwaa-node-route="{{ claim.amount.route }}" data-wwaa-node-pointer="{{ claim.amount.pointer }}">{{ claim.amount.display }}</span></p>
+        <p>Secured part of it <span data-wwaa-amount="{{ claim.secured.display }}" data-wwaa-node-route="{{ claim.secured.route }}" data-wwaa-node-pointer="{{ claim.secured.pointer }}">{{ claim.secured.display }}</span></p>
+      {% endfor %}
       {% for slice in hold.frozen %}
         <p>Frozen for review <span data-wwaa-amount="{{ slice.display }}" data-wwaa-node-route="{{ slice.route }}" data-wwaa-node-pointer="{{ slice.pointer }}">{{ slice.display }}</span></p>
       {% endfor %}

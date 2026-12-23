@@ -4,12 +4,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from .models import (
+    COVERAGE_BREACH,
     Decision,
     DisplayAmount,
     Event,
     EventFigure,
     HoldView,
     Listing,
+    OpenClaimView,
     Operation,
     OperationStage,
     event_label,
@@ -18,9 +20,9 @@ from .models import (
 
 _LEDGER_ISSUER = "ledger-sequencer"
 _CONFIRMED_STAGES = frozenset({OperationStage.CONFIRMED.value, OperationStage.SETTLED.value})
-# Hold states are OPEN, FROZEN, SETTLED, RELEASED. A live booking is anything
-# not yet terminal: the brief calls that "still CONFIRMED".
-_TERMINAL_HOLD_STATES = frozenset({"SETTLED", "RELEASED"})
+# Hold states are OPEN, FROZEN, SETTLED, RELEASED, COVERAGE_BREACH. A live booking
+# is anything not yet terminal: the brief calls that "still CONFIRMED".
+_TERMINAL_HOLD_STATES = frozenset({"SETTLED", "RELEASED", COVERAGE_BREACH})
 _ACCEPTED_TOTAL = "Accepted maximum total"
 _PRINCIPAL = "Hold principal"
 _LOCKED = "Locked total"
@@ -29,11 +31,14 @@ _DEMURRAGE = "Demurrage to commons"
 _REBATE = "Carry returned to guest"
 _BOND = "Bond lien released"
 _RETURNED = "Refundable hold returned"
+_STILL_OWED = "Still owed in total"
+_SECURED = "Secured part of what is owed"
 _PAID_TO_YOU = "Paid to you"
 _NAME_ORDER = {"Stay hold": 0, "Refundable hold": 1, "Hold": 2}
 # Settled-table order. The returned row is named for the guest at render time.
 # Demurrage from two holds would otherwise share one label.
 _SETTLED_FIELDS = (_PAYEE, _DEMURRAGE, _REBATE, _BOND, _RETURNED)
+_BREACH_FIELDS = (_STILL_OWED, _SECURED, _PAYEE, _RETURNED, _DEMURRAGE, _BOND)
 _STORY_ROLES = frozenset(
     {
         "quote_request",
@@ -44,6 +49,7 @@ _STORY_ROLES = frozenset(
         "checkout",
         "settled",
         "released",
+        "breach",
         "observation",
     }
 )
@@ -146,6 +152,7 @@ class StayView:
     figures: tuple[EventFigure, ...]
     hold_rows: tuple[HoldRow, ...]
     settled_rows: tuple[SettledRow, ...]
+    breach_rows: tuple[SettledRow, ...]
     activity: tuple[ActivityItem, ...]
     finished: bool
 
@@ -315,6 +322,8 @@ def _role(event: Event, operation: Operation | None, listing: Listing, *, fixtur
             return "settled"
         if state == "RELEASED":
             return "released"
+        if state == COVERAGE_BREACH:
+            return "breach"
     return "other"
 
 
@@ -398,12 +407,23 @@ class _HoldAccum:
         self.fields: dict[str, DisplayAmount] = {}
 
 
+def _divided(state: str, fields: Mapping[str, DisplayAmount]) -> bool:
+    """Both parties got a part of this hold, or a refund closed it.
+
+    A plain release names no payee amount, and a plain settlement returns nothing but unused carry.
+    """
+    return (state == "RELEASED" and _PAYEE in fields) or (state == "SETTLED" and _RETURNED in fields)
+
+
 def _role_for(hold_id: str, listing: Listing, state: str, fields: Mapping[str, DisplayAmount]) -> str:
     draft = listing.terms_draft
     if draft is not None:
         for line in draft.protocol_terms.holds:
             if line.hold_id == hold_id:
                 return hold_role(line.default_action, line.settle_slot)
+    if state == COVERAGE_BREACH or _divided(state, fields):
+        # Both parties can be paid from either hold, so the figures do not tell which one it is.
+        return "Hold"
     if state == "SETTLED" or _PAYEE in fields:
         return "Stay hold"
     if state == "RELEASED" or _RETURNED in fields:
@@ -411,12 +431,12 @@ def _role_for(hold_id: str, listing: Listing, state: str, fields: Mapping[str, D
     return "Hold"
 
 
-def _demurrage_label(hold_name: str) -> str:
-    """Name the hold a demurrage figure came from. The amount string is not changed."""
+def _hold_label(label: str, hold_name: str) -> str:
+    """Name the hold a figure came from. The amount string is not changed."""
     qualifier = " ".join(hold_name.casefold().split())
     if not qualifier:
-        return _DEMURRAGE
-    return f"{_DEMURRAGE} ({qualifier})"
+        return label
+    return f"{label} ({qualifier})"
 
 
 def _hold_name(accum: _HoldAccum, listing: Listing) -> str:
@@ -428,6 +448,63 @@ def _hold_name(accum: _HoldAccum, listing: Listing) -> str:
     if len(names) == 1:
         return names[0]
     return " / ".join(sorted(names, key=lambda name: _NAME_ORDER.get(name, 9)))
+
+
+def _ended_hold_name(event: Event, listing: Listing) -> str:
+    accum = _HoldAccum(_hold_tokens(event))
+    accum.state = _payload_text(event, "state") or ""
+    accum.fields = {figure.label: figure.amount for figure in event.display_amounts}
+    return _hold_name(accum, listing) or "Hold"
+
+
+def _released_text(event: Event, listing: Listing, guest: str) -> str:
+    """Say who got the released hold. The whole of it went back only when the payee got nothing."""
+    payee_amount = _payload_text(event, "payee_amount")
+    if payee_amount is None:
+        return f"Refundable hold returned to {guest}"
+    name = _ended_hold_name(event, listing)
+    if payee_amount == "0":
+        return f"{name} returned to {guest}"
+    if _payload_text(event, "returned") == "0":
+        return f"{name} paid to you"
+    return f"{name} divided between you and {guest}"
+
+
+def _listed_claims(holds: Sequence[HoldView], term_cid: str, hold_id: str) -> tuple[OpenClaimView, ...]:
+    for hold in holds:
+        if hold.hold_id == hold_id and (not term_cid or hold.term_cid == term_cid):
+            return hold.open_claims
+    return ()
+
+
+def _breach_rows(
+    named: Sequence[tuple[str, _HoldAccum]],
+    holds: Sequence[HoldView],
+    term_cid: str,
+    guest: str,
+) -> tuple[SettledRow, ...]:
+    """What a breached hold still owes, and to whom, before what it did pay."""
+    labels = {_PAYEE: _PAID_TO_YOU, _RETURNED: f"Returned to {guest}"}
+    rows: list[SettledRow] = []
+    for hold_name, accum in named:
+        if accum.state != COVERAGE_BREACH:
+            continue
+        claims = [claim for hold_id in accum.hold_ids for claim in _listed_claims(holds, term_cid, hold_id)]
+        rows.extend(
+            SettledRow(_hold_label(f"Still owed to {claim.owed_to}", hold_name), claim.amount) for claim in claims
+        )
+        if _SECURED not in accum.fields:
+            # The hold list can report the breach before the event names the totals.
+            rows.extend(
+                SettledRow(_hold_label(f"Secured part owed to {claim.owed_to}", hold_name), claim.secured)
+                for claim in claims
+            )
+        rows.extend(
+            SettledRow(_hold_label(labels.get(field_label, field_label), hold_name), accum.fields[field_label])
+            for field_label in _BREACH_FIELDS
+            if field_label in accum.fields
+        )
+    return tuple(rows)
 
 
 def _listed_locked(holds: Sequence[HoldView], term_cid: str, hold_id: str) -> DisplayAmount | None:
@@ -447,7 +524,7 @@ def _ledger(
     states: Mapping[str, str],
     term_cid: str,
     guest: str,
-) -> tuple[tuple[HoldRow, ...], tuple[SettledRow, ...]]:
+) -> tuple[tuple[HoldRow, ...], tuple[SettledRow, ...], tuple[SettledRow, ...]]:
     """One row per hold. A later ``hold.updated`` replaces that hold's earlier figures.
 
     A legacy event that names several holds carries one principal and one locked
@@ -475,7 +552,7 @@ def _ledger(
                 accum.principal = figure.amount
             elif figure.label == _LOCKED:
                 accum.locked = figure.amount
-            elif figure.label in _SETTLED_FIELDS:
+            elif figure.label in _SETTLED_FIELDS or figure.label in _BREACH_FIELDS:
                 accum.fields[figure.label] = figure.amount
     named: list[tuple[str, _HoldAccum]] = []
     for key in order:
@@ -496,18 +573,21 @@ def _ledger(
     for field_label in _SETTLED_FIELDS:
         for hold_name, accum in named:
             amount = accum.fields.get(field_label)
-            if amount is None:
+            if amount is None or accum.state == COVERAGE_BREACH:
                 continue
+            divided = _divided(accum.state, accum.fields)
             if field_label == _PAYEE:
-                label = _PAID_TO_YOU
+                label = _hold_label(_PAID_TO_YOU, hold_name) if divided else _PAID_TO_YOU
+            elif field_label == _RETURNED and divided:
+                label = _hold_label(f"Returned to {guest}", hold_name)
             elif field_label == _RETURNED:
                 label = f"Refundable hold returned to {guest}"
             elif field_label == _DEMURRAGE:
-                label = _demurrage_label(hold_name)
+                label = _hold_label(_DEMURRAGE, hold_name)
             else:
-                label = field_label
+                label = _hold_label(field_label, hold_name) if divided else field_label
             settled.append(SettledRow(label=label, amount=amount))
-    return rows, tuple(settled)
+    return rows, tuple(settled), _breach_rows(named, holds, term_cid, guest)
 
 
 def _without_shown(figures: tuple[EventFigure, ...], shown: set[str]) -> tuple[EventFigure, ...]:
@@ -544,6 +624,7 @@ def _build(
     checkout = False
     settled_events: list[Event] = []
     released_events: list[Event] = []
+    breach_events: list[Event] = []
     observation_events: list[Event] = []
     unknowns: list[UnknownPanel] = []
     activity: list[ActivityItem] = []
@@ -563,6 +644,8 @@ def _build(
             settled_events.append(event)
         elif role == "released":
             released_events.append(event)
+        elif role == "breach":
+            breach_events.append(event)
         elif role == "observation":
             observation_events.append(event)
         unknown = operation is not None and operation.stage == OperationStage.UNKNOWN
@@ -603,25 +686,27 @@ def _build(
         lines.append(StoryLine("checkout", (LinePart("Checkout co-signed"),)))
     if settled_events:
         lines.append(StoryLine("settled", (LinePart("Stay hold settled"),), state_word="SETTLED"))
-    if released_events:
+    for text in dict.fromkeys(_released_text(event, listing, named) for event in released_events):
+        lines.append(StoryLine("released", (LinePart(text),), state_word="RELEASED"))
+    for name in dict.fromkeys(_ended_hold_name(event, listing) for event in breach_events):
         lines.append(
             StoryLine(
-                "released",
-                (LinePart(f"Refundable hold returned to {named}"),),
-                state_word="RELEASED",
+                "breach",
+                (LinePart(f"{name} closed, but part of what it owed was not paid"),),
+                state_word=COVERAGE_BREACH,
             )
         )
     term_cid = acceptance.term_cid if acceptance is not None and acceptance.term_cid else ""
     stay_events = tuple(event for event, _operation in pairs)
     states = _hold_states(term_cid, holds, stay_events)
-    hold_rows, settled_rows = _ledger(pairs, listing, holds, states, term_cid, named)
+    hold_rows, settled_rows, breach_rows = _ledger(pairs, listing, holds, states, term_cid, named)
     shown = {
         amount.display
         for row in hold_rows
         for amount in (row.principal, row.locked)
         if amount is not None
     }
-    shown.update(row.amount.display for row in settled_rows)
+    shown.update(row.amount.display for row in (*settled_rows, *breach_rows))
     if accepted_total is not None:
         shown.add(accepted_total.display)
     activity_items = tuple(
@@ -671,6 +756,7 @@ def _build(
         figures=(),
         hold_rows=hold_rows,
         settled_rows=settled_rows,
+        breach_rows=breach_rows,
         activity=activity_items,
         finished=finished,
     )

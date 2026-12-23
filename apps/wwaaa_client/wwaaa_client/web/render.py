@@ -95,6 +95,7 @@ _STATE_MARKS = {
     "RESERVED": "\u2026",
     "OPEN": "\u2026",
     "SETTLED": "\u25a0",
+    "COVERAGE_BREACH": "!",
 }
 
 

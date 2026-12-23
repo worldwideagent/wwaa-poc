@@ -17,6 +17,7 @@ from wwaaa_client.context import booking_context, checkout_context
 from wwaaa_client.port import (
     EventPage,
     EventView,
+    HoldView,
     LocalAgentPort,
     MemoryEntry,
     OperationView,
@@ -68,6 +69,9 @@ _STAY_DOOR = "Door code received"
 _STAY_CHECKOUT = "Checked out (waiting for host)"
 _STAY_PAID = "Stay paid to host"
 _STAY_RETURNED = "Refundable hold returned"
+_HOLD_DIVIDED = "Hold divided"
+_HOLD_REFUNDED = "Hold refunded"
+_NOT_COVERED = "Hold not fully covered"
 _NEXT_LINE = {
     1: "Next: your host sends the door code",
     2: "Next: check out when you leave",
@@ -75,6 +79,9 @@ _NEXT_LINE = {
     4: "Next: your host returns the refundable hold (by the 168 h limit)",
     5: "This stay is complete. See the receipt.",
 }
+_NEXT_NOT_COVERED = (
+    "A hold closed with too little money. The rest is not paid automatically. The receipt shows what is still owed."
+)
 
 
 @reads.get("/agent")
@@ -158,7 +165,7 @@ def trips(request: Request) -> Response:
     """One row per booking. The link name is stable; the id is not the label."""
     port = port_of(request)
     page = feed(port)
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, object]] = []
     seen: set[str] = set()
     for event in page.events:
         operation_id = event.operation_id or ""
@@ -169,7 +176,7 @@ def trips(request: Request) -> Response:
             continue
         seen.add(operation_id)
         title, host = _booking_names(port, operation)
-        words, amount, pointer = _stay_progress(operation, page.events)
+        words, amount, pointer, more = _stay_progress(operation, page.events, host)
         rows.append(
             {
                 "kind": _kind_word(event.kind),
@@ -178,6 +185,7 @@ def trips(request: Request) -> Response:
                 "amount_display": amount,
                 "amount_route": _EVENT_ROUTE if amount else "",
                 "amount_pointer": pointer,
+                "more": more,
                 "summary": cap_text(title),
                 "operation_id": operation_id,
                 "title": cap_text(title),
@@ -196,9 +204,7 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         return _missing(request, "Trip", "The node has no operation for that id.")
     port = port_of(request)
     title, host = _booking_names(port, operation)
-    holds = ()
-    if operation.term_cid and operation.stage in {"CONFIRMED", "SETTLED"}:
-        holds = tuple(row for row in port.holds() if row.term_cid == operation.term_cid)
+    holds = _term_holds(port, operation)
     context = panel_context(
         operation,
         panel_id="trip-panel",
@@ -207,7 +213,7 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         show_trip_link=False,
         sealed_links=_sealed_for(page, operation),
     )
-    context.update(_trip_guidance(operation, page.events))
+    context.update(_trip_guidance(operation, page.events, holds))
     return render_page(
         request,
         "trip.html",
@@ -243,7 +249,7 @@ def trip_live(request: Request, operation_id: str, cursor: str = "") -> Response
         sealed_links=sealed,
     )
     if operation is not None:
-        context.update(_trip_guidance(operation, whole.events))
+        context.update(_trip_guidance(operation, whole.events, _term_holds(port, operation)))
     return render_fragment("operation_panel.html", **_fragment_context(request, context))
 
 
@@ -304,6 +310,22 @@ def checkout_get(request: Request, operation_id: str) -> Response:
     quote = quote_for_booking(port, operation)
     stay = quote.price if quote is not None else None
     refundable = quote.refundable_hold if quote is not None else None
+    # The page says that the stay hold is paid to the host and that the refundable one stays held.
+    # Neither is true after a breach. A stay hold that was divided or refunded is not the host's either.
+    ended_apart = {
+        hold.label
+        for hold in _term_holds(port, operation)
+        if hold.state == "COVERAGE_BREACH" or (hold.label, hold.state) == ("Stay", "RELEASED")
+    }
+    # The feed can know of one more: a hold that was divided, or one whose row the node cannot read just
+    # now. An event does not name the hold, so the page then says nothing about either.
+    told = [
+        event
+        for event in port.events(None).events
+        if event.kind == "hold.updated" and _same_stay(event, operation) and _shared_ending(event, "")
+    ]
+    if len(told) > len(ended_apart):
+        ended_apart = {"Stay", "Refundable damage hold"}
     return render_page(
         request,
         "checkout.html",
@@ -313,6 +335,7 @@ def checkout_get(request: Request, operation_id: str) -> Response:
         watermark=port.principal().watermark,
         stay=stay,
         refundable=refundable,
+        ended_apart=ended_apart,
     )
 
 
@@ -471,19 +494,60 @@ def _shown_amount(display: str, pointer: str) -> tuple[str, str]:
     return "", ""
 
 
+def _figures(*lines: tuple[str, str, str]) -> list[dict[str, str]]:
+    """Named amounts of one event. One without a display twin is left off."""
+    return [
+        {"label": label, "display": display, "route": _EVENT_ROUTE, "pointer": pointer}
+        for label, display, pointer in lines
+        if _shown_amount(display, pointer)[0]
+    ]
+
+
+def _shared_ending(event: EventView, host: str) -> tuple[str, list[dict[str, str]]] | None:
+    """Words and amounts of a hold that was divided, refunded or not fully covered. None for a plain ending."""
+    to_host = "Paid to " + (host or "host")
+    if event.hold_state == "COVERAGE_BREACH":
+        return _NOT_COVERED, _figures(
+            ("Still owed", event.unpaid_display, event.unpaid_pointer),
+            ("Secured part of it", event.secured_display, event.secured_pointer),
+            (to_host, event.payee_display, event.payee_pointer),
+            ("Paid back to you", event.returned_display, event.returned_pointer),
+        )
+    # A settled hold names a returned part only when a decision gave it back before the rest settled.
+    if event.payee_display and (
+        event.hold_state == "RELEASED" or (event.hold_state == "SETTLED" and event.returned_display)
+    ):
+        return _HOLD_DIVIDED, _figures(
+            ("Returned to you", event.returned_display, event.returned_pointer),
+            (to_host, event.payee_display, event.payee_pointer),
+        )
+    if event.refunded:
+        return _HOLD_REFUNDED, _figures(("Returned to you", event.returned_display, event.returned_pointer))
+    return None
+
+
+def _term_holds(port: LocalAgentPort, operation: OperationView) -> tuple[HoldView, ...]:
+    """The holds of one booking. None before it is confirmed."""
+    if not operation.term_cid or operation.stage not in {"CONFIRMED", "SETTLED"}:
+        return ()
+    return tuple(row for row in port.holds() if row.term_cid == operation.term_cid)
+
+
 def _furthest(
     operation: OperationView,
     events: tuple[EventView, ...],
-) -> tuple[int, tuple[str, str], tuple[str, str]]:
-    """How far this stay has gone, and the node's amount for the last two beats.
+) -> tuple[int, EventView | None, EventView | None, list[EventView]]:
+    """How far this stay has gone, and the events that carry the amounts of the last two beats.
 
     Booked, then the door code, then the guest's checkout, then the host's
     settle, then the refundable hold coming back. An amount is copied only
-    from the event that reached that beat.
+    from the event that reached that beat. A hold that was not fully covered
+    is not a beat. It is listed apart, and it stays unpaid whatever follows.
     """
     best = 1 if operation.stage in {"CONFIRMED", "SETTLED"} else 0
-    payee = ("", "")
-    returned = ("", "")
+    paid: EventView | None = None
+    returned: EventView | None = None
+    not_covered: list[EventView] = []
     for event in events:
         if not _same_stay(event, operation):
             continue
@@ -499,21 +563,31 @@ def _furthest(
         if event.kind == "hold.updated" and event.hold_state == "SETTLED":
             if best < 4:
                 best = 4
-            shown = _shown_amount(event.payee_display, event.payee_pointer)
-            if shown[0]:
-                payee = shown
+            if _shown_amount(event.payee_display, event.payee_pointer)[0]:
+                paid = event
         if event.kind == "hold.updated" and event.hold_state == "RELEASED":
             if best < 5:
                 best = 5
             shown = _shown_amount(event.returned_display, event.returned_pointer)
-            if shown[0]:
-                returned = shown
-    return best, payee, returned
+            if shown[0] or event.payee_display or event.refunded:
+                returned = event
+        if event.kind == "hold.updated" and event.hold_state == "COVERAGE_BREACH":
+            not_covered.append(event)
+    return best, paid, returned, not_covered
 
 
-def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> tuple[str, str, str]:
-    """The furthest stay stage in the feed, and the node's amount for that stage."""
-    best, payee, returned = _furthest(operation, events)
+def _stay_progress(
+    operation: OperationView,
+    events: tuple[EventView, ...],
+    host: str,
+) -> tuple[str, str, str, list[dict[str, str]]]:
+    """The furthest stay stage in the feed, and the node's amounts for that stage."""
+    best, paid, returned, not_covered = _furthest(operation, events)
+    last = {4: paid, 5: returned}.get(best)
+    endings = not_covered or ([last] if last is not None else [])
+    shared = [found for event in endings if (found := _shared_ending(event, host)) is not None]
+    if shared:
+        return shared[0][0], "", "", [figure for _words, figures in shared for figure in figures]
     words = {
         1: _STAY_BOOKED,
         2: _STAY_DOOR,
@@ -522,14 +596,18 @@ def _stay_progress(operation: OperationView, events: tuple[EventView, ...]) -> t
         5: _STAY_RETURNED,
     }.get(best, "")
     display, pointer = ("", "")
-    if best == 4:
-        display, pointer = payee
-    elif best == 5:
-        display, pointer = returned
-    return words, display, pointer
+    if best == 4 and paid is not None:
+        display, pointer = _shown_amount(paid.payee_display, paid.payee_pointer)
+    elif best == 5 and returned is not None:
+        display, pointer = returned.returned_display, returned.returned_pointer
+    return words, display, pointer, []
 
 
-def _trip_guidance(operation: OperationView, events: tuple[EventView, ...]) -> dict[str, object]:
+def _trip_guidance(
+    operation: OperationView,
+    events: tuple[EventView, ...],
+    holds: tuple[HoldView, ...],
+) -> dict[str, object]:
     """What the trip page should say next, for a booking only.
 
     The unsigned draft stays through the booked stage. A later beat has
@@ -539,11 +617,16 @@ def _trip_guidance(operation: OperationView, events: tuple[EventView, ...]) -> d
     """
     if operation.action != "PAY_HOLD":
         return {}
-    rank, _payee, _returned = _furthest(operation, events)
+    rank, _paid, _returned, not_covered = _furthest(operation, events)
+    if rank == 5 and any(
+        hold.label == "Refundable damage hold" and hold.state in {"OPEN", "FROZEN"} for hold in holds
+    ):
+        # A decision or a refund closed the stay hold. The refundable one is still held.
+        rank = 4
     return {
-        "next_line": _NEXT_LINE.get(rank, ""),
+        "next_line": _NEXT_NOT_COVERED if not_covered else _NEXT_LINE.get(rank, ""),
         "show_booked_once": rank in {1, 2},
-        "show_unsigned_draft": rank < 2,
+        "show_unsigned_draft": rank < 2 and not not_covered,
     }
 
 
@@ -582,7 +665,7 @@ def _kind_word(kind: str) -> str:
     return _KIND_WORDS.get(kind, kind.replace(".", " ").replace("_", " "))
 
 
-def _plain_row(lead: str, stage: str) -> dict[str, str]:
+def _plain_row(lead: str, stage: str) -> dict[str, object]:
     return {
         "lead": lead,
         "stage": stage,
@@ -593,7 +676,7 @@ def _plain_row(lead: str, stage: str) -> dict[str, str]:
     }
 
 
-def _money_row(label: str, stage: str, display: str, pointer: str, tail: str) -> dict[str, str]:
+def _money_row(label: str, stage: str, display: str, pointer: str, tail: str) -> dict[str, object]:
     """One hold line. The figure is the event's display twin, or it is left off."""
     shown, found = _shown_amount(display, pointer)
     if not shown:
@@ -612,7 +695,7 @@ def _story_row(
     event: EventView,
     operation: OperationView,
     counterparty: str,
-) -> dict[str, str] | None:
+) -> dict[str, object] | None:
     """One stay beat, in the event's own stage. Other feed rows are not this story."""
     if not _same_stay(event, operation):
         return None
@@ -634,6 +717,9 @@ def _story_row(
         return None
     if event.kind == "sealed.received":
         return _plain_row("Door code received", stage)
+    if event.kind == "hold.updated" and (shared := _shared_ending(event, counterparty)) is not None:
+        words, figures = shared
+        return {**_plain_row(words, event.hold_state or ""), "more": figures}
     if event.kind == "hold.updated" and event.hold_state == "SETTLED":
         tail = " to " + counterparty if counterparty else ""
         return _money_row("Stay hold settled", "SETTLED", event.payee_display, event.payee_pointer, tail)
@@ -654,7 +740,7 @@ def _story_rows(
     events: tuple[EventView, ...],
     operation: OperationView,
     host: str,
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
     """Stay beats in feed order. Each row keeps the event's stage, not the trip's."""
     named = host.strip()
     return [

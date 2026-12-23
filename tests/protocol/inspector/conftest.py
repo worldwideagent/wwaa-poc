@@ -6,9 +6,10 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -67,6 +68,7 @@ from wwaa_services.ledger_node.contract import (
     FinalizedCheckpointView,
     JournalEntryView,
     LedgerClientError,
+    LedgerHoldResponse,
     LedgerJournalPageResponse,
     SequencerHealthResponse,
 )
@@ -519,6 +521,17 @@ def live_ledger(key_material: KeyMaterial) -> Iterator[InProcessLedger]:
         yield ledger
 
 
+def read_hold(book: Journal, hold_id: str) -> LedgerHoldResponse:
+    """Answer a hold read with the sequencer's own code over a test journal."""
+    service = SimpleNamespace(
+        _state_lock=nullcontext(),
+        _guard_storage_read=lambda _what: nullcontext(),
+        _journal=book,
+        genesis=SimpleNamespace(ledger=SimpleNamespace(exponent=FIXTURE_ASSET_EXPONENT)),
+    )
+    return sequencer_service.SequencerService.get_ledger_hold(service, hold_id)
+
+
 class FakeLedger:
     """Sequencer-contract substitute whose journal responses come from real SQLite views."""
 
@@ -562,6 +575,9 @@ class FakeLedger:
                 zip(self.book.operations(), _journal_transactions(self.book), strict=True)
             )
         ]
+
+    def get_ledger_hold(self, hold_id: str) -> LedgerHoldResponse:
+        return read_hold(self.book, hold_id)
 
     def get_ledger_journal(
         self,

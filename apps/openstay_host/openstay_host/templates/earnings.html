@@ -20,6 +20,15 @@
           <h3>{{ hold.role_label }}</h3>
           <p class="amount">{{ amount(hold.amount) }}</p>
           <p>{{ hold.state }} · {{ hold.release_label }}</p>
+          {% if hold.state == "COVERAGE_BREACH" %}
+            <p>Closed, but part of what it owed was not paid.</p>
+            <dl class="amount-list">
+              {% for claim in hold.open_claims %}
+                <div><dt>Still owed to {{ claim.owed_to }}</dt><dd>{{ amount(claim.amount) }}</dd></div>
+                <div><dt>Secured part owed to {{ claim.owed_to }}</dt><dd>{{ amount(claim.secured) }}</dd></div>
+              {% endfor %}
+            </dl>
+          {% endif %}
           <details>
             <summary>Details</summary>
             <p><code>{{ hold.hold_id }}</code></p>
@@ -46,6 +55,20 @@
       </dl>
     {% else %}<p>No liens reported in this state.</p>{% endif %}
   </section>
+  {% set breach_postings = earnings.postings | selectattr("audience", "equalto", "breach") | list %}
+  {% if breach_postings %}
+    <section class="card" aria-labelledby="breach-title">
+      <h2 id="breach-title">Not fully paid</h2>
+      <dl class="amount-list">
+        {% for posting in breach_postings %}
+          <div>
+            <dt>{{ posting.label }} · {{ posting.state }}</dt>
+            <dd>{{ amount(posting.amount) }}</dd>
+          </div>
+        {% endfor %}
+      </dl>
+    </section>
+  {% endif %}
   <section class="card" aria-labelledby="postings-title">
     <h2 id="postings-title">Settled amounts</h2>
     {% set payee_postings = earnings.postings | selectattr("audience", "equalto", "payee") | list %}
@@ -72,6 +95,7 @@
           </div>
         {% endfor %}
       </dl>
+    {% elif breach_postings %}<p>Only what is listed under Not fully paid.</p>
     {% else %}<p>Nothing returned to the guest yet.</p>{% endif %}
   </section>
   <section class="card" aria-labelledby="bond-posting-title">
