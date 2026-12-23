@@ -353,6 +353,25 @@ class MemoryManager:
             self._engine, procedure_digest=procedure_digest, bom_revision_digest=bom_revision_digest
         )
 
+    def _capture_own_record(
+        self, object_id: str, payload: Mapping[str, Any], *, purpose: str, epoch: int
+    ) -> Revision:
+        """Capture a record of this node. After a crash the node may write the same one again in the same epoch.
+
+        The repeated record names the one before it. Without that both would have the same revision id.
+        """
+        earlier = self.spine.head(MemoryClass.EPISODES, object_id)
+        return self.spine.capture(
+            object_id,
+            payload,
+            capabilities=("ingest",),
+            author_principal=self._engine.account_id,
+            purpose=purpose,
+            compartment="PRIVATE",
+            supersedes=None if earlier is None else earlier.revision_id,
+            valid_from=format_index(epoch),
+        )
+
     def promote_own_state_record(
         self,
         *,
@@ -369,15 +388,7 @@ class MemoryManager:
         except StatusUnavailableError:
             return None
 
-        episode = self.spine.capture(
-            object_id,
-            payload,
-            capabilities=("ingest",),
-            author_principal=self._engine.account_id,
-            purpose=fact.value,
-            compartment="PRIVATE",
-            valid_from=format_index(epoch),
-        )
+        episode = self._capture_own_record(object_id, payload, purpose=fact.value, epoch=epoch)
         existing_head = self.spine.head(MemoryClass.STATE, object_id)
         expected_head = None if existing_head is None else existing_head.revision_id
         req_id = f"prom-state-{secrets.token_hex(8)}"
@@ -733,18 +744,15 @@ class MemoryManager:
     ) -> BomResponse:
         """Build, verify, and persist an immutable SPINE-BOM for a spending decision."""
         # Record the decision artifact in SPINE so spine_bom.build/verify checks it against the store.
-        artifact_rev = self.spine.capture(
+        artifact_rev = self._capture_own_record(
             f"decision-{operation_id[:24]}",
             {
                 "operation_id": operation_id,
                 "term_cid": term_cid,
                 "mandate_id": mandate_id,
             },
-            capabilities=("ingest",),
-            author_principal=self._engine.account_id,
             purpose="protocol:decision_bom",
-            compartment="PRIVATE",
-            valid_from=format_index(epoch),
+            epoch=epoch,
         )
 
         dep_specs: list[dict[str, Any]] = []

@@ -2192,29 +2192,35 @@ class GateRunner:
             return
         terms = pinned["terms"]
         previews = {p["hold_id"]: p for p in pinned["hold_previews"]}
-        for line in terms.get("holds", []):
-            hid = line["hold_id"]
-            prev = previews.get(hid)
-            self._engine.store.upsert_known_hold(
-                {
-                    "hold_id": hid,
-                    "term_cid": term_cid,
-                    "payer_account_id": self._engine.account_id,
-                    "payee_account_id": payee_account_id,
-                    "asset_id": terms["asset_id"],
-                    "exponent": int(terms["exponent"]),
-                    "principal_amount": line["amount"],
-                    "carry_amount": prev["carry_amount"] if prev else "0",
-                    "locked_amount": prev["locked_amount"] if prev else line["amount"],
-                    "max_hold_epochs": line["max_hold_epochs"],
-                    "release_rule_digest": line["release_rule_digest"],
-                    "opened_epoch": ledger_epoch,
-                    "settled_at_epoch": None,
-                    "state": "OPEN",
-                    "operation_id": operation_id,
-                    "last_event_state": "OPEN",
-                }
-            )
+        # All holds or none: the payment counts as settled, and its cost as spent, once every known
+        # hold of it is closed. After a crash between two records the node would forget the second.
+        with self._engine.store.write_tx():
+            known = {h["hold_id"] for h in self._engine.store.list_known_holds(term_cid=term_cid)}
+            for line in terms.get("holds", []):
+                hid = line["hold_id"]
+                if hid in known:
+                    continue  # a later reconcile must not open it again
+                prev = previews.get(hid)
+                self._engine.store.upsert_known_hold(
+                    {
+                        "hold_id": hid,
+                        "term_cid": term_cid,
+                        "payer_account_id": self._engine.account_id,
+                        "payee_account_id": payee_account_id,
+                        "asset_id": terms["asset_id"],
+                        "exponent": int(terms["exponent"]),
+                        "principal_amount": line["amount"],
+                        "carry_amount": prev["carry_amount"] if prev else "0",
+                        "locked_amount": prev["locked_amount"] if prev else line["amount"],
+                        "max_hold_epochs": line["max_hold_epochs"],
+                        "release_rule_digest": line["release_rule_digest"],
+                        "opened_epoch": ledger_epoch,
+                        "settled_at_epoch": None,
+                        "state": "OPEN",
+                        "operation_id": operation_id,
+                        "last_event_state": "OPEN",
+                    }
+                )
         # Promote our ledger-finalized hold and pinned-terms records into SPINE STATE (closed list).
         self._engine.memory.promote_own_state_record(
             fact=NodeVerifiedStateFact.LEDGER_FINALIZED_HOLDS,
