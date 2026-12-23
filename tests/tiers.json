@@ -53,7 +53,7 @@
   "measurement_failures": [],
   "packages": {
     "0B": {
-      "collected_count": 435,
+      "collected_count": 436,
       "container_count": 1,
       "fast_total_seconds": 1.01,
       "measured_total_seconds": 1.01,
@@ -62,7 +62,7 @@
       "slow_total_seconds": 0
     },
     "0C": {
-      "collected_count": 106,
+      "collected_count": 119,
       "container_count": 1,
       "fast_total_seconds": 8.12,
       "measured_total_seconds": 8.12,
@@ -153,7 +153,7 @@
       "slow_total_seconds": 7.3
     },
     "A1": {
-      "collected_count": 201,
+      "collected_count": 215,
       "container_count": 1,
       "fast_total_seconds": 5.87,
       "measured_total_seconds": 14.42,
@@ -260,7 +260,7 @@
       "slow_total_seconds": 8.55
     },
     "A2": {
-      "collected_count": 201,
+      "collected_count": 214,
       "container_count": 1,
       "fast_total_seconds": 4.32,
       "measured_total_seconds": 24.48,
@@ -321,7 +321,7 @@
       "slow_total_seconds": 20.16
     },
     "A3": {
-      "collected_count": 178,
+      "collected_count": 200,
       "container_count": 1,
       "fast_total_seconds": 11.67,
       "measured_total_seconds": 33.09,
@@ -507,18 +507,20 @@
       "slow_total_seconds": 1.53
     },
     "AUDIT": {
-      "collected_count": 20,
+      "collected_count": 22,
       "container_count": 1,
       "fast_total_seconds": 0.09,
       "measured_total_seconds": 0.96,
       "measurement_status": "ok",
       "slow": [
+        "tests/protocol/act1_audit/test_audit.py::test_history_under_other_hold_rules_is_named_and_not_called_tampering[act1_audit]",
+        "tests/protocol/act1_audit/test_audit.py::test_history_under_other_hold_rules_is_named_and_not_called_tampering[story_audit]",
         "tests/protocol/act1_audit/test_audit.py::test_public_votes_and_extra_rejected_vote"
       ],
       "slow_total_seconds": 0.87
     },
     "BOOT": {
-      "collected_count": 32,
+      "collected_count": 34,
       "container_count": 1,
       "fast_total_seconds": 0.83,
       "measured_total_seconds": 63.93,
@@ -527,6 +529,7 @@
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_determinism_mode_0444_idempotence_and_no_secret_leak",
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_does_not_import_secret_crypto_module",
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_env_vars_and_inline_peers_match_cli_flags",
+        "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_names_the_hold_rules_of_an_old_genesis",
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_refuses_secret_looking_input_and_names_offending_file",
         "tests/protocol/bootstrap/test_bootstrap_cli.py::test_bootstrap_refuses_to_replace_existing_genesis_on_different_inputs",
         "tests/protocol/bootstrap/test_genesis.py::test_envelope_snapshot_verifies_real_signer_envelope_for_every_owner",
@@ -754,7 +757,7 @@
       "slow_total_seconds": 0
     },
     "GATE": {
-      "collected_count": 119,
+      "collected_count": 121,
       "container_count": 1,
       "fast_total_seconds": 1.36,
       "measured_total_seconds": 16.58,
@@ -825,7 +828,7 @@
       "slow_total_seconds": 15.22
     },
     "INSPECT": {
-      "collected_count": 106,
+      "collected_count": 115,
       "container_count": 1,
       "fast_total_seconds": 6.57,
       "measured_total_seconds": 54.47,
@@ -900,7 +903,7 @@
       "slow_total_seconds": 47.9
     },
     "INTEG": {
-      "collected_count": 37,
+      "collected_count": 41,
       "container_count": 1,
       "fast_total_seconds": 0.0,
       "measured_total_seconds": 0.0,
@@ -909,24 +912,28 @@
       "slow_total_seconds": 0
     },
     "LEDGER": {
-      "collected_count": 125,
+      "collected_count": 152,
       "container_count": 2,
       "counts_by_file": {
         "tests/protocol/journal/test_bond.py": 2,
+        "tests/protocol/journal/test_hold_fault.py": 11,
+        "tests/protocol/journal/test_hold_reference.py": 6,
         "tests/protocol/journal/test_hypothesis.py": 1,
         "tests/protocol/journal/test_invariants.py": 10,
-        "tests/protocol/journal/test_recheck1_journal_repro.py": 3,
+        "tests/protocol/journal/test_recheck1_journal_repro.py": 7,
         "tests/protocol/journal/test_recheck2_money_journal_repro.py": 2,
         "tests/protocol/journal/test_review1_journal_repro.py": 2,
         "tests/protocol/journal/test_story.py": 5,
         "tests/protocol/ledger_service/test_act1_and_replay.py": 3,
         "tests/protocol/ledger_service/test_act2_royalty.py": 1,
         "tests/protocol/ledger_service/test_act3_rebind.py": 1,
+        "tests/protocol/ledger_service/test_hold_fault.py": 1,
+        "tests/protocol/ledger_service/test_hold_rules.py": 4,
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py": 4,
         "tests/protocol/ledger_service/test_property_differential.py": 2,
         "tests/protocol/ledger_service/test_quorum_and_validators.py": 5,
         "tests/protocol/ledger_service/test_recheck1_repro.py": 15,
-        "tests/protocol/ledger_service/test_recheck2_money_repro.py": 4,
+        "tests/protocol/ledger_service/test_recheck2_money_repro.py": 5,
         "tests/protocol/ledger_service/test_recheck2_repro.py": 14,
         "tests/protocol/ledger_service/test_recheck3_repro.py": 10,
         "tests/protocol/ledger_service/test_recheck4_repro.py": 5,
@@ -948,6 +955,7 @@
         "tests/protocol/ledger_service/test_act1_and_replay.py::test_idempotency_replay_posts_nothing_and_conflict_is_409",
         "tests/protocol/ledger_service/test_act2_royalty.py::test_act2_registered_use_and_one_block_split",
         "tests/protocol/ledger_service/test_act3_rebind.py::test_act3_rebind_and_resolve_frozen_hold",
+        "tests/protocol/ledger_service/test_hold_fault.py::test_a_signed_disposition_names_only_the_payee",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_clock_forward_only_and_hook_absent_without_flag",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_policy_update_cas_and_old_epoch_envelope_refused",
         "tests/protocol/ledger_service/test_policy_gate_clock_routes.py::test_status_route_builds_real_gate_snapshot_and_evaluates_mandate",
@@ -970,9 +978,10 @@
         "tests/protocol/ledger_service/test_recheck1_repro.py::test_r8_early_disposition_touches_only_frozen_slice",
         "tests/protocol/ledger_service/test_recheck1_repro.py::test_r9_cobatched_registration_and_clock_advance_agree_across_replicas",
         "tests/protocol/ledger_service/test_recheck1_repro.py::test_tp8_operation_id_mismatch_and_unauthenticated_poisoning_refused",
+        "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_late_receipt_charges_a_small_slice_no_more_than_its_principal",
         "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_conservation",
         "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt",
-        "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_caps_fee",
+        "tests/protocol/ledger_service/test_recheck2_money_repro.py::test_s4_freeze_leaving_less_than_fee_refused_and_full_freeze_pays_the_fee_after_the_window",
         "tests/protocol/ledger_service/test_recheck2_repro.py::test_batcher_hooks_not_reachable_from_routes_or_cli",
         "tests/protocol/ledger_service/test_recheck2_repro.py::test_s10_transient_healthz_read_error_does_not_latch_or_block_votes",
         "tests/protocol/ledger_service/test_recheck2_repro.py::test_s11_journal_clone_storage_error_on_validator_and_sequencer_returns_unavailable_and_degraded",
@@ -1034,7 +1043,7 @@
       "slow_total_seconds": 759.9
     },
     "MONEY": {
-      "collected_count": 39,
+      "collected_count": 75,
       "container_count": 1,
       "fast_total_seconds": 0.69,
       "measured_total_seconds": 2.42,
@@ -1051,13 +1060,21 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 144,
+      "collected_count": 176,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
       "measurement_status": "ok",
       "slow": [
         "tests/protocol/node/test_bp01_standby_balances.py::test_bp01_standby_nomad_balances_are_empty",
+        "tests/protocol/node/test_dispute_fault.py::test_a_node_does_not_keep_a_proposal_that_names_the_payer",
+        "tests/protocol/node/test_dispute_fault.py::test_the_payers_loss_is_restored_only_when_both_sides_name_the_fault",
+        "tests/protocol/node/test_hold_endings.py::test_a_coverage_breach_is_neither_settled_nor_returned",
+        "tests/protocol/node/test_hold_endings.py::test_a_disposition_names_what_each_party_got",
+        "tests/protocol/node/test_hold_endings.py::test_a_plain_release_still_names_only_what_came_back",
+        "tests/protocol/node/test_hold_endings.py::test_a_refund_after_a_breach_names_what_the_payer_got",
+        "tests/protocol/node/test_hold_endings.py::test_what_the_lien_cannot_pay_after_a_proven_fault_is_told_as_an_open_claim",
+        "tests/protocol/node/test_hold_endings.py::test_without_the_history_nothing_is_said_until_it_can_be_read",
         "tests/protocol/node/test_m2_promotion.py::test_published_procedure_needs_validation_and_cold_approval",
         "tests/protocol/node/test_r10_operation_status_scope.py::test_r10_u1_reconcile_ignores_foreign_account_operation_on_inprocess_ledger",
         "tests/protocol/node/test_r11_act1_app_shapes.py::test_r11_act1_app_shapes_end_to_end_reconcile",
@@ -1152,6 +1169,7 @@
         "tests/protocol/node/test_standby_reads.py::test_standby_flag_is_genesis_owner_and_gates_the_balance_read",
         "tests/protocol/node/test_standby_reads.py::test_standby_health_is_ok_until_the_follower_is_paused",
         "tests/protocol/node/test_standby_reads.py::test_standby_nomad_balances_empty_when_ledger_says_not_found",
+        "tests/protocol/node/test_transfer_status.py::test_an_early_disposition_of_a_settled_hold_is_no_rebate",
         "tests/protocol/node/test_transfer_status.py::test_terminal_payouts_include_both_partial_settlement_and_disposition"
       ],
       "slow_total_seconds": 435.34
@@ -1263,7 +1281,7 @@
       "slow_total_seconds": 63.22
     },
     "SPINE": {
-      "collected_count": 52,
+      "collected_count": 56,
       "container_count": 1,
       "fast_total_seconds": 2.65,
       "measured_total_seconds": 10.71,
