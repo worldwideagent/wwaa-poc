@@ -203,7 +203,7 @@ def load_register(root: Path) -> Dict[str, Any]:
 
 
 def render_register(register: Mapping[str, Any]) -> str:
-    """Render the historical register. Its page citations belong to v5.3."""
+    """Render the historical register. Its page citations belong to v5.3 unless they name another edition."""
     entries = register.get("entries")
     if not isinstance(entries, list):
         raise ValueError("register entries must be a list")
@@ -215,7 +215,8 @@ def render_register(register: Mapping[str, Any]) -> str:
         "",
         "Statuses describe this branch: **built** has implementation evidence, **planned** is future "
         "work, and **decided** records a design decision without claiming its implementation. "
-        "Specification references are to the public draft WWAA v5.3 by page.",
+        "Specification references are to the public draft WWAA v5.3 by page, unless an entry names a "
+        "later edition.",
         "",
     ]
     for entry in entries:

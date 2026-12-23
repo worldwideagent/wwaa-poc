@@ -44,6 +44,26 @@ implementations because both source trees define `wwaa_core`.
 | `ClosureClient.prepare` could not repeat a request after a lost reply. | Pass a stored `request_id`. The owner returns the operation that the first call created. |
 | A refusal by the checkout owner lost its reason. | `ClosureRefused` carries `status_code`, `detail` and `operation_id`. It is still an `httpx.HTTPStatusError`. It stands for HTTP 4xx only. Any other failure is a plain `httpx.HTTPStatusError`, because the owner may have carried out the request. |
 
+## Changes to holds on the Compose ledger (hold rules version 2)
+
+**An existing Compose stack cannot be continued.** Its genesis, journals and
+exported bundles were made under the earlier rules. The services refuse them at
+start and say why. There is no conversion, and nothing guesses from old postings
+which rule applied. Begin again with `make down VOLUMES=1`, which deletes the
+demo's data. To look at an old history, use the revision that wrote it.
+
+| Before | Now |
+|---|---|
+| A breach refund restored only what the hold held after its last payout. After an early disposition of a disputed slice the payer lost the decay from before it, although the seller's lien covered that. | A hold keeps its original reference. The rest of the hold gets its full share of the loss back from the lien. |
+| After the time limit, the payer's rebate came before the awards. A disputed slice could be paid short while the hold still had carry. | The awards come first and are paid in full while the hold can fund them. The payer gets what is left. |
+| If the hold could not pay all awards, one side bore the whole gap. The effects of the transaction called it `shortfall`. | What is there is split over all awards in proportion. `coverage_breach_open` in the effects names the open amount, and `open_claims` on the hold names each claim. Nothing pays a claim later. |
+| The settle amount of a late slice was its decayed balance. | It is the principal of the slice. |
+| The ledger accepted a slice freeze with a balanced pair of postings from older blocks. | A freeze carries no postings. |
+
+`genesis.ledger.hold_rules_version` carries the version. It is also part of the
+execution domain, so signatures from an older ledger do not verify in a new one.
+The amounts of the four-act story do not change.
+
 ## Where the rules apply
 
 | Draft provision | OpenStay behavior | Evidence still needed |

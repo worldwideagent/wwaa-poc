@@ -245,8 +245,9 @@ ATTACK_SPECS: dict[AttackId, AttackSpec] = {
             "66.657639 KNC to commons, matching an idle control pair (no shelter)."
         ),
         honesty_note=(
-            "Tests the design brief's decaying-hold extension (contravenes spec SYS-009, "
-            "p.158) using a fast-forwarded demo clock."
+            "Tests the design brief's decaying holds with a fast-forwarded demo clock. WWAA v5.3 "
+            "(SYS-009, p.158) excluded such funds from decay; v5.6 (p.173) lets their backing decay "
+            "when the carry is funded."
         ),
     ),
     "rt6": AttackSpec(

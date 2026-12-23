@@ -565,10 +565,35 @@ These were decided by the integrator when a merged package or a cross-check rais
       charges the fee again. A freeze that would leave less than the line's fee undisputed is
       refused with `FEE_LIMIT_EXCEEDED`. A hold line names at most one rights dependency; terms
       with more are refused (a recorded limitation of the PoC).
-    - **Past a hold's limit, decay is explicit** [S12, S18]. The payer's rebate is fixed at the
-      limit epoch; decay after the limit reduces the frozen slice and falls on whoever the slice
-      is finally paid to, and the effects of that transaction record the shortfall against the
-      award. Nothing is reduced silently.
+    - **Past a hold's limit, awards come first and a breach is recorded** [S12, S18; amended
+      2026-12-23]. The first version fixed the payer's rebate at the limit epoch and let later
+      decay fall on whoever the slice was paid to. The published specification stands above a
+      local ruling, and it asks for something else (WWAA v5.6 HLD-007 p.502, HLD-011 p.503, and
+      p.507: when closure outlasts the funded time, record the breach and keep the claim).
+      - Every award is paid in full, at any epoch, as long as the hold can fund it. The payer
+        gets what is left after the awards and the net commons fee.
+      - If the hold cannot pay all awards, that is a coverage breach. What is there is split over
+        all awards in proportion, by largest remainder; the payees come before the payer when
+        remainders are equal. The commons fee gets nothing. The specification forbids keeping one
+        floor by shaving another and names no split. This split is a rule of the PoC.
+      - The hold row keeps the unpaid part of each award as an open claim. The claims are in the
+        state digest and in the public view of the hold. No operation pays such a claim later.
+      - The seller's lien returns to the bond as before. It secures a proven fault of the seller,
+        and the terms name nobody who owes the decay after the funded time. The effects record the
+        open amount and that none of it is secured.
+      - A fee is not cut down to a decayed balance (finding S4). It is limited to the principal of
+        a slice that is left on its own, so that a late use receipt cannot stop the clock.
+    - **A breach refund restores the original reference** [added 2026-12-23]. A hold stores the
+      amount that a refund restores. A payout splits it as if the two parts had been separate
+      holds: the part left open keeps its own share, by principal, of the loss so far, rounded up
+      at the cost of the lien (IDX-014 p.497, HLD-012 p.503). Decay that came back as a fee credit
+      is not restored again. Unused carry of the part that left stays in the hold and belongs to
+      the payer, so a later refund also restores the decay on that carry.
+    - **Histories are not converted** [added 2026-12-23]. The rules for a hold have a version
+      number. It stands in genesis, in the execution domain and in every journal file. A service or
+      an audit refuses a history with another number, or without one, and names the reason. Nothing
+      infers from old postings which rule applied. HLD-028 (p.507) asks for a funded conversion of
+      existing obligations. The demo holds only fixture money, so it starts again instead.
     - **Every account's checkpoint anchor moves with every final block** [S2], as before fix
       round 3; the patch for policy updates applies on top of that, identically on the sequencer
       and every validator.

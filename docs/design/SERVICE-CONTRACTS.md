@@ -336,6 +336,10 @@ The addition is strictly **additive**. The ledger journal computes the figure; t
 
 `LedgerHoldResponse` (`GET /ledger/v1/holds/{hold_id}`) gains optional `bond_lien_released` (`AmountStr | None`, default null). It is the amount of the payee's bond lien released when this hold reached a terminal state (`HOLD_SETTLE`, `HOLD_RELEASE` or the time-limit default), as the ledger journal computed it (`wwaa_ledger` `HoldResult.bond_release`). It is null while the hold is open or when the hold carried no lien. A payload that omits the field still validates. The model stays strict (`extra=forbid`).
 
+### 16b. Open claims on the hold read
+
+The same response gains `open_claims`, a list of `{account_ref, amount}` with an empty default. It holds the unpaid part of each award when a hold closed with less than it owed (ruling 20 as amended). The journal computes it and stores it on the hold row. No operation pays such a claim. The Local Agent API does not carry the field.
+
 ---
 
 ## 17. Status and redelivery are separate requests
