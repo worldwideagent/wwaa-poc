@@ -733,9 +733,11 @@ class LedgerHoldResponse(_StrictLedgerModel):
     open_claims: list[LedgerOpenClaim] = Field(
         default_factory=list,
         description=(
-            "The unpaid part of each award when the hold closed with less than it owed "
-            "(state COVERAGE_BREACH); empty otherwise. No operation of this ledger pays such "
-            "a claim later."
+            "What each party is still owed when the hold closed with less than it owed (state "
+            "COVERAGE_BREACH); empty otherwise. This is the unpaid part of its award. When the "
+            "disposition named a fault of the payee, the payer's claim also has the part of the "
+            "restitution that the lien could not pay. No operation of this ledger pays such a "
+            "claim later."
         ),
     )
 

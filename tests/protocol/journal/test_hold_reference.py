@@ -16,7 +16,7 @@ from tests.protocol.journal.conftest import Script, amount, index, marker
 pytestmark = pytest.mark.ledger
 
 
-def _open_with_slice(journal: Journal, figures: dict) -> Script:
+def _open_with_slice(journal: Journal, figures: dict, *, freeze: bool = True) -> Script:
     script = Script(journal, "reference")
     for owner in ("payer", "payee"):
         script.apply(
@@ -51,6 +51,8 @@ def _open_with_slice(journal: Journal, figures: dict) -> Script:
             **({"claim_window_epochs": index(figures["claim_window"])} if figures.get("claim_window") else {}),
         },
     )
+    if not freeze:
+        return script
     script.apply(
         "HOLD_FREEZE_SLICE",
         {
@@ -176,3 +178,31 @@ def test_the_ledger_opens_no_hold_that_it_cannot_fund(journal: Journal, limit: i
     with pytest.raises(JournalError, match="exceeds 8760 epochs"):
         _open_with_slice(journal, figures)
     assert journal.hold("h") is None
+
+
+def test_a_posting_on_a_freeze_does_not_pass_the_check(journal: Journal, golden: dict) -> None:
+    """No operation writes it. Whoever reads a damaged book must be told."""
+    _open_with_slice(journal, golden["rule_checks"]["slice_through_window"])
+    journal.verify()
+    (freeze,) = [row.tx_id for row in journal.operations() if row.op == "HOLD_FREEZE_SLICE"]
+    with journal.connection as connection:
+        columns = [row["name"] for row in connection.execute("PRAGMA table_info(postings)")]
+        copied = ", ".join("?" if name == "tx_id" else name for name in columns)
+        connection.execute(
+            f"INSERT INTO postings ({', '.join(columns)}) SELECT {copied} FROM postings "  # noqa: S608
+            "WHERE tx_id = (SELECT MIN(tx_id) FROM postings)",
+            (freeze,),
+        )
+    with pytest.raises(JournalError, match="zero-posting operation with postings"):
+        journal.verify()
+
+
+def test_a_closed_hold_that_still_has_a_reference_does_not_pass_the_check(journal: Journal, golden: dict) -> None:
+    figures = golden["rule_checks"]["slice_through_window"]
+    script = _open_with_slice(journal, {**figures, "slice": figures["principal"]})
+    _dispose(script, {"slice": figures["principal"]}, 0, figures["principal"])
+    journal.verify()
+    with journal.connection as connection:
+        connection.execute("UPDATE holds SET reference = '1' WHERE hold_id = 'h'")
+    with pytest.raises(JournalError, match="still has a balance"):
+        journal.verify()

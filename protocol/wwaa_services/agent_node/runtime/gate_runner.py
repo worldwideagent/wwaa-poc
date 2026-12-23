@@ -443,7 +443,8 @@ class GateRunner:
             }
         params = body.proposed_params
         extension = params.model_dump(
-            mode="json", include={"amount", "hold_id", "evidence_digest", "disposition_digest"},
+            mode="json",
+            include={"amount", "hold_id", "evidence_digest", "disposition_digest", "fault_authority_id"},
             exclude_none=True,
         )
         if params.registration is not None:

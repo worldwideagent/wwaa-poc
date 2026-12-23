@@ -27,9 +27,13 @@ principal leaves an open hold, backing and accrued loss are split by principal,
 as if the two parts had been separate holds from the start; what remains keeps its
 own backing plus its own share of the loss. Unused carry of the part that left
 remains in the hold and still belongs to the payer. Its loss is not kept apart:
-if another part leaves later, that part takes its share of this loss too. The
-reference of a slice that is left on its own pays nothing, because a breach
-refund is refused while a slice is frozen.
+if another part leaves later, that part takes its share of this loss too.
+
+A breach refund is refused while a slice is frozen. A disposition can name a
+proven fault of the seller instead (HLD-010). The lien then restores the payer's
+share, by principal, of the loss so far. That share always contains what the
+hold itself could not pay of the payer's award. The payer's funds are the only
+funding lot of a hold here; there are no sponsors.
 """
 
 from dataclasses import dataclass, replace
@@ -43,7 +47,8 @@ from .royalty import PolicyWeight, largest_remainder
 # Raise this when the amounts or the stored state of a hold change. It stands in genesis, in the
 # execution domain and in every journal file, so a history made under other rules is refused
 # instead of being read with these. 2: the refund reference is kept; the carry lasts through the claim
-# window; a coverage breach is shared and has a state of its own.
+# window; a coverage breach is shared and has a state of its own; a disposition may name a fault.
+# No release had version 2 before all four were in; a stack from a state in between starts again.
 HOLD_RULES_VERSION = 2
 
 # Re-anchorings of an open balance that no party can cause and no check may refuse: the default at
@@ -113,6 +118,8 @@ class HoldResult:
     hold_decay: int
     lien_decay: int
     postings: tuple[Leg, ...]
+    # The part of ``payer_amount`` that the lien paid for a fault named by a disposition.
+    restitution: int = 0
 
     @property
     def commons_amount(self) -> int:
@@ -174,6 +181,11 @@ def _kept_reference(hold: Hold, live: int, kept_principal: int, kept_live: int, 
     """
     loss = hold.reference - live
     return kept_live + min(_ceil_div(loss * kept_principal, hold.principal), loss - credited)
+
+
+def _payer_loss(hold: Hold, live: int, payer_award: int) -> int:
+    """Return the payer's share, by principal, of the loss so far, rounded up for the payer."""
+    return _ceil_div((hold.reference - live) * payer_award, hold.principal)
 
 
 def _allowance(claim_window: int) -> int:
@@ -475,8 +487,21 @@ def _dispose_before_remainder(
     epoch: int,
     payer_principal: int,
     payee_principal: int,
+    payee_at_fault: bool,
 ) -> HoldResult:
-    """Pay the two awards and leave the undisputed remainder open and unfrozen."""
+    """Pay the two awards and leave the undisputed remainder open and unfrozen.
+
+    The lien goes on securing the remainder. So it pays for a fault only what
+    the remainder can never need. The remainder's part of the loss is rounded
+    up, so the part that leaves is rounded down; the lien's live value, rounded
+    down too, can take one more unit. With a later refund of the remainder the
+    payer gets at most one unit less than from a refund of the whole hold, and
+    after n such payments at most n units less. The units do not build on each
+    other: each time the lien keeps at least what the remainder needs before
+    rounding, so the next payment is again at most one unit short of the part
+    of the loss that leaves. A lien that pays nothing is not booked anew, which
+    could cost it a unit.
+    """
     undisputed = hold.principal - hold.frozen_slice
     live = value_at(hold.account, epoch)
     hold_decay = hold.account.booked - live
@@ -488,21 +513,45 @@ def _dispose_before_remainder(
     needed = undisputed + _allowance(hold.funded_epoch - hold.limit_epoch)
     if value_at(Account(remaining, epoch), hold.funded_epoch) < needed:
         raise ValueError("undisputed remainder would be short when its carry ends")
+    reference = _kept_reference(hold, live, undisputed, remaining)
+    lien, lien_decay, restitution = hold.lien, 0, 0
+    if payee_at_fault and payer_principal:
+        lien_live = value_at(hold.lien, epoch)
+        leaving = hold.reference - live - (reference - remaining)
+        secured = _ceil_div((reference - undisputed) * index_at(epoch), index_at(hold.funded_epoch))
+        restitution = max(0, min(_payer_loss(hold, live, payer_principal), leaving, lien_live - secured))
+        if restitution:
+            lien_decay = hold.lien.booked - lien_live
+            lien = Account(lien_live - restitution, epoch)
     updated = replace(
         hold,
         principal=undisputed,
         account=Account(remaining, epoch),
         carry=remaining - undisputed,
-        reference=_kept_reference(hold, live, undisputed, remaining),
+        reference=reference,
+        lien=lien,
         frozen_slice=0,
     )
+    payer = payer_principal + restitution
     postings = _legs(
         Leg("hold", -(hold.account.booked - remaining)),
-        Leg("commons:decay", hold_decay),
+        Leg("lien", lien.booked - hold.lien.booked),
+        Leg("commons:decay", hold_decay + lien_decay),
         Leg("payee", payee_principal),
-        Leg("payer", payer_principal),
+        Leg("payer", payer),
     )
-    return HoldResult(updated, payer_principal, payee_principal, hold_decay, 0, 0, hold_decay, 0, postings)
+    return HoldResult(
+        updated,
+        payer,
+        payee_principal,
+        hold_decay + lien_decay,
+        0,
+        0,
+        hold_decay,
+        lien_decay,
+        postings,
+        restitution,
+    )
 
 
 def dispose_slice(
@@ -511,6 +560,7 @@ def dispose_slice(
     *,
     payer_principal: int,
     payee_principal: int,
+    payee_at_fault: bool = False,
 ) -> HoldResult:
     """Dispose of a frozen slice exactly; the awards touch only the slice.
 
@@ -518,6 +568,7 @@ def dispose_slice(
     the residual carry and the lien is freed. While undisputed principal is
     still open, the two awards are paid and the remainder is left open with its
     carry and its lien, to move by its own settlement, release or default.
+    With ``payee_at_fault`` the lien also restores the payer's share of the loss.
     """
     _check_open(hold, epoch)
     if not hold.frozen_slice:
@@ -527,9 +578,14 @@ def dispose_slice(
     if payer_principal + payee_principal != hold.frozen_slice:
         raise ValueError("disposition must exhaust the frozen principal")
     if hold.principal > hold.frozen_slice:
-        return _dispose_before_remainder(hold, epoch, payer_principal, payee_principal)
+        return _dispose_before_remainder(hold, epoch, payer_principal, payee_principal, payee_at_fault)
     close = close_slice(
-        hold, epoch, payee_awards=(payee_principal,), payer_award=payer_principal, status="disposed"
+        hold,
+        epoch,
+        payee_awards=(payee_principal,),
+        payer_award=payer_principal,
+        status="disposed",
+        payee_at_fault=payee_at_fault,
     )
     if close.open_total:
         raise ArithmeticError("frozen slice is below its awards")
@@ -544,6 +600,7 @@ def close_slice(
     status: Literal["settled", "disposed"],
     payer_award: int = 0,
     commons_share: int = 0,
+    payee_at_fault: bool = False,
 ) -> SliceClose:
     """Close a hold of which only the frozen slice is left, at any later epoch.
 
@@ -555,8 +612,13 @@ def close_slice(
     ``status`` says, because an unpaid award is no successful settlement
     (Appendix BD). The proportional split is a rule of this PoC;
     the specification fixes no order. The commons fee gets nothing in a breach,
-    because the decay already taken exceeds it. The lien returns to the bond:
-    it secures a proven fault of the seller, not these claims.
+    because the decay already taken exceeds it.
+
+    The lien secures nothing but breach restitution (p.504). Without a proven
+    fault it returns to the bond. With ``payee_at_fault`` it first pays what the
+    hold could not pay of the payer's award, then the rest of the payer's share
+    of the loss, and never more than it holds. What it cannot pay is an open
+    claim as well: the cap does not erase the debt (HLD-004).
     """
     if hold.status != "open":
         raise ValueError("hold is already closed")
@@ -575,16 +637,22 @@ def close_slice(
     lien_decay = hold.lien.booked - lien_live
     owed = sum(awards)
     if live >= owed:
-        paid, end = awards, status
+        paid = awards
         net_fee = commons_share - min(commons_share, hold_decay)
     else:
-        end = "breached"
         paid = largest_remainder(live, tuple(PolicyWeight(str(n), award) for n, award in enumerate(awards)))
         net_fee = 0
     surplus = live - sum(paid) - net_fee
     if surplus < 0:
         raise ArithmeticError("hold cannot fund the net commons fee")
-    payer = paid[-1] + surplus
+    unpaid = [award - part for award, part in zip(awards, paid, strict=True)]
+    restitution = 0
+    if payee_at_fault:
+        # The reference is never below the principal, so this share contains the payer's shortfall.
+        due = _payer_loss(hold, live, payer_award)
+        restitution = min(due, lien_live)
+        unpaid[-1] = due - restitution
+    payer = paid[-1] + surplus + restitution
     payees = sum(paid[:-1])
     closed = replace(
         hold,
@@ -593,7 +661,7 @@ def close_slice(
         carry=0,
         reference=0,
         frozen_slice=0,
-        status=end,
+        status="breached" if any(unpaid) else status,
     )
     postings = _legs(
         Leg("hold", -hold.account.booked),
@@ -602,7 +670,7 @@ def close_slice(
         Leg("payee", payees),
         Leg("commons:fee", net_fee),
         Leg("payer", payer),
-        Leg("bond:free", lien_live),
+        Leg("bond:free", lien_live - restitution),
     )
     result = HoldResult(
         closed,
@@ -610,13 +678,13 @@ def close_slice(
         payees,
         hold_decay + lien_decay,
         net_fee,
-        lien_live,
+        lien_live - restitution,
         hold_decay,
         lien_decay,
         postings,
+        restitution,
     )
-    unpaid = tuple(award - part for award, part in zip(awards, paid, strict=True))
-    return SliceClose(result, paid[:-1], unpaid[:-1], unpaid[-1])
+    return SliceClose(result, paid[:-1], tuple(unpaid[:-1]), unpaid[-1])
 
 
 def time_limit_default(

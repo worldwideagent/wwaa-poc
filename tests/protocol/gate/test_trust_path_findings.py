@@ -7,6 +7,7 @@ Every test uses real SLH-DSA-128s/128f cryptography via session fixtures
 from __future__ import annotations
 
 import copy
+from typing import Any
 
 import pytest
 from wwaa_core.actions import ActionKind
@@ -793,6 +794,7 @@ def test_finding_30_unchecked_proposed_params_keys_refused(
         ("hold_id", "hold-not-in-terms"),
         ("evidence_digest", EXECUTION_DOMAIN),
         ("disposition_digest", EXECUTION_DOMAIN),
+        ("fault_authority_id", "acct-provider"),
     ):
         draft = make_draft(
             action_kind=ActionKind.PAY_HOLD.value,
@@ -803,3 +805,89 @@ def test_finding_30_unchecked_proposed_params_keys_refused(
         ev = evaluate(draft, snap, proposed_effect=eff_terms)
         assert ev.decision is Decision.DENY, f"unchecked key {bad_key} was not denied"
         assert ReasonCode.UNTYPED_PROPOSAL in ev.reason_codes
+
+
+def test_a_named_fault_is_signed_only_as_the_draft_says(keyring: GateKeyRing) -> None:
+    """Ruling 20: the gate refuses a fault that the draft does not name, a dropped one, one of the
+    payer, and one in a claim or in evidence."""
+    terms, term_cid = make_terms()
+    pinned = {
+        term_cid: PinnedTermsEntry(
+            terms=terms, expires_at=200, carry_amount=402_792, payee_account_id="acct-provider"
+        )
+    }
+
+    def decide(drafted: str | None, signed: str | None, *, claim: bool = False) -> Any:
+        fault = {} if drafted is None else {"fault_authority_id": drafted}
+        draft = make_draft(
+            action_kind=ActionKind.DISPUTE_SUBMIT.value,
+            term_cid=term_cid,
+            in_reply_to=None if claim else term_cid,
+            extra_params={"hold_id": "hold-primary", **fault},
+        )
+        effect = make_effect_for_draft(draft, terms=terms)
+        assert effect is not None
+        if not claim:
+            shared = ("case_id", "term_cid", "hold_id", "held_amount", "asset_id", "exponent")
+            body = {
+                "schema": "wwaa-poc/dispute.disposition/1",
+                **{key: effect.payload[key] for key in shared},
+                "claimant_authority_id": "acct-owner",
+                "respondent_authority_id": "acct-provider",
+                "awards": [],
+                "case_cost": "0",
+                "release_amount": effect.payload["held_amount"],
+                "basis_digest": terms["dispute_policy_digest"],
+                **({} if signed is None else {"fault_authority_id": signed}),
+            }
+            effect = ProposedEffect("dispute.disposition", validate("dispute.disposition", body), effect.audience)
+        snapshot = make_snapshot(
+            keyring, mandate_chain=(keyring.root_mandate_small_zero_val,), pinned_terms=pinned
+        )
+        return evaluate(draft, snapshot, proposed_effect=effect)
+
+    for same in (None, "acct-provider"):
+        assert decide(same, same).decision is Decision.ALLOW
+    for drafted, signed in (
+        (None, "acct-provider"),
+        ("acct-provider", None),
+        ("acct-owner", "acct-provider"),
+        # Draft and record agree, but only the payee of the pinned terms can be at fault.
+        ("acct-owner", "acct-owner"),
+    ):
+        denied = decide(drafted, signed)
+        assert denied.decision is Decision.DENY
+        assert denied.reason_codes == (ReasonCode.PRINCIPAL_MISMATCH,)
+    assert decide(None, None, claim=True).decision is Decision.ALLOW
+    claimed = decide("acct-provider", None, claim=True)
+    assert claimed.decision is Decision.DENY
+    assert claimed.reason_codes == (ReasonCode.UNTYPED_PROPOSAL,)
+
+    evidence = validate(
+        "dispute.evidence",
+        {
+            "schema": "wwaa-poc/dispute.evidence/1",
+            "evidence_id": "evidence-fault",
+            "case_id": "case-fault",
+            "term_cid": term_cid,
+            "hold_id": "hold-primary",
+            "submitter_authority_id": "acct-owner",
+            "exhibit_digest": terms["dispute_policy_digest"],
+            "body": {"note": "fault"},
+        },
+    )
+    for fault, expected in (({}, ()), ({"fault_authority_id": "acct-provider"}, (ReasonCode.UNTYPED_PROPOSAL,))):
+        draft = make_draft(
+            action_kind=ActionKind.DISPUTE_SUBMIT.value,
+            term_cid=term_cid,
+            extra_params={"hold_id": "hold-primary", **fault},
+        )
+        snapshot = make_snapshot(
+            keyring, mandate_chain=(keyring.root_mandate_small_zero_val,), pinned_terms=pinned
+        )
+        sent = evaluate(
+            draft,
+            snapshot,
+            proposed_effect=ProposedEffect("dispute.evidence", evidence, draft["recipient_authority_id"]),
+        )
+        assert sent.reason_codes == expected

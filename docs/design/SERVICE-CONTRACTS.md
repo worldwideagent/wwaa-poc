@@ -338,7 +338,7 @@ The addition is strictly **additive**. The ledger journal computes the figure; t
 
 ### 16b. Open claims on the hold read
 
-The same response gains `open_claims`, a list of `{account_ref, amount}` with an empty default. It holds the unpaid part of each award when a hold closed with less than it owed (ruling 20 as amended). The journal computes it and stores it on the hold row. No operation pays such a claim.
+The same response gains `open_claims`, a list of `{account_ref, amount}` with an empty default. It holds what each party is still owed when a hold closed with less than it owed (ruling 20 as amended): the unpaid part of its award and, when the disposition named a fault of the payee, the part of the payer's restitution that the lien could not pay. The journal computes it and stores it on the hold row. No operation pays such a claim.
 
 ### 16c. A coverage breach is a state of its own
 
@@ -353,7 +353,13 @@ A new value in an existing list of states is not strictly additive: an applicati
 
 ### 16d. The figures of a closed hold are the ledger's postings
 
-`hold.updated` for a closed hold is sent once the ledger's journal accounts for the whole locked amount. A `RELEASED` hold that was divided by a disposition or refunded after a breach also carries `payee_amount` and, when the ledger names it, `bond_lien_released`. A plain release carries neither, as before.
+`hold.updated` for a closed hold is sent once the ledger's journal accounts for the whole locked amount. A `RELEASED` hold that was divided by a disposition or refunded after a breach also carries `payee_amount` and, when the ledger names it, `bond_lien_released`. A plain release carries neither, as before. `rebate` is only the unused carry that a settlement gave back; if a `SETTLED` hold had returned money before, `returned` names it. `payee_amount` is what the payee's own account got. A recipient of a rights fee is not named. A payout that is not in a checkpoint yet is not reported.
+
+### 16e. A proposal can name the payee's fault
+
+`DraftProposedParams` gains optional `fault_authority_id`. It is valid only in a `DISPUTE_SUBMIT` draft that proposes or accepts a disposition (`in_reply_to` is set), and only with the payee of the hold as its value. Both drafts must name it. The payee's application gets an `episode.captured` event with `envelope_type` `dispute.disposition`. The event names neither the hold nor the fault. The application reads the whole proposal by its `episode_id` through `GET /agent/v1/spine/revisions/{digest}`, compares hold, amount and fault, and should show them to its user before it accepts. No code emits `notice.dispute`, and the three reference applications do not offer the field. `returned` in `hold.updated` contains what the lien restored.
+
+No approval of the owner covers the fault. The mandate's action limit is compared only with `held_amount`, the restitution comes on top of it, and the answer of the operation does not mention it. This is a known limit (ruling 20).
 
 ---
 

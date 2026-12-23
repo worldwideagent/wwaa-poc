@@ -1707,6 +1707,19 @@
             ],
             "title": "Evidence Digest"
           },
+          "fault_authority_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in a proposal to resolve a dispute: the payee of the hold, when both sides accept that the payee broke the contract. The payee's lien then restores the payer's loss on the part that goes back. Both parties must name it.",
+            "title": "Fault Authority Id"
+          },
           "hold_id": {
             "anyOf": [
               {
@@ -2231,7 +2244,7 @@
             "type": "string"
           },
           "open_claims": {
-            "description": "Unpaid parts of awards when the state is COVERAGE_BREACH; empty otherwise.",
+            "description": "What each party is still owed when the state is COVERAGE_BREACH: the unpaid part of its award and, after a named fault of the payee, of the payer's restitution. Empty otherwise.",
             "items": {
               "$ref": "#/components/schemas/HoldOpenClaimView"
             },
@@ -2250,7 +2263,7 @@
             "type": "string"
           },
           "state": {
-            "description": "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; part of an award is still unpaid.",
+            "description": "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; part of what a party should get is still unpaid.",
             "enum": [
               "OPEN",
               "FROZEN",
@@ -2288,7 +2301,7 @@
       },
       "HoldOpenClaimView": {
         "additionalProperties": false,
-        "description": "The unpaid part of one award after a coverage breach.",
+        "description": "What one party is still owed after a coverage breach.",
         "properties": {
           "account_ref": {
             "description": "Ledger account that is still owed the amount.",
@@ -2742,7 +2755,7 @@
             "title": "Returned Display"
           },
           "state": {
-            "description": "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; part of an award is still unpaid.",
+            "description": "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; part of what a party should get is still unpaid.",
             "enum": [
               "OPEN",
               "FROZEN",

@@ -102,6 +102,8 @@ def _project_hold_dispose(validated: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "payee_account" in validated:
         out["payee_account"] = validated["payee_account"]
+    if "fault_bond_account" in validated:
+        out["fault_bond_account"] = validated["fault_bond_account"]
     return out
 
 

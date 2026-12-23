@@ -185,6 +185,103 @@ def fee_offset_at(principal, limit, commons_gross, epoch):
     }
 
 
+def fault_at(principal, limit, epoch, payer_award):
+    """Recompute a disposition of the whole hold that names the seller's fault.
+
+    The loss is what the locked money lost up to this epoch. The payer's part of it goes by
+    principal, rounded up. The lien pays that part as far as it reaches, and what the hold could
+    not pay of the award is inside that part. What is left of the lien goes back to the seller.
+    """
+    _carry, locked, lien = opened(principal, limit)
+    hold_live, lien_live = live(locked, 0, epoch), live(lien, 0, epoch)
+    payee_award = principal - payer_award
+    if hold_live >= principal:
+        from_hold, payee_paid = hold_live - payee_award, payee_award
+        shortfall = 0
+    else:
+        payee_paid, from_hold = split(hold_live, [payee_award, payer_award])
+        shortfall = payer_award - from_hold
+    due = ceil_div((locked - hold_live) * payer_award, principal)
+    paid = min(due, lien_live)
+    return {
+        "principal": principal,
+        "time_limit": limit,
+        "epoch": epoch,
+        "payer_award": payer_award,
+        "payee_award": payee_award,
+        "hold_live": hold_live,
+        "lien_live": lien_live,
+        "payer_shortfall": shortfall,
+        "due_from_lien": due,
+        "paid_by_lien": paid,
+        "payer_amount": from_hold + paid,
+        "payee_amount": payee_paid,
+        "payer_open": due - paid,
+        "payee_open": payee_award - payee_paid,
+        "bond_release": lien_live - paid,
+    }
+
+
+def fault_before_remainder():
+    """Recompute a slice of 50 that goes back with a named fault while 350 of the hold stay open.
+
+    Later the seller's breach ends the rest too. Together the payer then has the whole locked
+    amount back, as if the hold had been refunded in one step.
+    """
+    _carry, locked, lien = opened(400000000, 168)
+    hold_live, lien_live = live(locked, 0, 72), live(lien, 0, 72)
+    loss = locked - hold_live
+    rest = hold_live - 50000000
+    kept = ceil_div(loss * 7, 8)
+    # The lien must still be worth the loss that the rest can have when its carry ends.
+    secured = ceil_div((rest + kept - 350000000) * index(72), index(168))
+    paid = min(ceil_div(loss, 8), loss - kept, lien_live - secured)
+    open_live = live(rest, 72, 120)
+    refund = rest + kept
+    return {
+        "principal": 400000000,
+        "time_limit": 168,
+        "slice": 50000000,
+        "slice_epoch": 72,
+        "refund_epoch": 120,
+        "paid_by_lien": paid,
+        "payer_amount": 50000000 + paid,
+        "lien_left": lien_live - paid,
+        "payer_refund": refund,
+        "payer_total": 50000000 + paid + refund,
+        "locked": locked,
+        "bond_release": live(lien_live - paid, 72, 120) - (refund - open_live),
+    }
+
+
+def fault_after_the_limit():
+    """Recompute a fault named inside the claim window, when the default at the limit has run.
+
+    40 of 100 are in dispute. At the limit the default gives the rest back, and the slice keeps what
+    it needs to the end of the window and its part, two fifths, of the loss so far. All of the slice
+    then goes to the payer. The lien pays that part and what the slice lost since.
+    """
+    _carry, locked, lien = opened(100000000, 168, 24)
+    at_limit = live(locked, 0, 168)
+    kept = min(at_limit, ceil_div(40000000 * index(168), index(192)))
+    reference = kept + ceil_div((locked - at_limit) * 2, 5)
+    slice_live, lien_live = live(kept, 168, 180), live(lien, 0, 180)
+    paid = reference - slice_live
+    return {
+        "principal": 100000000,
+        "time_limit": 168,
+        "claim_window": 24,
+        "slice": 40000000,
+        "epoch": 180,
+        "payer_returned_at_limit": at_limit - kept,
+        "slice_live": slice_live,
+        "slice_reference": reference,
+        "paid_by_lien": paid,
+        "payer_amount": slice_live + paid,
+        "bond_release": lien_live - paid,
+    }
+
+
 def rule_checks():
     """Recompute figures that pin a rule's edge rather than a step of the story.
 
@@ -298,6 +395,16 @@ def rule_checks():
                 "payee_open": 60000000 - late_paid[0],
                 "payer_open": 40000000 - late_paid[1],
             },
+        },
+        "proven_fault": {
+            "whole_to_payer": fault_at(400000000, 168, 72, 400000000),
+            "shared": fault_at(400000000, 168, 72, 100000000),
+            "nothing_to_payer": fault_at(400000000, 168, 72, 0),
+            "late_lien_covers_shortfall": fault_at(100000000, 24, 48, 100000000),
+            "late_lien_below_shortfall": fault_at(100000000, 24, 72, 100000000),
+            "late_shared": fault_at(100000000, 24, 48, 40000000),
+            "before_remainder": fault_before_remainder(),
+            "after_the_limit": fault_after_the_limit(),
         },
         "uneven_split": {
             "total": 10000001,

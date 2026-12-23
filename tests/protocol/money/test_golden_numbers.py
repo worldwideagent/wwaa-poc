@@ -15,6 +15,7 @@ from wwaa_core.vouch.holds import (
     open_hold,
     refund_on_breach,
     release,
+    release_around_slice,
     settle,
     settle_around_slice,
     time_limit_default,
@@ -256,6 +257,61 @@ def test_rule_checks(golden: dict) -> None:
     assert short.result.payer_amount == breached["payer_paid"]
     assert (short.payee_open, short.payer_open) == ((breached["payee_open"],), breached["payer_open"])
     assert (whole_awards.result.hold.status, short.result.hold.status) == ("settled", "breached")
+
+    for name, fault in checks["proven_fault"].items():
+        if name in {"before_remainder", "after_the_limit"}:
+            continue
+        whole = open_hold(fault["principal"], 0, fault["time_limit"]).hold
+        closing = close_slice(
+            freeze_slice(whole, fault["principal"]),
+            fault["epoch"],
+            payee_awards=(fault["payee_award"],),
+            payer_award=fault["payer_award"],
+            status="disposed",
+            payee_at_fault=True,
+        )
+        assert value_at(whole.account, fault["epoch"]) == fault["hold_live"]
+        assert value_at(whole.lien, fault["epoch"]) == fault["lien_live"]
+        assert closing.result.restitution == fault["paid_by_lien"] <= fault["due_from_lien"]
+        assert (closing.result.payer_amount, closing.payee_paid) == (fault["payer_amount"], (fault["payee_amount"],))
+        assert (closing.payer_open, closing.payee_open) == (fault["payer_open"], (fault["payee_open"],))
+        assert closing.result.bond_release == fault["bond_release"]
+        assert closing.result.hold.status == ("breached" if fault["payer_open"] or fault["payee_open"] else "disposed")
+        assert legs_sum(closing.result.postings) == 0
+    # The same fault costs the seller the same with and without a dispute.
+    fault = checks["proven_fault"]["whole_to_payer"]
+    undisputed = refund_on_breach(open_hold(fault["principal"], 0, fault["time_limit"]).hold, fault["epoch"])
+    assert (undisputed.payer_amount, undisputed.bond_release) == (fault["payer_amount"], fault["bond_release"])
+
+    steps = checks["proven_fault"]["before_remainder"]
+    first = resolve_slice(
+        freeze_slice(open_hold(steps["principal"], 0, steps["time_limit"]).hold, steps["slice"]),
+        steps["slice_epoch"],
+        Disposition(steps["slice"], 0, payee_at_fault=True),
+    )
+    assert (first.restitution, first.payer_amount) == (steps["paid_by_lien"], steps["payer_amount"])
+    assert first.hold.lien == Account(steps["lien_left"], steps["slice_epoch"])
+    second = refund_on_breach(first.hold, steps["refund_epoch"])
+    assert (second.payer_amount, second.bond_release) == (steps["payer_refund"], steps["bond_release"])
+    assert first.payer_amount + second.payer_amount == steps["payer_total"] == steps["locked"]
+    assert legs_sum(first.postings) == legs_sum(second.postings) == 0
+
+    late = checks["proven_fault"]["after_the_limit"]
+    hold = open_hold(late["principal"], 0, late["time_limit"], claim_window=late["claim_window"]).hold
+    default = release_around_slice(freeze_slice(hold, late["slice"]), late["time_limit"])
+    assert (default.payer_amount, default.hold.reference) == (late["payer_returned_at_limit"], late["slice_reference"])
+    closing = close_slice(
+        default.hold,
+        late["epoch"],
+        payee_awards=(0,),
+        payer_award=late["slice"],
+        status="disposed",
+        payee_at_fault=True,
+    )
+    assert value_at(default.hold.account, late["epoch"]) == late["slice_live"]
+    assert closing.result.restitution == late["paid_by_lien"]
+    assert closing.result.payer_amount == late["payer_amount"] == late["slice_reference"]
+    assert (closing.result.bond_release, closing.open_total) == (late["bond_release"], 0)
 
     uneven = checks["uneven_split"]
     weights = tuple(PolicyWeight(f"share-{position}", weight) for position, weight in enumerate(uneven["weights"]))

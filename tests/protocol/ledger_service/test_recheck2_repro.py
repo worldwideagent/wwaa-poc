@@ -150,6 +150,7 @@ def _sign_bilateral_disposition(
     payee_award: int,
     op_id: str,
     case_id: str = "case-s6",
+    fault_authority_id: str | None = None,
 ) -> dict[str, Any]:
     """Build a real two-signature ``dispute.disposition`` signed by both sam and alex."""
     awards = []
@@ -171,6 +172,7 @@ def _sign_bilateral_disposition(
             "release_amount": str(release_amount),
             "case_cost": "0",
             "basis_digest": digest_text(digest("wwaa-poc/v1/dispute.disposition", case_id.encode())),
+            **({"fault_authority_id": fault_authority_id} if fault_authority_id is not None else {}),
         },
     )
     att: list[dict[str, Any]] = []

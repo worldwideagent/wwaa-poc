@@ -450,7 +450,7 @@ class HealthResponse(_ResponseSdkModel):
 
 
 class HoldOpenClaimView(_ResponseSdkModel):
-    'The unpaid part of one award after a coverage breach.'
+    'What one party is still owed after a coverage breach.'
 
     account_ref: str
     amount: str = Field(pattern='^(0|[1-9][0-9]{0,19})$')
@@ -856,6 +856,7 @@ class DraftProposedParams(_StrictSdkModel):
     app_terms: AppTermsObject | None = None
     disposition_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     evidence_digest: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
+    fault_authority_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     hold_id: str | None = Field(default=None, pattern='^[a-z0-9][a-z0-9._:-]{0,127}$')
     in_reply_to: str | None = Field(default=None, pattern='^s512:[0-9a-f]{128}$')
     registration: Literal['rights.grant', 'rights.license', 'royalty_policy', 'completion.attestation', 'rights.utilization_event', 'rights.use_receipt'] | None = None

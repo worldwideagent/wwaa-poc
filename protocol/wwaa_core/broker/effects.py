@@ -219,11 +219,13 @@ EFFECT_SPECS: Mapping[ActionKind, EffectSpec] = {
 # Optional keys in draft_intent.proposed_params that the gate actively checks per action kind.
 # Any optional key outside the kind's allowed set is refused (Finding 30 / Ruling 14).
 OPTIONAL_PROPOSED_PARAM_KEYS: frozenset[str] = frozenset(
-    {"hold_id", "amount", "evidence_digest", "disposition_digest"}
+    {"hold_id", "amount", "evidence_digest", "disposition_digest", "fault_authority_id"}
 )
 ALLOWED_OPTIONAL_PARAMS_BY_ACTION: Mapping[ActionKind, frozenset[str]] = {
     ActionKind.HOLD_RELEASE: frozenset({"hold_id"}),
-    ActionKind.DISPUTE_SUBMIT: frozenset({"hold_id", "amount", "evidence_digest", "disposition_digest"}),
+    ActionKind.DISPUTE_SUBMIT: frozenset(
+        {"hold_id", "amount", "evidence_digest", "disposition_digest", "fault_authority_id"}
+    ),
     ActionKind.TRANSFER: frozenset({"amount"}),
 }
 
@@ -602,6 +604,8 @@ def _check_effect_fields(
             _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
         if pp.get("evidence_digest") is not None and payload["evidence_digest"] != pp["evidence_digest"]:
             _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        if pp.get("fault_authority_id") is not None:  # Only a disposition can say it.
+            _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
         matching_holds = [h for h in validated_terms["holds"] if h["hold_id"] == payload["hold_id"]]
         if len(matching_holds) != 1 or parse_amount(payload["held_amount"]) > parse_amount(
             matching_holds[0]["amount"]
@@ -621,6 +625,8 @@ def _check_effect_fields(
             _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
         if not any(h["hold_id"] == payload["hold_id"] for h in validated_terms["holds"]):
             _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        if pp.get("fault_authority_id") is not None:  # Only a disposition can say it.
+            _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
         if pp.get("evidence_digest") is not None:
             ev_dig = digest_text(record_digest("dispute.evidence", dict(payload)))
             if ev_dig != pp["evidence_digest"]:
@@ -649,6 +655,12 @@ def _check_effect_fields(
             disp_dig = digest_text(record_digest("dispute.disposition", dict(payload)))
             if disp_dig != pp["disposition_digest"]:
                 _append_unique(reasons, ReasonCode.TERM_CID_MISMATCH)
+        # Nobody signs a fault, or drops one, that the draft did not say, and it is the payee's or nobody's.
+        fault = payload.get("fault_authority_id")
+        if fault != pp.get("fault_authority_id") or (
+            fault is not None and (pinned_entry is None or fault != pinned_entry.payee_account_id)
+        ):
+            _append_unique(reasons, ReasonCode.PRINCIPAL_MISMATCH)
         matching_holds = [h for h in validated_terms["holds"] if h["hold_id"] == payload["hold_id"]]
         if len(matching_holds) != 1 or parse_amount(payload["held_amount"]) > parse_amount(
             matching_holds[0]["amount"]

@@ -928,6 +928,8 @@ class HoldDisposeSupplement(Record):
 
     ``payee_account`` is required when ``payee_principal`` is not zero, and
     refused when the payee award is zero. Amounts are integer strings.
+    ``fault_bond_account`` is present when the disposition names a fault of the
+    payee. It is the bond account of the hold, whose lien pays the restitution.
     """
 
     type_id = "ledger.supplement.hold_dispose"
@@ -937,6 +939,7 @@ class HoldDisposeSupplement(Record):
         amount("payer_principal"),
         amount("payee_principal"),
         _acct("payee_account", optional=True),
+        _acct("fault_bond_account", optional=True),
     )
     example = ex(
         type_id,

@@ -449,6 +449,7 @@ class BorderIntake:
                 or payload["claimant_authority_id"] != sender_account_id
                 or payload["respondent_authority_id"] != self._engine.account_id
                 or known["payee_account_id"] != self._engine.account_id
+                or payload.get("fault_authority_id", self._engine.account_id) != self._engine.account_id
             ):
                 raise ServiceProblemError.from_reason(
                     ReasonCode.PRINCIPAL_MISMATCH, "disposition does not name the parties of this hold"

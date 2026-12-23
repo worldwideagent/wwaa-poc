@@ -96,7 +96,7 @@ HoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED", "COVERAGE_BREAC
 CLOSED_HOLD_STATES: frozenset[str] = frozenset({"SETTLED", "RELEASED", "COVERAGE_BREACH"})
 HOLD_STATE_DESCRIPTION = (
     "COVERAGE_BREACH: the hold closed with less than it owed. It is neither settled nor returned; "
-    "part of an award is still unpaid."
+    "part of what a party should get is still unpaid."
 )
 DisputeStateName = Literal[
     "OPEN",
@@ -647,7 +647,7 @@ class FrozenSliceView(_StrictModel):
 
 
 class HoldOpenClaimView(_StrictModel):
-    """The unpaid part of one award after a coverage breach."""
+    """What one party is still owed after a coverage breach."""
 
     account_ref: str = Field(description="Ledger account that is still owed the amount.")
     amount: AmountStr
@@ -676,7 +676,10 @@ class HoldEntry(_StrictModel):
     frozen_slices: list[FrozenSliceView] = Field(default_factory=list)
     open_claims: list[HoldOpenClaimView] = Field(
         default_factory=list,
-        description="Unpaid parts of awards when the state is COVERAGE_BREACH; empty otherwise.",
+        description=(
+            "What each party is still owed when the state is COVERAGE_BREACH: the unpaid part of its award and, "
+            "after a named fault of the payee, of the payer's restitution. Empty otherwise."
+        ),
     )
 
 
@@ -727,6 +730,14 @@ class DraftProposedParams(_StrictModel):
     amount: AmountStr | None = None
     evidence_digest: DigestStr | None = None
     disposition_digest: DigestStr | None = None
+    fault_authority_id: IdentStr | None = Field(
+        default=None,
+        description=(
+            "Only in a proposal to resolve a dispute: the payee of the hold, when both sides accept that "
+            "the payee broke the contract. The payee's lien then restores the payer's loss on the part "
+            "that goes back. Both parties must name it."
+        ),
+    )
 
 
 class DraftIntentRequest(_StrictModel):

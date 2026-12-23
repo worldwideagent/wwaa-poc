@@ -59,6 +59,7 @@ demo's data. To look at an old history, use the revision that wrote it.
 | The payer's carry and the seller's lien lasted to the time limit. | They last through the claim window as well. A line with a window therefore locks a little more. The damage hold of the first act now locks 100.089514 KNC. |
 | Time limit and claim window had no upper bound. | Together they are at most 8,760 hours in this ledger. |
 | If the hold could not pay all awards, one side bore the whole gap. The effects of the transaction called it `shortfall`. | The hold ends as `COVERAGE_BREACH`, not as settled or released. What is there is split over all awards in proportion. `coverage_breach_open` in the effects names the open amount, and `open_claims` on the hold names each claim. Nothing pays a claim later. |
+| A dispute made the seller's fault cheaper: a breach refund restored the payer's loss from the seller's lien, a disposition did not. | A disposition can name the payee of the hold in `fault_authority_id`. The lien then restores the payer's share of the loss. Without the field nothing changes. |
 | The node calculated the figures of a closed hold from the terms. A divided hold read as returned in full. | The figures come from the ledger's postings. `RELEASED` events of a divided or refunded hold also carry `payee_amount`. |
 | The settle amount of a late slice was its decayed balance. | It is the principal of the slice. |
 | The ledger accepted a slice freeze with a balanced pair of postings from older blocks. | A freeze carries no postings. |

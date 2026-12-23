@@ -153,12 +153,12 @@ def _budget_terminal(journal: Journal, row: HoldDraft, result: HoldResult) -> Bu
         held = existing.held - row.principal + result.hold.principal
         carry = existing.carry - row.carry + result.hold.carry
         settled = existing.settled + result.payee_amount
-        fees = existing.fees + result.hold_decay + result.commons_fee
+        fees = existing.fees + result.hold_decay + result.commons_fee - result.restitution
     else:
         held = existing.held - row.principal
         carry = existing.carry - row.carry
         settled = existing.settled + result.payee_amount
-        fees = existing.fees + result.hold_decay + result.commons_fee
+        fees = existing.fees + result.hold_decay + result.commons_fee - result.restitution
     return _check_cap(BudgetDraft(existing.authority_id, existing.asset_id, existing.cap, held, carry, settled, fees))
 
 
@@ -223,11 +223,11 @@ def _move(
     if result.payer_amount:
         books.add_live(row.payer_account, result.payer_amount)
     bond: BondDraft | None = None
-    if result.hold.status != "open":
+    if (result.hold.lien.booked, result.hold.lien.ref) != (row.lien_booked, row.lien_ref):
         books.set_to(row.lien_account, result.hold.lien.booked, result.hold.lien.ref)
-        if result.bond_release:
-            books.add_live(row.bond_account, result.bond_release)
-            bond = project_bond(books.journal, books, row.bond_account)
+    if result.hold.status != "open" and result.bond_release:
+        books.add_live(row.bond_account, result.bond_release)
+        bond = project_bond(books.journal, books, row.bond_account)
     for account, amount in credits:
         if amount:
             books.add_live(account, amount)
@@ -578,7 +578,9 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
 
     Both awards are paid in full while the hold can fund them, also past
     ``limit_epoch``. If it cannot, ``close_slice`` splits what is there and the
-    hold row keeps the open claims (Ruling 20 S18 as amended).
+    hold row keeps the open claims (Ruling 20 S18 as amended). When the supplement
+    names the hold's bond account, the payee is at fault and the lien restores the
+    payer's share of the loss.
     """
     current = frame()
     books = current.books
@@ -597,6 +599,10 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
         payee = str(current.supplement["payee_account"])
         if kind_of(payee) != "spendable":
             raise JournalError("payee must be a spendable account")
+    fault_bond = current.supplement.get("fault_bond_account")
+    if fault_bond is not None and fault_bond != row.bond_account:
+        raise JournalError("the named fault is not the payee's")
+    at_fault = fault_bond is not None
     extra_effects: dict[str, int] = {}
     open_claims: dict[str, int] = {}
     try:
@@ -607,6 +613,7 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
                 payee_awards=(payee_principal,),
                 payer_award=payer_principal,
                 status="disposed",
+                payee_at_fault=at_fault,
             )
             result = close.result
             extra_effects = _breach_effects(close)
@@ -614,9 +621,13 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
             if payee is not None:
                 open_claims[payee] = open_claims.get(payee, 0) + close.payee_open[0]
         else:
-            result = resolve_slice(_as_hold(row), books.epoch, Disposition(payer_principal, payee_principal))
+            result = resolve_slice(
+                _as_hold(row), books.epoch, Disposition(payer_principal, payee_principal, at_fault)
+            )
     except (ValueError, ArithmeticError) as exc:
         raise JournalError(str(exc)) from exc
+    if at_fault:
+        extra_effects["fault_restitution"] = result.restitution
     credits = [(payee, result.payee_amount)] if payee is not None else []
     return _finish(
         books, row, result, credits, payee, extra_effects=extra_effects, open_claims=open_claims

@@ -2038,6 +2038,10 @@ def _plan_dispute_disposition(
             ReasonCode.UNTYPED_PROPOSAL,
             "case_cost must be zero for bilateral hold disposition",
         )
+    if payload.get("fault_authority_id", pinned.payee_id) != pinned.payee_id:
+        raise TranslationRejected(
+            ReasonCode.PRINCIPAL_MISMATCH, "a disposition can only name a fault of the hold's payee"
+        )
 
     disp_digest = digest_text(record_digest("dispute.disposition", payload))
     epoch = journal.clock()
@@ -2157,6 +2161,8 @@ def _plan_dispute_disposition(
     }
     if payee_principal > 0:
         supp_raw["payee_account"] = f"spendable:{pinned.payee_id}"
+    if "fault_authority_id" in payload:
+        supp_raw["fault_bond_account"] = hold_row.bond_account
     supp = validate("ledger.supplement.hold_dispose", supp_raw)
     p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE], disp_payload))
     # Ruling 20 (S6/S15): derive bilateral disposition tx_id and idem_key strictly in op:

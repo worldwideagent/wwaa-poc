@@ -1,0 +1,107 @@
+"""``fault_authority_id`` on a signed disposition: who may be named, and what the replicas do with it."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from wwaa_core.canonical import parse_amount
+from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
+from wwaa_core.errors import ReasonCode
+from wwaa_core.types import validate
+from wwaa_ledger.quorum import SigningProfile
+from wwaa_ledger.txtypes import LedgerOp
+from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
+from wwaa_services.ledger_node.contract import LedgerOpRequest
+
+from .conftest import SessionCryptoRig, register_account_mandate, sign_wwap_envelope
+from .test_recheck2_money_repro import _assert_all_blocks_conserve_and_agree
+from .test_recheck2_repro import _sign_bilateral_disposition
+from .test_round9_repro import _hold_terms
+
+pytestmark = pytest.mark.ledger
+
+
+def test_a_signed_disposition_names_only_the_payee(crypto_rig: SessionCryptoRig, golden: dict[str, Any]) -> None:
+    """Sam pays, Alex is paid. Alex's lien makes Sam whole when both signed that Alex broke the contract."""
+    figures = golden["rule_checks"]["proven_fault"]["whole_to_payer"]
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        client, hooks = ledger.client, ledger.hooks_client
+        assert hooks is not None
+        terms, term_cid = _hold_terms(
+            ledger.genesis,
+            hold_id="hold-fault",
+            amount=figures["principal"],
+            max_hold_epochs=figures["time_limit"],
+        )
+        mandate = register_account_mandate(crypto_rig, ledger, operation_id="op-fault-mandate")
+        freeze = validate(
+            "dispute.case_intent",
+            {
+                "schema": "wwaa-poc/dispute.case_intent/1",
+                "case_id": "case-fault",
+                "term_cid": term_cid,
+                "hold_id": "hold-fault",
+                "claimant_authority_id": "sam",
+                "respondent_authority_id": "alex",
+                "alleged_rule": "poc:rule",
+                "asset_id": FIXTURE_ASSET_ID,
+                "exponent": FIXTURE_ASSET_EXPONENT,
+                "held_amount": str(figures["principal"]),
+                "evidence_digest": digest_text(digest("wwaa-poc/v1/dispute.case_intent", b"case-fault")),
+                "opened_at": "0",
+            },
+        )
+        for operation_id, payload_type, payload, extra in (
+            ("op-fault-open", "terms", terms, {"mandate_digest": mandate}),
+            ("op-fault-freeze", "dispute.case_intent", freeze, {}),
+        ):
+            envelope = sign_wwap_envelope(
+                crypto_rig,
+                ledger.genesis,
+                account_id="sam",
+                payload_type=payload_type,
+                payload=payload,
+                operation_id=operation_id,
+                **extra,
+            )
+            request = LedgerOpRequest(operation_id=operation_id, envelope=envelope, wait_ms=0)
+            assert client.submit_ledger_op(request, idempotency_key=f"idem-{operation_id}").status == "FINAL"
+        hooks.advance_clock(ClockAdvanceRequest(hours=figures["epoch"], reason="fault"), idempotency_key="clk-fault")
+        before = client.get_ledger_hold("hold-fault")
+
+        def submit(operation_id: str, fault: str) -> Any:
+            envelope = _sign_bilateral_disposition(
+                crypto_rig,
+                ledger.genesis,
+                hold_id="hold-fault",
+                term_cid=term_cid,
+                held_amount=figures["principal"],
+                release_amount=figures["principal"],
+                payee_award=0,
+                op_id=operation_id,
+                case_id="case-fault",
+                fault_authority_id=fault,
+            )
+            request = LedgerOpRequest(operation_id=operation_id, envelope=envelope, wait_ms=0)
+            return client.submit_ledger_op(request, idempotency_key=f"idem-{operation_id}")
+
+        # The payer's fault has no effect on the money, so nobody may record it here.
+        refused = submit("op-fault-payer", "sam")
+        assert refused.status == "REJECTED" and ReasonCode.PRINCIPAL_MISMATCH in refused.reason_codes
+        assert client.get_ledger_hold("hold-fault") == before
+
+        assert submit("op-fault-payee", "alex").status == "FINAL"
+        closed = client.get_ledger_hold("hold-fault")
+        assert (closed.state, closed.open_claims) == ("RELEASED", [])
+        assert closed.bond_lien_released == str(figures["bond_release"])
+        (entry,) = client.get_ledger_journal(op=LedgerOp.HOLD_DISPOSE).entries
+        paid = {
+            p["account_ref"]: parse_amount(p["amount"])
+            for p in entry.transaction["postings"]
+            if p["direction"] == "CREDIT"
+        }
+        assert (paid["spendable:sam"], paid["bond_free:alex"]) == (figures["payer_amount"], figures["bond_release"])
+        assert "spendable:alex" not in paid
+        # Every validator replays the block with the same result.
+        _assert_all_blocks_conserve_and_agree(ledger)

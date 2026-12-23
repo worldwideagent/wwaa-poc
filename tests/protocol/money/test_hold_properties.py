@@ -22,7 +22,6 @@ from wwaa_core.vouch.holds import (
     time_limit_default,
 )
 
-
 # Terms without a claim window are as common as terms with one.
 WINDOWS = st.one_of(st.just(0), st.integers(min_value=1, max_value=200))
 
@@ -491,3 +490,189 @@ def test_close_slice_refuses_what_is_not_a_slice_on_its_own() -> None:
     # Up to the limit the disposition never meets a breach; the ledger closes a late slice.
     with pytest.raises(ValueError, match="past the pinned time limit"):
         dispose_slice(frozen, 30, payer_principal=0, payee_principal=100)
+
+
+def _close_both_ways(hold: Hold, epoch: int, to_payer: int) -> None:
+    """Close a whole hold twice, without and with the seller's fault, and compare what the lien does."""
+    frozen = hold if hold.frozen_slice else freeze_slice(hold, hold.principal)
+    awards = {"payee_awards": (frozen.principal - to_payer,), "payer_award": to_payer, "status": "disposed"}
+    plain = close_slice(frozen, epoch, **awards)
+    fault = close_slice(frozen, epoch, **awards, payee_at_fault=True)
+    assert legs_sum(plain.result.postings) == legs_sum(fault.result.postings) == 0
+    paid, lien_live = fault.result.restitution, value_at(hold.lien, epoch)
+    loss = hold.reference - value_at(hold.account, epoch)
+    due = -(-loss * to_payer // hold.principal)
+    assert (plain.result.restitution, paid) == (0, min(due, lien_live))
+    # The lien pays nobody but the payer, and what it does not pay goes back to the seller.
+    assert fault.result.payer_amount == plain.result.payer_amount + paid
+    assert (fault.payee_paid, fault.payee_open) == (plain.payee_paid, plain.payee_open)
+    assert (plain.result.bond_release, fault.result.bond_release) == (lien_live, lien_live - paid)
+    # What the hold could not pay of the payer's award is part of the share, so it is not owed twice.
+    assert due >= plain.payer_open and fault.payer_open == due - paid
+    assert (fault.result.hold.status == "breached") is (fault.open_total > 0)
+    if epoch <= hold.funded_epoch:
+        assert fault.open_total == 0
+    if to_payer == hold.principal and epoch < hold.limit_epoch and not hold.frozen_slice:
+        undisputed = refund_on_breach(hold, epoch)
+        assert undisputed.payer_amount == fault.result.payer_amount
+        assert undisputed.bond_release == fault.result.bond_release
+
+
+def _alone_after_the_limit(hold: Hold, amount: int) -> tuple[Hold, Hold]:
+    """The slice as the two defaults at the time limit leave it."""
+    frozen = freeze_slice(hold, amount)
+    return release_around_slice(frozen, hold.limit_epoch).hold, settle_around_slice(frozen, hold.limit_epoch).hold
+
+
+def _dispose_both_ways(hold: Hold, epoch: int, amount: int, to_payer: int) -> Hold | None:
+    """Dispose a part twice while the rest stays open; return the rest after a fault, or None if refused."""
+    frozen = freeze_slice(hold, amount)
+    awards = {"payer_principal": to_payer, "payee_principal": amount - to_payer}
+    try:
+        plain = dispose_slice(frozen, epoch, **awards)
+    except ValueError:
+        return None
+    fault = dispose_slice(frozen, epoch, **awards, payee_at_fault=True)
+    assert legs_sum(plain.postings) == legs_sum(fault.postings) == 0
+    assert (fault.payer_amount, fault.payee_amount) == (plain.payer_amount + fault.restitution, plain.payee_amount)
+    loss = hold.reference - value_at(hold.account, epoch)
+    due = min(-(-loss * to_payer // hold.principal), loss - (fault.hold.reference - fault.hold.account.booked))
+    assert due - 1 <= fault.restitution <= due or fault.restitution == due == 0
+    assert 0 <= -(-loss * to_payer // hold.principal) - fault.restitution <= 2
+    # The rest is worth the same and its lien still covers all that it can lose.
+    assert (fault.hold.account, fault.hold.reference) == (plain.hold.account, plain.hold.reference)
+    assert value_at(fault.hold.lien, hold.funded_epoch) >= fault.hold.reference - fault.hold.principal
+    if not fault.restitution:
+        assert (fault.hold, fault.postings) == (plain.hold, plain.postings)
+    if to_payer == amount and epoch < hold.limit_epoch:
+        both = fault.payer_amount + refund_on_breach(fault.hold, epoch).payer_amount
+        assert 0 <= refund_on_breach(hold, epoch).payer_amount - both <= 1
+    return fault.hold
+
+
+@pytest.mark.parametrize(("time_limit", "window"), [(1, 0), (3, 2), (24, 24), (168, 24), (2000, 0)])
+def test_the_lien_restores_the_payers_part_after_a_proven_fault_small(time_limit: int, window: int) -> None:
+    """All holds up to 20 units, all slices and all awards, up to and far past the funded epoch."""
+    for principal in range(1, 21):
+        hold = open_hold(principal, 7, time_limit, claim_window=window).hold
+        end = hold.funded_epoch
+        for epoch in sorted({7, 8, 7 + time_limit // 2, hold.limit_epoch, end, end + 1, end + 5_000, end + 300_000}):
+            for to_payer in range(principal + 1):
+                _close_both_ways(hold, epoch, to_payer)
+            if epoch >= hold.limit_epoch:
+                for amount in range(1, principal):
+                    for alone in _alone_after_the_limit(hold, amount):
+                        # Its reference is its own backing and its part of the loss up to the limit.
+                        lost = hold.reference - value_at(hold.account, hold.limit_epoch)
+                        assert alone.reference == alone.account.booked - (-lost * amount // principal)
+                        for to_payer in range(amount + 1):
+                            _close_both_ways(alone, epoch, to_payer)
+            if epoch < hold.limit_epoch:
+                for amount in range(1, principal):
+                    for to_payer in range(amount + 1):
+                        _dispose_both_ways(hold, epoch, amount, to_payer)
+
+
+@settings(max_examples=150)
+@given(
+    data=st.data(),
+    principal=st.integers(min_value=2, max_value=10**13),
+    time_limit=st.integers(min_value=1, max_value=5_000),
+    window=WINDOWS,
+)
+def test_the_lien_restores_the_payers_part_after_a_proven_fault(
+    data: st.DataObject, principal: int, time_limit: int, window: int
+) -> None:
+    """Several faults one after the other on the same hold, then one on what is left of it."""
+    hold = open_hold(principal, 0, time_limit, claim_window=window).hold
+    epoch = 0
+    for _ in range(data.draw(st.integers(min_value=0, max_value=4))):
+        if hold.principal < 2:
+            break
+        epoch = data.draw(st.integers(min_value=epoch, max_value=hold.limit_epoch))
+        amount = data.draw(st.integers(min_value=1, max_value=hold.principal - 1))
+        to_payer = data.draw(st.one_of(st.just(amount), st.integers(min_value=0, max_value=amount)))
+        hold = _dispose_both_ways(hold, epoch, amount, to_payer) or hold
+    epoch = data.draw(st.integers(min_value=epoch, max_value=hold.funded_epoch + 60_000))
+    _close_both_ways(hold, epoch, data.draw(st.integers(min_value=0, max_value=hold.principal)))
+
+
+def test_a_lien_that_pays_nothing_is_left_as_it_is() -> None:
+    """Booking the lien anew drops a fraction; done for no payment, the rest could lose its cover by a unit."""
+    ran = 0
+    for principal in range(2, 60):
+        hold = open_hold(principal * 1_000, 0, 168).hold
+        for epoch in range(0, 168, 7):
+            rest = _dispose_both_ways(hold, epoch, 1, 1)
+            if rest is not None and rest.lien.ref != epoch:
+                assert rest.lien == hold.lien
+                ran += 1
+    assert ran
+
+
+def test_a_paid_fault_leaves_the_lien_large_enough_for_the_rest() -> None:
+    """Half of the loss of 5 units has left at 88. Paid in full, the rest is a unit short from 131 on."""
+    hold = open_hold(10_000, 0, 168).hold
+    first = dispose_slice(
+        freeze_slice(hold, 5_000), 88, payer_principal=5_000, payee_principal=0, payee_at_fault=True
+    )
+    whole = refund_on_breach(hold, 88).payer_amount
+    assert (whole - value_at(hold.account, 88), first.restitution) == (5, 1)
+    for epoch in range(88, 168):
+        assert first.payer_amount + refund_on_breach(first.hold, epoch).payer_amount == whole - 1
+
+
+def test_a_settlement_that_would_leave_the_slice_short_waits_for_the_limit() -> None:
+    """The carry of a slice of one unit is lost if the balance is booked anew before the limit."""
+    frozen = freeze_slice(open_hold(100, 0, 24).hold, 1)
+    for epoch in range(1, 24):
+        with pytest.raises(ValueError, match="frozen remainder would be short when its carry ends"):
+            settle_around_slice(frozen, epoch)
+    alone = settle_around_slice(frozen, 24)
+    assert alone.payee_amount == 99
+    assert dispose_slice(alone.hold, 24, payer_principal=0, payee_principal=1).payee_amount == 1
+
+
+def _missing_after(hold: Hold, parts: list[tuple[int, int]], refund_epoch: int) -> int:
+    """What the payer lacks against one refund of the whole hold when each part had a dispute of its own."""
+    whole, paid = hold.reference, 0
+    for epoch, amount in parts:
+        close = dispose_slice(
+            freeze_slice(hold, amount), epoch, payer_principal=amount, payee_principal=0, payee_at_fault=True
+        )
+        hold, paid = close.hold, paid + close.payer_amount
+    return whole - paid - refund_on_breach(hold, refund_epoch).payer_amount
+
+
+@pytest.mark.parametrize(
+    ("principal", "parts", "refund_epoch"),
+    [
+        (216, [(1835, 165)], 1920),
+        (435, [(1357, 408), (1598, 14)], 1598),
+        (1118, [(456, 810), (1762, 303), (1924, 3)], 1924),
+        (2066, [(952, 668), (1900, 279), (1907, 559), (1967, 140)], 1990),
+    ],
+)
+def test_each_fault_on_a_part_can_cost_the_payer_one_unit(
+    principal: int, parts: list[tuple[int, int]], refund_epoch: int
+) -> None:
+    """The bound is reached: n disputes, n units."""
+    assert _missing_after(open_hold(principal, 0, 2_000).hold, parts, refund_epoch) == len(parts)
+
+
+def test_faults_on_several_parts_never_cost_the_payer_more_than_one_unit_each() -> None:
+    """Every pair of parts of some small holds over nearly a year, where rounding weighs most."""
+    lost = set()
+    for principal in (12, 30, 45, 60):
+        hold = open_hold(principal, 0, 8_000).hold
+        for first in range(1, principal - 1):
+            for second in range(1, principal - first):
+                for early, late in ((0, 7_999), (3_000, 5_000), (7_000, 7_500), (7_990, 7_999)):
+                    try:
+                        missing = _missing_after(hold, [(early, first), (late, second)], late)
+                    except ValueError as refused:
+                        assert "short when its carry ends" in str(refused)
+                        continue
+                    assert 0 <= missing <= 2
+                    lost.add(missing)
+    assert {0, 1} <= lost

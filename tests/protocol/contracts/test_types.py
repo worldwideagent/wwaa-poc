@@ -81,6 +81,18 @@ def test_quote_and_disposition_must_balance() -> None:
         validate("dispute.disposition", disposition)
 
 
+def test_a_disposition_may_name_a_party_at_fault() -> None:
+    """Without the field the bytes, and so the digest, are those of a record that never had it."""
+    disposition = example_for("dispute.disposition")
+    assert "fault_authority_id" not in validate("dispute.disposition", disposition)
+    named = {**disposition, "fault_authority_id": disposition["respondent_authority_id"]}
+    assert validate("dispute.disposition", named) == named
+    assert record_digest("dispute.disposition", named) != record_digest("dispute.disposition", disposition)
+    for value in ("acct-stranger", "", None):
+        with pytest.raises(SchemaError):
+            validate("dispute.disposition", {**disposition, "fault_authority_id": value})
+
+
 def test_gate_allow_carries_no_reason() -> None:
     gate = example_for("gate.decision")
     gate["reason_codes"] = ["GRANT_RESTRICTED"]
