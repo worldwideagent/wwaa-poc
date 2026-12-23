@@ -292,6 +292,23 @@ def extract_effect_value(
     return EffectValue(asset_id=None, amount=0, fee=0)
 
 
+def admitted_fault_cost(
+    payload_type: str | None,
+    payload: Mapping[str, Any] | None,
+    principal_id: str | None,
+) -> tuple[str, int] | None:
+    """Return ``(asset_id, highest cost)`` when ``principal_id`` admits a fault of its own by signing.
+
+    Both parties sign the same disposition, and only the party named at fault
+    pays for it. For the other party the record carries no value.
+    """
+    if payload_type != "dispute.disposition" or payload is None or principal_id is None:
+        return None
+    if payload.get("fault_authority_id") != principal_id:
+        return None
+    return str(payload["asset_id"]), parse_amount(payload["max_fault_cost"])
+
+
 def build_deterministic_effect(
     action_kind: ActionKind,
     draft: Mapping[str, Any],

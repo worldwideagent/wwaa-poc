@@ -188,6 +188,13 @@ class ActionApprovalCard(_StrictServiceModel):
     term_cid: DigestStr | None = None
     all_in_asset_limits: list[AssetLimitSummary] = Field(default_factory=list)
     expires_at: IndexStr
+    disposition: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The dispute.disposition whose digest the intent binds, when the action admits a fault. "
+            "The console checks it against the intent and shows the owner the fault and its highest cost."
+        ),
+    )
 
 
 class ApprovalRequestSummary(_StrictServiceModel):
@@ -203,10 +210,31 @@ class ApprovalRequestSummary(_StrictServiceModel):
     status: ApprovalStatusName
 
 
+class OpenAmountSummary(_StrictServiceModel):
+    """One amount that an operation of this node may still cost its owner."""
+
+    account_id: IdentStr
+    operation_id: IdentStr
+    action_kind: ActionKind
+    stage: Stage
+    asset_id: AssetIdStr
+    exponent: int = Field(ge=0, le=18)
+    amount: AmountStr
+    since_epoch: IndexStr = Field(description="The ledger epoch at which the node set the amount aside.")
+    approved_by_owner: bool = Field(
+        description="True for an amount the owner approved on its own. It uses nothing of a mandate's limit."
+    )
+
+
 class ApprovalRequestsListResponse(_StrictServiceModel):
-    """List of approval request summaries for the owner console inbox."""
+    """List of approval request summaries for the owner console inbox.
+
+    ``open_amounts`` comes from the node's own store, oldest first. It needs no
+    ledger, and no clock ends an entry: only a final answer does.
+    """
 
     requests: list[ApprovalRequestSummary]
+    open_amounts: list[OpenAmountSummary] = Field(default_factory=list)
 
 
 class ApprovalRequestCardResponse(_StrictServiceModel):

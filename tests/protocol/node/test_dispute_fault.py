@@ -8,9 +8,9 @@ import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import parse_amount
 from wwaa_core.demurrage_q64 import value_at
-from wwaa_core.dst import FIXTURE_ASSET_ID
+from wwaa_core.dst import FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import Decision, ReasonCode, Stage
-from wwaa_core.types import validate
+from wwaa_core.types import record_digest, validate
 from wwaa_core.vouch.holds import dispose_slice, freeze_slice, open_hold
 from wwaa_services.agent_node.api_contract import (
     AssetLimitView,
@@ -19,6 +19,7 @@ from wwaa_services.agent_node.api_contract import (
     MandateRequestInput,
 )
 from wwaa_services.agent_node.border_contract import ServiceClientError
+from wwaa_services.agent_node.runtime import disputes
 
 from tests.protocol.node.conftest import NodeTestCluster, SessionCryptoCluster
 from tests.protocol.node.test_r5_ruling19_events_spine import (
@@ -94,12 +95,14 @@ def test_the_payers_loss_is_restored_only_when_both_sides_name_the_fault(
 
     proposal = draft(cluster.sam, "propose", fault_authority_id="alex")
     assert (proposal.decision, proposal.signer_invoked) == (Decision.ALLOW, True)
-    refuse(cluster.alex, "blame-payer", fault_authority_id="sam")
+    told = [ev.payload for ev in cluster.alex.app_client.get_events(limit=200).events]
+    named = {"disposition_digest": told[-1]["disposition_digest"]}
+    refuse(cluster.alex, "blame-payer", fault_authority_id="sam", **named)
     # Alex does not agree to a fault by accepting something else than what Sam signed.
-    refuse(cluster.alex, "accept-without-fault")
+    refuse(cluster.alex, "accept-without-fault", **named)
     assert hold().frozen_slices
 
-    assert draft(cluster.alex, "accept", fault_authority_id="alex").stage is Stage.CONFIRMED
+    assert draft(cluster.alex, "accept", fault_authority_id="alex", **named).stage is Stage.CONFIRMED
     opened = open_hold(PRINCIPAL, 0, 168, claim_window=24).hold
     expected = dispose_slice(
         freeze_slice(opened, FROZEN), 72, payer_principal=FROZEN, payee_principal=0, payee_at_fault=True
@@ -124,9 +127,11 @@ def test_the_payers_loss_is_restored_only_when_both_sides_name_the_fault(
 
 
 def test_a_node_does_not_keep_a_proposal_that_names_the_payer(
-    cluster: NodeTestCluster, crypto_cluster: SessionCryptoCluster
+    cluster: NodeTestCluster, crypto_cluster: SessionCryptoCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Ledger: FakeLedgerSequencer. The payee's node refuses it at the border and takes the right one."""
+    # This ledger freezes nothing, so there is no amount to check. test_ask_the_owner.py does that.
+    monkeypatch.setattr(disputes, "_right_cost", lambda *_: True)
     pinned = _setup_open_act1_holds(cluster, suffix="fault-border")
     body = {
         "schema": "wwaa-poc/dispute.disposition/1",
@@ -144,21 +149,27 @@ def test_a_node_does_not_keep_a_proposal_that_names_the_payer(
         "basis_digest": pinned.protocol_terms.dispute_policy_digest,
     }
 
-    def send(fault: str) -> None:
+    def send(fault: str) -> str:
+        payload = validate("dispute.disposition", {**body, "fault_authority_id": fault, "max_fault_cost": "7"})
         cluster.alex.border_client.post_consultations(
             _sign_real_envelope_with_delegate(
                 cluster,
                 signer_handle=crypto_cluster.signers["sam-signer"],
                 account_id="sam",
                 env_type="dispute.disposition",
-                payload=validate("dispute.disposition", {**body, "fault_authority_id": fault}),
+                payload=payload,
                 audience=cluster.genesis.ledger_issuer(),
             )
         )
+        return digest_text(record_digest("dispute.disposition", payload))
+
+    def kept() -> list[str]:
+        rows = cluster.alex.engine.store._conn.execute("SELECT key FROM node_meta WHERE key LIKE 'disposition:%'")
+        return [row[0] for row in rows]
 
     with pytest.raises(ServiceClientError) as refused:
         send("sam")
     assert ReasonCode.PRINCIPAL_MISMATCH in refused.value.reason_codes
-    assert cluster.alex.engine.store.get_meta("disposition:" + pinned.term_cid) is None
-    send("alex")
-    assert cluster.alex.engine.store.get_meta("disposition:" + pinned.term_cid) is not None
+    assert kept() == []
+    name = send("alex")
+    assert kept() == [f"disposition:{pinned.term_cid}:{name}"]

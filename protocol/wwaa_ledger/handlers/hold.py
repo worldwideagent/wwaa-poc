@@ -580,7 +580,9 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
     ``limit_epoch``. If it cannot, ``close_slice`` splits what is there and the
     hold row keeps the open claims (Ruling 20 S18 as amended). When the supplement
     names the hold's bond account, the payee is at fault and the lien restores the
-    payer's share of the loss.
+    payer's share of the loss. What the lien cannot pay is an open claim and counts
+    as a cost of the fault too. If the fault would cost the payee more than the
+    ``max_fault_cost`` that both parties signed, nothing is booked.
     """
     current = frame()
     books = current.books
@@ -618,16 +620,25 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
             result = close.result
             extra_effects = _breach_effects(close)
             open_claims = {row.payer_account: close.payer_open}
+            fault_cost = result.restitution + close.payer_open
             if payee is not None:
                 open_claims[payee] = open_claims.get(payee, 0) + close.payee_open[0]
         else:
             result = resolve_slice(
                 _as_hold(row), books.epoch, Disposition(payer_principal, payee_principal, at_fault)
             )
+            fault_cost = result.restitution
     except (ValueError, ArithmeticError) as exc:
         raise JournalError(str(exc)) from exc
     if at_fault:
+        limit = int(current.supplement["max_fault_cost"])
+        if fault_cost > limit:
+            raise JournalError(
+                f"the fault would cost the payee {fault_cost}, and only {limit} was signed",
+                reason=ReasonCode.BUDGET_EXCEEDED,
+            )
         extra_effects["fault_restitution"] = result.restitution
+        extra_effects["fault_cost"] = fault_cost
     credits = [(payee, result.payee_amount)] if payee is not None else []
     return _finish(
         books, row, result, credits, payee, extra_effects=extra_effects, open_claims=open_claims

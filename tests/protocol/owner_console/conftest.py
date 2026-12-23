@@ -45,6 +45,7 @@ from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestSummary,
     AssetLimitSummary,
     MandateApprovalCard,
+    OpenAmountSummary,
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     OwnerClient,
@@ -357,6 +358,7 @@ class FakeOwnerBackend:
         self.cards: dict[str, ApprovalRequestCardResponse] = {}
         self.submissions: list[tuple[str, OwnerApprovalSubmission]] = []
         self.reject_next: bool = False
+        self.open_amounts: list[OpenAmountSummary] = []
 
     def add_card(self, card: ApprovalRequestCardResponse) -> None:
         self.cards[card.approval_request_digest] = card
@@ -376,7 +378,8 @@ class FakeOwnerBackend:
                 )
                 for card in self.cards.values()
                 if status is None or card.status == status
-            ]
+            ],
+            open_amounts=self.open_amounts,
         )
 
     def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
@@ -723,8 +726,19 @@ def make_action_card_response(
     node_id: str = NODE_PRIMARY,
     expires_at: str = "200",
     request_seed: str = "action-1",
+    fault: dict[str, Any] | None = None,
+    intent_changes: dict[str, Any] | None = None,
 ) -> tuple[ApprovalRequestCardResponse, dict[str, Any]]:
-    """Construct a valid ``ACTION_APPROVAL`` card response backed by canonical ``action_intent``."""
+    """Construct a valid ``ACTION_APPROVAL`` card response backed by canonical ``action_intent``.
+
+    ``fault`` is a disposition that the intent then binds, with its highest cost as the amount.
+    """
+    kind = ActionKind.PAY_HOLD if fault is None else ActionKind.DISPUTE_SUBMIT
+    amount = "500402792" if fault is None else fault["max_fault_cost"]
+    bound = {} if fault is None else {
+        "effect_payload_type": "dispute.disposition",
+        "effect_payload_digest": digest_text(record_digest("dispute.disposition", fault)),
+    }
     intent = validate(
         "action_intent",
         {
@@ -734,8 +748,8 @@ def make_action_card_response(
             "principal_id": account_id,
             "delegate_id": f"delegate-{account_id}",
             "recipient_authority_id": "acct-peer-1",
-            "endpoint_binding": "endpoint-peer-1",
-            "action_kind": "PAY_HOLD",
+            "endpoint_binding": node_id,
+            "action_kind": kind.value,
             "purpose": "demo:settle",
             "data_scope_digest": "s512:" + ("a1" * 64),
             "payload_digest": "s512:" + ("a2" * 64),
@@ -745,12 +759,14 @@ def make_action_card_response(
             "term_cid": TERM_CID_SAMPLE,
             "prior_binding_digest": None,
             "all_in_asset_limits": [
-                {"asset_id": FIXTURE_ASSET_ID, "max_amount": "500402792"}
+                {"asset_id": FIXTURE_ASSET_ID, "max_amount": amount}
             ],
             "source_manifest_digest": "s512:" + ("a4" * 64),
             "audience": "acct-peer-1",
             "nonce": "ab" * 16,
             "expires_at": expires_at,
+            **bound,
+            **(intent_changes or {}),
         },
     )
     raw_bytes = dumps(intent)
@@ -767,17 +783,19 @@ def make_action_card_response(
         canonical_payload_b64=base64.b64encode(raw_bytes).decode("ascii"),
         canonical_payload_digest=payload_digest,
         action_card=ActionApprovalCard(
-            action_kind=ActionKind.PAY_HOLD,
-            recipient_authority_id="acct-peer-1",
+            action_kind=kind,
+            recipient_authority_id=intent["recipient_authority_id"],
             term_cid=TERM_CID_SAMPLE,
             all_in_asset_limits=[
                 AssetLimitSummary(
-                    asset_id=FIXTURE_ASSET_ID,
+                    asset_id=row["asset_id"],
                     exponent=FIXTURE_ASSET_EXPONENT,
-                    max_amount="500402792",
+                    max_amount=row["max_amount"],
                 )
+                for row in intent["all_in_asset_limits"]
             ],
             expires_at=expires_at,
+            disposition=fault,
         ),
     )
     return resp, intent

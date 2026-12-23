@@ -43,6 +43,50 @@
     </dl>
   </div>
 
+  {% if card.fault is not none %}
+    <div class="field-group" id="fault">
+      <h2>What You Admit</h2>
+      <p>
+        By approving, you admit that you were at fault in this dispute. The disputed amount goes back to
+        <code><bdi>{{ card.fault.claimant }}</bdi></code>, and you also pay for the value that it lost while it was held.
+      </p>
+      <div class="amount-box">
+        <div class="key-role">Highest amount that this fault can cost you</div>
+        <div class="amount-primary"><bdi>{{ card.fault.highest_cost }}</bdi></div>
+        <div class="amount-meta">
+          This is the highest amount, not the expected one. The ledger books what the fault really costs and refuses
+          a higher amount than this one. Your bond pays it. If the bond is too small, you can owe the rest, and this
+          amount includes that.
+        </div>
+      </div>
+      <dl class="kv-list">
+        <div>
+          <dt>Disputed amount</dt>
+          <dd><bdi>{{ card.fault.disputed_amount }}</bdi></dd>
+        </div>
+        <div>
+          <dt>Goes back to <code><bdi>{{ card.fault.claimant }}</bdi></code></dt>
+          <dd><bdi>{{ card.fault.returned_amount }}</bdi></dd>
+        </div>
+        <div>
+          <dt>Hold</dt>
+          <dd><code><bdi>{{ card.fault.hold_id }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Case</dt>
+          <dd><code><bdi>{{ card.fault.case_id }}</bdi></code></dd>
+        </div>
+        <div>
+          <dt>Why you are asked</dt>
+          <dd>
+            This can cost more than your agent may still spend on its own, or you have refused a fault on this hold
+            before. If you decline, your agent does not admit it.
+          </dd>
+        </div>
+      </dl>
+    </div>
+  {% endif %}
+
   <div class="field-group">
     <h2>Actions Granted</h2>
     <ul class="chip-list">

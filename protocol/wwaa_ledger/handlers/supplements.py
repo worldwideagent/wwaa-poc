@@ -104,6 +104,7 @@ def _project_hold_dispose(validated: Mapping[str, Any]) -> dict[str, Any]:
         out["payee_account"] = validated["payee_account"]
     if "fault_bond_account" in validated:
         out["fault_bond_account"] = validated["fault_bond_account"]
+        out["max_fault_cost"] = parse_amount(validated["max_fault_cost"])
     return out
 
 

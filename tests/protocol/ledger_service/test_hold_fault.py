@@ -70,7 +70,9 @@ def test_a_signed_disposition_names_only_the_payee(crypto_rig: SessionCryptoRig,
         hooks.advance_clock(ClockAdvanceRequest(hours=figures["epoch"], reason="fault"), idempotency_key="clk-fault")
         before = client.get_ledger_hold("hold-fault")
 
-        def submit(operation_id: str, fault: str) -> Any:
+        cost = figures["paid_by_lien"]
+
+        def submit(operation_id: str, fault: str, highest: int = cost) -> Any:
             envelope = _sign_bilateral_disposition(
                 crypto_rig,
                 ledger.genesis,
@@ -82,6 +84,7 @@ def test_a_signed_disposition_names_only_the_payee(crypto_rig: SessionCryptoRig,
                 op_id=operation_id,
                 case_id="case-fault",
                 fault_authority_id=fault,
+                max_fault_cost=highest,
             )
             request = LedgerOpRequest(operation_id=operation_id, envelope=envelope, wait_ms=0)
             return client.submit_ledger_op(request, idempotency_key=f"idem-{operation_id}")
@@ -91,7 +94,19 @@ def test_a_signed_disposition_names_only_the_payee(crypto_rig: SessionCryptoRig,
         assert refused.status == "REJECTED" and ReasonCode.PRINCIPAL_MISMATCH in refused.reason_codes
         assert client.get_ledger_hold("hold-fault") == before
 
-        assert submit("op-fault-payee", "alex").status == "FINAL"
+        # Both signed what the fault may cost Alex at most. One unit less than the real cost books nothing.
+        too_low = submit("op-fault-too-low", "alex", cost - 1)
+        assert too_low.status == "REJECTED" and too_low.reason_codes == [ReasonCode.BUDGET_EXCEEDED]
+        assert too_low.fault_cost is None
+        assert client.get_ledger_hold("hold-fault") == before
+        # A node works the amount out from these three.
+        assert parse_amount(before.reference_amount) == figures["payer_amount"]
+        assert before.limit_epoch == before.funded_epoch == str(figures["time_limit"])
+
+        booked = submit("op-fault-payee", "alex")
+        assert (booked.status, booked.fault_cost) == ("FINAL", str(cost))
+        # A node that lost the answer reads the same cost later.
+        assert client.get_ledger_operation("op-fault-payee", account_id="alex").fault_cost == str(cost)
         closed = client.get_ledger_hold("hold-fault")
         assert (closed.state, closed.open_claims) == ("RELEASED", [])
         assert closed.bond_lien_released == str(figures["bond_release"])
@@ -103,5 +118,8 @@ def test_a_signed_disposition_names_only_the_payee(crypto_rig: SessionCryptoRig,
         }
         assert (paid["spendable:sam"], paid["bond_free:alex"]) == (figures["payer_amount"], figures["bond_release"])
         assert "spendable:alex" not in paid
+        # The finding is booked once, also when both parties sign it a second time.
+        again = submit("op-fault-again", "alex", cost * 2)
+        assert again.status == "REJECTED" and client.get_ledger_hold("hold-fault") == closed
         # Every validator replays the block with the same result.
         _assert_all_blocks_conserve_and_agree(ledger)

@@ -156,8 +156,15 @@ def test_owner_approval_is_validated_on_a_memory_decision() -> None:
         validate("signer.request", public)
     envelope = example_for("signer.request")
     envelope["type"] = "SIGN_WWAP_ENVELOPE"
-    envelope["owner_approval"] = None
-    with pytest.raises(SchemaError, match="unknown fields: owner_approval"):
+    # Since 2026-12-23 an envelope can carry the owner's approval of one action, but only all of it.
+    envelope["owner_approval"] = approval
+    with pytest.raises(SchemaError, match="supplied together"):
+        validate("signer.request", envelope)
+    envelope["owner_approval_signature"] = example_for("signature.block")
+    with pytest.raises(SchemaError, match="must name this approval"):
+        validate("signer.request", envelope)
+    del envelope["owner_approval"]
+    with pytest.raises(SchemaError, match="supplied together"):
         validate("signer.request", envelope)
 
 

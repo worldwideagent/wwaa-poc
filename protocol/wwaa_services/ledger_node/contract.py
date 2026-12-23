@@ -560,6 +560,13 @@ class LedgerOpResponse(_StrictLedgerModel):
     checkpoint_seq: IndexStr | None = None
     checkpoint_digest: DigestStr | None = None
     inclusion_proof: MerkleProofView | None = None
+    fault_cost: AmountStr | None = Field(
+        default=None,
+        description=(
+            "What a disposition that names the payee's fault has cost the payee: what its lien paid and "
+            "what is still open as a claim. Null for every other operation."
+        ),
+    )
     replayed: bool = False
 
 
@@ -610,6 +617,9 @@ class LedgerOperationStatusResponse(_StrictLedgerModel):
     checkpoint_seq: IndexStr | None = None
     checkpoint_digest: DigestStr | None = None
     inclusion_proof: MerkleProofView | None = None
+    fault_cost: AmountStr | None = Field(
+        default=None, description="As in the answer to the operation: what an admitted fault has cost the payee."
+    )
 
 
 class AccountStatusResponse(_StrictLedgerModel):
@@ -720,6 +730,16 @@ class LedgerHoldResponse(_StrictLedgerModel):
     live_amount: AmountStr
     state: LedgerHoldStateName
     max_hold_epochs: IndexStr
+    reference_amount: AmountStr | None = Field(
+        default=None,
+        description="What a full refund restores: the backing of the open principal without the decay.",
+    )
+    limit_epoch: IndexStr | None = Field(
+        default=None, description="The epoch at which the default of the terms closes the undisputed part."
+    )
+    funded_epoch: IndexStr | None = Field(
+        default=None, description="The last epoch for which the hold is funded: limit plus claim window."
+    )
     frozen_slices: list[LedgerFrozenSlice] = Field(default_factory=list)
     bond_lien_released: AmountStr | None = Field(
         default=None,

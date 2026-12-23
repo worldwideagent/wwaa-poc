@@ -75,6 +75,60 @@
   {% endif %}
 </section>
 
+{% if open_amounts %}
+<section class="card" id="open-amounts" aria-label="Open amounts">
+  <h2>Open Amounts</h2>
+  <p class="muted">
+    What your node holds until an operation has a final result. No clock frees an amount.
+    One epoch is one hour of the ledger. It has no calendar date.
+    This is what the node reports. It is not covered by a signature.
+  </p>
+  <div class="inbox-list">
+    {% for row in open_amounts %}
+      <article class="inbox-item">
+        <div class="card-header">
+          <div>
+            <p class="eyebrow"><bdi>{{ row.action_kind }}</bdi></p>
+            <h3><bdi>{{ row.amount_display }}</bdi></h3>
+          </div>
+          <span class="status-pill">{{ "No final answer" if row.unanswered else ("Approved" if row.approved_by_owner else "Reserved") }}</span>
+        </div>
+        <dl class="kv-list">
+          <div>
+            <dt>Open since</dt>
+            <dd>
+              Epoch <bdi>{{ row.since_epoch }}</bdi>
+              {% if current_epoch is none %}
+                (the ledger's present hour is not known)
+              {% else %}
+                {% set hours = (current_epoch | int) - (row.since_epoch | int) %}
+                {% if hours < 1 %}
+                  (less than an hour ago by the ledger's clock)
+                {% else %}
+                  (<bdi>{{ hours }}</bdi> {{ "hour" if hours == 1 else "hours" }} ago by the ledger's clock)
+                {% endif %}
+              {% endif %}
+            </dd>
+          </div>
+          <div>
+            <dt>Counts against</dt>
+            <dd>{{ "Your approval of this action" if row.approved_by_owner else "The limit of your mandate" }}</dd>
+          </div>
+          <div>
+            <dt>Reported by</dt>
+            <dd><bdi>{{ row.node_id }}</bdi> for <bdi>{{ row.account_id }}</bdi></dd>
+          </div>
+          <div>
+            <dt>Operation</dt>
+            <dd><code><bdi>{{ row.operation_id }}</bdi></code></dd>
+          </div>
+        </dl>
+      </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
 <section class="card" aria-label="Open approval by digest">
   <h2>Open Request by Digest</h2>
   <p class="muted">Paste an <code>s512:...</code> approval request digest issued by your node.</p>

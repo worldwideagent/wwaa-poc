@@ -35,6 +35,7 @@ from wwaa_services.agent_node.border_contract import (
     BorderOperationStatusResponse,
     ServiceProblemError,
 )
+from wwaa_services.agent_node.runtime import disputes
 from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 from wwaa_services.ledger_node.contract import (
@@ -440,6 +441,7 @@ class BorderIntake:
             )
             return rev.revision_id, None
 
+        told: dict[str, Any] = {}
         if env_type == "dispute.disposition":
             known = self._engine.store.get_known_hold(payload["hold_id"])
             if (
@@ -454,11 +456,14 @@ class BorderIntake:
                 raise ServiceProblemError.from_reason(
                     ReasonCode.PRINCIPAL_MISMATCH, "disposition does not name the parties of this hold"
                 )
-            from wwaa_core.canonical import dumps
-
-            self._engine.store.set_meta(
-                "disposition:" + payload["term_cid"], dumps(envelope).decode("utf-8")
-            )
+            kept = disputes.keep(self._engine, envelope, ledger_epoch)
+            if kept is None:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.BUDGET_EXCEEDED,
+                    "max_fault_cost is not the most that this fault can cost",
+                    operation_id=operation_id,
+                )
+            told = kept
 
         if env_type == "obs.statement":
             term_cid = payload["subject_ref"]
@@ -516,7 +521,7 @@ class BorderIntake:
             operation_id=operation_id,
             episode_id=rev.revision_id,
             verification=verification,
-            payload={"envelope_type": env_type},
+            payload={"envelope_type": env_type, **told},
         )
         return rev.revision_id, None
 

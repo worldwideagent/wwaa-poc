@@ -357,9 +357,18 @@ A new value in an existing list of states is not strictly additive: an applicati
 
 ### 16e. A proposal can name the payee's fault
 
-`DraftProposedParams` gains optional `fault_authority_id`. It is valid only in a `DISPUTE_SUBMIT` draft that proposes or accepts a disposition (`in_reply_to` is set), and only with the payee of the hold as its value. Both drafts must name it. The payee's application gets an `episode.captured` event with `envelope_type` `dispute.disposition`. The event names neither the hold nor the fault. The application reads the whole proposal by its `episode_id` through `GET /agent/v1/spine/revisions/{digest}`, compares hold, amount and fault, and should show them to its user before it accepts. No code emits `notice.dispute`, and the three reference applications do not offer the field. `returned` in `hold.updated` contains what the lien restored.
+`DraftProposedParams` gains optional `fault_authority_id`. It is valid only in a `DISPUTE_SUBMIT` draft that proposes or accepts a disposition (`in_reply_to` is set), and only with the payee of the hold as its value. Both drafts must name it, and the payee's draft must also name the proposal in `disposition_digest`. The payee's application gets an `episode.captured` event with `envelope_type` `dispute.disposition`. For a disposition the event also carries `disposition_digest`, `term_cid`, `hold_id`, `held_amount`, `fault_authority_id` and `max_fault_cost`. The application should show them to its user before it accepts. No code emits `notice.dispute`, and the three reference applications do not offer the field. `returned` in `hold.updated` contains what the lien restored.
 
-No approval of the owner covers the fault. The mandate's action limit is compared only with `held_amount`, the restitution comes on top of it, and the answer of the operation does not mention it. This is a known limit (ruling 20).
+The owner is asked when the fault can cost more than the mandate's limit has left (ruling 20):
+
+- The draft answers `INDETERMINATE` with `sub_state` `NEEDS_APPROVAL`, reason `APPROVAL_REQUIRED` and an `approval` handoff, as other approvals do. Nothing is signed and nothing is reserved. While the question is open, other drafts that need the owner for a fault on the same hold get the same question.
+- After `approval.resolved` the application sends the same draft again, with the same `proposal_id` and a new idempotency key. Another draft needs its own approval. A changed proposal does too.
+- The border refuses a proposal whose `max_fault_cost` is not the amount that the node works out itself, with `BUDGET_EXCEEDED`. The application hears nothing of it.
+- A refused proposal answers `DENY` with `GRANT_RESTRICTED`. An expired signature of the payer answers `VALIDITY_EXPIRED`.
+- `ActionApprovalCard` gains optional `disposition`, the record that the intent binds. The console shows the fault only from a record whose digest, party, terms and amount agree with the signed intent, and refuses the card otherwise. It no longer accepts an `ACTION_APPROVAL` that shows only the digest of an intent.
+- `LedgerOpResponse` and `LedgerOperationStatusResponse` gain optional `fault_cost`. `LedgerHoldResponse` gains optional `reference_amount`, `limit_epoch` and `funded_epoch`, from which a node works out the highest cost.
+- `GET /owner/v1/approval-requests` also returns `open_amounts`: what the node has set aside for operations without a final result, oldest first, with `account_id`, `operation_id`, `action_kind`, `stage`, amount, `since_epoch` and `approved_by_owner`. The console shows them in the owner's inbox, also when it cannot reach the ledger. It then asks the nodes that the genesis file names for that owner, and the standby nodes. Nothing signed covers the list, and the page says so. The page gives the age in hours of the ledger's clock while the ledger answers. No service knows a calendar date for an epoch.
+- The signer's request for a WWAP envelope gains optional `owner_approval` and `owner_approval_signature`. They come together, and only with an authorization of kind `APPROVAL`.
 
 ---
 

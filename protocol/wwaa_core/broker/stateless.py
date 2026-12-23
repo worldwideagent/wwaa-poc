@@ -34,9 +34,11 @@ from wwaa_core.broker._pending_contract import (
 )
 from wwaa_core.broker.effects import (
     AudienceRule,
+    admitted_fault_cost,
     effect_spec_for,
     extract_effect_value,
 )
+from wwaa_core.broker.owner_approval import OwnerActionApproval, check_action_approval
 from wwaa_core.canonical import CanonicalError, loads_strict, parse_index
 from wwaa_core.dst import (
     FIXTURE_ASSET_ID,
@@ -152,6 +154,8 @@ def recheck_gated_send(
     signer_policy_epoch: int,
     delegate_bindings: Mapping[str, str | frozenset[str]] | None = None,
     ledger_issuer: str | None = None,
+    owner_approval: Mapping[str, Any] | None = None,
+    owner_approval_signature: Mapping[str, Any] | None = None,
 ) -> list[ReasonCode]:
     """Stateless pre-signing re-check for a gated outbound WWAP send (Ruling 14, 16, 19).
 
@@ -163,6 +167,13 @@ def recheck_gated_send(
     ``ledger_issuer`` is ``None`` (caller did not pass a genesis issuer), this
     function requires a non-empty audience while ``evaluate()`` and the signer's
     genesis pin enforce exact equality with the genesis ledger issuer.
+
+    ``owner_approval`` and ``owner_approval_signature`` are the owner's approval of
+    exactly this intent. They count only for an admitted fault, a disposition that
+    names the signing account. Such a record needs its highest cost, unchanged, in
+    the intent. A mandate covers it up to its asset limit, an approval covers it
+    whatever the limit is. What is left of the limit is the node's to know: this
+    check sees no budget.
 
     Returns a list of ``ReasonCode`` failures; an empty list means every check
     passed and the signer may sign ``signed_context``. Fails closed on any
@@ -182,6 +193,8 @@ def recheck_gated_send(
             signer_policy_epoch=signer_policy_epoch,
             delegate_bindings=delegate_bindings,
             ledger_issuer=ledger_issuer,
+            owner_approval=owner_approval,
+            owner_approval_signature=owner_approval_signature,
         )
     except Exception:
         return [ReasonCode.VERIFICATION_UNAVAILABLE]
@@ -201,6 +214,8 @@ def _recheck_gated_send_inner(
     signer_policy_epoch: int,
     delegate_bindings: Mapping[str, str | frozenset[str]] | None,
     ledger_issuer: str | None,
+    owner_approval: Mapping[str, Any] | None,
+    owner_approval_signature: Mapping[str, Any] | None,
 ) -> list[ReasonCode]:
     reasons: list[ReasonCode] = []
 
@@ -281,10 +296,41 @@ def _recheck_gated_send_inner(
         try:
             parsed_auth = _parse_mapping_or_bytes(authorization)
             validated_auth = validate("authorization", parsed_auth)
-            if validated_auth["binding_kind"] != "MANDATE":
-                _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
         except (ValueError, TypeError, SchemaError, CanonicalError):
             _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+
+    # 5a. An owner's approval counts for an admitted fault and for nothing else.
+    fault = admitted_fault_cost(
+        payload_type,
+        validated_payload,
+        str(validated_intent["principal_id"]) if validated_intent is not None else None,
+    )
+    by_approval = validated_auth is not None and validated_auth["binding_kind"] == "APPROVAL"
+    if by_approval and validated_auth is not None:
+        if fault is None or validated_intent is None or validated_ctx is None or not valid_policy_epoch:
+            _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
+        elif owner_approval is None or owner_approval_signature is None:
+            _append_unique(reasons, ReasonCode.APPROVAL_REQUIRED)
+        else:
+            approval = OwnerActionApproval(owner_approval, owner_approval_signature)
+            for code in check_action_approval(
+                approval,
+                action_intent=validated_intent,
+                cold_root_key=keys_map.get(cold_root_key_id or ""),
+                cold_root_key_id=cold_root_key_id or "",
+                policy_epoch=signer_policy_epoch,
+                execution_domain_digest=validated_ctx["execution_domain_digest"],
+            ):
+                _append_unique(reasons, code)
+            if validated_auth["binding_digest"] != approval.digest:
+                _append_unique(reasons, ReasonCode.EVIDENCE_SIGNATURE_INVALID)
+    elif owner_approval is not None or owner_approval_signature is not None:
+        _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
+
+    # 5b. A breach refund is the other way to admit a fault. No node builds it, so nobody signs it here.
+    if payload_type == "vouch.instruction" and validated_payload is not None:
+        if validated_payload["op"] == "HOLD_REFUND_BREACH":
+            _append_unique(reasons, ReasonCode.ACTION_NOT_IN_MANDATE)
 
     # 6. Digest links (context -> record, intent -> record, authorization -> intent) & field consistency.
     if validated_ctx is not None and computed_payload_digest is not None:
@@ -372,7 +418,7 @@ def _recheck_gated_send_inner(
 
     # 10. Link authorization & signed_context to leaf mandate, and bind leaf to signer_delegate_key_id.
     if leaf_mandate is not None and leaf_digest is not None:
-        if validated_auth is not None and validated_auth["binding_digest"] != leaf_digest:
+        if validated_auth is not None and not by_approval and validated_auth["binding_digest"] != leaf_digest:
             _append_unique(reasons, ReasonCode.EVIDENCE_SIGNATURE_INVALID)
         if validated_ctx is not None:
             if validated_ctx.get("mandate_digest") != leaf_digest:
@@ -412,7 +458,13 @@ def _recheck_gated_send_inner(
         ):
             _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
         else:
-            for asset_id, intent_max in intent_limits.items():
+            if fault is not None:
+                # The intent says what the owner reads, the record what the ledger books.
+                if intent_limits != dict([fault]):
+                    _append_unique(reasons, ReasonCode.PAYLOAD_DIGEST_MISMATCH)
+                if not by_approval and fault[1] > leaf_asset_caps.get(fault[0], 0):
+                    _append_unique(reasons, ReasonCode.APPROVAL_REQUIRED)
+            for asset_id, intent_max in intent_limits.items() if fault is None else ():
                 mandate_cap = leaf_asset_caps.get(asset_id)
                 if mandate_cap is None or intent_max > mandate_cap:
                     _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)

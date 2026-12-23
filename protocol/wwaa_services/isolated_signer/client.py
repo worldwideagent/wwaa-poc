@@ -314,9 +314,10 @@ class IsolatedSignerClient:
         mandate_digests = [
             _mandate_body_digest(sm.body) for sm in evaluation.verified_mandate_chain
         ]
+        approval = evaluation.owner_approval
         evidence: dict[str, Any] = {
             "mandate_chain": mandate_digests,
-            "approval_digest": None,
+            "approval_digest": None if approval is None else approval.digest,
             "policy_head_digest": policy_head_digest,
             "action_intent": dict(evaluation.action_intent),
             "authorization": dict(evaluation.authorization),
@@ -337,6 +338,9 @@ class IsolatedSignerClient:
             "payload_type": evaluation.effect_payload_type,
             "payload": dict(evaluation.effect_payload),
         }
+        if approval is not None:
+            req["owner_approval"] = dict(approval.record)
+            req["owner_approval_signature"] = dict(approval.signature)
         if recheck_ctx is not None:
             req["recheck_context"] = recheck_ctx
         return self.call("delegate", req)

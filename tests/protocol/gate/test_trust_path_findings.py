@@ -838,7 +838,7 @@ def test_a_named_fault_is_signed_only_as_the_draft_says(keyring: GateKeyRing) ->
                 "case_cost": "0",
                 "release_amount": effect.payload["held_amount"],
                 "basis_digest": terms["dispute_policy_digest"],
-                **({} if signed is None else {"fault_authority_id": signed}),
+                **({} if signed is None else {"fault_authority_id": signed, "max_fault_cost": "7"}),
             }
             effect = ProposedEffect("dispute.disposition", validate("dispute.disposition", body), effect.audience)
         snapshot = make_snapshot(

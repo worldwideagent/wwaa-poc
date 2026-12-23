@@ -930,6 +930,8 @@ class HoldDisposeSupplement(Record):
     refused when the payee award is zero. Amounts are integer strings.
     ``fault_bond_account`` is present when the disposition names a fault of the
     payee. It is the bond account of the hold, whose lien pays the restitution.
+    ``max_fault_cost`` comes with it, from the same disposition. The operation is
+    refused if the fault would cost the payee more.
     """
 
     type_id = "ledger.supplement.hold_dispose"
@@ -940,6 +942,7 @@ class HoldDisposeSupplement(Record):
         amount("payee_principal"),
         _acct("payee_account", optional=True),
         _acct("fault_bond_account", optional=True),
+        amount("max_fault_cost", optional=True),
     )
     example = ex(
         type_id,
@@ -950,6 +953,11 @@ class HoldDisposeSupplement(Record):
 
     @staticmethod
     def check(obj: dict[str, Any]) -> None:
+        if ("fault_bond_account" in obj) != ("max_fault_cost" in obj):
+            raise SchemaError(
+                "ledger.supplement.hold_dispose.max_fault_cost",
+                "a fault and its highest cost come together",
+            )
         if parse_amount(obj["payee_principal"]):
             if "payee_account" not in obj:
                 raise SchemaError(

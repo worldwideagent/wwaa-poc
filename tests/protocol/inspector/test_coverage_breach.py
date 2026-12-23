@@ -135,7 +135,8 @@ def breached_book() -> Iterator[BreachedBook]:
         settle("tx-part-first", "hold-part", PRINCIPAL // 2)
         freeze("hold-fault", PRINCIPAL // 2)
         advance(12)
-        dispose("tx-fault-first", "hold-fault", PRINCIPAL // 2, 0, fault_bond_account="bond_free:cover-a")
+        fault = {"fault_bond_account": "bond_free:cover-a", "max_fault_cost": str(PRINCIPAL)}
+        dispose("tx-fault-first", "hold-fault", PRINCIPAL // 2, 0, **fault)
         assert effects["tx-fault-first"]["fault_restitution"] > 0
         freeze("hold-fault", PRINCIPAL // 2, "-again")
         settle("tx-end-paid", "hold-paid", PRINCIPAL)

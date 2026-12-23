@@ -682,17 +682,44 @@ These were decided by the integrator when a merged package or a cross-check rais
         There are no sponsors, no mixed funding and no restricted return account. HLD-010 asks for
         restitution by lot; with one lot it goes to the account that funded the hold.
       - The payee's application has to name the fault in its own reply. A reply that does not name
-        it matches no proposal, and nothing is signed. The application can read the received
-        proposal: the node reports it as `episode.captured`. That event names neither the hold nor
-        the fault, so the application has to open the record. The three reference applications do
-        not offer the field yet.
-      - **Known limit: the owner is not asked about the fault.** A mandate that allows
-        `DISPUTE_SUBMIT` covers the payee's answer with a named fault. The approval page does not
-        say so, the answer of the operation does not mention the fault, and the owner's action limit
-        is compared only with the slice. The restitution comes on top of that limit. With the same
-        mandate the application can already give the whole slice to the payer. While the hold is
-        funded, the restitution is far smaller: at most 4.2 percent of the slice for a hold of a
-        year, and less than 0.09 percent in the story. After that it can take the whole lien.
+        it matches no proposal, and nothing is signed. The node reports the received proposal as
+        `episode.captured`, with the hold, the amount, the fault, its highest cost and the digest
+        that the reply has to name. The three reference applications do not offer the field yet.
+      - **The owner is asked about the fault** [decided by the project's owner and added
+        2026-12-23]. A mandate speaks for the seller's owner only as far as its limit reaches.
+        - A disposition with a fault also carries `max_fault_cost`, the highest amount that the
+          fault can cost the payee: what the lien pays and what stays an open claim. The node
+          takes the worst case over every epoch until the payer's signature expires, and over
+          every epoch in which the undisputed rest of the hold could close before. It is rounded
+          up. It is a bound and not a forecast.
+        - Both parties sign that amount, and the ledger keeps to it. If the fault would cost one
+          unit more at the time of the booking, the ledger refuses the disposition with
+          `BUDGET_EXCEEDED` and books nothing. The parties then need a new proposal.
+        - The payee's node works the amount out itself when the proposal arrives. It refuses a
+          proposal with a lower or a higher amount, so the owner never sees a wrong one. If the
+          undisputed rest closes while the proposal is on its way, or if it arrives more than one
+          epoch late, the payer has to sign a new one.
+        - If the amount fits into what is left of the asset limit in the mandate, the agent admits
+          the fault alone. The node reserves the whole amount and, after the booking, counts the
+          real cost and frees the rest.
+        - Otherwise the operation stops as `NEEDS_APPROVAL`, and the owner's page shows the fault
+          and this amount. The cold root signs `spine.owner_approval` over exactly this intent.
+          The approval counts for one draft, one record, one node and one policy epoch, and ends
+          with the payer's signature. It uses nothing of the limit, also if the limit would be
+          enough by then: one action has one basis. The isolated signer checks the approval again
+          and signs no fault above the limit without it.
+        - While a question about a hold is open, the owner gets no second one about that hold.
+          Otherwise a payer could fill the inbox with one proposal after another.
+        - The approval lifts only the asset limit. The action cap still bounds the slice.
+        - A refusal is final for that disposition. Every later fault on the same hold then goes to
+          the owner, even one that the limit would cover, and also after a new mandate or a new
+          policy epoch. Otherwise a slightly smaller amount would get past the refusal.
+        - The payer signs the same record and is charged nothing.
+        - The signer sees no budget. It holds an agent to the limit of the mandate, and the node
+          alone knows how much of it is used.
+        - An amount remains reserved until there is a final result. No clock frees it, also not when
+          the ledger is gone for good. The owner's inbox lists every such amount with the epoch
+          since which it is open. It reads the list from the owner's node and needs no ledger.
       - **Known limit: only the payee's own signature establishes the fault, with or without a
         dispute.** Appendix BD (p.649) also speaks of an adjudication, and the breach refund above
         would accept a decision record that names the hold. But no operation of this ledger writes

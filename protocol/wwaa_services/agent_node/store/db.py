@@ -1150,7 +1150,9 @@ class NodeStore:
                     "INSERT INTO budget_reservations("
                     "reservation_id, budget_authority_id, asset_id, operation_id, amount, fee_amount, term_cid, active) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, 1) "
-                    "ON CONFLICT(reservation_id) DO UPDATE SET active = 1, term_cid = excluded.term_cid",
+                    "ON CONFLICT(reservation_id) DO UPDATE SET budget_authority_id = excluded.budget_authority_id, "
+                    "asset_id = excluded.asset_id, operation_id = excluded.operation_id, amount = excluded.amount, "
+                    "fee_amount = excluded.fee_amount, term_cid = excluded.term_cid, active = 1",
                     (
                         res_id,
                         res.key.budget_authority_id,

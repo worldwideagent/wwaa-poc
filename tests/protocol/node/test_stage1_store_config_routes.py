@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from wwaa_core.broker.budget import BudgetKey, BudgetLedger, BudgetReservation, reserve
+from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_services.agent_node import (
     AgentNodeConfig,
     BindEndpoint,
@@ -102,6 +104,23 @@ def test_stage1_app_token_generated_mode_0440_and_persisted(tmp_path: Path) -> N
     # Second call reads the same token without rotating it.
     second = ensure_app_token(cfg)
     assert second == first
+
+
+def test_a_reservation_made_again_is_stored_as_it_is_now(tmp_path: Path) -> None:
+    """The same id can come back with another mandate or amount. The store must not bring back the old one."""
+    store = NodeStore(tmp_path / "node.sqlite3")
+    try:
+        for authority, amount in (("budget-old", 5), ("budget-new", 7)):
+            key = BudgetKey(principal_id="alex", budget_authority_id=authority, asset_id=FIXTURE_ASSET_ID)
+            made = BudgetReservation(
+                reservation_id="res:op", key=key, operation_id="op", amount=amount, fee_amount=1, term_cid=None
+            )
+            store.save_budget_ledger(reserve(BudgetLedger.empty(), made, 10))
+            assert store.load_budget_ledger("alex").reservations == (("res:op", made),)
+            store.save_budget_ledger(BudgetLedger.empty())
+            assert store.load_budget_ledger("alex").reservations == ()
+    finally:
+        store.close()
 
 
 def test_stage1_store_append_only_triggers(tmp_path: Path) -> None:

@@ -31,15 +31,17 @@ from wwaa_core.broker import (
     GateEvaluation,
     GateSnapshot,
     PinnedTermsEntry,
+    admitted_fault_cost,
 )
 from wwaa_core.broker import evaluate as gate_evaluate
 from wwaa_core.broker import reserve as budget_reserve
 from wwaa_core.broker.budget import BudgetError, BudgetLedger
+from wwaa_core.broker.budget import confirm as budget_confirm
 from wwaa_core.broker.budget import release as budget_release
 from wwaa_core.broker.effects import ProposedEffect
-from wwaa_core.canonical import dumps, format_index, parse_amount
+from wwaa_core.canonical import dumps, format_index, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, HASH_SUITE, digest, digest_text, tag_for
-from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
+from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
 from wwaa_core.mandates.models import AccountStateSnapshot, SignedMandate
 from wwaa_core.mandates.verify import asset_limits_map, verify_mandate_chain
 from wwaa_core.types import SchemaError, record_digest, validate
@@ -531,6 +533,7 @@ class GateRunner:
         pinned_entry: PinnedTermsEntry | None,
         all_in_total: str | None,
         ledger_epoch: int,
+        signed_until: int,
     ) -> tuple[ProposedEffect | None, str]:
         """Build the exact outbound wire effect BEFORE gate evaluation (Ruling 14 / Findings 2, 19)."""
         kind = body.action_kind
@@ -668,7 +671,7 @@ class GateRunner:
         if kind is ActionKind.DISPUTE_SUBMIT:
             if pinned_entry is None:
                 return None, "ledger"
-            return disputes.prepare(self._engine, body, pinned_entry.terms, ledger_epoch)
+            return disputes.prepare(self._engine, body, pinned_entry.terms, ledger_epoch, signed_until)
 
         if kind is ActionKind.OBSERVE:
             if term_cid is None:
@@ -852,12 +855,32 @@ class GateRunner:
             resolved_effect: ProposedEffect | None = proposed_effect
             target_kind = "border_spine" if proposed_effect.payload_type == "access.release" else "border_consultations"
         else:
+            signed_until = parse_index(body.expires_at)
+            if mandate_chain:
+                signed_until = min(signed_until, parse_index(mandate_chain[-1].body["expires_at"]))
             resolved_effect, target_kind = self._build_proposed_effect(
                 body=body,
                 pinned_entry=pinned_entry,
                 all_in_total=all_in_total_str,
                 ledger_epoch=ledger_epoch,
+                signed_until=signed_until,
             )
+
+        # Whoever admits a fault of its own needs the owner's word once the cost passes the limit.
+        owner_word: dict[str, Any] = {}
+        if (
+            resolved_effect is not None
+            and account_state is not None
+            and admitted_fault_cost(
+                resolved_effect.payload_type, resolved_effect.payload, self._engine.account_id
+            ) is not None
+        ):
+            owner_word = self._engine.approvals.owner_word_on_fault(
+                resolved_effect.payload, operation_id=op_id
+            )
+            prior = disputes.received(self._engine, dict(resolved_effect.payload))
+            if prior is not None:
+                owner_word["counterparty_expires_at"] = int(prior["ctx"]["validity_and_fence"]["expires_at"])
 
         snapshot = GateSnapshot(
             account_state=account_state,
@@ -872,6 +895,7 @@ class GateRunner:
             endpoint_binding=self._engine.node_id,
             node_writer_fence=self._engine.store.get_meta("writer_fence"),
             ledger_issuer=self._engine.genesis.ledger_issuer(),
+            **owner_word,
         )
         gate_eval = gate_evaluate(wire_draft, snapshot, proposed_effect=resolved_effect)
         return gate_eval, op_id, ledger_epoch, mandate_chain, target_kind, account_state
@@ -985,6 +1009,26 @@ class GateRunner:
             self._engine.store.save_budget_ledger(updated)
         except BudgetError:
             pass
+
+    def _settle_fault_reservation(self, op: dict[str, Any], fault_cost: str | None) -> None:
+        """The ledger has booked an admitted fault: what it did cost is spent, the rest is free again.
+
+        An answer without a cost counts the whole reservation as spent. A second
+        call changes nothing, because a reservation is confirmed only once.
+        """
+        info = op.get("budget_reservation")
+        if op["action_kind"] != ActionKind.DISPUTE_SUBMIT.value or not info:
+            return
+        with self._engine.store.write_tx():
+            try:
+                self._engine.store.save_budget_ledger(budget_confirm(
+                    self._engine.store.load_budget_ledger(self._engine.account_id),
+                    str(info["reservation_id"]),
+                    settled_amount=None if fault_cost is None else parse_amount(fault_cost),
+                ))
+            except BudgetError:
+                pass
+        op["exposure"] = []
 
     def _draft_response_from_op(self, op: dict[str, Any]) -> DraftDecisionResponse:
         return DraftDecisionResponse(
@@ -1102,17 +1146,19 @@ class GateRunner:
         # DENY or INDETERMINATE: stop immediately; NEVER contact the isolated signer!
         if gate_eval.decision is not Decision.ALLOW:
             if resuming_reserved and existing_op is not None:
-                # Preserve existing RESERVED row if status became temporarily unavailable.
-                resp = self._draft_response_from_op(existing_op)
-                return resp
-            if gate_eval.decision is Decision.DENY:
-                op_state = apply_event(op_state, OpEvent.DENY)
-                self._engine.store.append_operation_history(
+                if gate_eval.decision is not Decision.DENY and gate_eval.approval_intent is None:
+                    # Preserve existing RESERVED row if status became temporarily unavailable.
+                    resp = self._draft_response_from_op(existing_op)
+                    return resp
+                op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
+            handoff = None
+            if gate_eval.approval_intent is not None:
+                assert account_state is not None
+                handoff = self._engine.approvals.ask_about_fault(
+                    gate_eval,
                     operation_id=op_id,
-                    from_stage=Stage.DRAFT.value,
-                    to_stage=op_state.stage.value,
-                    event_name=OpEvent.DENY.value,
-                    epoch=ledger_epoch,
+                    policy_epoch=account_state.policy_state["policy_epoch"],
+                    ledger_epoch=ledger_epoch,
                 )
             op_record = {
                 "operation_id": op_id,
@@ -1127,7 +1173,7 @@ class GateRunner:
                 "term_cid": term_cid,
                 "exposure": [],
                 "receipts": [],
-                "approval": None,
+                "approval": None if handoff is None else handoff.model_dump(mode="json"),
                 "signer_invoked": False,
                 "reconciled": False,
                 "bom_revision_digest": None,
@@ -1137,7 +1183,14 @@ class GateRunner:
                 "target_endpoint": None,
                 "recorded_epoch": ledger_epoch,
             }
-            self._engine.store.save_operation(op_record)
+            with self._engine.store.write_tx():
+                if gate_eval.decision is Decision.DENY:
+                    op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+                    op_record["stage"] = op_state.stage.value
+                if resuming_reserved and existing_op is not None:
+                    # Nothing was signed, so nothing can be on its way: the reservation ends here.
+                    self._release_budget_reservation(existing_op["budget_reservation"])
+                self._engine.store.save_operation(op_record)
             self._engine.store.append_flow_log(
                 operation_id=op_id,
                 proposal_id=body.proposal_id,
@@ -1161,7 +1214,7 @@ class GateRunner:
                 stage=op_state.stage,
                 action_intent_digest=intent_digest,
                 term_cid=term_cid,
-                approval=None,
+                approval=handoff,
                 signer_invoked=False,
                 bom_revision_digest=None,
                 next_poll_ms=500 if gate_eval.decision is Decision.INDETERMINATE else None,
@@ -1247,62 +1300,80 @@ class GateRunner:
             return resp
 
         # Written down BEFORE signing (Ruling 15 / Finding #14): persist RESERVED + budget reservation first!
-        if resuming_reserved and existing_op is not None:
+        reservation_record: dict[str, Any] | None = None
+        exposure: list[dict[str, Any]] = []
+        res = gate_eval.budget_reservation
+        if res is not None:
+            reservation_record = {
+                "reservation_id": res.reservation_id,
+                "budget_authority_id": res.key.budget_authority_id,
+                "asset_id": res.key.asset_id,
+                "amount": str(res.amount),
+                "fee_amount": str(res.fee_amount),
+                "term_cid": res.term_cid,
+            }
+            exposure = [
+                {
+                    "asset_id": res.key.asset_id,
+                    "exponent": FIXTURE_ASSET_EXPONENT,
+                    "amount": str(res.amount),
+                }
+            ]
+        if (
+            resuming_reserved and existing_op is not None
+            and existing_op["decision"] == Decision.ALLOW.value
+            and existing_op["budget_reservation"] == reservation_record
+        ):
             op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
-            exposure = list(existing_op["exposure"])
-            reservation_record = existing_op["budget_reservation"]
             op_record = dict(existing_op)
         else:
-            op_state = self._advance(op_state, OpEvent.QUALIFY, ledger_epoch)
-            op_state = self._advance(op_state, OpEvent.RESERVE, ledger_epoch)
-            exposure = []
-            reservation_record = None
-            if gate_eval.budget_reservation is not None:
-                res = gate_eval.budget_reservation
-                limits = asset_limits_map(leaf_mandate["per_asset_limits"]) or {}
-                cap = limits[res.key.asset_id]
-                budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
-                updated_budget = budget_reserve(budget_ledger, res, cap)
-                self._engine.store.save_budget_ledger(updated_budget)
-                reservation_record = {
-                    "reservation_id": res.reservation_id,
-                    "budget_authority_id": res.key.budget_authority_id,
-                    "asset_id": res.key.asset_id,
-                    "amount": str(res.amount),
-                    "fee_amount": str(res.fee_amount),
-                    "term_cid": res.term_cid,
-                }
-                exposure = [
-                    {
-                        "asset_id": res.key.asset_id,
-                        "exponent": FIXTURE_ASSET_EXPONENT,
-                        "amount": str(res.amount),
+            try:
+                # One transaction: a crash leaves the reservation and the operation, or neither.
+                with self._engine.store.write_tx():
+                    if resuming_reserved and existing_op is not None:
+                        # The basis has changed since the crash, for example by a new mandate.
+                        op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
+                        self._release_budget_reservation(existing_op["budget_reservation"])
+                    else:
+                        op_state = self._advance(op_state, OpEvent.QUALIFY, ledger_epoch)
+                        op_state = self._advance(op_state, OpEvent.RESERVE, ledger_epoch)
+                    handoff = self._engine.approvals.approval_in_use(gate_eval, operation_id=op_id)
+                    if res is not None:
+                        limits = asset_limits_map(leaf_mandate["per_asset_limits"]) or {}
+                        cap = limits[res.key.asset_id]
+                        budget_ledger = self._engine.store.load_budget_ledger(self._engine.account_id)
+                        updated_budget = budget_reserve(budget_ledger, res, cap)
+                        self._engine.store.save_budget_ledger(updated_budget)
+                    op_record = {
+                        "operation_id": op_id,
+                        "original_operation_id": op_id,
+                        "proposal_id": body.proposal_id,
+                        "action_kind": body.action_kind.value,
+                        "decision": Decision.ALLOW.value,
+                        "sub_state": None,
+                        "reason_codes": [],
+                        "stage": Stage.RESERVED.value,
+                        "action_intent_digest": intent_digest,
+                        "term_cid": term_cid,
+                        "exposure": exposure,
+                        "receipts": [],
+                        "approval": None if handoff is None else handoff.model_dump(mode="json"),
+                        "signer_invoked": False,
+                        "reconciled": False,
+                        "bom_revision_digest": None,
+                        "budget_reservation": reservation_record,
+                        "dispatched_envelope": None,
+                        "target_kind": target_kind,
+                        "target_endpoint": body.recipient_authority_id,
+                        "recorded_epoch": ledger_epoch,
                     }
-                ]
-            op_record = {
-                "operation_id": op_id,
-                "original_operation_id": op_id,
-                "proposal_id": body.proposal_id,
-                "action_kind": body.action_kind.value,
-                "decision": Decision.ALLOW.value,
-                "sub_state": None,
-                "reason_codes": [],
-                "stage": Stage.RESERVED.value,
-                "action_intent_digest": intent_digest,
-                "term_cid": term_cid,
-                "exposure": exposure,
-                "receipts": [],
-                "approval": None,
-                "signer_invoked": False,
-                "reconciled": False,
-                "bom_revision_digest": None,
-                "budget_reservation": reservation_record,
-                "dispatched_envelope": None,
-                "target_kind": target_kind,
-                "target_endpoint": body.recipient_authority_id,
-                "recorded_epoch": ledger_epoch,
-            }
-            self._engine.store.save_operation(op_record)
+                    self._engine.store.save_operation(op_record)
+            except (BudgetError, DecisionError):
+                # Something else has used the limit since the gate looked. Let the gate look again.
+                stored = self._engine.store.get_operation(op_id)
+                if stored is not None and stored["stage"] != Stage.DRAFT.value:
+                    raise
+                return self.submit_draft(caller, body, idempotency_key=idempotency_key)
 
         # Call the isolated delegate signer ONCE with the exact unchanged GateEvaluation (Ruling 14).
         sign_res = self._engine.signer.sign_gated_send(
@@ -1312,18 +1383,20 @@ class GateRunner:
         )
         if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
             self._engine.store.increment_counter("signer_refuse_count")
-            # Release the budget reservation ONCE on signer refusal (Finding #15).
-            self._release_budget_reservation(reservation_record)
             fail_code = sign_res.code or ReasonCode.VERIFICATION_UNAVAILABLE
-            op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
-            self._record_and_return_signer_refusal(
-                op_id=op_id,
-                body=body,
-                fail_code=fail_code,
-                stage=op_state.stage,
-                intent_digest=intent_digest,
-                ledger_epoch=ledger_epoch,
-            )
+            # Release the budget reservation ONCE on signer refusal (Finding #15), and with it the
+            # operation: a resumed operation would otherwise go ahead without a reservation.
+            with self._engine.store.write_tx():
+                self._release_budget_reservation(reservation_record)
+                op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+                self._record_and_return_signer_refusal(
+                    op_id=op_id,
+                    body=body,
+                    fail_code=fail_code,
+                    stage=op_state.stage,
+                    intent_digest=intent_digest,
+                    ledger_epoch=ledger_epoch,
+                )
             resp = DraftDecisionResponse(
                 operation_id=op_id,
                 original_operation_id=op_id,
@@ -1486,6 +1559,7 @@ class GateRunner:
                 op_state = self._advance(op_state, OpEvent.CONFIRM, ledger_epoch)
                 next_stage = op_state.stage
                 receipts = self._extract_ledger_receipts(dispatch_result)
+                self._settle_fault_reservation(op_record, dispatch_result.fault_cost)
                 if body.action_kind is ActionKind.PAY_HOLD and term_cid is not None:
                     self._record_payer_holds_for_terms(
                         term_cid=term_cid,
@@ -1509,7 +1583,6 @@ class GateRunner:
                     if getattr(dispatch_result, "reason_codes", None)
                     else [ReasonCode.EFFECT_UNKNOWN]
                 )
-                self._release_budget_reservation(reservation_record)
                 op_record["budget_reservation"] = None
                 op_record["exposure"] = []
             else:
@@ -1543,7 +1616,10 @@ class GateRunner:
         op_record["stage"] = next_stage.value
         op_record["receipts"] = receipts
         op_record["bom_revision_digest"] = bom_digest
-        self._engine.store.save_operation(op_record)
+        with self._engine.store.write_tx():
+            if final_decision is Decision.DENY:
+                self._release_budget_reservation(reservation_record)
+            self._engine.store.save_operation(op_record)
         self._engine.store.append_flow_log(
             operation_id=op_id,
             proposal_id=body.proposal_id,
@@ -1647,10 +1723,12 @@ class GateRunner:
         *,
         receipt_dict: dict[str, Any] | None,
         checkpoint_seq: str | None,
+        fault_cost: str | None,
         ledger_epoch: int,
         from_stage: Stage = Stage.UNKNOWN,
     ) -> None:
         op_id = op["operation_id"]
+        self._settle_fault_reservation(op, fault_cost)
         op["stage"] = Stage.CONFIRMED.value
         op["decision"] = Decision.ALLOW.value
         op["sub_state"] = None
@@ -1705,7 +1783,7 @@ class GateRunner:
     ) -> None:
         op_id = op["operation_id"]
         op_state = apply_event(Operation(operation_id=op_id, stage=from_stage), OpEvent.DENY)
-        self._release_budget_reservation(op.get("budget_reservation"))
+        released = op.get("budget_reservation")
         op["stage"] = op_state.stage.value
         op["decision"] = Decision.DENY.value
         op["sub_state"] = None
@@ -1713,14 +1791,16 @@ class GateRunner:
         op["reconciled"] = True
         op["budget_reservation"] = None
         op["exposure"] = []
-        self._engine.store.append_operation_history(
-            operation_id=op_id,
-            from_stage=from_stage.value,
-            to_stage=op_state.stage.value,
-            event_name=OpEvent.DENY.value,
-            epoch=ledger_epoch,
-        )
-        self._engine.store.save_operation(op)
+        with self._engine.store.write_tx():
+            self._release_budget_reservation(released)
+            self._engine.store.append_operation_history(
+                operation_id=op_id,
+                from_stage=from_stage.value,
+                to_stage=op_state.stage.value,
+                event_name=OpEvent.DENY.value,
+                epoch=ledger_epoch,
+            )
+            self._engine.store.save_operation(op)
         self._emit_reconciled_operation_event(op)
 
     def reconcile_operation(
@@ -1885,6 +1965,7 @@ class GateRunner:
                 op,
                 receipt_dict=answer.receipt,
                 checkpoint_seq=answer.checkpoint_seq,
+                fault_cost=answer.fault_cost,
                 ledger_epoch=ledger_epoch,
                 from_stage=attempt.stage,
             )
@@ -1921,7 +2002,11 @@ class GateRunner:
             if status.status == "FINAL":
                 return LookupAnswer(
                     verdict=LookupVerdict.FINAL,
-                    record={"receipt": status.receipt, "checkpoint_seq": status.checkpoint_seq},
+                    record={
+                        "receipt": status.receipt,
+                        "checkpoint_seq": status.checkpoint_seq,
+                        "fault_cost": status.fault_cost,
+                    },
                 )
             if status.status == "REJECTED":
                 return LookupAnswer(
@@ -1937,6 +2022,7 @@ class GateRunner:
                 op,
                 receipt_dict=found.effect.get("receipt"),
                 checkpoint_seq=found.effect.get("checkpoint_seq"),
+                fault_cost=found.effect.get("fault_cost"),
                 ledger_epoch=ledger_epoch,
             )
         elif found.outcome is ReconcileOutcome.DENIED:

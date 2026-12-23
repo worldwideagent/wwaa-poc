@@ -203,6 +203,18 @@ class PromotionView:
 
 
 @dataclass(frozen=True, slots=True)
+class FaultView:
+    """The fault that an owner admits by approving, read from the disposition that the intent binds."""
+
+    hold_id: str
+    case_id: str
+    claimant: str
+    disputed_amount: str
+    returned_amount: str
+    highest_cost: str
+
+
+@dataclass(frozen=True, slots=True)
 class VerifiedApprovalCard:
     """Validated approval card built strictly from verified canonical node bytes."""
 
@@ -242,6 +254,7 @@ class VerifiedApprovalCard:
     data_scope: tuple[str, ...]
     policy_transition: PolicyTransitionView | None
     promotion: PromotionView | None
+    fault: FaultView | None = None
     non_ascii_warning: bool = False
 
     @property
@@ -254,8 +267,8 @@ class VerifiedApprovalCard:
         """Digest of the exact record passed to the cold device for signing.
 
         Equals ``canonical_payload_digest`` for ``MANDATE_ISSUE``, ``EPOCH_BUMP``,
-        ``CLIENT_REBIND``, ``PROMOTION_APPROVAL``, and digest-only ``ACTION_APPROVAL``;
-        for ``action_intent``-backed ``ACTION_APPROVAL`` it is the digest of the
+        ``CLIENT_REBIND`` and ``PROMOTION_APPROVAL``; for ``ACTION_APPROVAL``, whose
+        payload is the ``action_intent`` itself, it is the digest of the
         wrapping ``spine.owner_approval`` record.
         """
         if (
@@ -302,14 +315,13 @@ def _resolve_payload_type(kind: str, parsed: Mapping[str, Any]) -> str:
             )
         return "spine.owner_approval"
     if kind == "ACTION_APPROVAL":
-        if schema == "wwaa-poc/spine.owner_approval/1":
-            return "spine.owner_approval"
-        if schema == "wwaa-poc/action_intent/1":
-            return "action_intent"
-        raise CardVerificationError(
-            f"ACTION_APPROVAL requires spine.owner_approval or action_intent, got {schema!r}",
-            reason_code=ReasonCode.UNTYPED_PROPOSAL,
-        )
+        # A bare digest would tell the owner nothing about what the signature allows.
+        if schema != "wwaa-poc/action_intent/1":
+            raise CardVerificationError(
+                f"ACTION_APPROVAL requires the action_intent itself, got {schema!r}",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+        return "action_intent"
     raise CardVerificationError(
         f"unsupported approval kind {kind!r}",
         reason_code=ReasonCode.UNTYPED_PROPOSAL,
@@ -487,6 +499,69 @@ def _verify_policy_card(
                 "policy_card rebind fields do not match canonical client.rebind bytes",
                 reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
+
+
+def _verify_fault(intent: Mapping[str, Any], disposition: Mapping[str, Any] | None) -> FaultView | None:
+    """Check the disposition that an intent binds, and return the fault that signing it admits.
+
+    The page may show only what the signature covers. The intent names the digest of the
+    disposition, so the node must supply the record itself, and its highest cost must be
+    the one amount that the intent allows.
+    """
+    if intent.get("effect_payload_type") != "dispute.disposition":
+        if disposition is not None:
+            raise CardVerificationError(
+                "action_card carries a disposition that the action_intent does not bind",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+        return None
+    if disposition is None:
+        raise CardVerificationError(
+            "the action_intent binds a disposition, and the node did not supply it",
+            reason_code=ReasonCode.UNTYPED_PROPOSAL,
+        )
+    try:
+        record = validate("dispute.disposition", dict(disposition))
+    except (SchemaError, CanonicalError, ValueError, TypeError) as exc:
+        raise CardVerificationError(
+            f"the supplied disposition is not valid: {exc}", reason_code=ReasonCode.UNTYPED_PROPOSAL
+        ) from exc
+    if digest_text(record_digest("dispute.disposition", record)) != intent["effect_payload_digest"]:
+        raise CardVerificationError(
+            "the supplied disposition is not the one that the action_intent binds",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        )
+    if (
+        record.get("fault_authority_id") != intent["principal_id"]
+        or record["respondent_authority_id"] != intent["principal_id"]
+        or record["claimant_authority_id"] != intent["recipient_authority_id"]
+        or record["term_cid"] != intent["term_cid"]
+    ):
+        raise CardVerificationError(
+            "the disposition does not name a fault of this owner towards this party under these terms",
+            reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+        )
+    if record["awards"] or record["case_cost"] != "0" or record["release_amount"] != record["held_amount"]:
+        raise CardVerificationError(
+            "the page can show only a fault that returns the whole disputed amount",
+            reason_code=ReasonCode.UNTYPED_PROPOSAL,
+        )
+    if intent["all_in_asset_limits"] != [
+        {"asset_id": record["asset_id"], "max_amount": record["max_fault_cost"]}
+    ]:
+        raise CardVerificationError(
+            "the highest cost in the disposition is not the amount in the action_intent",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        )
+    exponent = _lookup_exponent(record["asset_id"], {record["asset_id"]: int(record["exponent"])})
+    return FaultView(
+        hold_id=record["hold_id"],
+        case_id=record["case_id"],
+        claimant=record["claimant_authority_id"],
+        disputed_amount=format_exact_amount(record["held_amount"], exponent),
+        returned_amount=format_exact_amount(record["release_amount"], exponent),
+        highest_cost=format_exact_amount(record["max_fault_cost"], exponent),
+    )
 
 
 def _verify_owner_approval_payload(
@@ -741,6 +816,7 @@ def verify_and_build_card(
     data_scope: tuple[str, ...] = ()
     policy_transition: PolicyTransitionView | None = None
     promotion: PromotionView | None = None
+    fault: FaultView | None = None
 
     if resp.kind == "MANDATE_ISSUE":
         _verify_mandate_card(resp, validated_payload)
@@ -904,68 +980,58 @@ def verify_and_build_card(
         )
 
     elif resp.kind == "ACTION_APPROVAL":
-        if record_type == "action_intent":
-            if validated_payload["principal_id"] != resp.account_id:
+        if validated_payload["principal_id"] != resp.account_id:
+            raise CardVerificationError(
+                "action_intent principal_id does not match response account_id",
+                reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+        if validated_payload["expires_at"] != resp.expires_at:
+            raise CardVerificationError(
+                "action_intent expires_at does not match response expires_at",
+                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+            )
+        if validated_payload["endpoint_binding"] != resp.node_id:
+            raise CardVerificationError(
+                "action_intent endpoint_binding does not match response node_id",
+                reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+        ac = resp.action_card
+        if ac is not None:
+            if (
+                ac.action_kind.value != validated_payload["action_kind"]
+                or ac.recipient_authority_id != validated_payload["recipient_authority_id"]
+                or ac.term_cid != validated_payload["term_cid"]
+                or ac.expires_at != validated_payload["expires_at"]
+            ):
                 raise CardVerificationError(
-                    "action_intent principal_id does not match response account_id",
-                    reason_code=ReasonCode.PRINCIPAL_MISMATCH,
-                )
-            if validated_payload["expires_at"] != resp.expires_at:
-                raise CardVerificationError(
-                    "action_intent expires_at does not match response expires_at",
+                    "action_card summary does not match canonical action_intent bytes",
                     reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 )
-            ac = resp.action_card
-            if ac is not None:
-                if (
-                    ac.action_kind.value != validated_payload["action_kind"]
-                    or ac.recipient_authority_id != validated_payload["recipient_authority_id"]
-                    or ac.term_cid != validated_payload["term_cid"]
-                    or ac.expires_at != validated_payload["expires_at"]
-                ):
-                    raise CardVerificationError(
-                        "action_card summary does not match canonical action_intent bytes",
-                        reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    )
-            actions_granted = [str(validated_payload["action_kind"])]
-            denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
-            delegate_id = str(validated_payload["delegate_id"])
-            recipient_rules = (str(validated_payload["recipient_authority_id"]),)
-            purpose_rules = (str(validated_payload["purpose"]),)
-            term_cid = validated_payload["term_cid"]
-            amounts.extend(
-                _cross_check_limits(
-                    validated_payload["all_in_asset_limits"],
-                    ac.all_in_asset_limits if ac else None,
-                    "All-in limit",
-                )
+        actions_granted = [str(validated_payload["action_kind"])]
+        denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
+        delegate_id = str(validated_payload["delegate_id"])
+        recipient_rules = (str(validated_payload["recipient_authority_id"]),)
+        purpose_rules = (str(validated_payload["purpose"]),)
+        term_cid = validated_payload["term_cid"]
+        fault = _verify_fault(validated_payload, None if ac is None else ac.disposition)
+        amounts.extend(
+            _cross_check_limits(
+                validated_payload["all_in_asset_limits"],
+                ac.all_in_asset_limits if ac else None,
+                "All-in limit" if fault is None else "Highest cost of this fault (not the expected cost)",
             )
-            signed_record = validate(
-                "spine.owner_approval",
-                {
-                    "schema": "wwaa-poc/spine.owner_approval/1",
-                    "kind": "ACTION_APPROVAL",
-                    "subject_digest": computed_digest,
-                    "account_id": resp.account_id,
-                    "node_id": resp.node_id,
-                    "expires_at": resp.expires_at,
-                },
-            )
-        else:
-            if resp.action_card is not None:
-                raise CardVerificationError(
-                    "digest-only ACTION_APPROVAL cannot carry an unbound action_card summary; "
-                    "supply verified canonical action_intent bytes",
-                    reason_code=ReasonCode.UNTYPED_PROPOSAL,
-                )
-            actions_granted = []
-            key_fps.append(
-                KeyFingerprintView(
-                    role="Action subject digest",
-                    full_digest=validated_payload["subject_digest"],
-                    fingerprint=format_fingerprint(validated_payload["subject_digest"]),
-                )
-            )
+        )
+        signed_record = validate(
+            "spine.owner_approval",
+            {
+                "schema": "wwaa-poc/spine.owner_approval/1",
+                "kind": "ACTION_APPROVAL",
+                "subject_digest": computed_digest,
+                "account_id": resp.account_id,
+                "node_id": resp.node_id,
+                "expires_at": resp.expires_at,
+            },
+        )
 
     expires_epoch_int = parse_index(resp.expires_at)
     clock_unavailable = current_epoch is CLOCK_UNAVAILABLE
@@ -996,7 +1062,7 @@ def verify_and_build_card(
     return VerifiedApprovalCard(
         approval_request_digest=resp.approval_request_digest,
         kind=resp.kind,
-        kind_title=KIND_TITLES[resp.kind],
+        kind_title=KIND_TITLES[resp.kind] if fault is None else "Admit a Fault",
         account_id=resp.account_id,
         owner_petname=owner_petname,
         node_id=resp.node_id,
@@ -1030,6 +1096,7 @@ def verify_and_build_card(
         data_scope=data_scope,
         policy_transition=policy_transition,
         promotion=promotion,
+        fault=fault,
         non_ascii_warning=non_ascii_warning,
     )
 
@@ -1041,6 +1108,7 @@ __all__ = [
     "KIND_TITLES",
     "AmountView",
     "CardVerificationError",
+    "FaultView",
     "KeyFingerprintView",
     "PolicyTransitionView",
     "PromotionView",

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from wwaa_core.canonical import parse_amount
+from wwaa_core.errors import ReasonCode
 from wwaa_core.types import SchemaError
 from wwaa_ledger.journal import Journal, JournalError
 
@@ -27,6 +28,8 @@ def _credits(result: Any, account: str) -> int:
 def _dispose(script: Script, frozen: int, payer: int, payee: int, **supplement: str) -> Any:
     if payee:
         supplement["payee_account"] = "spendable:payee"
+    if "fault_bond_account" in supplement:
+        supplement.setdefault("max_fault_cost", str(10**15))
     result = script.apply(
         "HOLD_DISPOSE",
         {
@@ -182,6 +185,26 @@ def test_a_fault_named_after_the_limit_restores_the_loss_from_before_it(journal:
     locked = golden["act1"]["secondary"]["locked"]  # The same hold as in the story.
     assert budget is not None and budget.in_flight == 0
     assert budget.spent == locked - figures["payer_returned_at_limit"] - figures["payer_amount"]
+
+
+@pytest.mark.parametrize("name", ["whole_to_payer", "shared", "late_lien_below_shortfall", "before_remainder"])
+def test_a_fault_never_costs_more_than_both_parties_signed(journal: Journal, golden: dict, name: str) -> None:
+    """The cost is the lien's payment and the claim that stays open. One unit too low, and nothing moves."""
+    figures = golden["rule_checks"]["proven_fault"][name]
+    part = "slice" in figures
+    frozen = figures["slice"] if part else figures["principal"]
+    script = _open_with_slice(journal, {**figures, "slice": frozen})
+    script.advance(figures["slice_epoch"] if part else figures["epoch"])
+    awards = (frozen, 0) if part else (figures["payer_award"], figures["payee_award"])
+    cost = figures["paid_by_lien"] + figures.get("payer_open", 0)
+    assert cost > 0
+    before = (journal.hold("h"), journal.accounts())
+    with pytest.raises(JournalError, match="only .* was signed") as refused:
+        _dispose(script, frozen, *awards, fault_bond_account=BOND, max_fault_cost=str(cost - 1))
+    assert refused.value.reason is ReasonCode.BUDGET_EXCEEDED
+    assert (journal.hold("h"), journal.accounts()) == before
+    closed = _dispose(script, frozen, *awards, fault_bond_account=BOND, max_fault_cost=str(cost))
+    assert closed.effects["fault_cost"] == cost
 
 
 def test_only_the_bond_of_this_hold_can_be_named(journal: Journal, golden: dict) -> None:

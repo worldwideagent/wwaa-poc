@@ -194,6 +194,7 @@ def create_app(
                 "unreached_nodes": state.unreached_nodes,
                 "inbox_unavailable": state.unavailable,
                 "status_notice": state.status_notice,
+                "open_amounts": state.open_amounts,
             },
             status_code=503 if state.unavailable else 200,
         )

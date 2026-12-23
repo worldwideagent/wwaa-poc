@@ -530,6 +530,19 @@
             "title": "Frozen Slices",
             "type": "array"
           },
+          "funded_epoch": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last epoch for which the hold is funded: limit plus claim window.",
+            "title": "Funded Epoch"
+          },
           "hold_account": {
             "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
             "title": "Hold Account",
@@ -539,6 +552,19 @@
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Hold Id",
             "type": "string"
+          },
+          "limit_epoch": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The epoch at which the default of the terms closes the undisputed part.",
+            "title": "Limit Epoch"
           },
           "live_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
@@ -577,6 +603,19 @@
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Ref Epoch",
             "type": "string"
+          },
+          "reference_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a full refund restores: the backing of the open principal without the decay.",
+            "title": "Reference Amount"
           },
           "state": {
             "enum": [
@@ -748,6 +787,19 @@
             ],
             "title": "Checkpoint Seq"
           },
+          "fault_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a disposition that names the payee's fault has cost the payee: what its lien paid and what is still open as a claim. Null for every other operation.",
+            "title": "Fault Cost"
+          },
           "inclusion_proof": {
             "anyOf": [
               {
@@ -885,6 +937,19 @@
               }
             ],
             "title": "Checkpoint Seq"
+          },
+          "fault_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As in the answer to the operation: what an admitted fault has cost the payee.",
+            "title": "Fault Cost"
           },
           "inclusion_proof": {
             "anyOf": [

@@ -2163,6 +2163,7 @@ def _plan_dispute_disposition(
         supp_raw["payee_account"] = f"spendable:{pinned.payee_id}"
     if "fault_authority_id" in payload:
         supp_raw["fault_bond_account"] = hold_row.bond_account
+        supp_raw["max_fault_cost"] = payload["max_fault_cost"]
     supp = validate("ledger.supplement.hold_dispose", supp_raw)
     p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_DISPOSE], disp_payload))
     # Ruling 20 (S6/S15): derive bilateral disposition tx_id and idem_key strictly in op:

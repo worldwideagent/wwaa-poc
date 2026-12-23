@@ -655,6 +655,11 @@ class DisputeDisposition(Record):
     ``fault_authority_id`` records that both sides accept a breach by the named
     party (HLD-010). The ledger accepts only the payee of the hold there. Without
     the field the disposition says nothing about a fault.
+
+    ``max_fault_cost`` is present exactly when a fault is named. It is the most
+    that the fault can cost the named party: what its lien pays and what then
+    remains an open claim against it. The owner of that party reads this amount.
+    The ledger refuses a disposition that would cost more.
     """
 
     type_id = "dispute.disposition"
@@ -672,6 +677,7 @@ class DisputeDisposition(Record):
         amount("release_amount"),
         digest("basis_digest"),
         ident("fault_authority_id", optional=True),
+        amount("max_fault_cost", optional=True),
     )
     example = _money(
         "dispute.disposition",
@@ -694,6 +700,8 @@ class DisputeDisposition(Record):
         parties = {obj["claimant_authority_id"], obj["respondent_authority_id"]}
         if "fault_authority_id" in obj and obj["fault_authority_id"] not in parties:
             raise SchemaError("dispute.disposition.fault_authority_id", "the named fault is not a party's")
+        if ("fault_authority_id" in obj) != ("max_fault_cost" in obj):
+            raise SchemaError("dispute.disposition.max_fault_cost", "a fault and its highest cost come together")
         parts = [row["amount"] for row in obj["awards"]]
         parts.extend([obj["case_cost"], obj["release_amount"]])
         require_sum("dispute.disposition.held_amount", obj["held_amount"], parts)

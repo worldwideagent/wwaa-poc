@@ -1045,6 +1045,7 @@ class SequencerService:
                     checkpoint_seq=seq_str,
                     checkpoint_digest=finalized.body_digest,
                     inclusion_proof=proof_view,
+                    fault_cost=item.get("fault_cost"),
                     replayed=False,
                 )
                 op_records.append(
@@ -1707,6 +1708,7 @@ class SequencerService:
                         op_wire: list[dict[str, Any]] = []
                         op_jrows: list[dict[str, Any]] = []
                         allocation = None
+                        fault_cost: str | None = None
                         for ptx in plan.transactions:
                             res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
                             if res.replayed:
@@ -1715,6 +1717,8 @@ class SequencerService:
                                     f"duplicate transaction {ptx.tx_header['tx_id']!r} in batch",
                                 )
                             wire = build_wire_tx(ptx.tx_header, res)
+                            if "fault_cost" in res.effects:
+                                fault_cost = format_amount(res.effects["fault_cost"])
                             if plan.use_receipt_digest is not None:
                                 # Only the single HOLD_SETTLE consuming a signed
                                 # use has an allocation. It remains in the pending
@@ -1897,6 +1901,7 @@ class SequencerService:
                             "primary_leaf_index": op_jrows[0]["leaf_index"],
                             "contract_digest": contract_digest,
                             "allocation": allocation,
+                            "fault_cost": fault_cost,
                         }
                     )
                     staged_ops_by_store[t.store_key] = (
@@ -2790,6 +2795,7 @@ class SequencerService:
             checkpoint_seq=resp.checkpoint_seq,
             checkpoint_digest=resp.checkpoint_digest,
             inclusion_proof=resp.inclusion_proof,
+            fault_cost=resp.fault_cost,
         )
 
     def get_ledger_operation(
@@ -3154,6 +3160,9 @@ class SequencerService:
                 live_amount=format_amount(live_amt),
                 state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
+                reference_amount=format_amount(row.reference),
+                limit_epoch=format_index(row.limit_epoch),
+                funded_epoch=format_index(row.funded_epoch),
                 frozen_slices=frozen_slices,
                 open_claims=open_claims_wire(row.open_claims),  # type: ignore[arg-type]
                 **extra_hold_fields,
