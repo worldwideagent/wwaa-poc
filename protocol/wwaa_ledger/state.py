@@ -78,6 +78,7 @@ def _holds(journal: Journal) -> dict[str, Any]:
                 "payer_account": row.payer_account,
                 "principal": format_amount(row.principal),
                 "ref_epoch": format_index(row.ref_epoch),
+                "reference": format_amount(row.reference),
                 "slice_id": row.slice_id,
                 "status": row.status,
                 "term_cid": row.term_cid,

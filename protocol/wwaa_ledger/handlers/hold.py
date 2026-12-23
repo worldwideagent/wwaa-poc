@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from wwaa_core.canonical import parse_amount, parse_index
-from wwaa_core.demurrage_q64 import Account, index_at, value_at
+from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.errors import ReasonCode
 from wwaa_core.vouch.bond import Bond, lien
 from wwaa_core.vouch.dispute import Disposition, resolve_slice
@@ -28,6 +28,7 @@ from wwaa_core.vouch.holds import (
     open_hold,
     refund_on_breach,
     release,
+    release_around_slice,
     settle,
     settle_around_slice,
 )
@@ -45,6 +46,7 @@ def _as_hold(row: HoldDraft) -> Hold:
         principal=row.principal,
         account=Account(row.booked, row.ref_epoch),
         carry=row.carry,
+        reference=row.reference,
         lien=Account(row.lien_booked, row.lien_ref),
         opened_epoch=row.opened_epoch,
         limit_epoch=row.limit_epoch,
@@ -143,7 +145,8 @@ def _budget_terminal(journal: Journal, row: HoldDraft, result: HoldResult) -> Bu
         held = existing.held - row.principal
         carry = existing.carry - row.carry
         settled = existing.settled
-        fees = existing.fees
+        # An earlier payout charged its decay as a fee. What the refund restores of it was not paid.
+        fees = existing.fees - (row.reference - row.booked)
     elif result.hold.status == "open":
         held = existing.held - row.principal + result.hold.principal
         carry = existing.carry - row.carry + result.hold.carry
@@ -255,6 +258,7 @@ def _next_hold(row: HoldDraft, result: HoldResult, payee: str | None) -> HoldDra
         bond_account=row.bond_account,
         principal=result.hold.principal,
         carry=result.hold.carry,
+        reference=result.hold.reference,
         booked=result.hold.account.booked,
         ref_epoch=result.hold.account.ref,
         lien_booked=result.hold.lien.booked,
@@ -362,6 +366,7 @@ def apply_open(payload: Mapping[str, Any]) -> Effect:
         bond_account=bond_account,
         principal=opened.hold.principal,
         carry=opened.hold.carry,
+        reference=opened.hold.reference,
         booked=opened.hold.account.booked,
         ref_epoch=opened.hold.account.ref,
         lien_booked=opened.seller_lien,
@@ -400,41 +405,6 @@ def _is_ledger_principal(current: Any) -> bool:
     if lp is None:
         return True
     return str(current.principal_id) == lp
-
-
-def _release_around_slice(hold: Hold, epoch: int) -> HoldResult:
-    """Release undisputed remainder around a frozen slice at ``limit_epoch`` (R1)."""
-    undisputed = hold.principal - hold.frozen_slice
-    if undisputed <= 0:
-        raise ValueError("no undisputed principal to release around slice")
-    live = value_at(hold.account, epoch)
-    hold_decay = hold.account.booked - live
-    remaining = hold.frozen_slice
-    if live < remaining:
-        raise ArithmeticError("hold balance is below the frozen slice")
-    payer_return = live - remaining
-    updated = Hold(
-        principal=hold.frozen_slice,
-        account=Account(remaining, epoch),
-        carry=0,
-        lien=hold.lien,
-        opened_epoch=hold.opened_epoch,
-        limit_epoch=hold.limit_epoch,
-        default=hold.default,
-        frozen_slice=hold.frozen_slice,
-        status="open",
-    )
-    return HoldResult(
-        hold=updated,
-        payer_amount=payer_return,
-        payee_amount=0,
-        commons_decay=hold_decay,
-        commons_fee=0,
-        bond_release=0,
-        hold_decay=hold_decay,
-        lien_decay=0,
-        postings=(),
-    )
 
 
 def _settle_frozen_only_slice(
@@ -524,6 +494,7 @@ def _settle_frozen_only_slice(
         principal=hold.principal,
         account=Account(0, epoch),
         carry=0,
+        reference=0,
         lien=Account(0, epoch),
         opened_epoch=hold.opened_epoch,
         limit_epoch=hold.limit_epoch,
@@ -543,54 +514,6 @@ def _settle_frozen_only_slice(
         postings=(),
     )
     return result, credits, shortfall
-
-
-def _dispose_partial_slice(
-    hold: Hold,
-    epoch: int,
-    *,
-    payer_principal: int,
-    payee_principal: int,
-) -> HoldResult:
-    """Dispose ONLY the frozen slice, leaving undisputed principal open (R8)."""
-    undisputed = hold.principal - hold.frozen_slice
-    if undisputed <= 0:
-        raise ValueError("hold has no undisputed principal remaining")
-    if payer_principal < 0 or payee_principal < 0:
-        raise ValueError("disposition amounts must be non-negative")
-    if payer_principal + payee_principal != hold.frozen_slice:
-        raise ValueError("disposition does not exhaust the frozen slice")
-    live = value_at(hold.account, epoch)
-    hold_decay = hold.account.booked - live
-    remaining = live - hold.frozen_slice
-    if remaining < undisputed:
-        raise ArithmeticError("undisputed remainder is below its principal")
-    if epoch < hold.limit_epoch:
-        at_limit = remaining * index_at(hold.limit_epoch) // index_at(epoch)
-        if at_limit < undisputed:
-            raise ArithmeticError("undisputed remainder would be short at the time limit")
-    updated = Hold(
-        principal=undisputed,
-        account=Account(remaining, epoch),
-        carry=remaining - undisputed,
-        lien=hold.lien,
-        opened_epoch=hold.opened_epoch,
-        limit_epoch=hold.limit_epoch,
-        default=hold.default,
-        frozen_slice=0,
-        status="open",
-    )
-    return HoldResult(
-        hold=updated,
-        payer_amount=payer_principal,
-        payee_amount=payee_principal,
-        commons_decay=hold_decay,
-        commons_fee=0,
-        bond_release=0,
-        hold_decay=hold_decay,
-        lien_decay=0,
-        postings=(),
-    )
 
 
 def _dispose_past_limit_slice(
@@ -621,6 +544,7 @@ def _dispose_past_limit_slice(
         principal=hold.principal,
         account=Account(0, epoch),
         carry=0,
+        reference=0,
         lien=Account(0, epoch),
         opened_epoch=hold.opened_epoch,
         limit_epoch=hold.limit_epoch,
@@ -707,7 +631,7 @@ def apply_release(payload: Mapping[str, Any]) -> Effect:
     _guard(row, books.epoch, "release", is_ledger_principal=is_ledger)
     try:
         if row.frozen_slice > 0 and row.principal > row.frozen_slice:
-            result = _release_around_slice(_as_hold(row), books.epoch)
+            result = release_around_slice(_as_hold(row), books.epoch)
         else:
             result = release(_as_hold(row), books.epoch)
     except (ValueError, ArithmeticError) as exc:
@@ -718,7 +642,7 @@ def apply_release(payload: Mapping[str, Any]) -> Effect:
 
 
 def apply_refund(payload: Mapping[str, Any]) -> Effect:
-    """Restore the payer's original lock from the hold and the lien."""
+    """Restore the payer's reference from the hold and the lien."""
     current = frame()
     books = current.books
     row = _load(current.journal, str(payload["hold_id"]))
@@ -731,7 +655,9 @@ def apply_refund(payload: Mapping[str, Any]) -> Effect:
         raise JournalError(str(exc)) from exc
     if parse_amount(payload["amount"]) != result.payer_amount:
         raise JournalError("refund amount is not the full recovery")
-    return _finish(books, row, result, [], None)
+    restored = row.reference - row.booked
+    extra = {"restored_earlier_decay": restored} if restored else None
+    return _finish(books, row, result, [], None, extra_effects=extra)
 
 
 def apply_freeze(payload: Mapping[str, Any]) -> Effect:
@@ -761,6 +687,7 @@ def apply_freeze(payload: Mapping[str, Any]) -> Effect:
         bond_account=row.bond_account,
         principal=row.principal,
         carry=row.carry,
+        reference=row.reference,
         booked=row.booked,
         ref_epoch=row.ref_epoch,
         lien_booked=row.lien_booked,
@@ -802,14 +729,7 @@ def apply_dispose(payload: Mapping[str, Any]) -> Effect:
     payee_principal = int(current.supplement["payee_principal"])
     past_limit = False
     try:
-        if row.principal > row.frozen_slice:
-            result = _dispose_partial_slice(
-                _as_hold(row),
-                books.epoch,
-                payer_principal=payer_principal,
-                payee_principal=payee_principal,
-            )
-        elif books.epoch > row.limit_epoch:
+        if books.epoch > row.limit_epoch:
             past_limit = True
             result = _dispose_past_limit_slice(
                 _as_hold(row),

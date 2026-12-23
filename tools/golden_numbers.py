@@ -197,9 +197,15 @@ def rule_checks():
             "lien_live": live(lien, 0, limit),
         }
 
-    carry, locked, _lien = opened(400000000, 168)
+    _carry, locked, lien = opened(400000000, 168)
     remainder = live(locked, 0, 72) - 350000000
     slice_live = live(remainder, 72, 80)
+
+    # A breach refund after a slice of 50 left the hold: of the loss up to then, the 350 that
+    # remain open are owed seven eighths, rounded up; the lien pays that and all later loss.
+    live_at_slice = live(locked, 0, 72)
+    reference = live_at_slice - 50000000 + ceil_div((locked - live_at_slice) * 7, 8)
+    open_live = live(live_at_slice - 50000000, 72, 120)
 
     pool = split(15000, [70, 28, 2])
     upstream = split(pool[1], [60, 40])
@@ -220,6 +226,18 @@ def rule_checks():
             "epoch": 80,
             "payee_amount": 50000000,
             "payer_amount": slice_live - 50000000,
+        },
+        "breach_after_slice": {
+            "principal": 400000000,
+            "time_limit": 168,
+            "slice": 50000000,
+            "slice_epoch": 72,
+            "refund_epoch": 120,
+            "reference_after_slice": reference,
+            "payer_refund": reference,
+            "hold_live": open_live,
+            "paid_by_lien": reference - open_live,
+            "bond_release": live(lien, 0, 120) - (reference - open_live),
         },
         "uneven_split": {
             "total": 10000001,

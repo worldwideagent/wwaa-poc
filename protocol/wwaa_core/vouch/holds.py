@@ -13,6 +13,13 @@ time limit and the claim window of its terms (zero when absent) have passed. A
 ``Hold`` does not carry that window, so the ledger runs the slice's default and
 this module computes only the disposition. Every operation here runs at or
 before the time limit.
+
+``Hold.reference`` is what a breach refund restores (WWAA v5.6 IDX-014,
+HLD-007, HLD-012). It never follows the decaying balance down. When part of the
+principal leaves an open hold, backing and accrued loss are split by principal,
+as if the two parts had been separate holds from the start; what remains keeps its
+own backing plus its own share of the loss. Unused carry of the part that left
+remains in the hold and still belongs to the payer.
 """
 
 from dataclasses import dataclass, replace
@@ -33,6 +40,7 @@ class Hold:
     principal: int
     account: Account
     carry: int
+    reference: int
     lien: Account
     opened_epoch: int
     limit_epoch: int
@@ -49,7 +57,9 @@ class Hold:
             raise ValueError("frozen slice is outside the principal")
         if self.status == "open" and self.account.booked != self.principal + self.carry:
             raise ValueError("an open account must equal principal plus carry")
-        if self.status != "open" and (self.account.booked or self.lien.booked or self.carry):
+        if self.status == "open" and self.reference < self.account.booked:
+            raise ValueError("the refund reference is below the booked amount")
+        if self.status != "open" and (self.account.booked or self.lien.booked or self.carry or self.reference):
             raise ValueError("a closed hold cannot retain value")
 
 
@@ -110,6 +120,20 @@ def _check_unfrozen(hold: Hold) -> None:
         raise ValueError("a frozen slice is closed by its disposition")
 
 
+def _kept_reference(hold: Hold, live: int, kept_principal: int, kept_live: int, credited: int = 0) -> int:
+    """Return the reference of the principal left open after a payout at ``live``.
+
+    The part left open keeps its backing and its share, by principal, of the
+    loss so far. The share is rounded up, so the payer's floor holds; the lien
+    bears at most one unit for each payout. Its opening size covers that: the
+    reference above the open principal never exceeds the opening carry. Decay
+    already ``credited`` against a fee has come back once and is not restored
+    again.
+    """
+    loss = hold.reference - live
+    return kept_live + min(_ceil_div(loss * kept_principal, hold.principal), loss - credited)
+
+
 def carry_buffer(principal: int, opened_epoch: int, time_limit: int) -> int:
     """Return the minimal integer carry that covers principal through T_max."""
     if principal < 0 or opened_epoch < 0 or time_limit <= 0:
@@ -142,6 +166,7 @@ def open_hold(
         principal=principal,
         account=Account(locked, opened_epoch),
         carry=carry,
+        reference=locked,
         lien=Account(lien, opened_epoch),
         opened_epoch=opened_epoch,
         limit_epoch=opened_epoch + time_limit,
@@ -195,6 +220,7 @@ def settle(
         account=Account(0, epoch),
         lien=Account(0, epoch),
         carry=0,
+        reference=0,
         frozen_slice=0,
         status="settled",
     )
@@ -253,6 +279,7 @@ def settle_around_slice(
         principal=hold.frozen_slice,
         account=Account(remaining, epoch),
         carry=remaining - hold.frozen_slice,
+        reference=_kept_reference(hold, live, hold.frozen_slice, remaining, credited=offset),
     )
     postings = _legs(
         Leg("hold", -(hold.account.booked - remaining)),
@@ -286,6 +313,7 @@ def release(hold: Hold, epoch: int) -> HoldResult:
         account=Account(0, epoch),
         lien=Account(0, epoch),
         carry=0,
+        reference=0,
         frozen_slice=0,
         status="released",
     )
@@ -310,10 +338,11 @@ def release(hold: Hold, epoch: int) -> HoldResult:
 
 
 def refund_on_breach(hold: Hold, epoch: int) -> HoldResult:
-    """Restore the payer's lock from the hold and the lien; free unused lien value.
+    """Restore the payer's reference from the hold and the lien; free unused lien value.
 
-    The payer receives the amount booked at the hold's last anchor: the whole
-    original lock for a hold no payout has touched.
+    The lien pays the whole loss of the principal still open, including what
+    decayed before an earlier disposition of a slice. For a hold no payout has
+    touched, the reference is the whole original lock.
     """
     _check_open(hold, epoch)
     _check_unfrozen(hold)
@@ -321,15 +350,16 @@ def refund_on_breach(hold: Hold, epoch: int) -> HoldResult:
     hold_decay = hold.account.booked - live
     lien_live = value_at(hold.lien, epoch)
     lien_decay = hold.lien.booked - lien_live
-    if lien_live < hold_decay:
+    payer = hold.reference
+    bond_release = lien_live - (payer - live)
+    if bond_release < 0:
         raise ArithmeticError("carry lien is below the breach compensation")
-    payer = live + hold_decay
-    bond_release = lien_live - hold_decay
     closed = replace(
         hold,
         account=Account(0, epoch),
         lien=Account(0, epoch),
         carry=0,
+        reference=0,
         frozen_slice=0,
         status="refunded",
     )
@@ -377,6 +407,7 @@ def release_around_slice(hold: Hold, epoch: int) -> HoldResult:
         principal=hold.frozen_slice,
         account=Account(hold.frozen_slice, epoch),
         carry=0,
+        reference=_kept_reference(hold, live, hold.frozen_slice, hold.frozen_slice),
     )
     postings = _legs(
         Leg("hold", -(hold.account.booked - hold.frozen_slice)),
@@ -407,6 +438,7 @@ def _dispose_before_remainder(
         principal=undisputed,
         account=Account(remaining, epoch),
         carry=remaining - undisputed,
+        reference=_kept_reference(hold, live, undisputed, remaining),
         frozen_slice=0,
     )
     postings = _legs(
@@ -453,6 +485,7 @@ def dispose_slice(
         account=Account(0, epoch),
         lien=Account(0, epoch),
         carry=0,
+        reference=0,
         frozen_slice=0,
         status="disposed",
     )

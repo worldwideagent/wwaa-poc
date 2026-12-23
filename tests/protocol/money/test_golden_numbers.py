@@ -199,6 +199,18 @@ def test_rule_checks(golden: dict) -> None:
     assert to_payee.payer_amount == award["payer_amount"]
     assert legs_sum(to_payee.postings) == 0
 
+    breach = checks["breach_after_slice"]
+    whole = open_hold(breach["principal"], 0, breach["time_limit"])
+    left_open = resolve_slice(
+        freeze_slice(whole.hold, breach["slice"]), breach["slice_epoch"], Disposition(breach["slice"], 0)
+    ).hold
+    assert left_open.reference == breach["reference_after_slice"]
+    assert value_at(left_open.account, breach["refund_epoch"]) == breach["hold_live"]
+    refund = refund_on_breach(left_open, breach["refund_epoch"])
+    assert refund.payer_amount == breach["payer_refund"] == breach["hold_live"] + breach["paid_by_lien"]
+    assert refund.bond_release == breach["bond_release"]
+    assert legs_sum(refund.postings) == 0
+
     uneven = checks["uneven_split"]
     weights = tuple(PolicyWeight(f"share-{position}", weight) for position, weight in enumerate(uneven["weights"]))
     assert list(largest_remainder(uneven["total"], weights)) == uneven["shares"]

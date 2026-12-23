@@ -166,6 +166,18 @@
       "second_loss_paid": 149541179,
       "second_loss_shortfall": 250458821
     },
+    "breach_after_slice": {
+      "bond_release": 117521,
+      "hold_live": 350100665,
+      "paid_by_lien": 195827,
+      "payer_refund": 350296492,
+      "principal": 400000000,
+      "reference_after_slice": 350296492,
+      "refund_epoch": 120,
+      "slice": 50000000,
+      "slice_epoch": 72,
+      "time_limit": 168
+    },
     "fee_offset_boundary": {
       "commons_gross": 200000,
       "first_zero": {

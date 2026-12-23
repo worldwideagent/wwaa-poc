@@ -46,6 +46,7 @@ class HoldDraft:
     bond_account: str
     principal: int
     carry: int
+    reference: int
     booked: int
     ref_epoch: int
     lien_booked: int

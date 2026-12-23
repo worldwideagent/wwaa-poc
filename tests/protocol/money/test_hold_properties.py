@@ -145,6 +145,19 @@ def _assert_slice_disposed_first(
     assert disposed.bond_release == disposed.lien_decay == 0
     assert value_at(disposed.hold.account, time_limit) >= undisputed
 
+    # The two parts are separate lots (HLD-012): a breach refund of the remainder restores what a hold
+    # of its own would have, plus the carry the slice did not use. Every amount is rounded separately.
+    own_lock = open_hold(undisputed, 0, time_limit).payer_lock
+    slice_left = value_at(open_hold(frozen_amount, 0, time_limit).hold.account, first_epoch) - frozen_amount
+    assert abs(disposed.hold.reference - (own_lock + slice_left)) <= 2
+    refunded = refund_on_breach(disposed.hold, second_epoch)
+    assert refunded.payer_amount == disposed.hold.reference
+    assert refunded.bond_release >= 0
+    assert legs_sum(refunded.postings) == 0
+
+    # The lien was sized for the opening carry, so no payout may leave more than that to restore.
+    assert disposed.hold.reference - undisputed <= opened.hold.carry
+
     # The remainder then moves by its own settlement and is never short.
     settled = settle(disposed.hold, second_epoch)
     assert settled.payee_amount == undisputed
@@ -241,6 +254,61 @@ def test_frozen_slice_is_left_alone_by_every_exit_of_the_whole_hold() -> None:
         assert result.hold.lien == opened.hold.lien
         assert legs_sum(result.postings) == 0
     _assert_default_runs_around_slice(principal, frozen_amount, limit, 200_000)
+
+
+def test_breach_refund_restores_the_loss_from_before_an_early_disposition() -> None:
+    """400 with 50 disposed at +72 h. The lien pays seven eighths of the first loss, then all later loss."""
+    opened = open_hold(400_000_000, 0, 168)
+    disposed = resolve_slice(freeze_slice(opened.hold, 50_000_000), 72, Disposition(50_000_000, 0))
+    first_loss = disposed.hold_decay
+    assert first_loss == 134_292
+    share = -(-first_loss * 7 // 8)
+    assert disposed.hold.reference == disposed.hold.account.booked + share == 350_296_492
+
+    refunded = refund_on_breach(disposed.hold, 120)
+    assert refunded.payer_amount == 350_296_492
+    # All the payer is left without is the loss on the slice itself, which no breach caused.
+    assert opened.payer_lock - disposed.payer_amount - refunded.payer_amount == first_loss - share
+    assert value_at(opened.hold.lien, 120) - refunded.bond_release == share + refunded.hold_decay
+
+    # A second slice takes its own share out of what is still to be restored, and no more.
+    again = resolve_slice(freeze_slice(disposed.hold, 150_000_000), 96, Disposition(0, 150_000_000)).hold
+    loss = disposed.hold.reference - value_at(disposed.hold.account, 96)
+    assert again.reference == again.account.booked - (-loss * 200 // 350)
+    assert refund_on_breach(again, 96).payer_amount == again.reference
+
+
+@settings(max_examples=100)
+@given(
+    data=st.data(),
+    principal=st.integers(min_value=2, max_value=10**12),
+    time_limit=st.integers(min_value=2, max_value=300),
+)
+def test_decay_taken_as_a_fee_credit_is_not_restored_a_second_time(
+    data: st.DataObject, principal: int, time_limit: int
+) -> None:
+    frozen_amount = data.draw(st.integers(min_value=1, max_value=principal - 1))
+    commons = data.draw(st.integers(min_value=0, max_value=principal - frozen_amount))
+    epoch = data.draw(st.integers(min_value=0, max_value=time_limit))
+    opened = open_hold(principal, 0, time_limit)
+    try:
+        around = settle_around_slice(freeze_slice(opened.hold, frozen_amount), epoch, commons_share=commons)
+    except ValueError as short:
+        assert "short at the time limit" in str(short)
+        return
+    credited = commons - around.commons_fee
+    assert 0 <= around.hold.reference - around.hold.account.booked <= around.hold_decay - credited
+
+
+def test_fee_credit_cap_in_figures() -> None:
+    """400 with 350 frozen, settled one hour before the limit. The fee credit took up all decay."""
+    frozen = freeze_slice(open_hold(400_000_000, 0, 168).hold, 350_000_000)
+    around = settle_around_slice(frozen, 167, commons_share=1_000_000)
+    assert around.commons_fee == 1_000_000 - around.hold_decay
+    assert around.hold.reference == around.hold.account.booked == 350_313_278
+    # Without a fee, seven eighths of the decay so far are still to be restored.
+    plain = settle_around_slice(frozen, 167)
+    assert plain.hold.reference == plain.hold.account.booked - (-plain.hold_decay * 7 // 8)
 
 
 def test_slice_disposed_before_settlement_leaves_the_remainder_open() -> None:

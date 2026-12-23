@@ -66,6 +66,7 @@ CREATE TABLE holds (
     bond_account TEXT NOT NULL,
     principal INTEGER NOT NULL CHECK (typeof(principal) = 'integer' AND principal >= 0),
     carry INTEGER NOT NULL CHECK (typeof(carry) = 'integer' AND carry >= 0),
+    reference INTEGER NOT NULL CHECK (typeof(reference) = 'integer' AND reference >= 0),
     booked INTEGER NOT NULL CHECK (typeof(booked) = 'integer' AND booked >= 0),
     ref_epoch INTEGER NOT NULL CHECK (typeof(ref_epoch) = 'integer' AND ref_epoch >= 0),
     lien_booked INTEGER NOT NULL CHECK (typeof(lien_booked) = 'integer' AND lien_booked >= 0),

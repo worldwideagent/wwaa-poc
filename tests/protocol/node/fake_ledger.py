@@ -1371,6 +1371,7 @@ class FakeLedgerSequencer:
                 principal=hold_row.principal,
                 account=Account(hold_row.booked, hold_row.ref_epoch),
                 carry=hold_row.carry,
+                reference=hold_row.reference,
                 lien=Account(hold_row.lien_booked, hold_row.lien_ref),
                 opened_epoch=hold_row.opened_epoch,
                 limit_epoch=hold_row.limit_epoch,

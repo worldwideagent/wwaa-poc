@@ -174,6 +174,7 @@ def _hold_draft(row: sqlite3.Row) -> HoldDraft:
         bond_account=row["bond_account"],
         principal=int(row["principal"]),
         carry=int(row["carry"]),
+        reference=int(row["reference"]),
         booked=int(row["booked"]),
         ref_epoch=int(row["ref_epoch"]),
         lien_booked=int(row["lien_booked"]),
@@ -705,7 +706,7 @@ class Journal:
         for hold in self.holds():
             self._assert_match(hold.hold_account, hold.booked, hold.ref_epoch)
             self._assert_match(hold.lien_account, hold.lien_booked, hold.lien_ref)
-            if hold.status != "open" and (hold.booked or hold.lien_booked or hold.carry):
+            if hold.status != "open" and (hold.booked or hold.lien_booked or hold.carry or hold.reference):
                 raise JournalError(f"closed hold {hold.hold_id} still has a balance")
         for bond in self.bonds():
             self._assert_match(bond.bond_account, bond.free_booked, bond.free_ref)
@@ -841,15 +842,16 @@ class Journal:
             """
             INSERT INTO holds (
                 hold_id, asset_id, payer_account, payee_account, hold_account, lien_account,
-                bond_account, principal, carry, booked, ref_epoch, lien_booked, lien_ref,
+                bond_account, principal, carry, reference, booked, ref_epoch, lien_booked, lien_ref,
                 opened_epoch, limit_epoch, default_action, frozen_slice, slice_id,
                 frozen_account, status, term_cid, dispatch_digest, budget_authority_id,
                 bond_lien_released
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(hold_id) DO UPDATE SET
                 payee_account = excluded.payee_account,
                 principal = excluded.principal,
                 carry = excluded.carry,
+                reference = excluded.reference,
                 booked = excluded.booked,
                 ref_epoch = excluded.ref_epoch,
                 lien_booked = excluded.lien_booked,
@@ -872,6 +874,7 @@ class Journal:
                 hold.bond_account,
                 hold.principal,
                 hold.carry,
+                hold.reference,
                 hold.booked,
                 hold.ref_epoch,
                 hold.lien_booked,

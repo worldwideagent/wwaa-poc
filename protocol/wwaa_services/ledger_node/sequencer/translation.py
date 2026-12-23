@@ -1498,6 +1498,7 @@ def _as_vouch_hold(row: HoldDraft) -> Hold:
         principal=row.principal,
         account=Account(row.booked, row.ref_epoch),
         carry=row.carry,
+        reference=row.reference,
         lien=Account(row.lien_booked, row.lien_ref),
         opened_epoch=row.opened_epoch,
         limit_epoch=row.limit_epoch,
