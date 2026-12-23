@@ -35,13 +35,14 @@ A breach refund is refused while a slice is frozen. A disposition can name a
 proven fault of the seller instead (HLD-010). The lien then restores the payer's
 share, by principal, of the loss so far. That share always contains what the
 hold itself could not pay of the payer's award. The payer's funds are the only
-funding lot of a hold here; there are no sponsors.
+funding lot of a hold here; there are no sponsors. ``highest_fault_cost`` bounds
+in advance what such a fault can cost the seller. It moves nothing.
 """
 
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from wwaa_core.demurrage_q64 import Account, decay_at, index_at, value_at
+from wwaa_core.demurrage_q64 import ALPHA_Q, Account, decay_at, index_at, value_at
 
 from . import Leg
 from .royalty import PolicyWeight, largest_remainder
@@ -688,6 +689,54 @@ def close_slice(
         restitution,
     )
     return SliceClose(result, paid[:-1], tuple(unpaid[:-1]), unpaid[-1])
+
+
+def highest_fault_cost(hold: Hold, epoch: int, last_epoch: int, payer_award: int) -> int:
+    """Return the most that an admitted fault can cost the seller up to and including ``last_epoch``.
+
+    The cost is what the lien pays plus what the lien cannot pay and the seller
+    then owes as an open claim, so the lien is no cap here. A disposition carries
+    this amount, and an owner reads it before the disposition is signed.
+
+    The loss grows with time, so without another operation the last epoch is the
+    worst. But the undisputed rest can close first. The slice then keeps all the
+    carry of the hold, and with a commons share also the decay that was credited
+    against that share; both decay further at the payer's cost. So every epoch at
+    which the rest can still close is looked at. A rest that a check would refuse
+    to settle that early is counted all the same: the result is an upper bound.
+    """
+    _check_payable(hold, epoch, last_epoch, payer_award)
+    final = index_at(last_epoch)
+    anchor = index_at(hold.account.ref)
+
+    def cost(reference: int, live: int, principal: int) -> int:
+        return _ceil_div((reference - live) * payer_award, principal)
+
+    worst = cost(hold.reference, hold.account.booked * final // anchor, hold.principal)
+    rest = hold.principal - hold.frozen_slice
+    if not rest:
+        return worst
+    index = index_at(epoch)
+    for _ in range(epoch, min(last_epoch, hold.limit_epoch) + 1):
+        live = hold.account.booked * index // anchor
+        loss = hold.reference - live
+        share = _ceil_div(loss * hold.frozen_slice, hold.principal)
+        credited = max(0, min(rest, hold.account.booked - live, loss - share))
+        kept = live - rest + credited
+        worst = max(worst, cost(kept + min(share, loss - credited), kept * final // index, hold.frozen_slice))
+        index = (index * ALPHA_Q) >> 64
+    return worst
+
+
+def _check_payable(hold: Hold, epoch: int, last_epoch: int, payer_award: int) -> None:
+    if hold.status != "open":
+        raise ValueError("hold is already closed")
+    if not hold.frozen_slice:
+        raise ValueError("no frozen slice, so no fault to price")
+    if not 0 <= payer_award <= hold.frozen_slice:
+        raise ValueError("the payer's award must be within the frozen slice")
+    if not hold.account.ref <= epoch <= last_epoch:
+        raise ValueError("the epochs must follow the hold's reference in order")
 
 
 def time_limit_default(
