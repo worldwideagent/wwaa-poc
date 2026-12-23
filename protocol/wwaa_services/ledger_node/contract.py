@@ -636,6 +636,13 @@ class AccountStatusResponse(_StrictLedgerModel):
     delegate_bindings: dict[IdentStr, list[DigestStr]] = Field(default_factory=dict)
     active_writer_fence: DigestStr | None = None
     active_rebind: WireEnvelope | None = None
+    active_update: WireEnvelope | None = Field(
+        default=None,
+        description=(
+            "The finalised auth.policy_update or client.rebind that set the current policy epoch, with "
+            "the owner's signature. A node that missed it takes it from here. Null in the epoch of genesis."
+        ),
+    )
     observed_epoch: IndexStr
     max_status_age: IndexStr
     checkpoint_seq: IndexStr

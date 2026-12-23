@@ -159,6 +159,7 @@ _EXTENSION_NAMES = (
     "policy_update",
     "cold_root_signature",
     "activate_pending_key",
+    "new_keyset",
     "approval_code",
     "approval_binding",
     "owner_approval",
@@ -173,7 +174,9 @@ _ALLOWED_EXTENSIONS: dict[str, frozenset[str]] = {
     "SIGN_SPINE_DECISION": frozenset(
         {"payload_type", "payload", "owner_approval", "owner_approval_signature"}
     ),
-    "APPLY_POLICY_UPDATE": frozenset({"policy_update", "cold_root_signature", "activate_pending_key"}),
+    "APPLY_POLICY_UPDATE": frozenset(
+        {"policy_update", "cold_root_signature", "activate_pending_key", "new_keyset"}
+    ),
     "KEM_DECAPSULATE": frozenset({"envelope", "sender_key"}),
     "PREPARE_ROTATION": frozenset(),
     "GET_PUBLIC": frozenset(),
@@ -287,6 +290,14 @@ class SignerRequest(Record):
     evidence pair, and the authorization then has the binding kind ``APPROVAL``.
     Other operations refuse the field.
 
+    On ``APPLY_POLICY_UPDATE``, ``new_keyset`` is the keyset whose commitment
+    an ``auth.policy_update`` carries. The signer takes the prepared key that
+    this keyset names, or remains with its active key if the keyset names that
+    one. It refuses the update if the keyset is absent, has another commitment
+    or names neither. ``client.rebind`` names its key itself and needs no
+    keyset. ``activate_pending_key`` never chooses a key. With it, the signer
+    refuses a ``client.rebind`` that names none of its keys.
+
     On ``SIGN_ROOT_MANDATE``, ``SIGN_POLICY_UPDATE`` and ``SIGN_APPROVAL``,
     optional ``approval_binding`` has exactly ``account_id``, ``node_id``,
     ``kind``, ``payload_digest`` and ``binding_digest``. ``kind`` is an
@@ -327,6 +338,7 @@ class SignerRequest(Record):
         Field("policy_update", "opaque", optional=True, null=True, max_bytes=_REQUEST_BODY_MAX),
         ref("cold_root_signature", "signature.block", optional=True, null=True),
         boolean("activate_pending_key", optional=True),
+        ref("new_keyset", "keyset", optional=True, null=True),
         Field(
             "approval_code",
             "str",

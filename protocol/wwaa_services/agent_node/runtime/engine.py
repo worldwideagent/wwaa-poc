@@ -291,7 +291,8 @@ class AgentNodeEngine:
             # enrolled can receive deliveries after a change of writer.
             target = next((
                 rt for rt in self.genesis.runtimes.values()
-                if rt.is_standby and rt.delegate_key_id in status.keyset["delegate_key_ids"]
+                if rt.is_standby
+                and (rt.delegate_key_id in status.keyset["delegate_key_ids"] or status.delegate_bindings.get(rt.node_id))
                 and rt.kem_key.key_id == status.keyset.get("kem_key_id")
             ), None)
             if not target or target.node_id not in self.genesis.peers.nodes:

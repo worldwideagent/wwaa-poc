@@ -23,8 +23,10 @@ from wwaa_ledger.quorum import SigningProfile, verify_quorum
 from wwaa_ledger.txtypes import LedgerOp
 
 from wwaa_services.agent_node.api_contract import CLOSED_HOLD_STATES
+from wwaa_services.agent_node.border_contract import ServiceProblemError
 from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.state_facts import NodeVerifiedStateFact
+from wwaa_services.isolated_signer.client import SignerClientError
 from wwaa_services.ledger_node.contract import (
     AccountStatusResponse,
     LedgerHoldResponse,
@@ -188,7 +190,9 @@ class StatusTracker:
         ledger_epoch = self.current_ledger_epoch(allow_cached=True)
         try:
             status = self.get_account_status(self._engine.account_id, respect_pause=True)
-        except StatusUnavailableError:
+            if not self.is_follower_paused:
+                self._engine.approvals.catch_up_policy_update(status)
+        except (StatusUnavailableError, ServiceProblemError, SignerClientError):
             return None, None, ledger_epoch, self._engine.genesis.ledger.execution_domain_digest
 
         raw_state = status.to_account_state_snapshot()
@@ -354,16 +358,20 @@ class StatusTracker:
                 )
                 return
             cur_epoch = parse_index(acct_status.policy_state["policy_epoch"])
-            cur_pred = acct_status.policy_state.get("predecessor_update_digest")
+            # The ledger has applied the update in force and the one that it follows. The signed record
+            # tells the first: for a client.rebind the ledger's own update_digest covers another body.
+            applied = {acct_status.policy_state["predecessor_update_digest"]}
+            if (update := acct_status.active_update) is not None:
+                applied.add(digest_text(record_digest(update["type"], update["payload"])))
             for entry in pending_pols:
                 target_epoch = parse_index(str(entry["policy_epoch"]))
-                if cur_epoch == target_epoch and cur_pred == entry["update_digest"]:
+                if entry["update_digest"] in applied:
                     self._engine.store.update_policy_update_registration(
                         update_digest=str(entry["update_digest"]),
                         ledger_registration_status="FINAL",
                         ledger_registration_reasons=(),
                     )
-                elif cur_epoch >= target_epoch and cur_pred != entry["update_digest"]:
+                elif cur_epoch == target_epoch:  # Another update set this epoch. Of older ones the status says nothing.
                     self._engine.store.update_policy_update_registration(
                         update_digest=str(entry["update_digest"]),
                         ledger_registration_status="REJECTED",

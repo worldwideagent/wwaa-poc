@@ -13,9 +13,10 @@ import httpx
 import pytest
 from wwaa_core.actions import ActionKind
 from wwaa_core.canonical import dumps
-from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128S
+from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128F, SUITE_SLH_DSA_128S
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text
 from wwaa_core.errors import ReasonCode
+from wwaa_core.mandates import key_id_for_record, keyset_commitment, keyset_with_new_key, make_key_record
 from wwaa_core.types import record_digest, validate
 from wwaa_services.agent_node.border_contract import ServiceProblemError, SyncASGITransport
 from wwaa_services.agent_node.mesh_contract import (
@@ -25,7 +26,6 @@ from wwaa_services.agent_node.mesh_contract import (
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     OwnerClient,
-    PolicyUpdateApprovalCard,
     PromotionApprovalCard,
     create_owner_app,
 )
@@ -54,7 +54,6 @@ from .conftest import (
     NODE_STANDBY,
     OWNER_PRIMARY,
     OWNER_SECONDARY,
-    POLICY_ROOT_E2,
     PUBLIC_ORIGIN,
     TERM_CID_SAMPLE,
     ConsoleHarness,
@@ -552,46 +551,51 @@ def test_finding_4_digest_only_action_approval_with_action_card_refused(
 
 
 @pytest.mark.unit
-def test_finding_4_epoch_bump_unbound_new_delegate_key_id_refused(
+@pytest.mark.parametrize("fault", [
+    "names another key", "names no key", "keeps the present key", "names a key of another kind",
+    "changes a second key", "keyset of another epoch", "names a fence",
+])
+def test_finding_4_epoch_bump_that_is_not_only_a_new_working_key_is_refused(
     tmp_path: Any,
     console_harness: ConsoleHarness,
+    fault: str,
 ) -> None:
-    """EPOCH_BUMP policy_card carrying new_delegate_key_id (absent from auth.policy_update) is refused."""
-    new_ks_commit = "s512:" + ("91" * 64)
-    policy_update = validate(
-        "auth.policy_update",
-        {
-            "schema": "wwaa-poc/auth.policy_update/1",
-            "account_id": OWNER_PRIMARY,
-            "expected_policy_epoch": "1",
-            "policy_epoch": "2",
-            "active_policy_root": POLICY_ROOT_E2,
-            "predecessor_update_digest": None,
-            "keyset_commitment": new_ks_commit,
-        },
-    )
-    raw = dumps(policy_update)
-    dig = digest_text(record_digest("auth.policy_update", policy_update))
-    decoy_key = "s512:" + ("99" * 64)
-    resp = ApprovalRequestCardResponse(
-        approval_request_digest=dig,
-        kind="EPOCH_BUMP",
-        subject_digest=dig,
-        account_id=OWNER_PRIMARY,
-        node_id=NODE_PRIMARY,
-        expires_at="240",
-        status="PENDING",
-        canonical_payload_b64=base64.b64encode(raw).decode("ascii"),
-        canonical_payload_digest=dig,
-        policy_card=PolicyUpdateApprovalCard(
-            expected_policy_epoch="1",
-            policy_epoch="2",
-            active_policy_root=POLICY_ROOT_E2,
-            keyset_commitment=new_ks_commit,
-            new_delegate_key_id=decoy_key,
-            predecessor_update_digest=None,
-        ),
-    )
+    """The signed bytes hold only a commitment. The console refuses all but the one keyset that it derived."""
+    genesis = console_harness.cold_device.genesis
+    resp, body = make_epoch_bump_card_response(genesis)
+    account = genesis.account(OWNER_PRIMARY)
+    assert resp.policy_card is not None and resp.policy_card.new_delegate_key_id is not None
+    assert account.keyset is not None
+    shown: dict[str, Any] = {}
+    keyset = keyset_with_new_key(account.keyset, resp.policy_card.new_delegate_key_id)
+    if fault == "names another key":
+        shown["new_delegate_key"] = make_key_record(SUITE_SLH_DSA_128F, b"\x07" * 32)
+    elif fault == "names no key":
+        shown["new_delegate_key"] = None
+    elif fault == "names a fence":
+        shown["writer_fence"] = "s512:" + "99" * 64
+    elif fault == "changes a second key":
+        keyset["adjudicator_key_ids"] = [key_id_for_record(make_key_record(SUITE_SLH_DSA_128F, b"\x08" * 32))]
+    elif fault == "keyset of another epoch":
+        keyset["policy_epoch"] = "3"
+    else:
+        key = (
+            account.delegate_keys[0].key_record
+            if fault == "keeps the present key"
+            else make_key_record(SUITE_SLH_DSA_128S, b"\x09" * 32)
+        )
+        kid = key_id_for_record(key)
+        shown = {"new_delegate_key": key, "new_delegate_key_id": kid}
+        keyset = keyset_with_new_key(account.keyset, kid)
+    body = {**body, "keyset_commitment": keyset_commitment(keyset)}
+    dig = digest_text(record_digest("auth.policy_update", body))
+    resp = resp.model_copy(update={
+        "approval_request_digest": dig, "subject_digest": dig, "canonical_payload_digest": dig,
+        "canonical_payload_b64": base64.b64encode(dumps(body)).decode("ascii"),
+        "policy_card": resp.policy_card.model_copy(update={
+            "keyset_commitment": body["keyset_commitment"], **shown,
+        }),
+    })
 
     backend = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
     backend.add_card(resp)
@@ -603,8 +607,8 @@ def test_finding_4_epoch_bump_unbound_new_delegate_key_id_refused(
     try:
         with httpx.Client(base_url=PUBLIC_ORIGIN, transport=SyncASGITransport(app)) as client:
             r = client.get(f"/approve/{dig}")
-            assert r.status_code == 422
-            assert decoy_key not in r.text
+            assert r.status_code == 422, r.text
+            assert "Approve &amp; Sign" not in r.text
     finally:
         for c in clients:
             c.close()
@@ -829,23 +833,11 @@ def test_finding_11_post_signature_ledger_and_delivery_failures_are_logged(
 ) -> None:
     """After cold-device signs, failed ledger submission and failed node delivery are both logged cleanly."""
     # Case A: ledger policy-update submission fails after cold device signs EPOCH_BUMP.
-    bump_resp, bump_body = make_epoch_bump_card_response(
-        new_delegate_key_id=console_harness.standby_delegate_key_id,
+    bump_resp, _ = make_epoch_bump_card_response(
+        console_harness.cold_device.genesis,
         request_seed="f11-bump",
     )
-    bump_dig = digest_text(record_digest("auth.policy_update", bump_body))
-    bump_resp = bump_resp.model_copy(
-        update={
-            "approval_request_digest": bump_dig,
-            "policy_card": PolicyUpdateApprovalCard(
-                expected_policy_epoch="1",
-                policy_epoch="2",
-                active_policy_root=bump_body["active_policy_root"],
-                keyset_commitment=bump_body["keyset_commitment"],
-                predecessor_update_digest=None,
-            ),
-        }
-    )
+    bump_dig = bump_resp.approval_request_digest
     node_a = FakeOwnerBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
     node_a.add_card(bump_resp)
     fail_seq = _FailingLedgerSequencerBackend(
@@ -975,22 +967,9 @@ def test_ruling_14_signed_context_fields_pinned_for_every_approval_kind(
     p_dig = digest_text(record_digest("spine.owner_approval", p_body))
     p_resp = p_resp.model_copy(update={"approval_request_digest": p_dig, "promotion_card": None})
 
-    e_resp, e_body = make_epoch_bump_card_response(
-        new_delegate_key_id=console_harness.standby_delegate_key_id,
+    e_resp, _ = make_epoch_bump_card_response(
+        console_harness.cold_device.genesis,
         request_seed="pin-epoch",
-    )
-    e_dig = digest_text(record_digest("auth.policy_update", e_body))
-    e_resp = e_resp.model_copy(
-        update={
-            "approval_request_digest": e_dig,
-            "policy_card": PolicyUpdateApprovalCard(
-                expected_policy_epoch="1",
-                policy_epoch="2",
-                active_policy_root=e_body["active_policy_root"],
-                keyset_commitment=e_body["keyset_commitment"],
-                predecessor_update_digest=None,
-            ),
-        }
     )
 
     r_resp, r_body = make_rebind_card_response(
@@ -1020,6 +999,7 @@ def test_ruling_14_signed_context_fields_pinned_for_every_approval_kind(
             current_epoch=10,
             cold_root_key_id=console_harness.cold_device.owner1_key_id,
             answering_node_id=NODE_PRIMARY,
+            current_keyset=console_harness.cold_device.genesis.account(OWNER_PRIMARY).keyset,
         )
         ctx = build_signed_context(card=card, acct_ctx=acct_ctx)
         expected_pdigest = digest_text(record_digest(card.signed_record_type, card.signed_record))
@@ -1038,7 +1018,8 @@ def test_ruling_14_signed_context_fields_pinned_for_every_approval_kind(
         assert len(ctx["nonce"]) == 32
         assert ctx["validity_and_fence"] == {
             "not_before": "10",
-            "expires_at": card.expires_at_epoch,
+            # The signature for a new key ends before the node may prepare another one.
+            "expires_at": "239" if resp is e_resp else card.expires_at_epoch,
             "writer_fence": expected_fence,
         }
         assert ctx["keyset_commitment"] == acct_ctx.keyset_commitment

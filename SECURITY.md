@@ -56,7 +56,7 @@ The design identifies cold-root keys, validator keys, hot delegate and adjudicat
 - Hostile application text that steers a proposer toward an out-of-mandate draft.
 - A compromised application or model that can draft and read within its capability but has no key material.
 - A compromised node attempting to use its signer outside the mandate.
-- A stolen hot key before and after an owner-scoped epoch change. The ledger and the stale-key drill enforce the change, but an owner cannot yet start or complete one from the console (see "Epoch kill switch" in [LIMITATIONS_AND_RECONCILIATION.md](LIMITATIONS_AND_RECONCILIATION.md)).
+- A stolen hot key before and after an owner-scoped epoch change. The owner replaces the working key from the console; the limits are under "Epoch kill switch" in [LIMITATIONS_AND_RECONCILIATION.md](LIMITATIONS_AND_RECONCILIATION.md).
 - A malicious counterparty that lies, replays, substitutes terms, withholds messages, or signs contradictory bodies.
 - One malicious validator or a malicious keyless sequencer.
 - Replay, audience confusion, suite substitution, CSRF, DNS rebinding, and modified export bundles.

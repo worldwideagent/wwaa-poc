@@ -118,6 +118,10 @@ def prepare(engine: AgentNodeEngine, caller: CallerAuth, request: BundleExportRe
                    and r.node_id == request.target_node_id and r.delegate_key_id == request.target_delegate_key_id), None)
     _require(target and not engine._standby, "unknown standby runtime or mismatched delegate")
     assert target is not None
+    # Both verifiers of the bundle start from the keys of genesis. Say so first: after an update
+    # the old mandate is void too, and "export gate refused" would send the owner for a new one.
+    update = engine.status.get_account_status(engine.account_id).active_update
+    _require(update is None, "a transfer is possible only before the account's first policy update")
     snapshot = _state(engine, caller)
     summary = snapshot["summary"]
     status = engine.status.get_account_status(engine.account_id)

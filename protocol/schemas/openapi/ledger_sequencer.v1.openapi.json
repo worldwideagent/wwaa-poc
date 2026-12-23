@@ -23,6 +23,20 @@
             ],
             "title": "Active Rebind"
           },
+          "active_update": {
+            "anyOf": [
+              {
+                "description": "Frozen wire record wwap.envelope/1 validated by wwaa_core.types.validate.",
+                "title": "WwapEnvelopeRecord",
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The finalised auth.policy_update or client.rebind that set the current policy epoch, with the owner's signature. A node that missed it takes it from here. Null in the epoch of genesis.",
+            "title": "Active Update"
+          },
           "active_writer_fence": {
             "anyOf": [
               {

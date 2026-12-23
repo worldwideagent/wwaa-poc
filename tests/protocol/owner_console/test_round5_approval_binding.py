@@ -60,7 +60,7 @@ def test_round5_end_to_end_all_three_cold_ops_signed_with_approval_binding(
         policy_digest=console_harness.primary_policy_root,
         mandate_id="mandate-r5-e2e",
     )
-    bump_resp, bump_body = make_epoch_bump_card_response()
+    bump_resp, bump_body = make_epoch_bump_card_response(console_harness.cold_device.genesis)
     promo_resp, promo_body = make_promotion_card_response()
     action_resp, _action_intent = make_action_card_response()
 

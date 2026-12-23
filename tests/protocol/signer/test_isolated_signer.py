@@ -64,6 +64,7 @@ from .conftest import (
     copy_keys_dir,
     launch_isolated_signer,
     make_signed_context,
+    sign_policy_update,
     stop_process,
     wait_for_file,
 )
@@ -879,8 +880,12 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
         assert pol_client.get_public("delegate", account_id=OWNER_A).key_id == orig_del.key_id
         assert stat.S_IMODE(os.stat(keys_pol / "delegate_pending.key").st_mode) == 0o600
 
+        # The owner signs for this key. Then the node, which may be hostile, has another one prepared.
+        keyset, pu, cold_sig = sign_policy_update(cold_device, rot_res.key_id, approval_code="CODE-POLICY-ROT")
+        own_key = pol_client.prepare_rotation(account_id=OWNER_A)
+        assert own_key.ok and own_key.key_id not in (None, rot_res.key_id, orig_del.key_id)
+
         # Tampered cold-root signature is refused.
-        pu = cold_device.policy_update_payload
         pu_digest = digest_text(record_digest("auth.policy_update", pu))
         ack_ctx = make_signed_context(
             account_id=OWNER_A,
@@ -889,7 +894,7 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
             policy_epoch="2",
             operation_id="op-apply-pu-1",
         )
-        bad_cold_sig = copy.deepcopy(cold_device.policy_update_sig_block)
+        bad_cold_sig = copy.deepcopy(cold_sig)
         raw_sig = bytearray(bytes.fromhex(bad_cold_sig["sig"]))
         raw_sig[0] ^= 0x01
         bad_cold_sig["sig"] = bytes(raw_sig).hex()
@@ -898,19 +903,33 @@ def test_policy_update_rotation_restart_custom_refuse_and_missing_hook(
             m=ack_ctx,
             policy_update=pu,
             cold_root_signature=bad_cold_sig,
-            activate_pending_key=True,
+            new_keyset=keyset,
         )
         assert res_bad_pu.result is SignerResult.REFUSED
         assert res_bad_pu.code is ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT
         assert res_bad_pu.signature is None
 
-        # Valid cold-root policy update advances epoch 1 -> 2 and promotes rotated delegate key.
+        # With the owner's real signature the node still cannot choose the key: not by the option, not by a
+        # keyset of its own. Nor can it enter the epoch without the new key and so lose the update.
+        for keys in (
+            {"activate_pending_key": True},
+            {"activate_pending_key": False},
+            {"activate_pending_key": True, "new_keyset": {**keyset, "delegate_key_ids": [own_key.key_id]}},
+            {"new_keyset": {**keyset, "delegate_key_ids": sorted([own_key.key_id, rot_res.key_id])}},
+        ):
+            chosen = pol_client.apply_policy_update(
+                account_id=OWNER_A, m=ack_ctx, policy_update=pu, cold_root_signature=cold_sig, **keys
+            )
+            assert (chosen.result, chosen.code) == (SignerResult.REFUSED, ReasonCode.KEY_NOT_IN_KEYSET)
+            assert pol_client.get_public("delegate", account_id=OWNER_A).key_id == orig_del.key_id
+
+        # Valid cold-root policy update advances epoch 1 -> 2 and promotes the key that the owner signed for.
         res_apply = pol_client.apply_policy_update(
             account_id=OWNER_A,
             m=ack_ctx,
             policy_update=pu,
-            cold_root_signature=cold_device.policy_update_sig_block,
-            activate_pending_key=True,
+            cold_root_signature=cold_sig,
+            new_keyset=keyset,
         )
         assert res_apply.ok and res_apply.signature is not None
         assert res_apply.key_id == rot_res.key_id

@@ -176,6 +176,14 @@ class PolicyUpdateApprovalCard(_StrictServiceModel):
     active_policy_root: DigestStr | None = None
     keyset_commitment: DigestStr | None = None
     new_delegate_key_id: DigestStr | None = None
+    new_delegate_key: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "EPOCH_BUMP: the public key record that takes the place of every working key. The update "
+            "holds only the commitment of the new keyset. The console derives that keyset from the "
+            "ledger's present one and this key, and refuses the card if the commitment differs."
+        ),
+    )
     writer_fence: DigestStr | None = None
     predecessor_update_digest: DigestStr | None = None
 
@@ -421,6 +429,8 @@ class OwnerBackend(Protocol):
         idempotency_key: str,
     ) -> OwnerApprovalAck | Awaitable[OwnerApprovalAck]: ...
 
+    def request_key_change(self) -> ApprovalRequestSummary | Awaitable[ApprovalRequestSummary]: ...
+
 
 class InspectBackend(Protocol):
     """Protocol implemented by an agent node for read-only ``/inspect/v1/*`` routes."""
@@ -546,6 +556,19 @@ def create_owner_router(backend: OwnerBackend) -> APIRouter:
         idempotency_key: str = Depends(_require_idempotency_key),
     ) -> OwnerApprovalAck:
         return await _invoke(backend.submit_owner_approval, body, idempotency_key=idempotency_key)
+
+    @router.post(
+        "/key-changes",
+        operation_id="request_key_change",
+        response_model=ApprovalRequestSummary,
+        responses=_error_responses(403, 409, 501, 503),
+        description=(
+            "Prepare a new working key and return the EPOCH_BUMP request for it. Nothing changes "
+            "until the owner's cold root has signed. While one is open, the same request is returned."
+        ),
+    )
+    async def request_key_change() -> ApprovalRequestSummary:
+        return await _invoke(backend.request_key_change)
 
     return router
 
@@ -751,6 +774,12 @@ class OwnerClient:
         if resp.status_code != 200:
             raise service_error_from_response(resp)
         return OwnerApprovalAck.model_validate(resp.json())
+
+    def request_key_change(self) -> ApprovalRequestSummary:
+        resp = self._http.post("/owner/v1/key-changes")
+        if resp.status_code != 200:
+            raise service_error_from_response(resp)
+        return ApprovalRequestSummary.model_validate(resp.json())
 
 
 class InspectClient:

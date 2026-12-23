@@ -194,7 +194,7 @@ def test_promotion_and_epoch_bump_flows_verify_signatures(
     """PROMOTION_APPROVAL and EPOCH_BUMP render typed fields, sign with cold root, and verify."""
     promo_resp, promo_payload = make_promotion_card_response(request_seed="e2e-promo-1")
     bump_resp, bump_payload = make_epoch_bump_card_response(
-        new_delegate_key_id=console_harness.standby_delegate_key_id,
+        console_harness.cold_device.genesis,
         request_seed="e2e-bump-1",
     )
     console_harness.node1_backend.add_card(promo_resp)

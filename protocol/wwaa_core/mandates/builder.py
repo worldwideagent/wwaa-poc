@@ -72,6 +72,20 @@ def keyset_commitment(keyset: Mapping[str, Any]) -> str:
     return digest_text(record_digest("keyset", validated))
 
 
+def keyset_with_new_key(keyset: Mapping[str, Any], delegate_key_id: str) -> dict[str, Any]:
+    """Return the keyset of the next policy epoch, in which one new key replaces every working key.
+
+    The node proposes it, the owner console derives it again before the cold root signs, and the
+    ledger stores it. The policy update itself carries only its commitment.
+    """
+    current = validate("keyset", dict(keyset))
+    return validate("keyset", {
+        **current,
+        "policy_epoch": format_index(parse_index(current["policy_epoch"]) + 1),
+        "delegate_key_ids": [delegate_key_id],
+    })
+
+
 def mandate_type_id(mandate: Mapping[str, Any]) -> str:
     """Return ``auth.mandate`` or ``auth.child_mandate`` from the mandate's schema constant."""
     schema = mandate.get("schema")

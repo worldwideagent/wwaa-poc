@@ -30,10 +30,15 @@ from wwaa_core.canonical import dumps, format_index, loads_strict, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, ReasonCode, Stage
 from wwaa_core.mandates import (
+    CHILD_SIGN_SUITE,
     DEFAULT_DENIED_RIGHTS_ACTIONS,
     ROOT_SIGN_SUITE,
     build_root_mandate,
     canonical_mandate_bytes,
+    key_id_for_record,
+    keyset_commitment,
+    keyset_with_new_key,
+    make_key_record,
     mandate_digest,
     verify_signature_block,
 )
@@ -64,7 +69,9 @@ from wwaa_services.agent_node.mesh_contract import (
     PolicyUpdateApprovalCard,
 )
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
+from wwaa_services.isolated_signer.client import SignerClientError
 from wwaa_services.ledger_node.contract import (
+    AccountStatusResponse,
     LedgerClientError,
     LedgerOpRequest,
     PolicyUpdateRequest,
@@ -80,13 +87,17 @@ _EXPECTED_PURPOSE: dict[str, SignPurpose] = {
     "spine.owner_approval": SignPurpose.APPROVAL,
 }
 
+# A key change waits a day of the ledger for the owner. After that a new key is prepared.
+_KEY_CHANGE_OPEN_EPOCHS = 24
+_APPLIED_UPDATE = "applied_policy_update"
+
 
 class ApprovalManager:
     """Creates, serves, verifies, and applies owner-approved cold-root records."""
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
-        self._resolution_lock = threading.Lock()
+        self._resolution_lock = threading.RLock()
 
     def request_mandate(
         self,
@@ -113,7 +124,11 @@ class ApprovalManager:
         cold_root_key_id = status.keyset["cold_root_key_id"]
         policy_digest = status.policy_state["active_policy_root"]
         runtime_entry = self._engine.genesis.runtimes.get(self._engine.config.runtime_id)
-        if runtime_entry is not None and runtime_entry.delegate_key_id is not None:
+        # After a key change the ledger's label of this node names the new key, not the one of genesis.
+        bound = status.delegate_bindings.get(self._engine.node_id)
+        if bound:
+            delegate_key_id = bound[0]
+        elif runtime_entry is not None and runtime_entry.delegate_key_id is not None:
             delegate_key_id = runtime_entry.delegate_key_id
         elif status.keyset["delegate_key_ids"]:
             delegate_key_id = status.keyset["delegate_key_ids"][0]
@@ -226,6 +241,7 @@ class ApprovalManager:
         kind: str,
         policy_update_body: dict[str, Any],
         expires_at: str,
+        new_delegate_key: dict[str, Any] | None = None,
     ) -> ApprovalHandoff:
         """Persist a pending ``EPOCH_BUMP`` or ``CLIENT_REBIND`` approval request."""
         record_type = "client.rebind" if kind == "CLIENT_REBIND" else "auth.policy_update"
@@ -238,7 +254,10 @@ class ApprovalManager:
             policy_epoch=validated["policy_epoch"],
             active_policy_root=validated.get("active_policy_root"),
             keyset_commitment=validated.get("keyset_commitment"),
-            new_delegate_key_id=validated.get("new_delegate_key_id"),
+            new_delegate_key_id=(
+                key_id_for_record(new_delegate_key) if new_delegate_key else validated.get("new_delegate_key_id")
+            ),
+            new_delegate_key=new_delegate_key,
             writer_fence=validated.get("writer_fence"),
             predecessor_update_digest=validated.get("predecessor_update_digest"),
         )
@@ -259,6 +278,89 @@ class ApprovalManager:
             expires_at=expires_at,
             status="PENDING",
         )
+
+    def request_key_change(self) -> ApprovalRequestSummary:
+        """Let the signer prepare a new working key, and ask the owner to put it in place of every old one.
+
+        The owner starts this from the console when a working key may be in other hands. Nothing
+        changes before the cold root has signed. A request that is still open is returned again:
+        a second prepared key would replace the one which the owner is about to sign for.
+        """
+        engine = self._engine
+        if engine._standby:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.PRINCIPAL_MISMATCH, "this node acts for no account yet, so it has no key to change"
+            )
+        with self._resolution_lock:
+            try:
+                status = engine.status.get_account_status(engine.account_id, respect_pause=False)
+                epoch = engine.status.current_ledger_epoch(allow_cached=False)
+            except StatusUnavailableError as exc:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.VERIFICATION_UNAVAILABLE, f"attested ledger status unavailable: {exc}"
+                ) from exc
+            self.catch_up_policy_update(status)
+            policy = status.policy_state
+            for row in engine.store.list_approvals(status="PENDING"):
+                if (
+                    row["kind"] == "EPOCH_BUMP"
+                    and row["card"]["expected_policy_epoch"] == policy["policy_epoch"]
+                    and epoch < parse_index(row["expires_at"])
+                ):
+                    digest_ = row["approval_request_digest"]
+                    break
+            else:
+                staged = engine.signer.prepare_rotation(account_id=engine.account_id)
+                if not staged.ok or staged.public_key is None:
+                    raise ServiceProblemError.from_reason(
+                        staged.code or ReasonCode.VERIFICATION_UNAVAILABLE, "the signer prepared no new key"
+                    )
+                key = make_key_record(CHILD_SIGN_SUITE, staged.public_key)
+                keyset = keyset_with_new_key(status.keyset, key_id_for_record(key))
+                digest_ = self.create_policy_update_request(
+                    kind="EPOCH_BUMP",
+                    policy_update_body={
+                        "schema": "wwaa-poc/auth.policy_update/1",
+                        "account_id": engine.account_id,
+                        "expected_policy_epoch": policy["policy_epoch"],
+                        "policy_epoch": keyset["policy_epoch"],
+                        "active_policy_root": policy["active_policy_root"],
+                        "predecessor_update_digest": policy.get("update_digest"),
+                        "keyset_commitment": keyset_commitment(keyset),
+                    },
+                    expires_at=format_index(epoch + _KEY_CHANGE_OPEN_EPOCHS),
+                    new_delegate_key=key,
+                ).approval_request_digest
+        return ApprovalRequestSummary(
+            approval_request_digest=digest_, kind="EPOCH_BUMP", account_id=engine.account_id, status="PENDING"
+        )
+
+    def catch_up_policy_update(self, status: AccountStatusResponse) -> None:
+        """Apply a policy update that the ledger has and this node has missed.
+
+        The owner console goes to the ledger first, so that a stolen key stops even if this node
+        does not answer. When the message to this node is lost, its signer would otherwise go on
+        with a key that nobody accepts any more. The signer checks the owner's signature again.
+        """
+        env = status.active_update
+        if env is None or env["type"] != "auth.policy_update" or env["payload"]["account_id"] != self._engine.account_id:
+            return
+        update_digest = digest_text(record_digest("auth.policy_update", env["payload"]))
+        with self._resolution_lock:
+            if self._engine.store.get_meta(_APPLIED_UPDATE) == update_digest:
+                return
+            epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+            signature = env["att"][0]
+            self._apply_verified_policy_update("auth.policy_update", env["payload"], signature, status, epoch)
+            if self._engine.store.resolve_approval(
+                approval_request_digest=update_digest,
+                status="APPROVED",
+                signed_record_type="auth.policy_update",
+                signed_record=env["payload"],
+                signature=signature,
+                verified_cold_root_key_id=signature["key_id"],
+            ):
+                self._emit_approval_resolved(update_digest, "APPROVED")
 
     def _fault_questions(self, hold_id: str) -> list[dict[str, Any]]:
         """Return what the owner was asked about faults on one hold, newest first."""
@@ -409,6 +511,12 @@ class ApprovalManager:
         status: ApprovalStatusName | None = None,
     ) -> ApprovalRequestsListResponse:
         """List stored approval request summaries for the owner console inbox."""
+        try:
+            self.catch_up_policy_update(
+                self._engine.status.get_account_status(self._engine.account_id, respect_pause=False)
+            )
+        except (StatusUnavailableError, ServiceProblemError, SignerClientError):
+            pass  # The list is a plain read. The next draft tries again and says what is wrong.
         rows = self._engine.store.list_approvals(status=status)
         return ApprovalRequestsListResponse(
             requests=[
@@ -805,16 +913,20 @@ class ApprovalManager:
         """Apply a cold-root policy update ledger-FIRST, then isolated signer (Finding #7)."""
         update_digest = digest_text(record_digest(record_type, policy_body))
         new_epoch = parse_index(policy_body["policy_epoch"])
-        cur_ledger_epoch = parse_index(status.policy_state["policy_epoch"])
-        already_on_ledger = cur_ledger_epoch == new_epoch and (
-            status.policy_state.get("predecessor_update_digest") == update_digest
-            or (
-                record_type == "client.rebind"
-                and status.active_writer_fence == policy_body["writer_fence"]
-                and policy_body["new_delegate_key_id"] in status.keyset["delegate_key_ids"]
-                and policy_body.get("target_kem_key_id") == status.keyset.get("kem_key_id")
-            )
+        current = status.active_update
+        already_on_ledger = (
+            current is not None
+            and current["type"] == record_type
+            and digest_text(record_digest(record_type, current["payload"])) == update_digest
         )
+        request = self._engine.store.get_approval(update_digest)
+        new_key = None if request is None else request["card"].get("new_delegate_key")
+        keys: dict[str, Any] = {}
+        if new_key is not None and not already_on_ledger:
+            key_id = key_id_for_record(new_key)
+            keys = {"new_keyset": keyset_with_new_key(status.keyset, key_id), "new_keys": {key_id: new_key}}
+        # The signer takes the key that this keyset names, also when this node no longer has the request.
+        new_keyset = keys.get("new_keyset", status.keyset) if record_type == "auth.policy_update" else None
 
         # 1. Commit to the ledger FIRST (skipping if owner-console or a prior retry already finalized it).
         checkpoint_seq: str | None = status.checkpoint_seq
@@ -825,6 +937,7 @@ class ApprovalManager:
                         record_type=record_type,  # type: ignore[arg-type]
                         body=policy_body,
                         signature=cold_sig,
+                        **keys,
                         await_finality=True,
                         wait_ms=self._engine.config.ledger_wait_ms,
                     ),
@@ -931,6 +1044,7 @@ class ApprovalManager:
             m=ack_ctx,
             policy_update=policy_body,
             cold_root_signature=cold_sig,
+            new_keyset=new_keyset,
         )
         if not sign_res.ok:
             # Idempotent retry: accept if signer is already at new_epoch.
@@ -941,6 +1055,13 @@ class ApprovalManager:
                     sign_res.code or ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
                     "isolated signer refused policy update",
                 )
+        if new_keyset is not None:
+            active = self._engine.signer.get_public("delegate", account_id=policy_body["account_id"])
+            if active.key_id not in new_keyset["delegate_key_ids"]:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.KEY_NOT_IN_KEYSET, "the signer holds another working key than the owner enrolled"
+                )
+        self._engine.store.set_meta(_APPLIED_UPDATE, update_digest)
 
         new_epoch_str = format_index(new_epoch)
         self._engine.store.set_meta("policy_epoch", new_epoch_str)

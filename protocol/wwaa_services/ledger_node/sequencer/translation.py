@@ -3854,6 +3854,25 @@ class PolicyUpdatePlan:
     wrapped_envelopes: tuple[dict[str, Any], ...]
 
 
+def _labels_after_key_change(
+    bindings: Mapping[str, list[str]], old: Mapping[str, Any], new: Mapping[str, Any]
+) -> dict[str, list[str]]:
+    """Let a label follow the working key it named. The label of any other withdrawn key goes.
+
+    The owner console tells by these labels which node answers for an account.
+    """
+    working = list(old["delegate_key_ids"][:1])
+    added = [kid for kid in new["delegate_key_ids"] if kid not in old["delegate_key_ids"]]
+    labels: dict[str, list[str]] = {}
+    for label, kids in bindings.items():
+        kept = [kid for kid in kids if kid in new["delegate_key_ids"]]
+        if kept:
+            labels[label] = kept
+        elif kids == working and len(added) == 1:
+            labels[label] = added
+    return labels
+
+
 def verify_and_plan_policy_update(
     *,
     record_type: str,
@@ -4020,39 +4039,52 @@ def verify_and_plan_policy_update(
 
     if record_type == "auth.policy_update":
         target_kset_commit = str(validated_body["keyset_commitment"])
-        if new_keyset is not None:
-            resolved_ks = validate("keyset", dict(new_keyset))
-            if resolved_ks["account_id"] != account_id:
-                raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "new_keyset account mismatch")
-            if resolved_ks["cold_root_key_id"] != cold_kid:
-                raise TranslationRejected(
-                    ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
-                    "cold_root_key_id cannot change in policy update",
-                )
-            if digest_text(record_digest("keyset", resolved_ks)) != target_kset_commit:
-                raise TranslationRejected(
-                    ReasonCode.KEY_NOT_IN_KEYSET,
-                    "new_keyset commitment does not match policy_update.keyset_commitment",
-                )
-            wrapped_keyset_envs.append(
-                validate(
-                    "wwap.envelope",
-                    {
-                        "schema": "wwaa-poc/wwap.envelope/1",
-                        "v": 1,
-                        "type": "keyset",
-                        "payload": resolved_ks,
-                        "att": [],
-                    },
-                )
+        # A keyset names its policy epoch, so every new epoch needs one of its own. With the
+        # keyset of the epoch before, no mandate of the account could be verified again.
+        if new_keyset is None:
+            raise TranslationRejected(
+                ReasonCode.KEY_NOT_IN_KEYSET,
+                "a new policy epoch needs a keyset of its own, and new_keyset was omitted",
             )
-        else:
-            if cur_ps["keyset_commitment"] != target_kset_commit:
-                raise TranslationRejected(
-                    ReasonCode.KEY_NOT_IN_KEYSET,
-                    "keyset_commitment changed but new_keyset was omitted",
-                )
-            resolved_ks = copy.deepcopy(cur_ks)
+        resolved_ks = validate("keyset", dict(new_keyset))
+        if resolved_ks["account_id"] != account_id:
+            raise TranslationRejected(ReasonCode.PRINCIPAL_MISMATCH, "new_keyset account mismatch")
+        if resolved_ks["cold_root_key_id"] != cold_kid:
+            raise TranslationRejected(
+                ReasonCode.POLICY_UPDATE_NOT_COLD_ROOT,
+                "cold_root_key_id cannot change in policy update",
+            )
+        if digest_text(record_digest("keyset", resolved_ks)) != target_kset_commit:
+            raise TranslationRejected(
+                ReasonCode.KEY_NOT_IN_KEYSET,
+                "new_keyset commitment does not match policy_update.keyset_commitment",
+            )
+        if resolved_ks["policy_epoch"] != validated_body["policy_epoch"]:
+            raise TranslationRejected(
+                ReasonCode.KEY_NOT_IN_KEYSET,
+                "new_keyset belongs to another policy epoch than the update",
+            )
+        # The owner's card shows the new working keys and nothing else of the keyset. A node or console
+        # that was given a false present keyset would otherwise let the owner sign for other keys too.
+        working = {"policy_epoch", "delegate_key_ids"}
+        if any(resolved_ks[name] != cur_ks[name] for name in resolved_ks if name not in working):
+            raise TranslationRejected(
+                ReasonCode.KEY_NOT_IN_KEYSET,
+                "a policy update may replace only the working keys of the keyset",
+            )
+        wrapped_keyset_envs.append(
+            validate(
+                "wwap.envelope",
+                {
+                    "schema": "wwaa-poc/wwap.envelope/1",
+                    "v": 1,
+                    "type": "keyset",
+                    "payload": resolved_ks,
+                    "att": [],
+                },
+            )
+        )
+        updated_bindings = _labels_after_key_change(updated_bindings, cur_ks, resolved_ks)
         active_policy_root = str(validated_body["active_policy_root"])
     else:
         # Ruling 12: never take a keyset from the submitter. A delegate-only rebind

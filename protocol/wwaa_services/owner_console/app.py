@@ -229,6 +229,23 @@ def create_app(
             ) from exc
         return RedirectResponse(url=f"/approve/{candidate}", status_code=303)
 
+    @app.post("/inbox/key-change", include_in_schema=False)
+    async def start_key_change(request: Request) -> Response:
+        form = await request.form()
+        raw_csrf = form.get(CSRF_FIELD_NAME)
+        _require_csrf(request, raw_csrf if isinstance(raw_csrf, str) else None)
+        raw_owner = form.get("owner")
+        owner = _validate_owner_filter(raw_owner if isinstance(raw_owner, str) else None)
+        if owner is None:
+            raise ConsoleProblemError(
+                status=400,
+                code="SCHEMA_INVALID",
+                title="Owner Missing",
+                detail="Choose the owner account whose working key is to be replaced.",
+            )
+        digest = await run_in_threadpool(service.request_key_change, owner)
+        return RedirectResponse(url=f"/approve/{digest}?owner={owner}", status_code=303)
+
     def _prefers_json(request: Request) -> bool:
         accept = (request.headers.get("accept") or "").lower()
         return ("application/json" in accept or PROBLEM_MEDIA_TYPE in accept) and "text/html" not in accept

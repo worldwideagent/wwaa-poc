@@ -673,6 +673,19 @@
             ],
             "title": "Keyset Commitment"
           },
+          "new_delegate_key": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EPOCH_BUMP: the public key record that takes the place of every working key. The update holds only the commitment of the new keyset. The console derives that keyset from the ledger's present one and this key, and refuses the card if the commitment differs.",
+            "title": "New Delegate Key"
+          },
           "new_delegate_key_id": {
             "anyOf": [
               {
@@ -1264,6 +1277,65 @@
           }
         },
         "summary": "Submit Owner Approval"
+      }
+    },
+    "/owner/v1/key-changes": {
+      "post": {
+        "description": "Prepare a new working key and return the EPOCH_BUMP request for it. Nothing changes until the owner's cold root has signed. While one is open, the same request is returned.",
+        "operationId": "request_key_change",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequestSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Key Change"
       }
     }
   },

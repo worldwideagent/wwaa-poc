@@ -129,6 +129,24 @@
 </section>
 {% endif %}
 
+{% if selected_owner is not none %}
+<section class="card" id="key-change" aria-label="Replace the working key">
+  <h2>Replace the Working Key</h2>
+  <p class="muted">
+    Use this when the key that your node signs with may be in other hands. Your node prepares a new
+    key and shows it to you. After you have signed, the ledger accepts no earlier working key of this
+    account. Amounts that are already held remain bound. Every mandate ends, so your app asks for a new one.
+  </p>
+  <form class="form-stack" method="post" action="/inbox/key-change">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="owner" value="{{ selected_owner }}">
+    <div class="action-grid">
+      <button class="btn btn-secondary" type="submit">Prepare a New Key</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
 <section class="card" aria-label="Open approval by digest">
   <h2>Open Request by Digest</h2>
   <p class="muted">Paste an <code>s512:...</code> approval request digest issued by your node.</p>

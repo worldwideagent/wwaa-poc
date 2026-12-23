@@ -255,6 +255,11 @@ def build_signed_context(
             writer_fence=acct_ctx.active_writer_fence,
         )
 
+    if card.signed_record_type == "auth.policy_update":
+        # The console refuses the card in the hour named by expires_at, and the node may then
+        # prepare another key. A signature that is still under way must end before that hour.
+        expires_at = format_index(parse_index(expires_at) - 1)
+
     payload_digest = digest_text(record_digest(card.signed_record_type, card.signed_record))
     writer_fence = (
         card.signed_record["writer_fence"]
@@ -842,6 +847,10 @@ class OwnerConsoleService:
             if status is not None
             else ()
         )
+        genesis_account = (
+            self.directory.genesis.accounts.get(resp.account_id) if self.directory.genesis is not None else None
+        )
+        keyset = status.keyset if status is not None else getattr(genesis_account, "keyset", None)
         local_resolved = self.audit_log.resolved_entry(approval_request_digest)
         resolved_status = local_resolved.outcome if local_resolved is not None else None
 
@@ -854,6 +863,7 @@ class OwnerConsoleService:
                 cold_root_key_id=cold_kid,
                 answering_node_id=node_id,
                 active_delegate_key_ids=delegates,
+                current_keyset=keyset,
                 resolved_status=resolved_status,
             )
         except CardVerificationError as exc:
@@ -874,6 +884,44 @@ class OwnerConsoleService:
                 reason_codes=(exc.reason_code,),
             ) from exc
         return card
+
+    def request_key_change(self, account_id: str) -> str:
+        """Ask the owner's node to prepare a new working key and return the digest of its request.
+
+        Nothing changes here. The owner still sees the verified card and signs it like any other.
+        """
+        nodes = self._candidate_nodes_for_owner(account_id)
+        if not nodes:
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Owner Node Unavailable",
+                detail="No node that the ledger names for this account is reachable from the console.",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                retryable=True,
+            )
+        try:
+            summary = self._owner_clients[nodes[0]].request_key_change()
+        except ServiceClientError as exc:
+            raise ConsoleProblemError(
+                status=exc.status_code if exc.status_code in {403, 409, 503} else 503,
+                code="DENIED" if exc.status_code == 403 else "VERIFICATION_UNAVAILABLE",
+                title="Node Prepared No New Key",
+                detail=exc.detail,
+                reason_codes=exc.reason_codes,
+                retryable=exc.status_code == 503,
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Owner Node Unavailable",
+                detail=f"The node did not answer: {type(exc).__name__}",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                retryable=True,
+            ) from exc
+        self._remember_digest(summary.approval_request_digest, nodes[0])
+        return summary.approval_request_digest
 
     def _discover_pending_digests(
         self,
@@ -1458,6 +1506,8 @@ class OwnerConsoleService:
                             record_type=card.signed_record_type,  # type: ignore[arg-type]
                             body=card.signed_record,
                             signature=sig_block,
+                            new_keyset=card.new_keyset,
+                            new_keys=card.new_keys,
                             wait_ms=0,
                         ),
                         idempotency_key=f"ledger-{idempotency_key}",

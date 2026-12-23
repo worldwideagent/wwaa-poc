@@ -209,6 +209,17 @@
   {% if card.policy_transition is not none %}
     <div class="field-group">
       <h2>Policy Epoch &amp; Key Transition</h2>
+      {% if card.kind == "EPOCH_BUMP" %}
+        {% if card.policy_transition.in_force %}
+          <p>The ledger already uses this key. Only your node has not confirmed it yet.</p>
+        {% else %}
+          <p>
+            The new key takes the place of every previous one listed here. From then on nothing that
+            those keys sign is accepted, also from your other devices. Every mandate ends with them.
+            Amounts that are already held remain bound.
+          </p>
+        {% endif %}
+      {% endif %}
       <dl class="kv-list">
         <div>
           <dt>Old policy epoch</dt>

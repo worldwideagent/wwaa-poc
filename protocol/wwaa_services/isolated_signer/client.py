@@ -417,10 +417,14 @@ class IsolatedSignerClient:
         policy_update: Mapping[str, Any],
         cold_root_signature: Mapping[str, Any],
         activate_pending_key: bool = False,
+        new_keyset: Mapping[str, Any] | None = None,
         evidence: Mapping[str, Any] | None = None,
         req_id: str | None = None,
     ) -> SignerCallResult:
-        """Apply a cold-root-signed policy update and receive a ``POLICY_ACK`` signature."""
+        """Apply a cold-root-signed policy update and receive a ``POLICY_ACK`` signature.
+
+        An ``auth.policy_update`` needs ``new_keyset``: the signer activates the prepared key that it names.
+        """
         req = {
             "schema": "wwaa-poc/signer.request/1",
             "v": 1,
@@ -434,6 +438,8 @@ class IsolatedSignerClient:
             "cold_root_signature": dict(cold_root_signature),
             "activate_pending_key": bool(activate_pending_key),
         }
+        if new_keyset is not None:
+            req["new_keyset"] = dict(new_keyset)
         return self.call("delegate", req)
 
     def kem_decapsulate(

@@ -12,7 +12,6 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import Decision, ReasonCode, Stage
 from wwaa_core.spine import PromotionError
@@ -771,30 +770,7 @@ def test_r2_f07_policy_update_ledger_first_and_idempotent(
         use_real_ledger=False,
     )
     try:
-        sam_status = cluster.ledger_client.get_account_status("sam")
-        new_ks = copy.deepcopy(sam_status.keyset)
-        new_ks["policy_epoch"] = "2"
-        new_kset_commit = digest_text(record_digest("keyset", new_ks))
-        new_policy_root = digest_text(
-            digest("wwaa-poc/v1/genesis.policy_root", dumps({"account_id": "sam", "policy_epoch": "2"}))
-        )
-        pol_body = validate(
-            "auth.policy_update",
-            {
-                "schema": "wwaa-poc/auth.policy_update/1",
-                "account_id": "sam",
-                "expected_policy_epoch": "1",
-                "policy_epoch": "2",
-                "keyset_commitment": new_kset_commit,
-                "active_policy_root": new_policy_root,
-                "predecessor_update_digest": sam_status.policy_state["predecessor_update_digest"],
-            },
-        )
-        handoff = cluster.sam.engine.approvals.create_policy_update_request(
-            kind="EPOCH_BUMP",
-            policy_update_body=pol_body,
-            expires_at="200",
-        )
+        handoff = cluster.sam.engine.approvals.request_key_change()
         # First attempt: ledger fails with 503 during node's submission (console without sequencer).
         cluster.ledger_backend.fail_next_policy_update = True
         with pytest.raises((ConsoleProblemError, ServiceClientError)):

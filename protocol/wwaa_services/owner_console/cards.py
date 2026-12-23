@@ -18,7 +18,7 @@ import base64
 import binascii
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
@@ -31,7 +31,13 @@ from wwaa_core.dst import (
     tag_for,
 )
 from wwaa_core.errors import ReasonCode
-from wwaa_core.mandates import DEFAULT_DENIED_RIGHTS_ACTIONS
+from wwaa_core.mandates import (
+    CHILD_SIGN_SUITE,
+    DEFAULT_DENIED_RIGHTS_ACTIONS,
+    key_id_for_record,
+    keyset_commitment,
+    keyset_with_new_key,
+)
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignerOp, SignPurpose
 
@@ -60,7 +66,7 @@ KIND_TITLES: dict[str, str] = {
     "MANDATE_ISSUE": "Issue Root Mandate",
     "PROMOTION_APPROVAL": "Approve SPINE Promotion",
     "CLIENT_REBIND": "Rebind Owner Client & Writer Fence",
-    "EPOCH_BUMP": "Advance Policy Epoch",
+    "EPOCH_BUMP": "Replace the Working Key",
     "ACTION_APPROVAL": "Approve Exact Action Intent",
 }
 
@@ -186,6 +192,7 @@ class PolicyTransitionView:
     keyset_commitment: str | None
     writer_fence: str | None
     predecessor_update_digest: str | None
+    in_force: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +262,8 @@ class VerifiedApprovalCard:
     policy_transition: PolicyTransitionView | None
     promotion: PromotionView | None
     fault: FaultView | None = None
+    new_keyset: dict[str, Any] | None = None
+    new_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
     non_ascii_warning: bool = False
 
     @property
@@ -464,9 +473,9 @@ def _verify_policy_card(
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if record_type == "auth.policy_update":
-        if pc.new_delegate_key_id is not None or pc.writer_fence is not None:
+        if pc.writer_fence is not None:
             raise CardVerificationError(
-                "EPOCH_BUMP policy_card carries unbound new_delegate_key_id or writer_fence "
+                "EPOCH_BUMP policy_card carries an unbound writer_fence "
                 "not present in verified auth.policy_update bytes",
                 reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
@@ -499,6 +508,51 @@ def _verify_policy_card(
                 "policy_card rebind fields do not match canonical client.rebind bytes",
                 reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
+
+
+def _verify_key_change(
+    resp: ApprovalRequestCardResponse,
+    payload: Mapping[str, Any],
+    current_keyset: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """Return the keyset that the owner would sign for, the new key id and its record.
+
+    The update holds only the commitment of the new keyset. The keyset is derived here from the
+    ledger's present one and the key that the node names, so nothing else can change with it.
+    """
+    record = resp.policy_card.new_delegate_key if resp.policy_card is not None else None
+    if current_keyset is None or record is None:
+        raise CardVerificationError(
+            "the new keyset cannot be derived without the ledger's present keyset and the new key",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
+        )
+    try:
+        key_id = key_id_for_record(record)
+        derived = keyset_with_new_key(current_keyset, key_id)
+        in_force = keyset_commitment(current_keyset) == payload["keyset_commitment"]
+    except (SchemaError, CanonicalError, ValueError) as exc:
+        raise CardVerificationError(
+            f"the new key or the present keyset is invalid: {exc}", reason_code=ReasonCode.KEY_NOT_IN_KEYSET
+        ) from exc
+    if in_force and current_keyset["delegate_key_ids"] == [key_id]:
+        # The ledger has the change already. Only the node has not confirmed it.
+        return dict(current_keyset), key_id, dict(record)
+    old_ids = {*current_keyset["delegate_key_ids"], *current_keyset["adjudicator_key_ids"],
+               current_keyset["kem_key_id"], current_keyset["cold_root_key_id"]}
+    if key_id in old_ids or record["suite_id"] != CHILD_SIGN_SUITE:
+        raise CardVerificationError(
+            "the node names no new signing key", reason_code=ReasonCode.KEY_NOT_IN_KEYSET
+        )
+    if (
+        keyset_commitment(derived) != payload["keyset_commitment"]
+        or derived["policy_epoch"] != payload["policy_epoch"]
+        or resp.policy_card.new_delegate_key_id != key_id
+    ):
+        raise CardVerificationError(
+            "the update changes more than the working key, or was made for another keyset",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
+        )
+    return derived, key_id, dict(record)
 
 
 def _verify_fault(intent: Mapping[str, Any], disposition: Mapping[str, Any] | None) -> FaultView | None:
@@ -656,6 +710,7 @@ def verify_and_build_card(
     cold_root_key_id: str,
     answering_node_id: str,
     active_delegate_key_ids: tuple[str, ...] = (),
+    current_keyset: Mapping[str, Any] | None = None,
     resolved_status: str | None = None,
 ) -> VerifiedApprovalCard:
     """Verify fetched node bytes and build a strictly typed ``VerifiedApprovalCard``.
@@ -801,6 +856,8 @@ def verify_and_build_card(
         )
     )
 
+    new_keyset: dict[str, Any] | None = None
+    new_keys: dict[str, dict[str, Any]] = {}
     known_delegates = active_delegate_key_ids or (node_entry.delegate_key_ids if node_entry else ())
 
     actions_granted: list[str] = []
@@ -881,16 +938,28 @@ def verify_and_build_card(
 
     elif resp.kind == "EPOCH_BUMP":
         _verify_policy_card(resp, record_type, validated_payload)
-        actions_granted = ["POLICY_EPOCH_ADVANCE"]
+        new_keyset, new_kid, new_record = _verify_key_change(resp, validated_payload, current_keyset)
+        new_keys = {new_kid: new_record}
+        in_force = new_kid in known_delegates
+        withdrawn = () if in_force else tuple(known_delegates)
+        actions_granted = ["REPLACE_WORKING_KEY"]
         policy_transition = PolicyTransitionView(
+            in_force=in_force,
             old_policy_epoch=str(validated_payload["expected_policy_epoch"]),
             new_policy_epoch=str(validated_payload["policy_epoch"]),
-            old_delegate_key_ids=tuple(known_delegates),
-            new_delegate_key_id=None,
+            old_delegate_key_ids=withdrawn,
+            new_delegate_key_id=new_kid,
             active_policy_root=str(validated_payload["active_policy_root"]),
             keyset_commitment=str(validated_payload["keyset_commitment"]),
             writer_fence=None,
             predecessor_update_digest=validated_payload["predecessor_update_digest"],
+        )
+        key_fps.append(
+            KeyFingerprintView(
+                role="New working key",
+                full_digest=new_kid,
+                fingerprint=format_fingerprint(new_kid),
+            )
         )
         key_fps.append(
             KeyFingerprintView(
@@ -906,7 +975,7 @@ def verify_and_build_card(
                 fingerprint=format_fingerprint(validated_payload["active_policy_root"]),
             )
         )
-        for idx, dkid in enumerate(known_delegates, start=1):
+        for idx, dkid in enumerate(withdrawn, start=1):
             key_fps.append(
                 KeyFingerprintView(
                     role=f"Superseded delegate key #{idx}",
@@ -1097,6 +1166,8 @@ def verify_and_build_card(
         policy_transition=policy_transition,
         promotion=promotion,
         fault=fault,
+        new_keyset=new_keyset,
+        new_keys=new_keys,
         non_ascii_warning=non_ascii_warning,
     )
 

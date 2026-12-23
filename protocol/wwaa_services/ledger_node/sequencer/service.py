@@ -282,6 +282,8 @@ class SequencerService:
         # held across network I/O so reads and fast-path checks never block on slow votes.
         self._cut_lock = threading.Lock()
         self._state_lock = threading.RLock()
+        # (account, policy epoch) -> the finalised record that set it. It never changes.
+        self._policy_records: dict[tuple[str, str], dict[str, Any]] = {}
         self._batch_cond = threading.Condition()
         self._batch_queue: list[_BatchTicket] = []
         self._inflight_tickets: list[_BatchTicket] = []
@@ -2915,6 +2917,29 @@ class SequencerService:
                 )
         raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 
+    def _update_that_set(self, account_id: str, policy_epoch: str, head: int) -> dict[str, Any] | None:
+        """Return the owner's signed record that set this policy epoch, or None if genesis did.
+
+        The owner console may time out after signing but before the node receives the record.
+        Only finalised proposals are searched. Pending state is never shown.
+        """
+        acct = self.genesis.accounts.get(account_id)
+        if acct is not None and policy_epoch == str(acct.policy_epoch):
+            return None
+        key = (account_id, policy_epoch)
+        for sequence in range(0 if key in self._policy_records else head, 0, -1):
+            archive = self._store.get_proposal_archive(sequence) or {}
+            found = next((
+                env for env in archive.get("envelopes", ())
+                if env["type"] in {"auth.policy_update", "client.rebind"}
+                and env["payload"]["account_id"] == account_id
+                and env["payload"]["policy_epoch"] == policy_epoch
+            ), None)
+            if found is not None:
+                self._policy_records[key] = found
+                break
+        return copy.deepcopy(self._policy_records.get(key))
+
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
         with self._state_lock, self._guard_storage_read("account status read"):
             latest = self._store.latest_checkpoint()
@@ -2933,25 +2958,12 @@ class SequencerService:
             if ps is None or ks is None or keys is None:
                 raise LedgerProblemError.not_found(f"account {account_id!r} not found")
             seq, cp_digest, _ = latest
-            # The owner console may time out after signing but before the
-            # node receives the receipt. Return only the matching public
-            # record from a finalized proposal. Never expose pending state.
-            active_rebind = None
-            fence = self._meta.writer_fences.get(account_id)
-            if fence:
-                for sequence in range(seq, 0, -1):
-                    archive = self._store.get_proposal_archive(sequence) or {}
-                    active_rebind = next((
-                        env for env in archive.get("envelopes", ())
-                        if env["type"] == "client.rebind" and env["payload"]["account_id"] == account_id
-                        and env["payload"]["writer_fence"] == fence
-                        and env["payload"]["policy_epoch"] == ps["policy_epoch"]
-                    ), None)
-                    if active_rebind:
-                        break
+            active_update = self._update_that_set(account_id, str(ps["policy_epoch"]), seq)
+            is_rebind = active_update is not None and active_update["type"] == "client.rebind"
             return AccountStatusResponse(
                 account_id=account_id,
-                active_rebind=active_rebind,
+                active_rebind=active_update if is_rebind else None,
+                active_update=active_update,
                 policy_state=copy.deepcopy(ps),
                 keyset=copy.deepcopy(ks),
                 keys=copy.deepcopy(keys),

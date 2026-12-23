@@ -116,10 +116,10 @@
       "title": "Epoch bumps are owner-scoped policy changes",
       "brief": "Provide an epoch kill switch for a leaked hot key.",
       "specification": "Policy epoch comparison is owner-scoped (v5.3 p.447, CRY-026), and a network-wide kill switch is prohibited (p.449, CRY-032 to CRY-034).",
-      "poc": "The ledger applies a monotonic change that the owner's cold key signed for one account. A stale delegate loses authority while the earlier hold remains binding. No screen or API starts such a change yet, and the owner console cannot complete one on the booking ledger. A separate drill exercises an unavailable current policy check.",
+      "poc": "The owner replaces the working key of one account from the console. The cold key signs a monotonic change with the new key set. The replaced key loses its authority while the earlier hold remains binding. A separate drill exercises an unavailable current policy check.",
       "why": "Revoking one owner's delegate authority must not interrupt unrelated owners or erase existing liabilities.",
       "status": "built",
-      "evidence": "tests/protocol/ledger_service/test_act3_rebind.py and tests/protocol/drills/test_checks.py"
+      "evidence": "tests/protocol/node/test_key_change.py, tests/protocol/ledger_service/test_act3_rebind.py and tests/protocol/drills/test_checks.py"
     },
     {
       "id": "POC-DEC-13",
