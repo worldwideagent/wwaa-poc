@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from wwaa_core.canonical import dumps, loads_strict
 from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128F
+from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 from wwaa_services.bootstrap import load
 from wwaa_services.bootstrap.__main__ import main as bootstrap_main
 from wwaa_services.bootstrap.pub_reader import SIGNER_PUBLIC_FILENAME
@@ -130,6 +131,35 @@ def test_bootstrap_determinism_mode_0444_idempotence_and_no_secret_leak(
     assert stat_after.st_ino == stat_before.st_ino
     assert stat_after.st_mtime_ns == stat_before.st_mtime_ns
     assert genesis_a.read_bytes() == bytes_a
+
+
+@pytest.mark.crypto
+def test_bootstrap_names_the_hold_rules_of_an_old_genesis(holder_cluster: HolderCluster, tmp_path: Path) -> None:
+    """An old volume is refused with its real reason, and nothing in it is changed."""
+    args = [
+        "--pub-dirs",
+        ",".join(str(p) for p in holder_cluster.pub_dirs_128s()),
+        "--seed",
+        str(SEED_PATH),
+        "--peers-file",
+        str(PEERS_PATH),
+        "--genesis-dir",
+        str(tmp_path),
+    ]
+    assert _run_cli(args).returncode == 0
+    genesis_file = tmp_path / "genesis.json"
+    document = json.loads(genesis_file.read_bytes())
+    assert document["ledger"].pop("hold_rules_version") == HOLD_RULES_VERSION
+    old = dumps(document)
+    genesis_file.unlink()
+    genesis_file.write_bytes(old)
+
+    refused = _run_cli(args)
+    assert refused.returncode != 0
+    log = json.loads(refused.stdout.strip())
+    assert (log["ok"], log["event"], log["error_type"]) == (False, "genesis_error", "HoldRulesError")
+    assert "made under other hold rules" in log["error"] and "make down VOLUMES=1" in log["error"]
+    assert genesis_file.read_bytes() == old
 
 
 @pytest.mark.crypto

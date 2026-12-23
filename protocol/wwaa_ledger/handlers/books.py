@@ -131,17 +131,6 @@ class Books:
         current = self.get(account_ref)
         self._apply_delta(account_ref, booked - current.booked, ref_epoch)
 
-    def post_pair(self, account_ref: str, amount: int) -> None:
-        """Post equal debit and credit on one account. Booked and ref do not change.
-
-        Reproduce legacy ``HOLD_FREEZE_SLICE`` rows without re-anchoring the hold.
-        """
-        if amount <= 0:
-            raise JournalError("a freeze pair needs a positive amount")
-        kind_of(account_ref)
-        self._post(account_ref, "DEBIT", amount)
-        self._post(account_ref, "CREDIT", amount)
-
     def _apply_delta(self, account_ref: str, delta: int, ref_epoch: int) -> None:
         current = self.get(account_ref)
         new_booked = current.booked + delta

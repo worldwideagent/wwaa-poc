@@ -22,6 +22,7 @@ from typing import Any
 
 from wwaa_core.canonical import dumps, loads_strict, parse_amount
 from wwaa_core.errors import ReasonCode
+from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 
 from wwaa_ledger.sql import SCHEMA_SQL
 from wwaa_ledger.sql.effects import (
@@ -331,9 +332,11 @@ class Journal:
     ) -> Journal:
         """Open a journal, installing the schema atomically on a fresh database.
 
-        On an existing database, every required table, index, append-only
-        trigger, and the ``ledger_clock`` singleton row must be present; an
-        incomplete or corrupted schema raises ``JournalError`` (Ruling 18 R13).
+        An existing database must have been written under the current hold rules.
+        Nothing is migrated: the old rows do not say what the new rules need.
+        Every required table, index, append-only trigger, and the
+        ``ledger_clock`` singleton row must be present; an incomplete or
+        corrupted schema raises ``JournalError`` (Ruling 18 R13).
         """
         connection = sqlite3.connect(
             str(path),
@@ -349,7 +352,10 @@ class Journal:
             ).fetchall()
             if not rows:
                 try:
-                    connection.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\nCOMMIT;")
+                    connection.executescript(
+                        f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\n"
+                        f"PRAGMA user_version = {HOLD_RULES_VERSION};\nCOMMIT;"
+                    )
                 except Exception:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
@@ -369,18 +375,18 @@ class Journal:
                     raise JournalError(
                         "incomplete journal schema: missing " + ", ".join(missing)
                     )
+                written = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                if written != HOLD_RULES_VERSION:
+                    raise JournalError(
+                        f"this journal was written under hold rules {f'version {written}' if written else 'without a version'}, "
+                        f"this code has version {HOLD_RULES_VERSION}; it cannot be opened or replayed, "
+                        "start with fresh volumes"
+                    )
                 clock_row = connection.execute(
                     "SELECT epoch FROM ledger_clock WHERE singleton = 1"
                 ).fetchone()
                 if clock_row is None:
                     raise JournalError("incomplete journal schema: ledger_clock row is missing")
-                # Additive migration for pre-CR-LEDGER-R12-01 databases.
-                hold_cols = {
-                    str(c["name"])
-                    for c in connection.execute("PRAGMA table_info(holds)").fetchall()
-                }
-                if "bond_lien_released" not in hold_cols:
-                    connection.execute("ALTER TABLE holds ADD COLUMN bond_lien_released INTEGER")
         except Exception:
             connection.close()
             raise
@@ -635,11 +641,8 @@ class Journal:
         kinds: dict[str, str] = {}
         for operation in self.operations():
             rows = self.postings_for(operation.tx_id)
-            # A slice freeze is a state change. Existing balanced pairs still
-            # go through the double-entry checks below during replay.
-            if operation.op == "HOLD_FREEZE_SLICE" and not rows:
-                continue
-            if operation.op in _ZERO_POSTING:
+            # A slice freeze is a flag and moves no value.
+            if operation.op in _ZERO_POSTING or operation.op == "HOLD_FREEZE_SLICE":
                 if rows:
                     raise JournalError(f"{operation.tx_id} is a zero-posting operation with postings")
                 continue

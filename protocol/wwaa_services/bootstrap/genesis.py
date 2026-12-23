@@ -59,6 +59,7 @@ from wwaa_core.dst import (
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.model import ID_PATTERN
 from wwaa_core.types.signing import SignPurpose
+from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, PAYLOAD_TYPE, LedgerOp, account_ref
 
 with contextlib.redirect_stdout(sys.stderr):
@@ -110,6 +111,10 @@ _VALID_ACTIONS: frozenset[str] = frozenset(kind.value for kind in ActionKind)
 
 class GenesisError(ValueError):
     """Raised when building, validating, or loading a genesis record fails."""
+
+
+class HoldRulesError(GenesisError):
+    """The genesis belongs to a history made under other hold rules. The text names no payload."""
 
 
 def _freeze(value: Any) -> Any:
@@ -226,6 +231,19 @@ def _validate_embedded_key_entry(
     )
 
 
+def check_hold_rules(document: Mapping[str, Any]) -> None:
+    """Refuse a genesis document whose history was made under other hold rules."""
+    ledger = document.get("ledger")
+    found = ledger.get("hold_rules_version") if isinstance(ledger, Mapping) else None
+    if type(found) is not int or found != HOLD_RULES_VERSION:
+        named = "missing" if found is None else repr(found)[:20]
+        raise HoldRulesError(
+            f"genesis.ledger.hold_rules_version is {named}, this code has version {HOLD_RULES_VERSION}: "
+            "the history was made under other hold rules and cannot be opened or replayed; "
+            "start with fresh volumes (make down VOLUMES=1)"
+        )
+
+
 def _derive_execution_domain_digest(
     *,
     protocol_id: str,
@@ -240,6 +258,7 @@ def _derive_execution_domain_digest(
             "asset_id": asset_id,
             "branch_id": branch_id,
             "exponent": exponent,
+            "hold_rules_version": HOLD_RULES_VERSION,
             "log_namespace": log_namespace,
             "protocol_id": protocol_id,
             "validator_set_digest": vset_digest,
@@ -612,6 +631,7 @@ class LedgerConfig:
     exponent: int
     alpha_q: int
     initial_index_q: int
+    hold_rules_version: int
     epoch_seconds: int
     initial_epoch: int
     initial_policy_epoch: int
@@ -1630,6 +1650,7 @@ def build_genesis(
             "exponent": seed_cfg.ledger.exponent,
             "alpha_q": format_index(ALPHA_Q),
             "initial_index_q": format_index(Q64_ONE),
+            "hold_rules_version": HOLD_RULES_VERSION,
             "epoch_seconds": EPOCH_SECONDS,
             "initial_epoch": init_epoch_str,
             "initial_policy_epoch": init_policy_epoch_str,
@@ -1715,6 +1736,7 @@ def validate_genesis(
     version = _require_int(top["version"], "genesis.version", minimum=1, maximum=1)
     if version != GENESIS_VERSION:
         raise GenesisError(f"genesis.version: expected {GENESIS_VERSION}, got {version}")
+    check_hold_rules(top)
     if top["protocol_id"] != "wwaa-poc":
         raise GenesisError(f"genesis.protocol_id: expected 'wwaa-poc', got {top['protocol_id']!r}")
     demo_only = _require_bool(top["demo_only"], "genesis.demo_only")
@@ -1789,6 +1811,7 @@ def validate_genesis(
                 "exponent",
                 "alpha_q",
                 "initial_index_q",
+                "hold_rules_version",
                 "epoch_seconds",
                 "initial_epoch",
                 "initial_policy_epoch",
@@ -1851,6 +1874,7 @@ def validate_genesis(
         exponent=FIXTURE_ASSET_EXPONENT,
         alpha_q=ALPHA_Q,
         initial_index_q=Q64_ONE,
+        hold_rules_version=HOLD_RULES_VERSION,
         epoch_seconds=EPOCH_SECONDS,
         initial_epoch=init_epoch,
         initial_policy_epoch=init_policy_epoch,

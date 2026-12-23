@@ -41,6 +41,7 @@ from wwaa_ledger.quorum import (
     validator_set_digest,
     verify_quorum,
 )
+from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 from wwaa_ledger.txtypes import PAYLOAD_TYPE, LedgerOp
 from wwaa_services.bootstrap import (
     GenesisError,
@@ -49,6 +50,8 @@ from wwaa_services.bootstrap import (
     load,
     validate_genesis,
 )
+from wwaa_services.bootstrap import genesis as genesis_module
+from wwaa_services.bootstrap.genesis import HoldRulesError
 from wwaa_services.cold_device.client import build_approval_binding
 
 from tests.protocol.bootstrap.conftest import VALIDATOR_IDS, HolderCluster
@@ -671,7 +674,28 @@ def test_validate_genesis_rejects_tampering(bootstrapped_genesis_128s: Path) -> 
     with pytest.raises(GenesisError, match="alpha_q"):
         validate_genesis(bad)
 
+    # Another version of the hold rules, or none: the reason comes before any complaint about keys.
+    for other in (None, 1, HOLD_RULES_VERSION + 1, True, str(HOLD_RULES_VERSION)):
+        bad = copy.deepcopy(base)
+        if other is None:
+            del bad["ledger"]["hold_rules_version"]
+        else:
+            bad["ledger"]["hold_rules_version"] = other
+        with pytest.raises(HoldRulesError, match="made under other hold rules .* start with fresh volumes"):
+            validate_genesis(bad)
+
     # Non-canonical bytes rejected
     pretty = (str(base).replace("'", '"')).encode("utf-8")
     with pytest.raises(GenesisError):
         validate_genesis(pretty)
+
+
+def test_execution_domain_names_the_hold_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A vote or an envelope signed under other hold rules does not verify in this domain."""
+    parts = {
+        "protocol_id": "wwaa-poc", "log_namespace": "n", "branch_id": "main",
+        "asset_id": FIXTURE_ASSET_ID, "exponent": FIXTURE_ASSET_EXPONENT, "vset_digest": "s512:" + "00" * 64,
+    }
+    current = genesis_module._derive_execution_domain_digest(**parts)  # noqa: SLF001
+    monkeypatch.setattr(genesis_module, "HOLD_RULES_VERSION", HOLD_RULES_VERSION + 1)
+    assert genesis_module._derive_execution_domain_digest(**parts) != current  # noqa: SLF001

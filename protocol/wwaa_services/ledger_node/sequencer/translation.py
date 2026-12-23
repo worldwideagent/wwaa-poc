@@ -4570,14 +4570,7 @@ def _apply_and_verify_txs(
                 f"tx principal_id mismatch for {prop['tx_id']}",
             )
         try:
-            if item.tx_header["op"] == LedgerOp.HOLD_FREEZE_SLICE.value and prop.get("postings"):
-                # Old proposals used an empty input header and produced a balanced
-                # pair. Recreate the original input digest and both postings.
-                result = apply_operation(
-                    journal, item.tx_header, item.payload, item.supplement, legacy_freeze_pair=True,
-                )
-            else:
-                result = journal.apply(item.tx_header, item.payload, item.supplement)
+            result = journal.apply(item.tx_header, item.payload, item.supplement)
         except JournalError as exc:
             reason = exc.reason if exc.reason is not None else ReasonCode.EFFECT_UNKNOWN
             raise TranslationRejected(reason, str(exc)) from exc

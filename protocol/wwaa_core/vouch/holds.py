@@ -1,9 +1,9 @@
 """Pure hold transitions using the PoC carry-buffer and decaying-lien rules.
 
-These operations are deliberately different from WWAA v5.3 SYS-009, which
-excludes several held funds from demurrage. The PoC decays holds and liens and
-pre-funds the shortfall; see the design plan and public-spec discussion at
-pp. 158-159. No operation performs storage, signature, or authorization work.
+The PoC decays holds and liens and funds the loss in advance. WWAA v5.3 SYS-009
+(pp. 158-159) excluded several held funds from decay; v5.6 (p. 173) lets the
+backing of a protected amount decay when carry and restitution are funded
+separately. No operation performs storage, signature, or authorization work.
 
 A frozen slice is a flag on part of the principal. While it is set, the
 undisputed remainder moves only around the slice (settlement, or the pinned
@@ -29,6 +29,11 @@ from wwaa_core.demurrage_q64 import Account, decay_at, index_at, value_at
 
 from . import Leg
 from .royalty import PolicyWeight, largest_remainder
+
+# Raise this when the amounts or the stored state of a hold change. It stands in genesis, in the
+# execution domain and in every journal file, so a history made under other rules is refused
+# instead of being read with these. 2: the refund reference is kept; a coverage breach is shared.
+HOLD_RULES_VERSION = 2
 
 Default = Literal["release", "settle"]
 Status = Literal["open", "settled", "released", "refunded", "disposed"]

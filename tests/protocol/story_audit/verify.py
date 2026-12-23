@@ -18,7 +18,7 @@ from wwaa_core.dst import digest_text
 from wwaa_core.types import record_digest
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.runtime.bundle_checks import verify_bundle
-from wwaa_services.bootstrap.genesis import validate_genesis
+from wwaa_services.bootstrap.genesis import HoldRulesError, validate_genesis
 from wwaa_services.ledger_node.sequencer.translation import derive_caller_tx_id
 from wwaa_verify2.bundle import verify_bundle as verify_independent
 
@@ -227,6 +227,9 @@ if __name__ == "__main__":
     try:
         print(audit(json.load(sys.stdin)))
     except AuditFailure as exc:
+        sys.exit(f"Story audit failed – {exc}")
+    except HoldRulesError as exc:
+        # Not a sign of tampering, and the text holds no evidence data.
         sys.exit(f"Story audit failed – {exc}")
     except Exception as exc:
         # Never echo a payload, signature, traceback or log.
