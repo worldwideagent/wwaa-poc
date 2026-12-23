@@ -73,6 +73,11 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 
 ## Known weaknesses
 
+- A review on 23 December 2026 found four faults in the agent node's local records (`protocol/wwaa_services/agent_node/runtime/status.py`). None of them changes a balance in the ledger, and corrections are being prepared.
+  - A stop right after a payment is confirmed can lose the `receipt.final` event and its history row. Two polls at the same moment can write both twice.
+  - If the ledger's checkpoint cannot be fetched, the node can store checkpoint 0 as the final basis of a receipt and does not ask again.
+  - If the buyer is also a royalty recipient of the same purchase, the node subtracts the royalty from the cost it shows. The ledger books the full price.
+  - A stop between the event and its marker can emit `hold.updated` for one closure with two event numbers. An application has to compare the hold, not only the number.
 - The selected SLH-DSA and FrodoKEM parameter sets exercise the Compose fixtures only. The draft's fresh authority and channel profiles require separate qualification (Chapters 36 and 38).
 - liboqs 0.17.0 uses portable C here; that implementation is not constant-time and has not been validated for this use. The sealed-box composition has not been independently reviewed.
 - Inter-container transport is plain HTTP. Build-time classical TLS and plaintext runtime links prevent any end-to-end post-quantum transport claim under CRY-016 (p.459).
@@ -92,6 +97,8 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 - Refundable hold release before the hold's time limit is payee-only (ruling 23): only a gated `HOLD_RELEASE` signed by the payee is accepted before the time limit, and the ledger refuses a release signed by the payer or any other account; at the time limit the default pinned in the terms executes.
 
 ## Specification requirements stated as unmet
+
+The [review section of the specification repository](https://github.com/worldwideagent/wwaa-spec#integration-review) holds two proposed shared requirements, CORE-102 on standing and CORE-103 on evidence and reliance. They are proposals. OpenStay does not claim either of them.
 
 - **Commerce closure and replacement (Chapter 40).** The checkout has one local writer and fixed credits. Automatic replacement against independent order, inventory and payment owners would require enforceable refusal, complete evidence, recovery across all writers and current funding. A signed lookup cannot establish those conditions.
 - **Indexed backing and protected claims (Chapter 39).** The Compose ledger lacks the complete share conservation, funded recovery horizons, restitution and fee-credit lifecycle of Appendices BC–BF. The checkout's fixed units do not exercise them.
