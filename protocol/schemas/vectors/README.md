@@ -18,7 +18,10 @@
   oversized/undersized signatures).
 - `jcs.v1.json` (`wwaa-poc.jcs-vectors/1`):
   Canonicalization and strict-parse vectors for the integer-only RFC 8785
-  profile. Each case records its `origin` (`rfc8785` or `verify2`).
+  profile. Each case records its `origin`: `rfc8785` for exact examples of the RFC,
+  `verify2` for our own cases, including those adapted from an RFC example (their
+  ids contain `adapted-rfc8785`). The profile has no floats, so the RFC's number
+  formatting samples (Appendix B) are not covered, apart from zero.
 - `digest.v1.json` (`wwaa-poc.digest-vectors/1`):
   Published FIPS 202 SHAKE256 test vectors (`origin: "fips202"`), domain-separated
   `H(tag, x) = SHAKE256(u8(len(tag)) || tag || x)` vectors (`origin: "verify2"`),
