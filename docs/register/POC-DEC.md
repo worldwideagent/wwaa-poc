@@ -108,7 +108,7 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Provide an epoch kill switch for a leaked hot key.
 - **Specification:** Policy epoch comparison is owner-scoped (v5.3 p.447, CRY-026), and a network-wide kill switch is prohibited (p.449, CRY-032 to CRY-034).
-- **Proof of concept:** The owner signs a monotonic change for one account. A stale delegate loses authority while the earlier hold remains binding. A separate drill exercises an unavailable current policy check.
+- **Proof of concept:** The ledger applies a monotonic change that the owner's cold key signed for one account. A stale delegate loses authority while the earlier hold remains binding. No screen or API starts such a change yet, and the owner console cannot complete one on the booking ledger. A separate drill exercises an unavailable current policy check.
 - **Why:** Revoking one owner's delegate authority must not interrupt unrelated owners or erase existing liabilities.
 - **Evidence:** tests/protocol/ledger_service/test_act3_rebind.py and tests/protocol/drills/test_checks.py
 
