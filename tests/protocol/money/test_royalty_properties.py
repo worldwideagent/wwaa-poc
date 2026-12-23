@@ -21,6 +21,24 @@ def test_allocator_conserves_and_is_order_stable(total: int, weights: list[int])
     assert all(amount >= 0 for amount in first)
     assert allocate(total, RoyaltyPolicy(policy_weights)).total == total
 
+    weight_sum = sum(weights)
+    floors = [total * weight // weight_sum for weight in weights]
+    remainders = [total * weight % weight_sum for weight in weights]
+    extras = [amount - floor for amount, floor in zip(first, floors, strict=True)]
+    assert set(extras) <= {0, 1}
+    for winner in range(len(weights)):
+        for loser in range(len(weights)):
+            if extras[winner] == 1 and extras[loser] == 0:
+                # A unit goes to the larger remainder; between equal remainders, to the earlier entry.
+                assert (remainders[winner], -winner) > (remainders[loser], -loser)
+
+    # Reordering the policy can move a unit only between entries whose remainders tie at the cut.
+    reversed_shares = largest_remainder(total, policy_weights[::-1])[::-1]
+    cut = min((remainders[i] for i in range(len(weights)) if extras[i]), default=None)
+    for position, (forward, backward) in enumerate(zip(first, reversed_shares, strict=True)):
+        if remainders[position] != cut:
+            assert forward == backward
+
 
 def test_equal_remainders_use_fixed_policy_order() -> None:
     weights = (PolicyWeight("first", 1), PolicyWeight("second", 1), PolicyWeight("third", 1))

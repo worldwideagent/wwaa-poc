@@ -118,5 +118,97 @@
     "80": 18439868342784907283,
     "8760": 17708874310761162108,
     "96": 18438493504168893665
+  },
+  "rule_checks": {
+    "at_limit": {
+      "act1_primary": {
+        "carry": 313278,
+        "hold_live": 400000000,
+        "hold_live_one_unit_less_locked": 399999999,
+        "lien_live": 313278,
+        "principal": 400000000,
+        "time_limit": 168
+      },
+      "act1_secondary": {
+        "carry": 78320,
+        "hold_live": 100000000,
+        "hold_live_one_unit_less_locked": 99999999,
+        "lien_live": 78320,
+        "principal": 100000000,
+        "time_limit": 168
+      },
+      "act2": {
+        "carry": 321110,
+        "hold_live": 410000000,
+        "hold_live_one_unit_less_locked": 409999999,
+        "lien_live": 321110,
+        "principal": 410000000,
+        "time_limit": 168
+      },
+      "attack5": {
+        "carry": 67330305,
+        "hold_live": 10000000000,
+        "hold_live_one_unit_less_locked": 9999999999,
+        "lien_live": 67330305,
+        "principal": 10000000000,
+        "time_limit": 1440
+      }
+    },
+    "bond_cover": {
+      "epoch": 96,
+      "first_loss_claim": 100000000,
+      "first_loss_paid": 100000000,
+      "free_cover": 149541179,
+      "open_liens": 391906,
+      "posted": 150000000,
+      "posted_live": 149932910,
+      "second_loss_claim": 400000000,
+      "second_loss_paid": 149541179,
+      "second_loss_shortfall": 250458821
+    },
+    "fee_offset_boundary": {
+      "commons_gross": 200000,
+      "first_zero": {
+        "commons_net": 0,
+        "epoch": 105,
+        "hold_decay": 200723,
+        "payer_rebate": 320387
+      },
+      "last_positive": {
+        "commons_net": 1188,
+        "epoch": 104,
+        "hold_decay": 198812,
+        "payer_rebate": 321110
+      },
+      "principal": 410000000,
+      "time_limit": 168
+    },
+    "nested_split": {
+      "clearing": 300,
+      "first_forwarded": 630,
+      "first_retained": 1890,
+      "publisher": 10500,
+      "second": 1680,
+      "total": 15000,
+      "upstream_pool": 4200
+    },
+    "slice_awarded_to_payee": {
+      "epoch": 80,
+      "payee_amount": 50000000,
+      "payer_amount": 177115
+    },
+    "uneven_split": {
+      "shares": [
+        7000001,
+        2800000,
+        200000
+      ],
+      "total": 10000001,
+      "weights": [
+        70,
+        28,
+        2
+      ]
+    }
   }
 }

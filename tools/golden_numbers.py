@@ -82,17 +82,16 @@ def act_two():
     """Recompute Act 2's nested fee split and decay-offset commons leg."""
     result = terminal(410000000, 168, 72)
     fee = 10000000
-    publisher = fee * 70 // 100
-    upstream = fee * 28 // 100
-    commons_gross = fee - publisher - upstream
+    publisher, upstream, commons_gross = split(fee, [70, 28, 2])
+    upstream_first, upstream_second = split(upstream, [60, 40])
     offset = min(commons_gross, result["hold_decay"])
     result.update({
         "base_payee_amount": 400000000,
         "fee": fee,
         "publisher_amount": publisher,
         "upstream_pool": upstream,
-        "upstream_first": upstream * 60 // 100,
-        "upstream_second": upstream - upstream * 60 // 100,
+        "upstream_first": upstream_first,
+        "upstream_second": upstream_second,
         "commons_gross": commons_gross,
         "commons_offset": offset,
         "commons_net": commons_gross - offset,
@@ -149,6 +148,108 @@ def attack_five():
     return result
 
 
+def split(total, weights):
+    """Largest-remainder split of an integer total; earlier entries win equal remainders."""
+    weight_sum = sum(weights)
+    shares = [total * weight // weight_sum for weight in weights]
+    by_remainder = sorted(
+        range(len(weights)),
+        key=lambda position: (-(total * weights[position] % weight_sum), position),
+    )
+    for position in by_remainder[: total - sum(shares)]:
+        shares[position] += 1
+    return shares
+
+
+def fee_offset_at(principal, limit, commons_gross, epoch):
+    """Recompute the commons leg and payer rebate of one settlement epoch."""
+    result = terminal(principal, limit, epoch)
+    offset = min(commons_gross, result["hold_decay"])
+    return {
+        "epoch": epoch,
+        "hold_decay": result["hold_decay"],
+        "commons_net": commons_gross - offset,
+        "payer_rebate": result["carry"] - result["hold_decay"] + offset,
+    }
+
+
+def rule_checks():
+    """Recompute figures that pin a rule's edge rather than a step of the story.
+
+    Sources: appendix V (zero slack at the limit, the fee-offset boundary, the
+    slice awarded to the payee, the uneven split, the bond's value at +96 h)
+    and the allocation example on public-spec p. 127 as research-02 records it.
+    """
+    at_limit = {}
+    for name, principal, limit in (
+        ("act1_primary", 400000000, 168),
+        ("act1_secondary", 100000000, 168),
+        ("act2", 410000000, 168),
+        ("attack5", 10000000000, 1440),
+    ):
+        carry, locked, lien = opened(principal, limit)
+        at_limit[name] = {
+            "principal": principal,
+            "time_limit": limit,
+            "carry": carry,
+            "hold_live": live(locked, 0, limit),
+            "hold_live_one_unit_less_locked": live(locked - 1, 0, limit),
+            "lien_live": live(lien, 0, limit),
+        }
+
+    carry, locked, _lien = opened(400000000, 168)
+    remainder = live(locked, 0, 72) - 350000000
+    slice_live = live(remainder, 72, 80)
+
+    pool = split(15000, [70, 28, 2])
+    upstream = split(pool[1], [60, 40])
+    first = split(upstream[0], [75, 25])
+
+    posted, liens = 150000000, 313524 + 78382
+    free_live = live(posted - liens, 0, 96)
+    return {
+        "at_limit": at_limit,
+        "fee_offset_boundary": {
+            "principal": 410000000,
+            "time_limit": 168,
+            "commons_gross": 200000,
+            "last_positive": fee_offset_at(410000000, 168, 200000, 104),
+            "first_zero": fee_offset_at(410000000, 168, 200000, 105),
+        },
+        "slice_awarded_to_payee": {
+            "epoch": 80,
+            "payee_amount": 50000000,
+            "payer_amount": slice_live - 50000000,
+        },
+        "uneven_split": {
+            "total": 10000001,
+            "weights": [70, 28, 2],
+            "shares": split(10000001, [70, 28, 2]),
+        },
+        "nested_split": {
+            "total": 15000,
+            "publisher": pool[0],
+            "upstream_pool": pool[1],
+            "first_retained": first[0],
+            "first_forwarded": first[1],
+            "second": upstream[1],
+            "clearing": pool[2],
+        },
+        "bond_cover": {
+            "posted": posted,
+            "open_liens": liens,
+            "epoch": 96,
+            "posted_live": live(posted, 0, 96),
+            "free_cover": free_live,
+            "first_loss_claim": 100000000,
+            "first_loss_paid": min(100000000, free_live),
+            "second_loss_claim": 400000000,
+            "second_loss_paid": min(400000000, free_live),
+            "second_loss_shortfall": 400000000 - min(400000000, free_live),
+        },
+    }
+
+
 def generate():
     """Return the complete stable-name golden fixture."""
     checkpoints = [0, 24, 48, 72, 80, 96, 104, 105, 168, 1416, 1440, 8760]
@@ -163,13 +264,14 @@ def generate():
         "act3": act_three(),
         "attack5": attack_five(),
         "bond_schedule": {"first": 100000000, "second": 400000000},
+        "rule_checks": rule_checks(),
     }
 
 
 def main():
     """Write deterministic JSON to the requested output path."""
     parser = argparse.ArgumentParser()
-    default = Path(__file__).resolve().parents[1] / "tests/fixtures/contract/golden_numbers.json"
+    default = Path(__file__).resolve().parents[1].joinpath("tests", "fixtures", "contract", "golden_numbers.json")
     parser.add_argument("--output", type=Path, default=default)
     args = parser.parse_args()
     text = json.dumps(generate(), indent=2, sort_keys=True) + "\n"

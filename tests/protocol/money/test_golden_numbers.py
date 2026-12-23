@@ -1,12 +1,13 @@
 """Reproduce every golden figure through the protocol implementation."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from wwaa_core.demurrage_q64 import ALPHA_Q, ASSET_ID, EXPONENT, Account, decay_at, index_at, value_at
 from wwaa_core.vouch import legs_sum
-from wwaa_core.vouch.bond import BondTerms, scheduled_loss
+from wwaa_core.vouch.bond import BondTerms, forfeit, free_cover, freeze, lien, post, scheduled_loss
 from wwaa_core.vouch.dispute import Disposition, resolve_slice
 from wwaa_core.vouch.holds import (
     freeze_slice,
@@ -16,7 +17,7 @@ from wwaa_core.vouch.holds import (
     settle,
     settle_around_slice,
 )
-from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy, allocate, commons_leg
+from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy, allocate, commons_leg, largest_remainder
 
 
 def test_constants_and_index(golden: dict) -> None:
@@ -155,6 +156,75 @@ def test_bond_schedule_golden(golden: dict) -> None:
     assert scheduled_loss(terms, 2) == golden["bond_schedule"]["second"]
 
 
+def test_rule_checks(golden: dict) -> None:
+    """Figures that pin a rule's edge: zero slack, the fee offset reaching zero, the cap on a bond loss."""
+    checks = golden["rule_checks"]
+
+    for expected in checks["at_limit"].values():
+        limit = expected["time_limit"]
+        opened = open_hold(expected["principal"], 0, limit)
+        assert opened.hold.carry == expected["carry"]
+        # The carry is exactly enough and no more: one unit less locked is short at the limit.
+        assert value_at(opened.hold.account, limit) == expected["hold_live"] == expected["principal"]
+        assert value_at(Account(opened.payer_lock - 1, 0), limit) == expected["hold_live_one_unit_less_locked"]
+        assert value_at(opened.hold.lien, limit) == expected["lien_live"] == expected["carry"]
+
+    boundary = checks["fee_offset_boundary"]
+    for name in ("last_positive", "first_zero"):
+        expected = boundary[name]
+        opened = open_hold(boundary["principal"], 0, boundary["time_limit"])
+        result = settle(opened.hold, expected["epoch"], commons_share=boundary["commons_gross"])
+        assert result.hold_decay == expected["hold_decay"]
+        assert result.commons_fee == expected["commons_net"]
+        assert result.payer_rebate == expected["payer_rebate"]
+        assert commons_leg(boundary["commons_gross"], result.hold_decay).commons_amount == expected["commons_net"]
+        assert legs_sum(result.postings) == 0
+    assert boundary["last_positive"]["commons_net"] > 0 == boundary["first_zero"]["commons_net"]
+
+    story, award = golden["act3"], checks["slice_awarded_to_payee"]
+    frozen = freeze_slice(open_hold(story["principal"], 0, story["time_limit"]).hold, story["frozen_slice"])
+    partial = settle_around_slice(frozen, story["settle_epoch"])
+    to_payee = resolve_slice(partial.hold, award["epoch"], Disposition(0, story["frozen_slice"]))
+    assert to_payee.payee_amount == award["payee_amount"]
+    assert to_payee.payer_amount == award["payer_amount"]
+    assert legs_sum(to_payee.postings) == 0
+
+    uneven = checks["uneven_split"]
+    weights = tuple(PolicyWeight(f"share-{position}", weight) for position, weight in enumerate(uneven["weights"]))
+    assert list(largest_remainder(uneven["total"], weights)) == uneven["shares"]
+
+    nested = checks["nested_split"]
+    policy = RoyaltyPolicy((
+        PolicyWeight("publisher", 70),
+        PolicyWeight("upstream", 28, (
+            PolicyWeight("first", 60, (PolicyWeight("first-retained", 75), PolicyWeight("first-forwarded", 25))),
+            PolicyWeight("second", 40),
+        )),
+        PolicyWeight("clearing", 2),
+    ))
+    allocation = allocate(nested["total"], policy)
+    assert allocation.amount_for("publisher") == nested["publisher"]
+    assert allocation.amount_for("first-retained") == nested["first_retained"]
+    assert allocation.amount_for("first-forwarded") == nested["first_forwarded"]
+    assert allocation.amount_for("second") == nested["second"]
+    assert allocation.amount_for("clearing") == nested["clearing"]
+    assert allocation.total == nested["total"]
+
+    cover = checks["bond_cover"]
+    assert value_at(Account(cover["posted"], 0), cover["epoch"]) == cover["posted_live"]
+    encumbered = lien(post(cover["posted"], 0), cover["open_liens"], 0)
+    assert free_cover(encumbered.bond, cover["epoch"]) == cover["free_cover"]
+    frozen_bond = freeze(encumbered.bond, cover["epoch"]).bond
+    for findings, name in ((1, "first"), (2, "second")):
+        loss = forfeit(frozen_bond, BondTerms(), cover["epoch"], findings)
+        assert loss.scheduled_loss == cover[f"{name}_loss_claim"]
+        assert loss.forfeited == cover[f"{name}_loss_paid"]
+        # Open liens are not part of the cover a loss can reach.
+        assert loss.bond.open_liens == encumbered.bond.open_liens
+        assert legs_sum(loss.postings) == 0
+    assert loss.shortfall == cover["second_loss_shortfall"]
+
+
 def test_generator_reproduces_committed_json(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[3]
     output = tmp_path / "golden.json"
@@ -165,3 +235,26 @@ def test_generator_reproduces_committed_json(tmp_path: Path) -> None:
     )
     committed = root / "tests/fixtures/contract/golden_numbers.json"
     assert output.read_bytes() == committed.read_bytes()
+
+    # The make target that guards the fixture must itself fail on a difference. Run its recipe on a
+    # copy of the two files: it passes clean and fails once a figure in the committed file differs.
+    lines = (root / "mk/MONEY.mk").read_text(encoding="utf-8").splitlines()
+    recipe = [line[1:] for line in lines[lines.index("golden-check:") + 1:] if line.startswith("\t")]
+    last = next(position for position, line in enumerate(recipe) if not line.endswith("\\"))
+    # Make turns $$ into $ and drops the leading @ before handing the joined lines to the shell.
+    script = "\n".join(recipe[: last + 1]).lstrip("@").replace("$$", "$")
+    assert "tools/golden_numbers.py" in script and "diff" in script
+    tree = tmp_path / "tree"
+    (tree / "tools").mkdir(parents=True)
+    (tree / "tests/fixtures/contract").mkdir(parents=True)
+    shutil.copy(root / "tools/golden_numbers.py", tree / "tools/golden_numbers.py")
+    copy = tree / "tests/fixtures/contract/golden_numbers.json"
+    shutil.copy(committed, copy)
+    clean = subprocess.run(["bash", "-c", script], cwd=tree, capture_output=True, text=True, check=False)
+    assert clean.returncode == 0, clean.stderr
+    assert "golden numbers ok" in clean.stdout
+    copy.write_text(copy.read_text(encoding="utf-8").replace("391906", "391907", 1), encoding="utf-8")
+    changed = subprocess.run(["bash", "-c", script], cwd=tree, capture_output=True, text=True, check=False)
+    assert changed.returncode != 0
+    assert "golden numbers ok" not in changed.stdout
+    assert "391907" in changed.stdout

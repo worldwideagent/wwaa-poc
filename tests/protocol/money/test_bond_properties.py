@@ -42,6 +42,7 @@ def test_bond_loss_never_exceeds_frozen_free_cover(
     result = forfeit(frozen.bond, BondTerms(), epoch, findings)
     assert result.scheduled_loss == scheduled_loss(BondTerms(), findings)
     assert result.forfeited <= available
+    assert result.forfeited <= free_cover(lien_result.bond, epoch) <= amount - encumbered
     assert result.forfeited == min(result.scheduled_loss, available)
     assert result.restitution_amount + result.destination_amount == result.forfeited
     assert result.shortfall == result.scheduled_loss - result.forfeited
