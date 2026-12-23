@@ -201,7 +201,7 @@ def test_r4_single_display_helper_used_everywhere() -> None:
     from wwaa_services.agent_node.runtime.display import display_amount
 
     assert display_amount(0, FIXTURE_ASSET_ID) == "0.000000 KNC"
-    assert display_amount("500391598", FIXTURE_ASSET_ID) == "500.391598 KNC"
+    assert display_amount("500402792", FIXTURE_ASSET_ID) == "500.402792 KNC"
 
     # Only display.py may import or call format_display inside agent_node/runtime and backends.
     for path in sorted((AGENT_NODE_DIR / "runtime").glob("*.py")):
@@ -321,7 +321,7 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
         ),
         idempotency_key="r4-act1-terms",
     )
-    assert pinned.all_in_total.amount_display == "500.391598 KNC"
+    assert pinned.all_in_total.amount_display == "500.402792 KNC"
 
     # Alex PUBLISH + QUOTE_OFFER; Sam DISCOVER + QUOTE_ACCEPT + PAY_HOLD; Alex SEALED; Sam OPEN; OBSERVE pair; Alex HOLD_RELEASE.
     assert (
@@ -419,7 +419,7 @@ def test_r4_openapi_snapshot_every_display_twin_verified_on_act1(
     covered.update({("BalanceEntry", "booked_display"), ("BalanceEntry", "live_display")})
 
     sam_op = cluster.sam.app_client.get_operation(pay.operation_id)
-    assert sam_op.exposure and sam_op.exposure[0].amount_display == "500.391598 KNC"
+    assert sam_op.exposure and sam_op.exposure[0].amount_display == "500.402792 KNC"
     _assert_display_twins_in_payload(sam_op.model_dump(mode="json"), checked=[])
 
     # Attach a real FrozenSliceView response check by reading a hold with a frozen slice on the test ledger.

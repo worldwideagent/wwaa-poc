@@ -433,7 +433,7 @@ These were decided by the integrator when a merged package or a cross-check rais
 17. **Decisions on questions the runtime probes raised** (package PROBE, round 1).
     - **An app shows the amount its node supplied, as the node wrote it.** Every amount-bearing
       response of the Local Agent API carries, next to each integer amount, a display string
-      the node formats (`<field>_display`, for example `"500.391598 KNC"`: six decimals, the
+      the node formats (`<field>_display`, for example `"500.402792 KNC"`: six decimals, the
       asset's display label, no rounding). An app renders that string verbatim and never
       formats, adds, subtracts or compares amounts itself (boundary rule 4). Each displayed
       amount is wrapped in one element carrying `data-wwaa-amount` (the exact display string),

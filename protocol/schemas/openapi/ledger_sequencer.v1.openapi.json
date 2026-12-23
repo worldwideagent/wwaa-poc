@@ -555,6 +555,14 @@
             "title": "Max Hold Epochs",
             "type": "string"
           },
+          "open_claims": {
+            "description": "The unpaid part of each award when the hold closed with less than it owed (coverage breach); empty otherwise. No operation of this ledger pays such a claim, and no lien or bond secures it.",
+            "items": {
+              "$ref": "#/components/schemas/LedgerOpenClaim"
+            },
+            "title": "Open Claims",
+            "type": "array"
+          },
           "payer_account": {
             "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
             "title": "Payer Account",
@@ -818,6 +826,28 @@
           "status"
         ],
         "title": "LedgerOpResponse",
+        "type": "object"
+      },
+      "LedgerOpenClaim": {
+        "additionalProperties": false,
+        "description": "What one account is still owed from a hold whose coverage was breached.",
+        "properties": {
+          "account_ref": {
+            "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+            "title": "Account Ref",
+            "type": "string"
+          },
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_ref",
+          "amount"
+        ],
+        "title": "LedgerOpenClaim",
         "type": "object"
       },
       "LedgerOperationStatusResponse": {

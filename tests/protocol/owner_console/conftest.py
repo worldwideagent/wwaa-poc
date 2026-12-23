@@ -745,7 +745,7 @@ def make_action_card_response(
             "term_cid": TERM_CID_SAMPLE,
             "prior_binding_digest": None,
             "all_in_asset_limits": [
-                {"asset_id": FIXTURE_ASSET_ID, "max_amount": "500391598"}
+                {"asset_id": FIXTURE_ASSET_ID, "max_amount": "500402792"}
             ],
             "source_manifest_digest": "s512:" + ("a4" * 64),
             "audience": "acct-peer-1",
@@ -774,7 +774,7 @@ def make_action_card_response(
                 AssetLimitSummary(
                     asset_id=FIXTURE_ASSET_ID,
                     exponent=FIXTURE_ASSET_EXPONENT,
-                    max_amount="500391598",
+                    max_amount="500402792",
                 )
             ],
             expires_at=expires_at,

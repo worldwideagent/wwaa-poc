@@ -62,7 +62,7 @@ DISPLAY_AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$"
 DISPLAY_AMOUNT_DESCRIPTION = (
     "Node-formatted exact decimal display value with all six decimal places, a single "
     "space, and the asset's display label from the registry (for the fixture asset, "
-    "KNC), with no rounding and no thousands separator (for example '500.391598 KNC' "
+    "KNC), with no rounding and no thousands separator (for example '500.402792 KNC' "
     "or '0.000000 KNC'). Produced by wwaa_core.canonical.format_display(amount, asset_id) "
     "(ruling 17); applications render this string verbatim."
 )
@@ -282,7 +282,11 @@ class TermsHoldLine(_StrictModel):
     )
     claim_window_epochs: IndexStr | None = Field(
         default=None,
-        description="Epochs after which an unclaimed hold line closes. Omitted means no claim window.",
+        description=(
+            "How many epochs a disputed part of this hold line may remain open after max_hold_epochs. "
+            "Carry buffer and seller lien are funded through this window as well. Omitted means no "
+            "claim window. Together the two may be at most 8760 epochs."
+        ),
     )
     settle_slot: LabelStr | None = Field(
         default=None,

@@ -73,6 +73,7 @@ CREATE TABLE holds (
     lien_ref INTEGER NOT NULL CHECK (typeof(lien_ref) = 'integer' AND lien_ref >= 0),
     opened_epoch INTEGER NOT NULL CHECK (typeof(opened_epoch) = 'integer' AND opened_epoch >= 0),
     limit_epoch INTEGER NOT NULL CHECK (typeof(limit_epoch) = 'integer' AND limit_epoch >= opened_epoch),
+    funded_epoch INTEGER NOT NULL CHECK (typeof(funded_epoch) = 'integer' AND funded_epoch >= limit_epoch),
     default_action TEXT NOT NULL CHECK (default_action IN ('release', 'settle')),
     frozen_slice INTEGER NOT NULL CHECK (typeof(frozen_slice) = 'integer' AND frozen_slice >= 0),
     slice_id TEXT,

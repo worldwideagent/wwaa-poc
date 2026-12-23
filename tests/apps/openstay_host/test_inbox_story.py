@@ -20,7 +20,7 @@ def _accept_and_seal(client_factory: ClientFactory, *, finalized_holds: bool):
         episode_id=episode,
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598"},
+        payload={"max_total": "500402792"},
     )
     stub.push_event(
         "operation.updated",
@@ -88,7 +88,7 @@ def _story_page(client_factory: ClientFactory) -> str:
         episode_id=fixture_digest(43),
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598"},
+        payload={"max_total": "500402792"},
     )
     for hold_id, principal in (("h1", "400000000"), ("h2", "100000000")):
         stub.push_event(
@@ -125,7 +125,7 @@ def _story_page(client_factory: ClientFactory) -> str:
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
-        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100033558"},
+        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100044747"},
     )
     stub.push_event(
         "episode.captured",
@@ -163,7 +163,7 @@ def test_stay_card_tells_the_story_and_collapses_node_noise(client_factory: Clie
     assert 'class="event-kind">Operation update' not in visible
     assert 'class="event-kind">Node event' not in visible
     assert _MISSING_STATUS not in visible
-    assert 'data-wwaa-amount="500.391598 KNC"' in visible
+    assert 'data-wwaa-amount="500.402792 KNC"' in visible
     assert 'data-wwaa-amount="400.000000 KNC"' in visible
     assert 'data-wwaa-amount="0.134292 KNC"' in visible
     assert page.count(_SENT) == 1
@@ -197,7 +197,7 @@ def test_release_button_stays_hidden_when_the_hold_event_is_released(client_fact
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
-        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100033558"},
+        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100044747"},
     )
     port._poll_once()
     released = client.get("/stays").text

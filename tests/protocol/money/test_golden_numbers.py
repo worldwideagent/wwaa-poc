@@ -17,6 +17,7 @@ from wwaa_core.vouch.holds import (
     release,
     settle,
     settle_around_slice,
+    time_limit_default,
 )
 from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy, allocate, commons_leg, largest_remainder
 
@@ -47,7 +48,8 @@ def test_act_one(golden: dict) -> None:
     assert legs_sum(result.postings) == 0
 
     second = expected["secondary"]
-    opened_second = open_hold(second["principal"], 0, second["time_limit"])
+    opened_second = open_hold(second["principal"], 0, second["time_limit"], claim_window=second["claim_window"])
+    assert second["claim_window"] == 24
     assert opened_second.payer_lock == second["locked"]
     assert opened_second.seller_lien == second["lien"]
     assert opened_second.hold.carry == second["carry"]
@@ -168,17 +170,20 @@ def test_bond_schedule_golden(golden: dict) -> None:
 
 
 def test_rule_checks(golden: dict) -> None:
-    """Figures that pin a rule's edge: zero slack, the fee offset reaching zero, the cap on a bond loss."""
+    """Figures that pin a rule's edge: no idle carry, the fee offset reaching zero, the cap on a bond loss."""
     checks = golden["rule_checks"]
 
     for expected in checks["at_limit"].values():
-        limit = expected["time_limit"]
-        opened = open_hold(expected["principal"], 0, limit)
-        assert opened.hold.carry == expected["carry"]
-        # The carry is exactly enough and no more: one unit less locked is short at the limit.
-        assert value_at(opened.hold.account, limit) == expected["hold_live"] == expected["principal"]
-        assert value_at(Account(opened.payer_lock - 1, 0), limit) == expected["hold_live_one_unit_less_locked"]
-        assert value_at(opened.hold.lien, limit) == expected["lien_live"] == expected["carry"]
+        limit, window = expected["time_limit"], expected["claim_window"]
+        opened = open_hold(expected["principal"], 0, limit, claim_window=window)
+        end = opened.hold.funded_epoch
+        assert (opened.hold.carry, end) == (expected["carry"], limit + window)
+        # The carry is exactly enough and no more: one unit less locked is short when it ends. With
+        # a claim window it also covers the one unit that the payout at the limit can drop.
+        target = expected["principal"] + (1 if window else 0)
+        assert value_at(opened.hold.account, end) == expected["hold_live"] == target
+        assert value_at(Account(opened.payer_lock - 1, 0), end) == expected["hold_live_one_unit_less_locked"] < target
+        assert value_at(opened.hold.lien, end) == expected["lien_live"] == expected["carry"]
 
     boundary = checks["fee_offset_boundary"]
     for name in ("last_positive", "first_zero"):
@@ -211,6 +216,20 @@ def test_rule_checks(golden: dict) -> None:
     assert refund.payer_amount == breach["payer_refund"] == breach["hold_live"] + breach["paid_by_lien"]
     assert refund.bond_release == breach["bond_release"]
     assert legs_sum(refund.postings) == 0
+
+    window = checks["slice_through_window"]
+    disputed = freeze_slice(
+        open_hold(window["principal"], 0, window["time_limit"], claim_window=window["claim_window"]).hold,
+        window["slice"],
+    )
+    around = time_limit_default(disputed, window["time_limit"])
+    assert around.payer_amount == window["payer_returned_at_limit"] > window["principal"] - window["slice"]
+    assert around.hold.account.booked == window["slice_booked"]
+    closed = close_slice(
+        around.hold, around.hold.funded_epoch, payee_awards=(window["slice"],), status="disposed"
+    )
+    assert (closed.payee_paid, closed.open_total) == ((window["payee_amount"],), 0)
+    assert closed.result.payer_amount == window["payer_rest"]
 
     late = checks["slice_closed_late"]
     alone = freeze_slice(open_hold(late["principal"], 0, late["time_limit"]).hold, late["principal"])
@@ -303,8 +322,8 @@ def test_generator_reproduces_committed_json(tmp_path: Path) -> None:
     clean = subprocess.run(["bash", "-c", script], cwd=tree, capture_output=True, text=True, check=False)
     assert clean.returncode == 0, clean.stderr
     assert "golden numbers ok" in clean.stdout
-    copy.write_text(copy.read_text(encoding="utf-8").replace("391906", "391907", 1), encoding="utf-8")
+    copy.write_text(copy.read_text(encoding="utf-8").replace("403119", "403120", 1), encoding="utf-8")
     changed = subprocess.run(["bash", "-c", script], cwd=tree, capture_output=True, text=True, check=False)
     assert changed.returncode != 0
     assert "golden numbers ok" not in changed.stdout
-    assert "391907" in changed.stdout
+    assert "403120" in changed.stdout

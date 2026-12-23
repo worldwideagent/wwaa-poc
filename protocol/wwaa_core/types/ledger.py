@@ -860,8 +860,10 @@ class HoldOpenSupplement(Record):
     action at the time limit. ``budget_authority_id``, when present, is the
     object digest of the registered ``auth.mandate`` named by the dispatch's
     ``signed.context.mandate_digest``. The cap and the asset come from that
-    mandate's ``per_asset_limits``. This record does not carry them. The
-    example omits the digest.
+    mandate's ``per_asset_limits``. This record does not carry them.
+    ``claim_window_epochs`` repeats the hold line of the terms: how long a
+    frozen slice may remain open past the time limit. Carry and lien are funded
+    to the end of it. Omitting it means no window. The example omits both.
     """
 
     type_id = "ledger.supplement.hold_open"
@@ -871,6 +873,7 @@ class HoldOpenSupplement(Record):
         _acct("bond_account"),
         enum("default_action", ("release", "settle")),
         digest("budget_authority_id", optional=True),
+        index("claim_window_epochs", optional=True),
     )
     example = ex(
         type_id,

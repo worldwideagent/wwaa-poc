@@ -184,6 +184,7 @@ def _hold_draft(row: sqlite3.Row) -> HoldDraft:
         lien_ref=int(row["lien_ref"]),
         opened_epoch=int(row["opened_epoch"]),
         limit_epoch=int(row["limit_epoch"]),
+        funded_epoch=int(row["funded_epoch"]),
         default_action=row["default_action"],
         frozen_slice=int(row["frozen_slice"]),
         slice_id=row["slice_id"],
@@ -852,10 +853,10 @@ class Journal:
             INSERT INTO holds (
                 hold_id, asset_id, payer_account, payee_account, hold_account, lien_account,
                 bond_account, principal, carry, reference, booked, ref_epoch, lien_booked, lien_ref,
-                opened_epoch, limit_epoch, default_action, frozen_slice, slice_id,
+                opened_epoch, limit_epoch, funded_epoch, default_action, frozen_slice, slice_id,
                 frozen_account, status, term_cid, dispatch_digest, budget_authority_id,
                 bond_lien_released, open_claims
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(hold_id) DO UPDATE SET
                 payee_account = excluded.payee_account,
                 principal = excluded.principal,
@@ -891,6 +892,7 @@ class Journal:
                 hold.lien_ref,
                 hold.opened_epoch,
                 hold.limit_epoch,
+                hold.funded_epoch,
                 hold.default_action,
                 hold.frozen_slice,
                 hold.slice_id,

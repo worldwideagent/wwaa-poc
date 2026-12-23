@@ -81,6 +81,7 @@ def _make_terms(price: int = 400_000_000, hold2: int = 100_000_000) -> dict[str,
             "amount": str(hold2),
             "release_rule_digest": "s512:" + ("45" * 64),
             "max_hold_epochs": "168",
+            "claim_window_epochs": "24",
         },
     ]
     return validate("terms", terms)
@@ -131,7 +132,7 @@ def _evaluate_pay_hold(
     mandate: SignedMandate | None = None,
     ledger_issuer: str = LEDGER_ISSUER,
     operation_id: str = "op-r4-pay-hold-1",
-    carry_amount: int = 391_598,
+    carry_amount: int = 402_792,
 ) -> Any:
     """Run real ``wwaa_core.broker.evaluate`` for PAY_HOLD returning ALLOW."""
     validated_terms = _make_terms() if terms is None else terms

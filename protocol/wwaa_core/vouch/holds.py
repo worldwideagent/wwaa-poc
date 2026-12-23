@@ -8,11 +8,18 @@ separately. No operation performs storage, signature, or authorization work.
 A frozen slice is a flag on part of the principal. While it is set, the
 undisputed remainder moves only around the slice (settlement, or the pinned
 default at the time limit); a release or a breach refund of the whole hold is
-refused. The slice closes by its disposition, or by the pinned default once the
-time limit and the claim window of its terms (zero when absent) have passed. A
-``Hold`` does not carry that window, so the ledger decides when the slice's
-default is due and calls ``close_slice`` for the amounts. Every other operation
-here runs at or before the time limit.
+refused. The slice closes by its disposition, or by the pinned default at
+``Hold.funded_epoch``: the time limit plus the claim window of the terms (zero
+when absent). Every other operation here runs at or before the time limit.
+
+Carry and lien are paid in advance up to ``funded_epoch`` (HLD-017, p. 505). A
+payout that leaves part of the principal open books the live balance anew and
+so drops less than one unit. One such payout can never be refused: the default
+at the time limit, which leaves at most the frozen slice open. Afterwards
+nothing but the close of that slice is left. So a hold with a claim window is
+funded for its principal plus ``LIMIT_ROUNDINGS`` units. An earlier payout is
+refused if it would use up that allowance. Without a window nothing has to last
+beyond the limit, and no allowance is needed.
 
 ``Hold.reference`` is what a breach refund restores (WWAA v5.6 IDX-014,
 HLD-007, HLD-012). It never follows the decaying balance down. When part of the
@@ -32,8 +39,16 @@ from .royalty import PolicyWeight, largest_remainder
 
 # Raise this when the amounts or the stored state of a hold change. It stands in genesis, in the
 # execution domain and in every journal file, so a history made under other rules is refused
-# instead of being read with these. 2: the refund reference is kept; a coverage breach is shared.
+# instead of being read with these. 2: the refund reference is kept; the carry lasts through the claim
+# window; a coverage breach is shared and has a state of its own.
 HOLD_RULES_VERSION = 2
+
+# Re-anchorings of an open balance that no party can cause and no check may refuse: the default at
+# the time limit, when it leaves a frozen slice behind for the claim window.
+LIMIT_ROUNDINGS = 1
+
+# A bound of this demo ledger, not of the protocol: a hold is funded for at most one year of hours.
+MAX_FUNDED_EPOCHS = 8760
 
 Default = Literal["release", "settle"]
 Status = Literal["open", "settled", "released", "refunded", "disposed"]
@@ -50,6 +65,7 @@ class Hold:
     lien: Account
     opened_epoch: int
     limit_epoch: int
+    funded_epoch: int
     default: Default = "release"
     frozen_slice: int = 0
     status: Status = "open"
@@ -59,6 +75,8 @@ class Hold:
             raise ValueError("principal and carry must be non-negative")
         if self.limit_epoch < self.opened_epoch:
             raise ValueError("limit epoch precedes opening")
+        if self.funded_epoch < self.limit_epoch:
+            raise ValueError("funded epoch precedes the time limit")
         if self.frozen_slice < 0 or self.frozen_slice > self.principal:
             raise ValueError("frozen slice is outside the principal")
         if self.status == "open" and self.account.booked != self.principal + self.carry:
@@ -155,19 +173,24 @@ def _kept_reference(hold: Hold, live: int, kept_principal: int, kept_live: int, 
     return kept_live + min(_ceil_div(loss * kept_principal, hold.principal), loss - credited)
 
 
-def carry_buffer(principal: int, opened_epoch: int, time_limit: int) -> int:
-    """Return the minimal integer carry that covers principal through T_max."""
-    if principal < 0 or opened_epoch < 0 or time_limit <= 0:
+def _allowance(claim_window: int) -> int:
+    """Return the units a hold is funded for beyond its principal; see the module text."""
+    return LIMIT_ROUNDINGS if claim_window else 0
+
+
+def carry_buffer(principal: int, opened_epoch: int, time_limit: int, claim_window: int = 0) -> int:
+    """Return the minimal integer carry that lasts through the time limit and the claim window."""
+    if principal < 0 or opened_epoch < 0 or time_limit <= 0 or claim_window < 0:
         raise ValueError("invalid carry-buffer terms")
     initial = index_at(opened_epoch)
-    final = index_at(opened_epoch + time_limit)
-    return _ceil_div(principal * (initial - final), final)
+    final = index_at(opened_epoch + time_limit + claim_window)
+    return _ceil_div((principal + _allowance(claim_window)) * initial, final) - principal
 
 
-def carry_lien(principal: int, opened_epoch: int, time_limit: int) -> int:
-    """Return the decaying lien whose live value covers the carry at T_max."""
-    carry = carry_buffer(principal, opened_epoch, time_limit)
-    return _ceil_div(carry * index_at(opened_epoch), index_at(opened_epoch + time_limit))
+def carry_lien(principal: int, opened_epoch: int, time_limit: int, claim_window: int = 0) -> int:
+    """Return the decaying lien whose live value covers the carry for as long as the carry lasts."""
+    carry = carry_buffer(principal, opened_epoch, time_limit, claim_window)
+    return _ceil_div(carry * index_at(opened_epoch), index_at(opened_epoch + time_limit + claim_window))
 
 
 def open_hold(
@@ -175,13 +198,16 @@ def open_hold(
     opened_epoch: int,
     time_limit: int,
     *,
+    claim_window: int = 0,
     default: Default = "release",
 ) -> OpenHold:
     """Open a fully funded hold without accessing balances or a clock."""
     if principal <= 0:
         raise ValueError("principal must be positive")
-    carry = carry_buffer(principal, opened_epoch, time_limit)
-    lien = carry_lien(principal, opened_epoch, time_limit)
+    if time_limit + claim_window > MAX_FUNDED_EPOCHS:
+        raise ValueError(f"time limit plus claim window exceeds {MAX_FUNDED_EPOCHS} epochs")
+    carry = carry_buffer(principal, opened_epoch, time_limit, claim_window)
+    lien = carry_lien(principal, opened_epoch, time_limit, claim_window)
     locked = principal + carry
     hold = Hold(
         principal=principal,
@@ -191,6 +217,7 @@ def open_hold(
         lien=Account(lien, opened_epoch),
         opened_epoch=opened_epoch,
         limit_epoch=opened_epoch + time_limit,
+        funded_epoch=opened_epoch + time_limit + claim_window,
         default=default,
     )
     postings = _legs(
@@ -292,9 +319,9 @@ def settle_around_slice(
     remaining = live - payees - net_fee
     if remaining < hold.frozen_slice:
         raise ValueError("frozen remainder is below its principal")
-    at_limit = remaining * index_at(hold.limit_epoch) // index_at(epoch)
-    if at_limit < hold.frozen_slice:
-        raise ValueError("frozen remainder would be short at the time limit")
+    # At the limit this cannot fail for a hold that the operations here have led there.
+    if epoch < hold.limit_epoch and value_at(Account(remaining, epoch), hold.funded_epoch) < hold.frozen_slice:
+        raise ValueError("frozen remainder would be short when its carry ends")
     updated = replace(
         hold,
         principal=hold.frozen_slice,
@@ -405,11 +432,12 @@ def refund_on_breach(hold: Hold, epoch: int) -> HoldResult:
 
 
 def release_around_slice(hold: Hold, epoch: int) -> HoldResult:
-    """At the time limit, return everything but the frozen slice to the payer.
+    """At the time limit, return everything the frozen slice does not need to the payer.
 
-    The slice is left with exactly its principal and no carry, so the payer's
-    rebate is fixed here. The lien is kept until the slice itself closes. This
-    runs only at the limit: earlier, a slice without carry would be short.
+    The slice keeps its principal and the least carry that lasts to the end of
+    the claim window. The lien is kept until the slice itself closes. If the
+    balance could not fund that carry, the slice gets all of it: the default at
+    the limit always runs.
     """
     _check_open(hold, epoch)
     if epoch != hold.limit_epoch:
@@ -422,16 +450,17 @@ def release_around_slice(hold: Hold, epoch: int) -> HoldResult:
     hold_decay = hold.account.booked - live
     if live < hold.frozen_slice:
         raise ArithmeticError("hold is below its frozen slice")
-    payer = live - hold.frozen_slice
+    remaining = min(live, _ceil_div(hold.frozen_slice * index_at(epoch), index_at(hold.funded_epoch)))
+    payer = live - remaining
     updated = replace(
         hold,
         principal=hold.frozen_slice,
-        account=Account(hold.frozen_slice, epoch),
-        carry=0,
-        reference=_kept_reference(hold, live, hold.frozen_slice, hold.frozen_slice),
+        account=Account(remaining, epoch),
+        carry=remaining - hold.frozen_slice,
+        reference=_kept_reference(hold, live, hold.frozen_slice, remaining),
     )
     postings = _legs(
-        Leg("hold", -(hold.account.booked - hold.frozen_slice)),
+        Leg("hold", -(hold.account.booked - remaining)),
         Leg("commons:decay", hold_decay),
         Leg("payer", payer),
     )
@@ -452,8 +481,10 @@ def _dispose_before_remainder(
     if remaining < undisputed:
         raise ArithmeticError("undisputed remainder is below its principal")
     # Paying the awards re-anchors the hold; refuse if that rounding would leave it short later.
-    if value_at(Account(remaining, epoch), hold.limit_epoch) < undisputed:
-        raise ValueError("undisputed remainder would be short at the time limit")
+    # Another slice can still be frozen, so the rest must last as long as the whole hold had to.
+    needed = undisputed + _allowance(hold.funded_epoch - hold.limit_epoch)
+    if value_at(Account(remaining, epoch), hold.funded_epoch) < needed:
+        raise ValueError("undisputed remainder would be short when its carry ends")
     updated = replace(
         hold,
         principal=undisputed,
@@ -517,7 +548,7 @@ def close_slice(
     them; what is then left is the payer's. After the funded time the hold can
     be below the awards. That is a coverage breach (WWAA v5.6 HLD-011): what is
     there is split over all awards in proportion, and the unpaid part of each
-    award stays an open claim. The proportional split is a rule of this PoC;
+    award remains an open claim. The proportional split is a rule of this PoC;
     the specification fixes no order. The commons fee gets nothing in a breach,
     because the decay already taken exceeds it. The lien returns to the bond:
     it secures a proven fault of the seller, not these claims.
@@ -593,8 +624,7 @@ def time_limit_default(
 
     With a frozen slice, the default applies to the undisputed remainder only
     and runs around the slice, which remains frozen. A slice left on its own is
-    refused here: when its default is due depends on the claim window, which
-    the ledger knows and a ``Hold`` does not.
+    refused here: it closes with ``close_slice``.
     """
     if hold.status != "open":
         raise ValueError("hold is already closed")
@@ -602,7 +632,7 @@ def time_limit_default(
         raise ValueError("time-limit default must execute at the pinned epoch")
     if hold.frozen_slice:
         if hold.principal == hold.frozen_slice:
-            raise ValueError("only the frozen slice is left; its default depends on the claim window")
+            raise ValueError("only the frozen slice is left; it closes on its own")
         if hold.default == "settle":
             return settle_around_slice(hold, epoch, payee_amount=payee_amount, commons_share=commons_share)
         return release_around_slice(hold, epoch)

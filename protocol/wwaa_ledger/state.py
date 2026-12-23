@@ -68,6 +68,7 @@ def _holds(journal: Journal) -> dict[str, Any]:
                 "dispatch_digest": row.dispatch_digest,
                 "frozen_account": row.frozen_account,
                 "frozen_slice": format_amount(row.frozen_slice),
+                "funded_epoch": format_index(row.funded_epoch),
                 "hold_account": row.hold_account,
                 "hold_id": row.hold_id,
                 "lien_account": row.lien_account,

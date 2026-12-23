@@ -42,20 +42,20 @@ _URL = re.compile(r"https?://[^\s\"'<>]+")
 _AMOUNT = re.compile(r"\d+\.\d{6}")
 _JINJA = re.compile(r"\{\{(.*?)\}\}|\{%(.*?)%\}", re.DOTALL)
 _STORY_DIGITS = (
-    "500391598",
+    "500402792",
     "400000000",
     "100000000",
-    "391598",
+    "402792",
     "600000000",
-    "99608402",
-    "199820946",
+    "99597208",
+    "199820941",
     "400313278",
-    "100078320",
+    "100089514",
     "134292",
-    "44762",
+    "44767",
     "178986",
-    "100033558",
-    "400179054",
+    "100044747",
+    "400179059",
     "500000000",
     "1000000000",
 )
@@ -186,7 +186,7 @@ def test_listing_title_is_not_parsed_into_a_price(client: TestClient) -> None:
     assert LISTING_TITLE in "".join(bits.bdi)
     assert "<title>Listing</title>" in html
     assert "400000000" not in html
-    assert "500.391598" not in html
+    assert "500.402792" not in html
 
 
 def test_untrusted_body_is_capped_before_render(client: TestClient, port: FixturePort) -> None:
@@ -205,11 +205,11 @@ def test_quote_figures_come_from_the_port(client: TestClient) -> None:
     assert "term-cid-act1" in html
     assert "400.000000" in html
     assert "100.000000" in html
-    assert "0.391598" in html
-    assert "500.391598" in html
+    assert "0.402792" in html
+    assert "500.402792" in html
     assert "400.313278" in html
-    assert "100.078320" in html
-    assert "500391598" not in html
+    assert "100.089514" in html
+    assert "500402792" not in html
     assert "counterparty fingerprint (from the node, not checked here)" in html
     assert "fixture-fp-alex" in html
     assert "168 h" in html
@@ -230,7 +230,7 @@ def test_mutating_the_port_changes_the_page(client: TestClient, port: FixturePor
     )
     html = client.get("/quotes/offer-act1").text
     assert "222.222222" in html
-    assert "500.391598" not in html
+    assert "500.402792" not in html
     port.world.remaining_u = "123456789"
     port.world.remaining_display = "123.456789 KNC (test credit)"
     port.world.ai_training = "permitted"

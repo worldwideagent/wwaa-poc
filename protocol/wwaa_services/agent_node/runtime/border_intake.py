@@ -19,7 +19,7 @@ from wwaa_core.canonical import parse_amount, parse_index
 from wwaa_core.dst import digest_text
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_core.types import SchemaError, record_digest, validate
-from wwaa_core.vouch.holds import carry_buffer, carry_lien
+from wwaa_core.vouch.holds import open_hold
 from wwaa_core.wwap import (
     MemoryNonceStore,
     verify_cosigned,
@@ -1139,6 +1139,21 @@ class BorderIntake:
         )
 
 
+def hold_line_funding(line: Mapping[str, Any], *, opened_epoch: int) -> tuple[int, int]:
+    """Return the carry and the seller's lien that the ledger will take for one hold line.
+
+    Both last through the time limit and the line's claim window. Raises ``ValueError`` when the two
+    together are longer than the ledger funds (``wwaa_core.vouch.holds.MAX_FUNDED_EPOCHS``).
+    """
+    principal = parse_amount(str(line["amount"]))
+    time_limit = parse_index(str(line["max_hold_epochs"]))
+    if principal <= 0 or time_limit <= 0:
+        return 0, 0
+    window = parse_index(str(line.get("claim_window_epochs") or "0"))
+    opened = open_hold(principal, opened_epoch, time_limit, claim_window=window)
+    return opened.hold.carry, opened.seller_lien
+
+
 def compute_terms_previews(
     validated_terms: dict[str, Any],
     *,
@@ -1155,7 +1170,7 @@ def compute_terms_previews(
     for line in holds:
         principal = parse_amount(line["amount"])
         time_limit = parse_index(line["max_hold_epochs"])
-        carry = carry_buffer(principal, opened_epoch, time_limit) if principal > 0 and time_limit > 0 else 0
+        carry, _lien = hold_line_funding(line, opened_epoch=opened_epoch)
         locked = principal + carry
         carry_total += carry
         locked_total += locked
@@ -1188,18 +1203,13 @@ def compute_terms_aggregates(
 ) -> tuple[int, int, int]:
     """Compute ``(carry_buffer_total, seller_lien, refundable_hold_principal)`` from typed terms.
 
-    Uses ``wwaa_core.vouch.holds.carry_lien`` directly and never reads ``app_terms.body``
+    Uses the ledger's own ``wwaa_core.vouch.holds`` arithmetic and never reads ``app_terms.body``
     (boundary rule 6, ruling 17). Hold lines not bound to a settlement observation slot
     are summed as ``refundable_hold_principal``.
     """
     carry_total = sum(parse_amount(str(p["carry_amount"])) for p in hold_previews)
     holds = list(validated_terms.get("holds") or ())
-    seller_lien_total = 0
-    for line in holds:
-        principal = parse_amount(str(line["amount"]))
-        time_limit = parse_index(str(line["max_hold_epochs"]))
-        if principal > 0 and time_limit > 0:
-            seller_lien_total += carry_lien(principal, opened_epoch, time_limit)
+    seller_lien_total = sum(hold_line_funding(line, opened_epoch=opened_epoch)[1] for line in holds)
 
     declared_slots = tuple(validated_terms.get("observation_slots") or ())
     settling_ids: set[str] = set()
@@ -1217,4 +1227,4 @@ def compute_terms_aggregates(
     return carry_total, seller_lien_total, refundable_principal
 
 
-__all__ = ["BorderIntake", "compute_terms_aggregates", "compute_terms_previews"]
+__all__ = ["BorderIntake", "compute_terms_aggregates", "compute_terms_previews", "hold_line_funding"]

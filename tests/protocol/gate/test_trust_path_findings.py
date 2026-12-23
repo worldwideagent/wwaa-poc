@@ -70,7 +70,7 @@ def test_finding_02_gate_binds_outbound_record_and_emits_wwap_envelope_context(
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -156,7 +156,7 @@ def test_finding_02_recheck_gated_send_enforces_links_and_closed_table(
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -419,7 +419,7 @@ def test_finding_09_payee_from_pinned_terms_checked_against_draft_and_mandate(
     # 1. Missing payee_account_id on value-carrying PAY_HOLD -> RECIPIENT_NOT_ALLOWED
     snap_missing = make_snapshot(
         keyring,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=402_792)},
     )
     ev_missing = evaluate(draft, snap_missing, proposed_effect=effect)
     assert ev_missing.decision is Decision.DENY
@@ -432,7 +432,7 @@ def test_finding_09_payee_from_pinned_terms_checked_against_draft_and_mandate(
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-unlisted-bond-owner",
             )
         },
@@ -457,7 +457,7 @@ def test_finding_09_payee_from_pinned_terms_checked_against_draft_and_mandate(
             cid_fee: PinnedTermsEntry(
                 terms=terms_with_fee,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -507,7 +507,7 @@ def test_finding_18_mandate_body_per_action_limits_enforced_and_attenuated(
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -682,7 +682,7 @@ def test_finding_21_zero_value_kinds_charge_nothing_and_pay_hold_reserves_once(
         term_cid: PinnedTermsEntry(
             terms=terms,
             expires_at=200,
-            carry_amount=391_598,
+            carry_amount=402_792,
             payee_account_id="acct-provider",
         )
     }
@@ -699,7 +699,7 @@ def test_finding_21_zero_value_kinds_charge_nothing_and_pay_hold_reserves_once(
             term_cid=term_cid,
             extra_params=extra,
         )
-        eff_zv = make_effect_for_draft(d_zv, terms=terms, carry_amount=391_598)
+        eff_zv = make_effect_for_draft(d_zv, terms=terms, carry_amount=402_792)
         snap_zv = make_snapshot(keyring, mandate_chain=(small_mandate,), pinned_terms=pinned_big)
         ev_zv = evaluate(d_zv, snap_zv, proposed_effect=eff_zv)
         assert ev_zv.decision is Decision.ALLOW, f"{kind.value} denied: {ev_zv.reason_codes}"
@@ -782,7 +782,7 @@ def test_finding_30_unchecked_proposed_params_keys_refused(
         term_cid: PinnedTermsEntry(
             terms=terms,
             expires_at=200,
-            carry_amount=391_598,
+            carry_amount=402_792,
             payee_account_id="acct-provider",
         )
     }

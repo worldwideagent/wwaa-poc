@@ -2,9 +2,9 @@
 
 Covers S3 (fee charged once per hold line, recorded in state digest, slice default never asks
 for a second receipt or charges twice), S4 (freeze leaving less than line's fee undisputed
-refused with FEE_LIMIT_EXCEEDED; decayed full-freeze pays the fee's payee instead of
-releasing to payer), S13 (terms with more than one rights dependency refused), and S12/S18
-(awards before the payer's rebate, a coverage breach with its open claims, per-asset conservation
+refused with FEE_LIMIT_EXCEEDED; a full freeze pays the fee's payee at the end of the claim window
+instead of releasing to payer), S13 (terms with more than one rights dependency refused), and S12/S18
+(awards before the payer's rebate, every award whole at the end of the window, per-asset conservation
 across all blocks on sequencer and all 3 validator replicas).
 
 Each settlement fixture binds the dependency fee to Sam, who signs the
@@ -23,7 +23,7 @@ from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest, validate
-from wwaa_core.vouch.holds import carry_buffer
+from wwaa_core.vouch.holds import open_hold
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
 from wwaa_services.ledger_node.contract import LedgerOpRequest
@@ -283,7 +283,7 @@ def test_s3_rights_slice_default_charges_fee_once_and_never_takes_second_receipt
         _assert_all_blocks_conserve_and_agree(ledger)
 
 
-def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_keeps_the_fee_claim(
+def test_s4_freeze_leaving_less_than_fee_refused_and_full_freeze_pays_the_fee_after_the_window(
     crypto_rig: SessionCryptoRig,
 ) -> None:
     """S4: Freeze leaving 0 < undisputed < fee is refused FEE_LIMIT_EXCEEDED; a decayed full freeze pays what is there to the fee's payee."""
@@ -388,8 +388,8 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_keeps_t
         assert ReasonCode.FEE_LIMIT_EXCEEDED in rej.reason_codes
         assert _snapshot_state(ledger, holds=("hold-s4-partial",)) == snap_before
 
-        # Part 2 (S4 decay variant): amount == fee == 10M, fully frozen (0 undisputed), claim_window=24.
-        # At epoch 48 live < 10M; the slice default pays Maya what is left and keeps the rest of the fee as a claim (NOT released to Sam!).
+        # Part 2: amount == fee == 10M, fully frozen (0 undisputed), claim_window=24.
+        # At epoch 48 the slice default pays Maya the whole fee (it is NOT released to Sam).
         rpol_dig2, bom_dig2, lic_dig2, _ = _register_royalty_and_receipt(
             crypto_rig,
             ledger,
@@ -473,10 +473,11 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_keeps_t
         assert r_frz2.status == "FINAL"
 
         sam_before = _spendable_live(ledger, "sam")
-        sam_at_48_no_refund = value_at(Account(sam_before, 0), 48)
-        booked2 = 10_000_000 + carry_buffer(10_000_000, 0, 24)
-        expected_live_48 = value_at(Account(booked2, 0), 48)
-        assert expected_live_48 < 10_000_000
+        maya_before = _spendable_live(ledger, "maya")
+        funded = open_hold(10_000_000, 0, 24, claim_window=24).hold
+        assert funded.funded_epoch == 48
+        left_over = value_at(funded.account, 48) - 10_000_000
+        assert left_over >= 1
 
         clk = hooks.advance_clock(
             ClockAdvanceRequest(hours=48, reason="s4 full freeze decay past limit"),
@@ -485,11 +486,10 @@ def test_s4_freeze_leaving_less_than_fee_refused_and_decayed_full_freeze_keeps_t
         assert parse_index(clk.new_epoch) == 48
         settled = client.get_ledger_hold("hold-s4-full")
         assert settled.state == "SETTLED"
-        assert [(claim.account_ref, claim.amount) for claim in settled.open_claims] == [
-            ("spendable:maya", str(10_000_000 - expected_live_48))
-        ]
-        # Sam gets 0 back (did NOT receive the ~10M slice!).
-        assert _spendable_live(ledger, "sam") == sam_at_48_no_refund
+        assert settled.open_claims == []
+        assert _spendable_live(ledger, "maya") == value_at(Account(maya_before, 0), 48) + 10_000_000
+        # Sam gets the last units of the carry, not the slice.
+        assert _spendable_live(ledger, "sam") == value_at(Account(sam_before, 0), 48) + left_over
         _assert_all_blocks_conserve_and_agree(ledger)
 
 
@@ -558,20 +558,20 @@ def test_late_receipt_charges_a_small_slice_no_more_than_its_principal(crypto_ri
         _submit(crypto_rig, ledger, "sam", "dispute.case_intent", freeze, "op-late-frz")
         hooks.advance_clock(ClockAdvanceRequest(hours=24, reason="late receipt: limit"), idempotency_key="clk-late-24")
         left = ledger.client.get_ledger_hold("hold-late")
-        assert (left.state, left.principal_amount, left.carry_amount) == ("FROZEN", "5000000", "0")
+        # Sam's default payout left the slice what it needs for the window and not a unit more.
+        kept = parse_amount(left.booked)
+        assert (left.state, left.principal_amount, left.carry_amount) == ("FROZEN", "5000000", str(kept - 5_000_000))
+        assert value_at(Account(kept, 24), 48) >= 5_000_000 > value_at(Account(kept - 1, 24), 48)
 
         _register_receipt(crypto_rig, ledger, "late", 0, policy, bom)
         maya_later = value_at(Account(_spendable_live(ledger, "maya"), 24), 48)
         hooks.advance_clock(ClockAdvanceRequest(hours=24, reason="late receipt: window"), idempotency_key="clk-late-48")
 
-        # The clock runs. The whole slice is the fee's, and what it lost since the limit is Maya's claim.
-        live = value_at(Account(5_000_000, 24), 48)
+        # The whole slice is the fee's, and Maya gets all of it.
         closed = ledger.client.get_ledger_hold("hold-late")
         assert closed.state == "SETTLED"
-        assert _spendable_live(ledger, "maya") - maya_later == live
-        assert [(claim.account_ref, claim.amount) for claim in closed.open_claims] == [
-            ("spendable:maya", str(5_000_000 - live))
-        ]
+        assert _spendable_live(ledger, "maya") - maya_later == 5_000_000
+        assert closed.open_claims == []
         _assert_all_blocks_conserve_and_agree(ledger)
 
 
@@ -660,7 +660,7 @@ def test_s13_terms_with_more_than_one_rights_dependency_refused(
 def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_conservation(
     crypto_rig: SessionCryptoRig,
 ) -> None:
-    """S12 + S18 end-to-end: past-limit rights settle fixes rebate at limit; past-limit dispose records shortfall."""
+    """S12 + S18 end-to-end: at the end of the window a rights settle and a disposition both pay in full."""
     with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
         client = ledger.client
         hooks = ledger.hooks_client
@@ -823,23 +823,24 @@ def test_s12_s18_service_past_limit_rights_settle_and_dispose_exact_amounts_and_
         assert parse_index(clk.new_epoch) == 48
 
         # Exact payouts at epoch 48:
-        # - hold-s12-svc: the awards are whole, Alex 90,000,000 and Maya 9,800,000; Sam gets the 11,185 left over.
-        # - hold-s18-svc: Sam == 0, Alex == 99,988,816; the missing 11,184 are kept as Alex's claim.
-        assert _spendable_live(ledger, "sam") - sam_48_base == 11_185
-        assert _spendable_live(ledger, "alex") - alex_48_base == 90_000_000 + 99_988_816
+        # - hold-s12-svc: Alex 90,000,000 and Maya 9,800,000. The decay is taken from the commons fee
+        #   of 200,000, so Sam gets back the whole carry of 22,372.
+        # - hold-s18-svc: Alex 100,000,000; Sam gets the one unit that is left of the carry.
+        funded = open_hold(100_000_000, 0, 24, claim_window=24)
+        assert (funded.hold.carry, value_at(funded.hold.account, 48)) == (22_372, 100_000_001)
+        assert _spendable_live(ledger, "sam") - sam_48_base == 22_372 + 1
+        assert _spendable_live(ledger, "alex") - alex_48_base == 90_000_000 + 100_000_000
         assert _spendable_live(ledger, "maya") - maya_48_base == 9_800_000
 
-        # The breach stands in the journal log and in the public view of the hold.
+        # Nothing is left open, in the journal log and in the public view of both holds.
         disp_rows = [
             json.loads(op.result_json)
             for op in seq._journal.operations()  # noqa: SLF001
             if op.op == "HOLD_DISPOSE"
         ]
         assert len(disp_rows) == 1
-        assert disp_rows[0]["effects"]["coverage_breach_open"] == 11_184
-        assert disp_rows[0]["effects"]["coverage_breach_secured"] == 0
-        breached = client.get_ledger_hold("hold-s18-svc")
-        assert [(claim.account_ref, claim.amount) for claim in breached.open_claims] == [("spendable:alex", "11184")]
-        assert client.get_ledger_hold("hold-s12-svc").open_claims == []
+        assert "coverage_breach_open" not in disp_rows[0]["effects"]
+        for hold_id in ("hold-s12-svc", "hold-s18-svc"):
+            assert client.get_ledger_hold(hold_id).open_claims == []
 
         _assert_all_blocks_conserve_and_agree(ledger)

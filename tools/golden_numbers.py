@@ -31,21 +31,28 @@ def live(booked, ref, epoch):
     return booked * index(epoch) // index(ref)
 
 
-def opened(principal, limit):
-    """Recompute carry, lock, and lien for a hold opened at epoch zero."""
-    carry = ceil_div(principal * (index(0) - index(limit)), index(limit))
-    lien = ceil_div(carry * index(0), index(limit))
-    return carry, principal + carry, lien
+def opened(principal, limit, window=0):
+    """Recompute carry, lock, and lien for a hold opened at epoch zero.
+
+    Both last through the claim window. With a window, the lock is worth one unit more than the
+    principal at the end, because paying the undisputed part at the limit can drop a fraction.
+    """
+    end = limit + window
+    locked = ceil_div((principal + (1 if window else 0)) * index(0), index(end))
+    carry = locked - principal
+    lien = ceil_div(carry * index(0), index(end))
+    return carry, locked, lien
 
 
-def terminal(principal, limit, epoch):
+def terminal(principal, limit, epoch, window=0):
     """Recompute intermediate values shared by terminal hold operations."""
-    carry, locked, lien = opened(principal, limit)
+    carry, locked, lien = opened(principal, limit, window)
     hold_live = live(locked, 0, epoch)
     lien_live = live(lien, 0, epoch)
     return {
         "principal": principal,
         "time_limit": limit,
+        "claim_window": window,
         "terminal_epoch": epoch,
         "carry": carry,
         "locked": locked,
@@ -63,7 +70,7 @@ def act_one():
     primary = terminal(400000000, 168, 72)
     primary["payee_amount"] = primary["principal"]
     primary["payer_rebate"] = primary["carry"] - primary["hold_decay"]
-    secondary = terminal(100000000, 168, 96)
+    secondary = terminal(100000000, 168, 96, window=24)
     secondary["payee_amount"] = 0
     secondary["payer_returned"] = secondary["hold_live"]
     return {
@@ -134,6 +141,11 @@ def act_three():
     }
 
 
+def attack_four():
+    """Recompute the hold of the rogue seller; its terms name no claim window."""
+    return terminal(100000000, 168, 96)
+
+
 def attack_five():
     """Recompute the sham pair and an idle control with identical balances."""
     result = terminal(10000000000, 1440, 1416)
@@ -181,20 +193,21 @@ def rule_checks():
     and the allocation example on public-spec p. 127 as research-02 records it.
     """
     at_limit = {}
-    for name, principal, limit in (
-        ("act1_primary", 400000000, 168),
-        ("act1_secondary", 100000000, 168),
-        ("act2", 410000000, 168),
-        ("attack5", 10000000000, 1440),
+    for name, principal, limit, window in (
+        ("act1_primary", 400000000, 168, 0),
+        ("act1_secondary", 100000000, 168, 24),
+        ("act2", 410000000, 168, 0),
+        ("attack5", 10000000000, 1440, 0),
     ):
-        carry, locked, lien = opened(principal, limit)
+        carry, locked, lien = opened(principal, limit, window)
         at_limit[name] = {
             "principal": principal,
             "time_limit": limit,
+            "claim_window": window,
             "carry": carry,
-            "hold_live": live(locked, 0, limit),
-            "hold_live_one_unit_less_locked": live(locked - 1, 0, limit),
-            "lien_live": live(lien, 0, limit),
+            "hold_live": live(locked, 0, limit + window),
+            "hold_live_one_unit_less_locked": live(locked - 1, 0, limit + window),
+            "lien_live": live(lien, 0, limit + window),
         }
 
     _carry, locked, lien = opened(400000000, 168)
@@ -211,8 +224,16 @@ def rule_checks():
     upstream = split(pool[1], [60, 40])
     first = split(upstream[0], [75, 25])
 
-    posted, liens = 150000000, 313524 + 78382
+    posted = 150000000
+    liens = opened(400000000, 168)[2] + opened(100000000, 168, 24)[2]
     free_live = live(posted - liens, 0, 96)
+
+    # Act 1's second hold with 40 of its 100 in dispute until the claim window ends. At the limit
+    # the undisputed 60 leave with everything the slice does not need for the next 24 hours.
+    _, windowed, _ = opened(100000000, 168, 24)
+    limit_live = live(windowed, 0, 168)
+    slice_booked = ceil_div(40000000 * index(168), index(192))
+    slice_end = live(slice_booked, 168, 192)
 
     # A slice of 100 funded for 24 hours and closed at hour 48. The hold is then below its
     # principal, but a commons fee larger than the decay still leaves the awards whole.
@@ -245,6 +266,18 @@ def rule_checks():
             "hold_live": open_live,
             "paid_by_lien": reference - open_live,
             "bond_release": live(lien, 0, 120) - (reference - open_live),
+        },
+        "slice_through_window": {
+            "principal": 100000000,
+            "time_limit": 168,
+            "claim_window": 24,
+            "slice": 40000000,
+            "hold_live_at_limit": limit_live,
+            "payer_returned_at_limit": limit_live - slice_booked,
+            "slice_booked": slice_booked,
+            "slice_live_at_end": slice_end,
+            "payee_amount": 40000000,
+            "payer_rest": slice_end - 40000000,
         },
         "slice_closed_late": {
             "principal": 100000000,
@@ -297,7 +330,7 @@ def rule_checks():
 
 def generate():
     """Return the complete stable-name golden fixture."""
-    checkpoints = [0, 24, 48, 72, 80, 96, 104, 105, 168, 1416, 1440, 8760]
+    checkpoints = [0, 24, 48, 72, 80, 96, 104, 105, 168, 192, 1416, 1440, 8760]
     return {
         "format": "wwaa-poc/money-golden/v1",
         "asset_id": "knc:fixture:wwaa-poc",
@@ -307,6 +340,7 @@ def generate():
         "act1": act_one(),
         "act2": act_two(),
         "act3": act_three(),
+        "attack4": attack_four(),
         "attack5": attack_five(),
         "bond_schedule": {"first": 100000000, "second": 400000000},
         "rule_checks": rule_checks(),

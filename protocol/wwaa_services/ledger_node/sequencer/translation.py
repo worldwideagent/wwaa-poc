@@ -50,7 +50,13 @@ from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.vouch.bond import BondTerms, scheduled_loss
-from wwaa_core.vouch.holds import Hold, carry_buffer, refund_on_breach
+from wwaa_core.vouch.holds import (
+    MAX_FUNDED_EPOCHS,
+    Hold,
+    carry_buffer,
+    refund_on_breach,
+    release_around_slice,
+)
 from wwaa_core.vouch.holds import release as vouch_release
 from wwaa_core.vouch.royalty import PolicyWeight, RoyaltyPolicy
 from wwaa_core.wwap import (
@@ -62,7 +68,6 @@ from wwaa_core.wwap import (
     verify_envelope,
 )
 from wwaa_ledger.apply import ApplyResult
-from wwaa_ledger.apply import apply as apply_operation
 from wwaa_ledger.checkpoint import canonical_leaf_bytes
 from wwaa_ledger.evidence import verify_equivocation_evidence
 from wwaa_ledger.handlers.books import kind_of
@@ -873,13 +878,6 @@ def _hold_line_for(pinned: PinnedTermsRecord, hold_id: str) -> dict[str, Any]:
     )
 
 
-def _slice_limit_epoch(hold_row: HoldDraft, hold_line: Mapping[str, Any]) -> int:
-    """Return the frozen slice's deadline: ``limit_epoch + claim_window_epochs`` (0 if absent, R1)."""
-    raw_cw = hold_line.get("claim_window_epochs")
-    claim_window = 0 if raw_cw is None else parse_index(raw_cw)
-    return hold_row.limit_epoch + claim_window
-
-
 def _find_unused_rights_split(
     pinned: PinnedTermsRecord,
     meta: ReplicaMetadata,
@@ -1020,12 +1018,8 @@ def _plan_due_hold_default(
             )
 
     # default_action == "release" OR R10 rights fallback to release.
-    if hold_row.frozen_slice > 0 and hold_row.principal > hold_row.frozen_slice:
-        live = value_at(Account(hold_row.booked, hold_row.ref_epoch), epoch)
-        payer_return = live - hold_row.frozen_slice
-    else:
-        computed = vouch_release(_as_vouch_hold(hold_row), epoch)
-        payer_return = computed.payer_amount
+    release = release_around_slice if hold_row.frozen_slice else vouch_release
+    payer_return = release(_as_vouch_hold(hold_row), epoch).payer_amount
     derived_id = derive_system_tx_id("time-limit-release", hold_row.hold_id, str(epoch))
     final_tx_id = tx_id or derived_id
     final_idem = idem_key or derived_id
@@ -1329,14 +1323,11 @@ def _step_due_at_current_epoch(
             and latest.frozen_slice > 0
             and latest.principal == latest.frozen_slice
         ):
-            pinned = meta.pinned_terms.get(latest.term_cid)
-            if pinned is not None:
-                hold_line = _hold_line_for(pinned, latest.hold_id)
-                if cur_ep >= _slice_limit_epoch(latest, hold_line):
-                    ptx_slice = _plan_due_slice_default(
-                        latest, epoch=cur_ep, genesis=genesis, meta=meta
-                    )
-                    apply_fn(ptx_slice)
+            if latest.term_cid in meta.pinned_terms and cur_ep >= latest.funded_epoch:
+                ptx_slice = _plan_due_slice_default(
+                    latest, epoch=cur_ep, genesis=genesis, meta=meta
+                )
+                apply_fn(ptx_slice)
 
     # journal.bonds() is ordered by bond_account (canonical order, R3).
     for bond in journal.bonds():
@@ -1499,6 +1490,7 @@ def _as_vouch_hold(row: HoldDraft) -> Hold:
         lien=Account(row.lien_booked, row.lien_ref),
         opened_epoch=row.opened_epoch,
         limit_epoch=row.limit_epoch,
+        funded_epoch=row.funded_epoch,
         default=row.default_action,
         frozen_slice=row.frozen_slice,
         status=row.status,
@@ -3067,6 +3059,12 @@ def _dispatch_authenticated_envelope(
                 raise TranslationRejected(ReasonCode.UNTYPED_PROPOSAL, f"duplicate hold_id {hid!r}")
             seen_holds.add(hid)
             hold_ids.append(hid)
+            window = parse_index(line.get("claim_window_epochs", "0"))
+            if parse_index(line["max_hold_epochs"]) + window > MAX_FUNDED_EPOCHS:
+                raise TranslationRejected(
+                    ReasonCode.UNTYPED_PROPOSAL,
+                    f"time limit plus claim window of {hid!r} exceeds {MAX_FUNDED_EPOCHS} epochs",
+                )
             hold_payload = validate(
                 PAYLOAD_TYPE[LedgerOp.HOLD_OPEN],
                 {
@@ -3084,15 +3082,15 @@ def _dispatch_authenticated_envelope(
             )
             p_digest = digest_text(record_digest(PAYLOAD_TYPE[LedgerOp.HOLD_OPEN], hold_payload))
             default_action = str(line.get("default_action", "release"))
-            hold_supp = validate(
-                "ledger.supplement.hold_open",
-                {
-                    "schema": "wwaa-poc/ledger.supplement.hold_open/1",
-                    "bond_account": bond_account,
-                    "default_action": default_action,
-                    "budget_authority_id": budget_digest,
-                },
-            )
+            supplement = {
+                "schema": "wwaa-poc/ledger.supplement.hold_open/1",
+                "bond_account": bond_account,
+                "default_action": default_action,
+                "budget_authority_id": budget_digest,
+            }
+            if window:
+                supplement["claim_window_epochs"] = line["claim_window_epochs"]
+            hold_supp = validate("ledger.supplement.hold_open", supplement)
             tx_id = derive_caller_tx_id(signer_id, "hold_open", operation_id, hid)
             planned.append(
                 PlannedTx(

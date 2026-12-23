@@ -18,7 +18,7 @@ from tests.stubnode import build_act1_provider_stub_node
 
 PUBLIC_ORIGIN = "http://testserver"
 _EPOCHS_DEFAULT = "720"
-_AMOUNTS = ("400.000000 KNC", "100.000000 KNC", "500.391598 KNC")
+_AMOUNTS = ("400.000000 KNC", "100.000000 KNC", "500.402792 KNC")
 
 
 class RecordingTransport(httpx.BaseTransport):

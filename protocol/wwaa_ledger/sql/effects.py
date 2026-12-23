@@ -60,6 +60,7 @@ class HoldDraft:
     lien_ref: int
     opened_epoch: int
     limit_epoch: int
+    funded_epoch: int
     default_action: str
     frozen_slice: int
     slice_id: str | None

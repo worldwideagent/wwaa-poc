@@ -164,8 +164,8 @@ def test_acceptance_renders_one_send_form_addressed_to_sam(client_factory: Clien
             "state": "OPEN",
             "hold_id": "h1",
             "term_cid": term_cid,
-            "locked_amount": "500391598",
-            "locked_amount_display": "500.391598 KNC",
+            "locked_amount": "500402792",
+            "locked_amount_display": "500.402792 KNC",
         },
     )
     port._poll_once()

@@ -62,35 +62,35 @@
           "golden_key": "act1.secondary.principal"
         },
         "secondary_carry": {
-          "micro": "78320",
+          "micro": "89514",
           "golden_key": "act1.secondary.carry"
         },
         "secondary_locked": {
-          "micro": "100078320",
+          "micro": "100089514",
           "golden_key": "act1.secondary.locked"
         },
         "secondary_lien": {
-          "micro": "78382",
+          "micro": "89595",
           "golden_key": "act1.secondary.lien"
         },
         "secondary_lien_decay": {
-          "micro": "36",
+          "micro": "41",
           "golden_key": "act1.secondary.lien_decay"
         },
         "secondary_lien_live": {
-          "micro": "78346",
+          "micro": "89554",
           "golden_key": "act1.secondary.lien_live"
         },
         "secondary_bond_release": {
-          "micro": "78346",
+          "micro": "89554",
           "golden_key": "act1.secondary.bond_release"
         },
         "secondary_hold_decay": {
-          "micro": "44762",
+          "micro": "44767",
           "golden_key": "act1.secondary.hold_decay"
         },
         "secondary_hold_live": {
-          "micro": "100033558",
+          "micro": "100044747",
           "golden_key": "act1.secondary.hold_live"
         },
         "secondary_payee_amount": {
@@ -98,23 +98,23 @@
           "golden_key": "act1.secondary.payee_amount"
         },
         "secondary_payer_returned": {
-          "micro": "100033558",
+          "micro": "100044747",
           "golden_key": "act1.secondary.payer_returned"
         },
         "locked_total": {
-          "micro": "500391598",
+          "micro": "500402792",
           "golden_key": "act1.locked_total"
         },
         "liens_total": {
-          "micro": "391906",
+          "micro": "403119",
           "golden_key": "act1.liens_total"
         },
         "payer_net_cost": {
-          "micro": "400179054",
+          "micro": "400179059",
           "golden_key": "act1.payer_net_cost"
         },
         "mandate_remaining": {
-          "micro": "199820946"
+          "micro": "199820941"
         }
       },
       "mandates": [

@@ -145,6 +145,7 @@ def test_act1_full_flow_with_lost_ack_reconcile_sealed_and_bom() -> None:
                             amount=act1.ACT1_SECONDARY_PRINCIPAL,
                             release_rule_digest=act1.ACT1_RELEASE_RULE_SECONDARY,
                             max_hold_epochs="168",
+                            claim_window_epochs="24",
                         ),
                     ],
                     completion_predicate_digest=act1.ACT1_COMPLETION_PREDICATE,
@@ -598,6 +599,7 @@ def test_act1_provider_persona_script_and_custom_personas() -> None:
                             amount=act1.ACT1_SECONDARY_PRINCIPAL,
                             release_rule_digest=act1.ACT1_RELEASE_RULE_SECONDARY,
                             max_hold_epochs="168",
+                            claim_window_epochs="24",
                         ),
                     ],
                     completion_predicate_digest=act1.ACT1_COMPLETION_PREDICATE,
@@ -842,6 +844,7 @@ def test_every_recorded_stub_response_carries_exact_display_twins() -> None:
                             amount=act1.ACT1_SECONDARY_PRINCIPAL,
                             release_rule_digest=act1.ACT1_RELEASE_RULE_SECONDARY,
                             max_hold_epochs="168",
+                            claim_window_epochs="24",
                         ),
                     ],
                     completion_predicate_digest=act1.ACT1_COMPLETION_PREDICATE,
@@ -855,7 +858,7 @@ def test_every_recorded_stub_response_carries_exact_display_twins() -> None:
             ),
             idempotency_key="disp-terms-1",
         )
-        assert pinned.all_in_total.amount_display == "500.391598 KNC"
+        assert pinned.all_in_total.amount_display == "500.402792 KNC"
         assert pinned.protocol_terms.price_display == "400.000000 KNC"
 
         pay = client.submit_draft(
@@ -927,6 +930,6 @@ def test_every_recorded_stub_response_carries_exact_display_twins() -> None:
     # Verify exact zero and non-zero golden display formatting.
     displays = {disp for _, _, disp in checked}
     assert "0.000000 KNC" in displays
-    assert "500.391598 KNC" in displays
+    assert "500.402792 KNC" in displays
     assert "400.000000 KNC" in displays
     assert "7.000000 KNC" in displays

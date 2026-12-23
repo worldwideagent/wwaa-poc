@@ -181,12 +181,12 @@ def test_checkout_receipt_has_step_seven_lines_only() -> None:
     assert "400.000000" in response.text
     assert "0.178986" in response.text
     assert "0.134292" in response.text
-    assert "100.078320" in response.text
+    assert "100.089514" in response.text
     assert "commons collector" in response.text
     assert "Net cost" not in response.text
-    assert "0.044762" not in response.text
-    assert "100.033558" not in response.text
-    assert "400.179054" not in response.text
+    assert "0.044767" not in response.text
+    assert "100.044747" not in response.text
+    assert "400.179059" not in response.text
     from dataclasses import replace
 
     settled, settled_port = client_at("settled")
@@ -198,9 +198,9 @@ def test_checkout_receipt_has_step_seven_lines_only() -> None:
     final = settled.get("/receipts/op-1").text
     assert "mandate-changed" in final
     assert "Net cost" in final
-    assert "0.044762" in final
-    assert "100.033558" in final
-    assert "400.179054" in final
+    assert "0.044767" in final
+    assert "100.044747" in final
+    assert "400.179059" in final
     assert "fixture-bom-act1" in final
     assert "mandate-m1" in final
     assert "COMPLETE_FOR_DECLARED_CLOSURE" in final
@@ -228,8 +228,8 @@ def test_wallet_does_not_recompute_the_spendable_balance(client: TestClient, por
     mandate = client.get("/mandate").text
     assert "does not recompute it" in wallet
     assert "1000.000000" in wallet
-    assert "99.608402" in mandate
-    assert port.world.remaining_u == "99608402"
+    assert "99.597208" in mandate
+    assert port.world.remaining_u == "99597208"
 
 
 def test_needs_approval_is_a_link_and_not_a_form() -> None:

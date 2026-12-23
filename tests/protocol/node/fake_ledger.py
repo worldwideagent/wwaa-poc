@@ -835,7 +835,11 @@ class FakeLedgerSequencer:
                     self.journal,
                     tx_header,
                     lp,
-                    supplement={"bond_account": bond_acct, "default_action": "release"},
+                    supplement={
+                        "bond_account": bond_acct,
+                        "default_action": "release",
+                        **{key: line[key] for key in ("claim_window_epochs",) if key in line},
+                    },
                 )
             except JournalError as exc:
                 reason = exc.reason or ReasonCode.BUDGET_EXCEEDED
@@ -1375,6 +1379,7 @@ class FakeLedgerSequencer:
                 lien=Account(hold_row.lien_booked, hold_row.lien_ref),
                 opened_epoch=hold_row.opened_epoch,
                 limit_epoch=hold_row.limit_epoch,
+                funded_epoch=hold_row.funded_epoch,
                 default=hold_row.default_action,
                 frozen_slice=hold_row.frozen_slice,
                 status=hold_row.status,

@@ -98,6 +98,7 @@ def _make_gate_allow(
             "amount": "100000000",
             "release_rule_digest": "s512:" + ("45" * 64),
             "max_hold_epochs": "168",
+            "claim_window_epochs": "24",
         },
     ]
     validated_terms = validate("terms", terms)
@@ -136,7 +137,7 @@ def _make_gate_allow(
             term_cid: PinnedTermsEntry(
                 terms=validated_terms,
                 expires_at=180,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-counterparty",
             )
         },

@@ -81,6 +81,8 @@ def _project_hold_open(validated: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "budget_authority_id" in validated:
         out["budget_authority_id"] = validated["budget_authority_id"]
+    if "claim_window_epochs" in validated:
+        out["claim_window_epochs"] = parse_index(validated["claim_window_epochs"])
     return out
 
 

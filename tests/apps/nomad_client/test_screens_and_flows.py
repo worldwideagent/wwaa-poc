@@ -264,10 +264,10 @@ def test_standalone_search_quote_book_path() -> None:
     # Quote screen
     quote_page = client.get("/quote/offer-alex-flat-1")
     assert quote_page.status_code == 200
-    assert "500.391598 KNC" in quote_page.text
+    assert "500.402792 KNC" in quote_page.text
     assert "400.000000 KNC" in quote_page.text
     assert "100.000000 KNC" in quote_page.text
-    assert "0.391598 KNC" in quote_page.text
+    assert "0.402792 KNC" in quote_page.text
 
     # Book via unsigned draft
     csrf, op_key = extract_csrf_and_op_key(quote_page.text)

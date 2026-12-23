@@ -49,7 +49,7 @@ def _allow_sign_request(keyring: GateKeyRing) -> tuple[dict[str, Any], dict[str,
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -94,7 +94,7 @@ def test_recheck_stateless_accepts_valid_gate_output(keyring: GateKeyRing) -> No
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
-        amount=500_391_598,
+        amount=500_402_792,
         fee_amount=0,
         asset_id=FIXTURE_ASSET_ID,
     )
@@ -136,7 +136,7 @@ def test_recheck_stateless_catches_payload_digest_mismatch(keyring: GateKeyRing)
         mandate_chain=(keyring.root_mandate_standard,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
-        amount=500_391_598,
+        amount=500_402_792,
     )
     assert ReasonCode.EVIDENCE_SIGNATURE_INVALID in reasons
 
@@ -159,7 +159,7 @@ def test_recheck_stateless_catches_tampered_mandate_signature(keyring: GateKeyRi
         mandate_chain=(bad_mandate,),
         public_keys=keyring.account_state_e1.keys,
         cold_root_key_id=keyring.cold_key_id,
-        amount=500_391_598,
+        amount=500_402_792,
     )
     assert ReasonCode.EVIDENCE_SIGNATURE_INVALID in reasons
 

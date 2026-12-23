@@ -23,7 +23,7 @@ the web pages and has no Local Agent API token.
 | The control page drops the acknowledgement immediately before payment. | The allowed draft was signed. The unknown result reconciles by original id to one booking, two holds and one reservation. Reconciliation causes no second payment or dispatch signature. |
 | Alex sends the sealed access code. | Sam opens it. An attempt by Alex to open the delivery fails. |
 | At epoch 72 Sam checks out and Alex co-signs. | The stay hold settles for 400 KNC. The refundable hold remains open. |
-| At epoch 96 Alex releases the second hold. | The return is 100.033558 KNC. The final receipt shows net cost 400.179054 KNC, the checkpoint, terms and bill of materials. |
+| At epoch 96 Alex releases the second hold. | The return is 100.044747 KNC. The final receipt shows net cost 400.179059 KNC, the checkpoint, terms and bill of materials. |
 | The inspector verifies the signed block. | An altered body fails verification. The audit checks every recorded vote in the original run, even when a quorum alone would suffice for finality. |
 
 The node issues content and operation identifiers. The ledger records clock advances,

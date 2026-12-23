@@ -39,13 +39,13 @@ def test_reserve_confirm_release_and_never_reset() -> None:
     assert in_flight_for(ledger0, key) == 0
     assert remaining_for(ledger0, key, limit) == 600_000_000
 
-    # Reserve 500.391598 (Act 1 golden locked_total)
-    res1 = BudgetReservation("res-1", key, "op-1", 500_391_598)
+    # Reserve 500.402792 (Act 1 golden locked_total)
+    res1 = BudgetReservation("res-1", key, "op-1", 500_402_792)
     ledger1 = reserve(ledger0, res1, limit)
     # Pure: ledger0 unchanged
     assert in_flight_for(ledger0, key) == 0
-    assert in_flight_for(ledger1, key) == 500_391_598
-    assert remaining_for(ledger1, key, limit) == 99_608_402
+    assert in_flight_for(ledger1, key) == 500_402_792
+    assert remaining_for(ledger1, key, limit) == 99_597_208
 
     # Second reservation exceeding remaining is denied
     res_too_big = BudgetReservation("res-big", key, "op-big", 100_000_000)
@@ -61,15 +61,15 @@ def test_reserve_confirm_release_and_never_reset() -> None:
     assert remaining_for(ledger2, key, limit) == 49_608_402
 
     ledger3 = release(ledger2, "res-2")
-    assert in_flight_for(ledger3, key) == 500_391_598
+    assert in_flight_for(ledger3, key) == 500_402_792
     assert spent_for(ledger3, key) == 0
 
-    # Confirm res1 at net settled cost 400_179_054
-    ledger4 = confirm(ledger3, "res-1", settled_amount=400_179_054)
+    # Confirm res1 at net settled cost 400_179_059
+    ledger4 = confirm(ledger3, "res-1", settled_amount=400_179_059)
     assert in_flight_for(ledger4, key) == 0
-    assert spent_for(ledger4, key) == 400_179_054
+    assert spent_for(ledger4, key) == 400_179_059
     summary = summary_for(ledger4, key, limit)
-    assert summary.remaining == 199_820_946
+    assert summary.remaining == 199_820_941
 
     # Confirmed budget can NEVER be released, reset, or re-reserved with same id
     assert not hasattr(ledger4, "reset")

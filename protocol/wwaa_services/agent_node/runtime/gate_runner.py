@@ -255,7 +255,10 @@ class GateRunner:
             raise ApiProblemError.from_api_error(ApiErrorCode.SCHEMA_INVALID, str(exc)) from exc
 
         epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
-        previews, all_in_total, carry_total = compute_terms_previews(pinned.terms, opened_epoch=epoch)
+        try:
+            previews, all_in_total, carry_total = compute_terms_previews(pinned.terms, opened_epoch=epoch)
+        except ValueError as exc:  # The ledger would refuse a hold that lasts longer than it funds.
+            raise ApiProblemError.from_api_error(ApiErrorCode.SCHEMA_INVALID, str(exc)) from exc
         self._engine.store.save_pinned_terms(
             term_cid=pinned.term_cid,
             terms=pinned.terms,
@@ -295,6 +298,7 @@ class GateRunner:
                 app_terms = validated["app_terms"]
                 proto = {k: v for k, v in validated.items() if k != "app_terms"}
                 pinned = pin_terms(proto, app_terms)
+                compute_terms_previews(pinned.terms, opened_epoch=0)  # Refuses a hold no ledger would fund.
             except (SchemaError, TypeError, ValueError):
                 continue
             if pinned.term_cid == term_cid:

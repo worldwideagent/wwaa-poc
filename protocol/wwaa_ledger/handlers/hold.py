@@ -51,6 +51,7 @@ def _as_hold(row: HoldDraft) -> Hold:
         lien=Account(row.lien_booked, row.lien_ref),
         opened_epoch=row.opened_epoch,
         limit_epoch=row.limit_epoch,
+        funded_epoch=row.funded_epoch,
         default=row.default_action,
         frozen_slice=row.frozen_slice,
         status=row.status,
@@ -268,6 +269,7 @@ def _next_hold(
         lien_ref=result.hold.lien.ref,
         opened_epoch=row.opened_epoch,
         limit_epoch=row.limit_epoch,
+        funded_epoch=row.funded_epoch,
         default_action=row.default_action,
         frozen_slice=result.hold.frozen_slice,
         slice_id=None if clear_slice else row.slice_id,
@@ -333,8 +335,9 @@ def apply_open(payload: Mapping[str, Any]) -> Effect:
     principal = parse_amount(payload["amount"])
     time_limit = parse_index(payload["max_hold_epochs"])
     default = str(current.supplement["default_action"])
+    window = int(current.supplement.get("claim_window_epochs", 0))
     try:
-        opened = open_hold(principal, books.epoch, time_limit, default=default)
+        opened = open_hold(principal, books.epoch, time_limit, claim_window=window, default=default)
     except ValueError as exc:
         raise JournalError(str(exc)) from exc
     free = books.get(bond_account)
@@ -378,6 +381,7 @@ def apply_open(payload: Mapping[str, Any]) -> Effect:
         lien_ref=books.epoch,
         opened_epoch=books.epoch,
         limit_epoch=opened.hold.limit_epoch,
+        funded_epoch=opened.hold.funded_epoch,
         default_action=default,
         frozen_slice=0,
         slice_id=None,
@@ -394,6 +398,7 @@ def apply_open(payload: Mapping[str, Any]) -> Effect:
         "locked": opened.payer_lock,
         "opened_epoch": books.epoch,
         "limit_epoch": opened.hold.limit_epoch,
+        "funded_epoch": opened.hold.funded_epoch,
     }
     return Effect(
         books.postings(),
@@ -554,6 +559,7 @@ def apply_freeze(payload: Mapping[str, Any]) -> Effect:
         lien_ref=row.lien_ref,
         opened_epoch=row.opened_epoch,
         limit_epoch=row.limit_epoch,
+        funded_epoch=row.funded_epoch,
         default_action=row.default_action,
         frozen_slice=updated.frozen_slice,
         slice_id=str(payload["slice_id"]),

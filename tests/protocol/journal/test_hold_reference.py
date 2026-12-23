@@ -1,10 +1,14 @@
-"""A hold keeps the payer's reference through an early disposition (WWAA v5.6 IDX-014, HLD-012)."""
+"""A hold keeps the payer's reference through an early disposition and lasts through its claim window.
+
+WWAA v5.6 IDX-014 and HLD-012 for the reference, HLD-017 for the window.
+"""
 
 from __future__ import annotations
 
 import pytest
 from wwaa_core.dst import FIXTURE_ASSET_ID
-from wwaa_ledger.journal import Journal
+from wwaa_core.vouch.holds import MAX_FUNDED_EPOCHS
+from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.state import substate_digests
 
 from tests.protocol.journal.conftest import Script, amount, index, marker
@@ -44,6 +48,7 @@ def _open_with_slice(journal: Journal, figures: dict) -> Script:
             "bond_account": "bond_free:payee",
             "default_action": "release",
             "budget_authority_id": marker("reference-budget"),
+            **({"claim_window_epochs": index(figures["claim_window"])} if figures.get("claim_window") else {}),
         },
     )
     script.apply(
@@ -110,3 +115,64 @@ def test_breach_refund_after_an_early_disposition_restores_the_reference(journal
     assert locked - figures["slice"] - figures["payer_refund"] == 16_786
     budget = journal.budget_for("payer", marker("reference-budget"))
     assert budget is not None and (budget.spent, budget.in_flight) == (16_786, 0)
+
+
+def _dispose(script: Script, amounts: dict, payer: int, payee: int) -> object:
+    return script.apply(
+        "HOLD_DISPOSE",
+        {
+            "hold_id": "h",
+            "disposition_digest": marker("window-disposition"),
+            "frozen_account": "lien:s",
+            "amount": amount(amounts["slice"]),
+        },
+        {"payer_principal": str(payer), "payee_principal": str(payee), "payee_account": "spendable:payee"},
+    )
+
+
+def test_a_slice_is_paid_in_full_when_its_claim_window_ends(journal: Journal, golden: dict) -> None:
+    """The default runs at the limit and never waits; the slice keeps what it needs for the window."""
+    figures = golden["rule_checks"]["slice_through_window"]
+    script = _open_with_slice(journal, figures)
+    opened = journal.hold("h")
+    assert opened is not None
+    assert (opened.limit_epoch, opened.funded_epoch) == (168, 192)
+    assert (opened.carry, opened.lien_booked) == (golden["act1"]["secondary"]["carry"], golden["act1"]["secondary"]["lien"])
+    digests = substate_digests(journal)
+    with journal.connection as connection:
+        connection.execute("UPDATE holds SET funded_epoch = funded_epoch + 1 WHERE hold_id = 'h'")
+    assert substate_digests(journal)["holds"] != digests["holds"]
+    with journal.connection as connection:
+        connection.execute("UPDATE holds SET funded_epoch = funded_epoch - 1 WHERE hold_id = 'h'")
+
+    script.advance(figures["time_limit"])
+    released = script.apply(
+        "HOLD_RELEASE",
+        {
+            "hold_id": "h",
+            "hold_account": "hold:h",
+            "payer_account": "spendable:payer",
+            "amount": amount(figures["payer_returned_at_limit"]),
+            "basis_digest": marker("window-release"),
+        },
+    )
+    assert released.effects["payer_amount"] == figures["payer_returned_at_limit"]
+    alone = journal.hold("h")
+    assert alone is not None and (alone.status, alone.booked) == ("open", figures["slice_booked"])
+    script.advance(figures["claim_window"])
+    closed = _dispose(script, figures, 0, figures["slice"])
+    assert (closed.effects["payee_amount"], closed.effects["payer_amount"]) == (
+        figures["payee_amount"],
+        figures["payer_rest"],
+    )
+    assert "coverage_breach_open" not in closed.effects
+    row = journal.hold("h")
+    assert row is not None and (row.status, row.open_claims) == ("disposed", ())
+
+
+@pytest.mark.parametrize(("limit", "window"), [(MAX_FUNDED_EPOCHS, 1), (MAX_FUNDED_EPOCHS + 1, 0)])
+def test_the_ledger_opens_no_hold_that_it_cannot_fund(journal: Journal, limit: int, window: int) -> None:
+    figures = {"principal": 100_000_000, "slice": 1, "time_limit": limit, "claim_window": window}
+    with pytest.raises(JournalError, match="exceeds 8760 epochs"):
+        _open_with_slice(journal, figures)
+    assert journal.hold("h") is None
