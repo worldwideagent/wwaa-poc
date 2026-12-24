@@ -42,22 +42,44 @@ class StepFailed(Exception):
     """A step did not run. The text says why and what to check."""
 
 
-def checked_out():
-    """Return the commit of the SDK checkout, or None when it is not a Git checkout."""
+def git(*args):
+    """Return what git prints about the SDK checkout, or None when it is not a Git checkout."""
     try:
         found = subprocess.run(
-            ["git", "-C", str(SDK), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False
+            ["git", "-C", str(SDK), *args], capture_output=True, text=True, timeout=10, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return found.stdout.strip() if found.returncode == 0 else None
 
 
-def step(directory, action):
+def checked_out():
+    """Return the commit of the SDK checkout, or None when it is not a Git checkout."""
+    return git("rev-parse", "HEAD")
+
+
+def require_sdk():
     if not (SDK / "wwaa_core/commerce.py").is_file():
         raise StepFailed(
             f"No public SDK at {SDK}. Check out commit {PINNED} and set WWAA_SDK_DIR to it. See docs/design/T17.md."
         )
+
+
+def require_pinned():
+    """End unless the SDK is the pinned commit without changes. Another one can pass and still prove nothing."""
+    require_sdk()
+    found = checked_out()
+    if found != PINNED:
+        raise StepFailed(
+            f"The SDK at {SDK} is at commit {found or 'unknown'}. tools/ci/pins.json names commit {PINNED}. "
+            "Check out that commit. See docs/design/T17.md."
+        )
+    if git("status", "--porcelain", "--untracked-files=no") != "":
+        raise StepFailed(f"The SDK at {SDK} has local changes, so it is not commit {PINNED}. See docs/design/T17.md.")
+
+
+def step(directory, action):
+    require_sdk()
     # Import only the external SDK in this subprocess. No Compose package or keys.
     proc = subprocess.run(
         [sys.executable, "-B", "-P", str(ROOT / "tools/t17_adapter.py"), str(directory), action],
@@ -253,8 +275,10 @@ def check():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    options = parser.parse_args()
     try:
-        if parser.parse_args().check:
+        require_pinned()
+        if options.check:
             check()
         else:
             with tempfile.TemporaryDirectory() as session:
