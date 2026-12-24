@@ -797,11 +797,6 @@ class BorderIntake:
         evidence_items = [
             LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_payload),
         ]
-        existing_op = self._engine.store.get_operation(op_id)
-        if existing_op is not None:
-            # Never regress or overwrite an existing settlement operation row (CONFIRMED, SETTLED, DENIED, UNKNOWN, DISPATCHED).
-            return
-
         op_record: dict[str, Any] = {
             "operation_id": op_id,
             "original_operation_id": op_id,
@@ -825,7 +820,11 @@ class BorderIntake:
             "target_endpoint": self._engine.genesis.ledger_issuer(),
             "recorded_epoch": epoch,
         }
-        self._engine.store.save_operation(op_record)
+        with self._engine.store.write_tx():
+            if self._engine.store.get_operation(op_id) is not None:
+                # Another request already owns or finished this settlement; do not regress or resend it.
+                return
+            self._engine.store.save_operation(op_record)
 
         try:
             ledger_resp = self._engine.ledger.submit_ledger_op(
