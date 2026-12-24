@@ -1080,7 +1080,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 339,
+      "collected_count": 345,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1214,6 +1214,12 @@
         "tests/protocol/node/test_policy_event_basis.py::test_too_low_answer_yields_to_the_checked_checkpoint[0]",
         "tests/protocol/node/test_policy_event_basis.py::test_too_low_answer_yields_to_the_checked_checkpoint[1]",
         "tests/protocol/node/test_policy_event_basis.py::test_unreachable_checkpoint_still_applies_and_emits_unverified",
+        "tests/protocol/node/test_policy_event_once.py::test_stop_at_policy_event_recovers_once_on_status_read",
+        "tests/protocol/node/test_policy_event_once.py::test_stop_before_resolve_and_retry_emits_policy_event_once[other-key]",
+        "tests/protocol/node/test_policy_event_once.py::test_stop_before_resolve_and_retry_emits_policy_event_once[same-key]",
+        "tests/protocol/node/test_policy_event_once.py::test_stop_in_the_middle_leaves_neither_mark_nor_event[at-event]",
+        "tests/protocol/node/test_policy_event_once.py::test_stop_in_the_middle_leaves_neither_mark_nor_event[at-mark]",
+        "tests/protocol/node/test_policy_event_once.py::test_two_policy_updates_emit_one_event_per_epoch",
         "tests/protocol/node/test_r10_operation_status_scope.py::test_r10_u1_reconcile_ignores_foreign_account_operation_on_inprocess_ledger",
         "tests/protocol/node/test_r11_act1_app_shapes.py::test_r11_act1_app_shapes_end_to_end_reconcile",
         "tests/protocol/node/test_r11_terms_authoring.py::test_r11_cosigned_observation_settles_h1_on_real_ledger",

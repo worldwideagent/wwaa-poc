@@ -325,7 +325,7 @@ Both additions are strictly **additive**. The real engines are proved by NODE, n
 
 `hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN. Its verification has `verified: false` and `checkpoint_seq: null`: the ledger does not name a checkpoint for the opening, and the event cannot wait for one.
 
-`policy.epoch_changed` does not wait for a checkpoint either. Its verification has `verified: true` and names a checkpoint only if the node has checked the signatures of a checkpoint at or above the one that the ledger names for the change, and later than the one at which it still saw the account without the change. Otherwise it has `verified: false` and `checkpoint_seq: null`.
+`policy.epoch_changed` does not wait for a checkpoint either. Its verification has `verified: true` and names a checkpoint only if the node has checked the signatures of a checkpoint at or above the one that the ledger names for the change, and later than the one at which it still saw the account without the change. Otherwise it has `verified: false` and `checkpoint_seq: null`. The event is saved together with the mark that the change is applied, once. If the node stops before that, it finishes a key change the next time it reads its account for a draft or lists its approvals, and a `client.rebind` when the owner sends the approval again.
 
 No new field is added for `reconciled` or for `OPEN`: both already fit the existing payload and `HoldStateName`.
 
