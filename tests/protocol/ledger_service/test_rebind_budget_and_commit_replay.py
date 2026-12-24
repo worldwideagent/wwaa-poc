@@ -14,7 +14,7 @@ from wwaa_core.canonical import dumps
 from wwaa_core.crypto_pq import SUITE_SLH_DSA_128S
 from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode
-from wwaa_core.types import record_digest, validate
+from wwaa_core.types import validate
 from wwaa_core.types.signing import SignPurpose
 from wwaa_core.wwap import attach_signature, prepare_signed_context, unsigned_envelope
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
