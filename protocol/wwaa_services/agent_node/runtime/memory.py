@@ -116,6 +116,8 @@ class MemoryManager:
         self.spine = spine_store
         # From reading the head of one of the node's own notes until its successor is written.
         self._own_record_lock = threading.RLock()
+        # From looking for the same content until it is captured. No signing and no request inside.
+        self.capture_lock = threading.Lock()
 
     def load_seeded_procedures(self) -> int:
         """Load genesis-seeded ``PROCEDURES`` into ``wwaa_core.spine.Store`` at first start (Ruling 13 / CR-SPINE-01).
@@ -253,27 +255,28 @@ class MemoryManager:
         vf = format_index(valid_from)
         vt = None if valid_to is None else format_index(valid_to)
         payload_dict = dict(payload)
-        for existing in self.spine.revisions(spine_class=MemoryClass.EPISODES, object_id=object_id):
-            hdr = existing.header
-            if (
-                hdr.get("compartment") == "MESH"
-                and hdr.get("author_principal") == author_principal
-                and hdr.get("purpose") == purpose
-                and hdr.get("valid_from") == vf
-                and hdr.get("valid_to") == vt
-                and existing.payload == payload_dict
-            ):
-                return existing
-        return self.spine.capture(
-            object_id,
-            payload_dict,
-            capabilities=("ingest",),
-            author_principal=author_principal,
-            purpose=purpose,
-            compartment="MESH",
-            valid_from=vf,
-            valid_to=vt,
-        )
+        with self.capture_lock:
+            for existing in self.spine.revisions(spine_class=MemoryClass.EPISODES, object_id=object_id):
+                hdr = existing.header
+                if (
+                    hdr.get("compartment") == "MESH"
+                    and hdr.get("author_principal") == author_principal
+                    and hdr.get("purpose") == purpose
+                    and hdr.get("valid_from") == vf
+                    and hdr.get("valid_to") == vt
+                    and existing.payload == payload_dict
+                ):
+                    return existing
+            return self.spine.capture(
+                object_id,
+                payload_dict,
+                capabilities=("ingest",),
+                author_principal=author_principal,
+                purpose=purpose,
+                compartment="MESH",
+                valid_from=vf,
+                valid_to=vt,
+            )
 
     def ingest_episode(
         self,

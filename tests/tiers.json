@@ -1080,7 +1080,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 328,
+      "collected_count": 332,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1293,6 +1293,10 @@
         "tests/protocol/node/test_r7_contract_fields.py::test_r7_item4_dispute_notice_projection_limits_and_proposed_amounts",
         "tests/protocol/node/test_r7_contract_fields.py::test_r7_item5_royalty_policy_per_use_shares_largest_remainder",
         "tests/protocol/node/test_r7_contract_fields.py::test_r7_item6_earnings_route_act2_totals_ledger_final_only_and_demurrage",
+        "tests/protocol/node/test_same_message_twice.py::test_different_senders_and_content_remain_distinct",
+        "tests/protocol/node/test_same_message_twice.py::test_eight_direct_captures_share_one_revision",
+        "tests/protocol/node/test_same_message_twice.py::test_procedure_evaluation_writes_one_receipt",
+        "tests/protocol/node/test_same_message_twice.py::test_same_statement_in_two_envelopes_captures_once",
         "tests/protocol/node/test_stage1_store_config_routes.py::test_stage1_live_route_tables_equal_committed_snapshots",
         "tests/protocol/node/test_stage1_store_config_routes.py::test_stage1_token_isolation_capabilities_and_listener_separation",
         "tests/protocol/node/test_stage2_mandate_gate_counters.py::test_stage2_mandate_approval_and_forged_signature_refusal",
