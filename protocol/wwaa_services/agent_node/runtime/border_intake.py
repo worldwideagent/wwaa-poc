@@ -11,6 +11,7 @@ surfaced to the owner's application via the pull-based event feed.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -84,6 +85,11 @@ def _ledger_error_status(exc: LedgerClientError | LedgerProblemError) -> int:
     return int(exc.status)
 
 
+def _is_ledger_refusal(status_code: int) -> bool:
+    """A 4xx answer is final, except 408, 425 and 429, which ask for another try, and 409."""
+    return 400 <= status_code < 500 and status_code not in {408, 409, 425, 429}
+
+
 def _frozen_slice_total(ledger_hold: LedgerHoldResponse) -> int:
     return sum(parse_amount(str(item.amount)) for item in ledger_hold.frozen_slices)
 
@@ -126,6 +132,7 @@ class BorderIntake:
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
+        self._evidence_settlement_lock = threading.Lock()
 
     def _expected_border_audience(self, env_type: str) -> str:
         """Select the expected WWAP audience by declared envelope type (Ruling 19).
@@ -443,6 +450,7 @@ class BorderIntake:
 
         told: dict[str, Any] = {}
         if env_type == "dispute.disposition":
+            self.find_provider_holds(payload["term_cid"])
             known = self._engine.store.get_known_hold(payload["hold_id"])
             if (
                 not known
@@ -528,8 +536,9 @@ class BorderIntake:
     def _is_verified_counterparty_for_terms(self, term_cid: str, peer_account_id: str) -> bool:
         """Return True if ``peer_account_id`` is a known party to ``term_cid`` on this node.
 
-        Checks only known holds and pinned terms (``source_account_id``); having sent or
-        received a ``commerce.quote`` naming the terms is NOT sufficient (Ruling 19).
+        Checks known holds, pinned terms (``source_account_id``), and an offer of this node
+        that this peer has accepted, which counts before the payment. Having sent or received
+        a ``commerce.quote`` naming the terms is NOT sufficient (Ruling 19).
         """
         if peer_account_id == self._engine.account_id:
             return False
@@ -540,7 +549,7 @@ class BorderIntake:
         pinned = self._engine.store.get_pinned_terms(term_cid)
         if pinned is not None and pinned.get("source_account_id") == peer_account_id:
             return True
-        return False
+        return self._engine.store.offer_was_accepted_by(term_cid, peer_account_id)
 
     def _is_valid_observation_from_peer(
         self, term_cid: str, slot: str, sender_account_id: str
@@ -551,6 +560,7 @@ class BorderIntake:
         declared_slots = pinned["terms"].get("observation_slots") or []
         if slot not in declared_slots:
             return False
+        self.find_provider_holds(term_cid)
         return self._is_verified_counterparty_for_terms(term_cid, sender_account_id)
 
     def record_observation_signature(
@@ -650,6 +660,7 @@ class BorderIntake:
                 return None
             bound_hold_id = str(term_holds[0]["hold_id"])
 
+        self.find_provider_holds(term_cid)
         known = self._engine.store.get_known_hold(bound_hold_id)
         if known is None:
             return None
@@ -818,6 +829,7 @@ class BorderIntake:
             "bom_revision_digest": None,
             "budget_reservation": None,
             "dispatched_envelope": settle_env,
+            "dispatched_evidence": [item.model_dump(mode="json") for item in evidence_items],
             "target_kind": "ledger",
             "target_endpoint": self._engine.genesis.ledger_issuer(),
             "recorded_epoch": epoch,
@@ -855,7 +867,7 @@ class BorderIntake:
                 )
                 return
             status_code = _ledger_error_status(exc)
-            is_reject = 400 <= status_code < 500
+            is_reject = _is_ledger_refusal(status_code)
             op_record["stage"] = Stage.DENIED.value if is_reject else Stage.UNKNOWN.value
             op_record["decision"] = Decision.DENY.value if is_reject else Decision.INDETERMINATE.value
             op_record["sub_state"] = None if is_reject else SubState.PENDING.value
@@ -973,6 +985,140 @@ class BorderIntake:
         op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
         self._engine.store.save_operation(op_record)
 
+    def recover_evidence_settlements(self) -> None:
+        """Recover stored evidence settlements whose first dispatch was interrupted."""
+        with self._evidence_settlement_lock:
+            candidates = self._engine.store.list_operations(stage=Stage.UNKNOWN.value, limit=200)
+            for candidate in candidates:
+                op = self._engine.store.get_operation(candidate["operation_id"])
+                if (
+                    op is None
+                    or op["stage"] != Stage.UNKNOWN.value
+                    or op["action_kind"] != ActionKind.OBSERVE.value
+                    or op.get("signer_invoked")
+                    or op.get("target_kind") != "ledger"
+                    or not op.get("dispatched_envelope")
+                    or not op.get("dispatched_evidence")
+                ):
+                    continue
+                op_id = op["operation_id"]
+                try:
+                    answer = self._engine.ledger.get_ledger_operation(
+                        op_id, account_id=self._engine.account_id
+                    )
+                except (LedgerClientError, LedgerProblemError) as exc:
+                    if _ledger_error_status(exc) != 404:
+                        continue
+                    try:
+                        answer = self._engine.ledger.submit_ledger_op(
+                            LedgerOpRequest(
+                                operation_id=op_id,
+                                envelope=op["dispatched_envelope"],
+                                evidence=[
+                                    LedgerEvidenceItem.model_validate(item)
+                                    for item in op["dispatched_evidence"]
+                                ],
+                                await_finality=True,
+                                wait_ms=self._engine.config.ledger_wait_ms,
+                            ),
+                            idempotency_key=op_id,
+                        )
+                    except (LedgerClientError, LedgerProblemError) as submit_exc:
+                        if _is_ledger_refusal(_ledger_error_status(submit_exc)):
+                            self._reject_recovered_evidence_settlement(op, list(submit_exc.reason_codes))
+                        continue
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "evidence settlement recovery has no readable answer for %s: %s", op_id, exc
+                        )
+                        continue
+                except Exception:
+                    continue
+
+                if answer.status == "FINAL":
+                    self._finish_recovered_evidence_settlement(op, answer)
+                elif answer.status == "REJECTED":
+                    self._reject_recovered_evidence_settlement(op, list(answer.reason_codes))
+
+    def _reject_recovered_evidence_settlement(
+        self, op: dict[str, Any], reasons: list[ReasonCode]
+    ) -> None:
+        current = self._engine.store.get_operation(op["operation_id"])
+        if current is None or current["stage"] != Stage.UNKNOWN.value:
+            return
+        current["stage"] = Stage.DENIED.value
+        current["decision"] = Decision.DENY.value
+        current["sub_state"] = None
+        current["reason_codes"] = [r.value for r in reasons] or [ReasonCode.COSIGN_MISSING.value]
+        self._engine.store.save_operation(current)
+
+    def _finish_recovered_evidence_settlement(self, op: dict[str, Any], answer: Any) -> None:
+        try:
+            evidence = next(
+                LedgerEvidenceItem.model_validate(item)
+                for item in op["dispatched_evidence"]
+                if item["record_type"] == "obs.cosigned"
+            )
+            statement = evidence.body["statement"]
+            sigs = list(evidence.body["att"])
+            term_cid = str(op["term_cid"])
+            slot = str(statement["observation_slot"])
+            hold_id = str(op["dispatched_envelope"]["payload"]["hold_id"])
+        except (KeyError, TypeError, ValueError, StopIteration):
+            return
+        try:
+            hold_settled = self._evidence_settlement_applied(
+                self._engine.ledger.get_ledger_hold(hold_id),
+                _submitted_instruction_amount(op),
+            )
+        except Exception:
+            hold_settled = answer.tx_id is not None
+        if not hold_settled:
+            return
+
+        current = self._engine.store.get_operation(op["operation_id"])
+        if current is None or current["stage"] != Stage.UNKNOWN.value:
+            return
+        statement_digest = str(current["action_intent_digest"])
+        epoch = int(current["recorded_epoch"])
+        receipts: list[dict[str, Any]] = []
+        if answer.receipt is not None:
+            rec = answer.receipt
+            receipts.append(
+                {
+                    "receipt_digest": digest_text(record_digest("vouch.receipt", rec)),
+                    "accepted_contract_digest": rec["accepted_contract_digest"],
+                    "allocation_digest": rec["allocation_digest"],
+                    "status": rec["status"],
+                    "finality_basis": rec["finality_basis"],
+                    "checkpoint_seq": answer.checkpoint_seq,
+                }
+            )
+        current["stage"] = Stage.CONFIRMED.value
+        current["decision"] = Decision.ALLOW.value
+        current["sub_state"] = None
+        current["reason_codes"] = []
+        current["receipts"] = receipts
+        with self._engine.store.write_tx():
+            self._engine.store.save_operation(current)
+            self._engine.store.mark_observation_consumed(
+                statement_digest=statement_digest,
+                hold_id=hold_id,
+                term_cid=term_cid,
+                slot=slot,
+                epoch=epoch,
+            )
+            self._engine.store.upsert_observation(
+                obs_key=f"{term_cid}:{slot}",
+                term_cid=term_cid,
+                slot=slot,
+                statement=statement,
+                statement_digest=statement_digest,
+                signatures=sigs,
+                settled=True,
+                epoch=epoch,
+            )
+
     def _reconcile_evidence_settlement_conflict(
         self,
         *,
@@ -1041,10 +1187,24 @@ class BorderIntake:
             return None
         return pinned.term_cid
 
+    def find_provider_holds(self, term_cid: str | None) -> None:
+        """Ask the ledger now for holds under this node's own terms that it does not know yet.
+
+        A message about a payment, or the owner's next step after it, can come before the
+        poll that would find the holds.
+        """
+        pinned = self._engine.store.get_pinned_terms(term_cid) if term_cid else None
+        if pinned is None or pinned["source_account_id"] != self._engine.account_id:
+            return
+        if all(self._engine.store.get_known_hold(line["hold_id"]) for line in pinned["terms"].get("holds", [])):
+            return
+        epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+        self._record_provider_holds_for_terms(pinned["term_cid"], None, epoch)
+
     def _record_provider_holds_for_terms(
         self,
         term_cid: str,
-        payer_account_id: str,
+        payer_account_id: str | None,
         ledger_epoch: int,
     ) -> None:
         pinned = self._engine.store.get_pinned_terms(term_cid)
@@ -1057,15 +1217,17 @@ class BorderIntake:
             # Never overwrite an existing known_holds row on a peer's message (Finding #8).
             if self._engine.store.get_known_hold(hid) is not None:
                 continue
-            resolved_payer = payer_account_id
             try:
                 lh = self._engine.ledger.get_ledger_hold(hid)
                 ledger_payer = lh.payer_account.split(":", 1)[1] if ":" in lh.payer_account else lh.payer_account
-                if ledger_payer != payer_account_id:
+                if payer_account_id is not None and ledger_payer != payer_account_id:
                     continue
-                resolved_payer = ledger_payer
+                # Terms that this node keeps but never offered to the payer belong to somebody else's sale.
+                if lh.term_cid != term_cid or not self._engine.store.offer_was_sent_to(term_cid, ledger_payer):
+                    continue
             except Exception as exc:
                 logging.getLogger(__name__).debug("ledger hold lookup skipped for %s: %s", hid, exc)
+                continue
             prev = previews_by_id.get(hid)
             principal = line["amount"]
             carry = prev["carry_amount"] if prev else "0"
@@ -1077,7 +1239,7 @@ class BorderIntake:
                     {
                         "hold_id": hid,
                         "term_cid": term_cid,
-                        "payer_account_id": resolved_payer,
+                        "payer_account_id": ledger_payer,
                         "payee_account_id": self._engine.account_id,
                         "asset_id": terms["asset_id"],
                         "exponent": int(terms["exponent"]),

@@ -385,4 +385,8 @@ The owner is asked when the fault can cost more than the mandate's limit has lef
 
 `POST /agent/v1/operations/{operation_id}/redeliver` is new. The body is `RedeliverRequest`: `intent_digest` (the `action_intent_digest` of the operation) and `confirm_execute: true`. The node looks up the outcome first. It sends the stored signed bytes once, under the same operation ID, only if the operation is still `UNKNOWN` and its authority is still current. This can be the first execution. A refusal sends nothing.
 
+Sending the same draft again sends nothing either. If the first request ended before its answer was stored, the repeated one returns `UNKNOWN`, and `redeliver` decides. An answer that the node cannot read counts as no answer.
+
+One case has no `redeliver`, because no key of the node signs it: the settlement of a hold by a co-signed observation. The node stores it with its evidence before it sends it. If it stops in between, its next status poll asks the ledger, and sends the same bytes again only if the ledger does not know the operation.
+
 The OpenAPI document names its specification edition in `info.x-specification-edition`.

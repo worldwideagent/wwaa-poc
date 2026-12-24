@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 
 # Default optimistic claim window after primary settlement (hours) per Ruling 9 / Act 1.
 DEFAULT_CLAIM_WINDOW_EPOCHS = 24
+# One poll asks the ledger about this many of the newest unpaid terms, and as many older ones.
+PROVIDER_TERMS_PER_POLL = 16
 
 # Every operation that pays something out of a hold.
 _PAYOUT_OPS = (
@@ -63,6 +65,7 @@ class StatusTracker:
         self._cached_checkpoint_digest: str = engine.genesis.ledger.genesis_checkpoint_digest
         self._paused_observed_epoch: int | None = None
         self._warned_of_old_ledger = False
+        self._older_terms_asked = 0
 
     @property
     def is_follower_paused(self) -> bool:
@@ -391,17 +394,41 @@ class StatusTracker:
                         ledger_registration_reasons=[ReasonCode.POLICY_EPOCH_CAS_CONFLICT.value],
                     )
 
+    def _find_provider_holds(self, ledger_epoch: int) -> None:
+        """Ask the ledger for holds under this node's own terms that it does not know yet.
+
+        A payment opens them after the acceptance, and only the ledger can name the
+        payer. Terms that nobody ever paid are kept too, so one poll asks for a
+        few of them and the next poll goes on from there.
+        """
+        store = self._engine.store
+        waiting = [
+            pinned["term_cid"]
+            for pinned in store.list_pinned_terms()
+            if pinned["source_account_id"] == self._engine.account_id
+            and any(store.get_known_hold(line["hold_id"]) is None for line in pinned["terms"].get("holds", []))
+        ]
+        # The newest first: a payment usually follows soon after the offer.
+        waiting.reverse()
+        newest, older = waiting[:PROVIDER_TERMS_PER_POLL], waiting[PROVIDER_TERMS_PER_POLL:]
+        if older:
+            start = self._older_terms_asked % len(older)
+            self._older_terms_asked = start + PROVIDER_TERMS_PER_POLL
+            older = (older + older)[start : start + min(PROVIDER_TERMS_PER_POLL, len(older))]
+        for term_cid in newest + older:
+            self._engine.border._record_provider_holds_for_terms(term_cid, None, ledger_epoch)
+
     def sync_holds_and_clock(self) -> dict[str, LedgerHoldResponse]:
-        """Read-only synchronization of pending registrations and known holds against the ledger (Ruling 15).
+        """Synchronize pending registrations and known holds against the ledger (Ruling 15).
 
         Re-checks pending mandate and policy-update registrations, refreshes hold
         states from the ledger, emits ``hold.updated`` events on terminal
         transitions, and finalizes local budget/receipts once all holds for an
-        operation are terminal. Never signs or submits ledger operations (a hold
-        is released only by a gated ``HOLD_RELEASE`` draft or by the ledger itself
-        at its time limit per Ruling 12). No-op while ``pause_status_follower``
-        is active. Return only matching ledger responses from this call so
-        list_holds can render the same observation without a second round trip.
+        operation are terminal. Never signs. An interrupted evidence settlement
+        is submitted again only when the ledger reports that its operation does
+        not exist. No-op while ``pause_status_follower`` is active. Return only
+        matching ledger responses from this call so list_holds can render the
+        same observation without a second round trip.
         """
         if self.is_follower_paused:
             return {}
@@ -411,6 +438,9 @@ class StatusTracker:
             return {}
 
         self.sync_pending_registrations()
+        self._engine.border.recover_evidence_settlements()
+
+        self._find_provider_holds(ledger_epoch)
 
         holds = self._engine.store.list_known_holds()
         if not holds:

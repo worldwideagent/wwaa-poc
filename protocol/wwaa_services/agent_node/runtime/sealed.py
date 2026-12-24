@@ -161,25 +161,27 @@ class SealedManager:
             and existing_op["stage"] == Stage.DISPATCHED.value
             and existing_op.get("dispatched_envelope") is not None
         ):
-            peer_client = self._engine.peer_client_for(body.recipient_authority_id)
-            if peer_client is None:
-                resp = SealedCreateResponse(
-                    sealed_id=None,
-                    operation_id=op_id,
-                    decision=Decision.INDETERMINATE,
-                    sub_state=SubState.PENDING,
-                    reason_codes=[ReasonCode.VERIFICATION_UNAVAILABLE],
-                    stage=Stage.UNKNOWN,
-                    signer_invoked=True,
-                )
-                self._engine.store.save_idempotency(
-                    "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
-                )
-                return resp
             op_record = dict(existing_op)
-            signed_env = existing_op["dispatched_envelope"]
-            intent_digest = str(existing_op["action_intent_digest"])
-            ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+            self._engine.gate_runner.save_outcome(
+                op_record,
+                OpEvent.LOSE_ACK,
+                epoch=int(op_record["recorded_epoch"]),
+                from_stage=Stage.DISPATCHED,
+                flow_log=True,
+            )
+            resp = SealedCreateResponse(
+                sealed_id=sealed_id,
+                operation_id=op_id,
+                decision=Decision.INDETERMINATE,
+                sub_state=SubState.PENDING,
+                reason_codes=[ReasonCode.EFFECT_UNKNOWN],
+                stage=Stage.UNKNOWN,
+                signer_invoked=True,
+            )
+            self._engine.store.save_idempotency(
+                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+            )
+            return resp
         else:
             # Look up recipient's attested FrodoKEM key and build ProposedEffect BEFORE gate evaluation.
             try:
@@ -371,8 +373,8 @@ class SealedManager:
             border_resp = peer_client.post_spine_episode(signed_env)
             if not border_resp.accepted:
                 event = OpEvent.LOSE_ACK
-        except (ServiceClientError, httpx.HTTPError, OSError, TimeoutError) as exc:
-            logging.getLogger(__name__).warning("sealed delivery dispatch failed for %s: %s", op_id, exc)
+        except (ServiceClientError, httpx.HTTPError, OSError, TimeoutError, ValueError) as exc:
+            logging.getLogger(__name__).warning("sealed delivery has no readable answer for %s: %s", op_id, exc)
             event = OpEvent.LOSE_ACK
         self._engine.gate_runner.save_outcome(
             op_record, event, epoch=ledger_epoch, from_stage=Stage.DISPATCHED, flow_log=True,

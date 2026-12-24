@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS operations (
     bom_revision_digest TEXT,
     budget_reservation_json TEXT,
     dispatched_envelope_jcs BLOB,
+    dispatched_evidence_json TEXT,
     target_kind TEXT,
     target_endpoint TEXT,
     recorded_epoch INTEGER NOT NULL

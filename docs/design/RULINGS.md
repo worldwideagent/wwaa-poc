@@ -530,7 +530,9 @@ These were decided by the integrator when a merged package or a cross-check rais
       other type keeps "addressed to me". Before it captures an Episode or raises an event it
       refuses the block unless it holds pinned terms for `subject_ref`, the slot is declared in
       them, and the sender is the counterparty those terms or its known holds name (having sent a
-      quote naming the terms is not enough). A forwarded statement from a non-party is refused with
+      quote naming the terms is not enough). Before the payment, that counterparty is the account
+      that received this node's quote and accepted it; an acceptance from anybody else names no
+      one. The payer of a hold comes only from the ledger [added 2026-12-24]. A forwarded statement from a non-party is refused with
       no Episode and no event.
     - **One body per coordinate.** A node that has signed a statement for (key, `term_cid`, slot)
       re-signs that exact body on any retry and never builds a different one (a second body would

@@ -33,6 +33,7 @@ def prepare(engine: AgentNodeEngine, request: DraftIntentRequest, terms: Mapping
     hold_id, amount, cid = params.hold_id, params.amount, params.term_cid
     if not hold_id or not amount or int(amount) < 1 or not cid:
         return None, "ledger"
+    engine.border.find_provider_holds(cid)
     known = engine.store.get_known_hold(hold_id)
     if not known or known["term_cid"] != cid:
         return None, "ledger"

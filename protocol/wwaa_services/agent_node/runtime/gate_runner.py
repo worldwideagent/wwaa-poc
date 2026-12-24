@@ -120,7 +120,7 @@ def _peer_answer(peer: Any, operation_id: str) -> LookupAnswer:
     """Classify a peer's answer about one operation. Only a confirmed effect is final."""
     try:
         found = peer.get_border_operation(operation_id)
-    except (ServiceClientError, httpx.HTTPError, OSError):
+    except (ServiceClientError, httpx.HTTPError, OSError, ValueError):
         return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
     if found.stage in {Stage.CONFIRMED, Stage.SETTLED}:
         return LookupAnswer(verdict=LookupVerdict.FINAL, record={"stage": found.stage.value})
@@ -750,6 +750,7 @@ class GateRunner:
             if pinned_entry is None or term_cid is None:
                 return None, "ledger"
             terms = pinned_entry.terms
+            self._engine.border.find_provider_holds(term_cid)
             holds = self._engine.store.list_known_holds(term_cid=term_cid)
             # Ruling 23: only the payee releases a refundable hold before its time limit.
             # Do not draft a payer-side release, and do not fall back to the terms line.
@@ -1115,10 +1116,9 @@ class GateRunner:
                 )
                 return resp
             if existing_stage == Stage.DISPATCHED.value and existing_op.get("dispatched_envelope") is not None:
-                # Crash recovery after signing, before dispatch finished: NEVER re-sign!
+                # A duplicate draft is a status request; only redeliver may send the stored bytes again.
                 return self._resume_dispatched_operation(
                     op_record=existing_op,
-                    body=body,
                     idempotency_key=idempotency_key,
                     body_digest=body_digest,
                 )
@@ -1473,27 +1473,26 @@ class GateRunner:
         self,
         *,
         op_record: dict[str, Any],
-        body: DraftIntentRequest,
         idempotency_key: str,
         body_digest: str,
     ) -> DraftDecisionResponse:
-        """Resume a ``DISPATCHED`` operation after a crash between signing and dispatch without re-signing."""
-        signed_env = op_record["dispatched_envelope"]
-        assert signed_env is not None
-        target_kind = str(op_record.get("target_kind") or "ledger")
-        ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
-        mandates = self._engine.store.list_mandates(active_only=True)
-        mandate_id = mandates[-1]["mandate_id"] if mandates else "mandate-unknown"
-        return self._dispatch_and_finalize(
-            op_record=dict(op_record),
-            body=body,
-            signed_env=signed_env,
-            target_kind=target_kind,
-            mandate_id=mandate_id,
-            ledger_epoch=ledger_epoch,
-            idempotency_key=idempotency_key,
-            body_digest=body_digest,
+        """Park an interrupted dispatch as ``UNKNOWN`` without signing or sending again."""
+        self.save_outcome(
+            op_record,
+            OpEvent.LOSE_ACK,
+            epoch=int(op_record["recorded_epoch"]),
+            from_stage=Stage.DISPATCHED,
+            flow_log=True,
         )
+        resp = self._draft_response_from_op(op_record)
+        self._engine.store.save_idempotency(
+            "submit_draft",
+            idempotency_key,
+            body_digest,
+            202,
+            resp.model_dump(mode="json"),
+        )
+        return resp
 
     def _dispatch_and_finalize(
         self,
@@ -1530,8 +1529,8 @@ class GateRunner:
                 target_kind=target_kind,
                 ledger_epoch=ledger_epoch,
             )
-        except (httpx.HTTPError, LedgerClientError, ServiceClientError, OSError, TimeoutError) as exc:
-            logging.getLogger(__name__).warning("dispatch transport/HTTP error for %s: %s", op_id, exc)
+        except (httpx.HTTPError, LedgerClientError, ServiceClientError, OSError, TimeoutError, ValueError) as exc:
+            logging.getLogger(__name__).warning("dispatch has no readable answer for %s: %s", op_id, exc)
             dispatch_error = True
 
         # Recording the holds signs a note in the node's memory, so it comes before the outcome.
@@ -1971,8 +1970,8 @@ class GateRunner:
                 target_kind=target_kind,
                 target_account_id=str(op.get("target_endpoint") or ""),
             )
-        except (httpx.HTTPError, LedgerClientError, ServiceClientError, OSError) as exc:
-            logging.getLogger(__name__).warning("redelivery of %s has no clear answer: %s", op_id, exc)
+        except (httpx.HTTPError, LedgerClientError, ServiceClientError, OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("redelivery of %s has no readable answer: %s", op_id, exc)
             self._advance(attempt, OpEvent.LOSE_ACK, ledger_epoch)
             # A peer refuses a nonce it has already seen, whether or not it applied the effect.
             if ReasonCode.NONCE_REPLAY in getattr(exc, "reason_codes", ()):
@@ -2020,7 +2019,7 @@ class GateRunner:
             nonlocal accepted
             try:
                 status = self._engine.ledger.get_ledger_operation(oid, account_id=self._engine.account_id)
-            except (LedgerClientError, httpx.HTTPError, OSError):
+            except (LedgerClientError, httpx.HTTPError, OSError, ValueError):
                 return LookupAnswer(verdict=LookupVerdict.UNRESOLVED)
             if status.status == "FINAL":
                 return LookupAnswer(

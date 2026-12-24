@@ -80,6 +80,11 @@ class NodeStore:
         }
         if "dispute_json" not in event_cols:
             self._conn.execute("ALTER TABLE events ADD COLUMN dispute_json TEXT")
+        operation_cols = {
+            str(r["name"]) for r in self._conn.execute("PRAGMA table_info(operations)").fetchall()
+        }
+        if "dispatched_evidence_json" not in operation_cols:
+            self._conn.execute("ALTER TABLE operations ADD COLUMN dispatched_evidence_json TEXT")
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
@@ -696,8 +701,8 @@ class NodeStore:
                 "operation_id, original_operation_id, proposal_id, action_kind, decision, sub_state, "
                 "reason_codes_json, stage, action_intent_digest, term_cid, exposure_json, receipts_json, "
                 "approval_json, signer_invoked, reconciled, bom_revision_digest, budget_reservation_json, "
-                "dispatched_envelope_jcs, target_kind, target_endpoint, recorded_epoch) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "dispatched_envelope_jcs, dispatched_evidence_json, target_kind, target_endpoint, recorded_epoch) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(operation_id) DO UPDATE SET "
                 "decision = excluded.decision, "
                 "sub_state = excluded.sub_state, "
@@ -711,6 +716,7 @@ class NodeStore:
                 "bom_revision_digest = excluded.bom_revision_digest, "
                 "budget_reservation_json = excluded.budget_reservation_json, "
                 "dispatched_envelope_jcs = COALESCE(operations.dispatched_envelope_jcs, excluded.dispatched_envelope_jcs), "
+                "dispatched_evidence_json = COALESCE(operations.dispatched_evidence_json, excluded.dispatched_evidence_json), "
                 "target_kind = COALESCE(operations.target_kind, excluded.target_kind), "
                 "target_endpoint = COALESCE(operations.target_endpoint, excluded.target_endpoint)",
                 (
@@ -736,6 +742,11 @@ class NodeStore:
                         else json.dumps(op["budget_reservation"])
                     ),
                     new_env_blob,
+                    (
+                        None
+                        if op.get("dispatched_evidence") is None
+                        else dumps(list(op["dispatched_evidence"]))
+                    ),
                     op.get("target_kind"),
                     op.get("target_endpoint"),
                     int(op["recorded_epoch"]),
@@ -770,6 +781,11 @@ class NodeStore:
                 if row["dispatched_envelope_jcs"] is None
                 else loads_strict(bytes(row["dispatched_envelope_jcs"]), reject_noncanonical=True)
             ),
+            "dispatched_evidence": (
+                None
+                if row["dispatched_evidence_json"] is None
+                else loads_strict(bytes(row["dispatched_evidence_json"]), reject_noncanonical=True)
+            ),
             "target_kind": row["target_kind"],
             "target_endpoint": row["target_endpoint"],
             "recorded_epoch": int(row["recorded_epoch"]),
@@ -796,6 +812,25 @@ class NodeStore:
                     (limit,),
                 ).fetchall()
             return [self._row_to_op(r) for r in reversed(rows)]
+
+    def offer_was_sent_to(self, term_cid: str, account_id: str) -> bool:
+        """True if this node signed an offer with these terms for that account."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM operations WHERE action_kind = 'QUOTE_OFFER' AND term_cid = ? "
+                "AND target_endpoint = ? AND dispatched_envelope_jcs IS NOT NULL LIMIT 1",
+                (term_cid, account_id),
+            ).fetchone() is not None
+
+    def offer_was_accepted_by(self, term_cid: str, account_id: str) -> bool:
+        """True if this node sent that account an offer with these terms and the account accepted it."""
+        with self._lock:
+            accepted = self._conn.execute(
+                "SELECT 1 FROM events WHERE kind = 'notice.acceptance' AND term_cid = ? "
+                "AND json_extract(verification_json, '$.sender_authority_id') = ? LIMIT 1",
+                (term_cid, account_id),
+            ).fetchone()
+        return accepted is not None and self.offer_was_sent_to(term_cid, account_id)
 
     def append_operation_history(
         self,

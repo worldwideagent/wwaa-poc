@@ -74,7 +74,6 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 ## Known weaknesses
 
 - Reviews in December 2026 left these faults in the agent node open. They were found by reading, and no test shows them yet. None of them books a wrong amount in the ledger.
-  - If the node stops after it has saved the settlement of an observation as sent and before it has sent it, the observation cannot settle the hold any more. The hold stays open until something else ends it, such as its time limit.
   - If the policy epoch moves on while the node builds its own statement, that statement can replace the one of the other party for the new epoch. That signature is then lost and has to be given again.
   - A stop at the wrong moment can lose the event `policy.epoch_changed` or send it twice.
 - The selected SLH-DSA and FrodoKEM parameter sets exercise the Compose fixtures only. The draft's fresh authority and channel profiles require separate qualification (Chapters 36 and 38).
