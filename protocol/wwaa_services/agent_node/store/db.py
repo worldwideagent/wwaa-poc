@@ -75,16 +75,25 @@ class NodeStore:
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA synchronous = FULL")
         self._conn.executescript(NODE_SCHEMA_SQL)
-        event_cols = {
-            str(r["name"]) for r in self._conn.execute("PRAGMA table_info(events)").fetchall()
-        }
-        if "dispute_json" not in event_cols:
-            self._conn.execute("ALTER TABLE events ADD COLUMN dispute_json TEXT")
-        operation_cols = {
-            str(r["name"]) for r in self._conn.execute("PRAGMA table_info(operations)").fetchall()
-        }
-        if "dispatched_evidence_json" not in operation_cols:
-            self._conn.execute("ALTER TABLE operations ADD COLUMN dispatched_evidence_json TEXT")
+        if self._missing_columns():
+            with self.write_tx():  # Two processes may open the same older database at once.
+                for table, column, kind in self._missing_columns():
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+    def _missing_columns(self) -> list[tuple[str, str, str]]:
+        """Name what a database of an earlier version lacks. Only then does the start need the write lock."""
+        wanted = (
+            ("events", "dispute_json", "TEXT"),
+            ("operations", "dispatched_evidence_json", "TEXT"),
+            ("operations", "draft_expires_at", "INTEGER"),
+        )
+        with self._lock:
+            present = {
+                (table, str(row["name"]))
+                for table in ("events", "operations")
+                for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+        return [entry for entry in wanted if entry[:2] not in present]
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
@@ -701,8 +710,9 @@ class NodeStore:
                 "operation_id, original_operation_id, proposal_id, action_kind, decision, sub_state, "
                 "reason_codes_json, stage, action_intent_digest, term_cid, exposure_json, receipts_json, "
                 "approval_json, signer_invoked, reconciled, bom_revision_digest, budget_reservation_json, "
-                "dispatched_envelope_jcs, dispatched_evidence_json, target_kind, target_endpoint, recorded_epoch) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "dispatched_envelope_jcs, dispatched_evidence_json, target_kind, target_endpoint, "
+                "draft_expires_at, recorded_epoch) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(operation_id) DO UPDATE SET "
                 "decision = excluded.decision, "
                 "sub_state = excluded.sub_state, "
@@ -718,7 +728,8 @@ class NodeStore:
                 "dispatched_envelope_jcs = COALESCE(operations.dispatched_envelope_jcs, excluded.dispatched_envelope_jcs), "
                 "dispatched_evidence_json = COALESCE(operations.dispatched_evidence_json, excluded.dispatched_evidence_json), "
                 "target_kind = COALESCE(operations.target_kind, excluded.target_kind), "
-                "target_endpoint = COALESCE(operations.target_endpoint, excluded.target_endpoint)",
+                "target_endpoint = COALESCE(operations.target_endpoint, excluded.target_endpoint), "
+                "draft_expires_at = COALESCE(operations.draft_expires_at, excluded.draft_expires_at)",
                 (
                     op["operation_id"],
                     op["original_operation_id"],
@@ -749,6 +760,8 @@ class NodeStore:
                     ),
                     op.get("target_kind"),
                     op.get("target_endpoint"),
+                    # A draft may name a larger number than SQLite can hold. No ledger epoch gets that far.
+                    None if op.get("draft_expires_at") is None else min(int(op["draft_expires_at"]), 2**63 - 1),
                     int(op["recorded_epoch"]),
                 ),
             )
@@ -788,6 +801,7 @@ class NodeStore:
             ),
             "target_kind": row["target_kind"],
             "target_endpoint": row["target_endpoint"],
+            "draft_expires_at": row["draft_expires_at"],
             "recorded_epoch": int(row["recorded_epoch"]),
         }
 
@@ -812,6 +826,15 @@ class NodeStore:
                     (limit,),
                 ).fetchall()
             return [self._row_to_op(r) for r in reversed(rows)]
+
+    def reserved_operations_without_envelope(self) -> list[dict[str, Any]]:
+        """Every RESERVED operation without signed bytes, the earliest first. Nothing of them was sent."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM operations WHERE stage = 'RESERVED' "
+                "AND dispatched_envelope_jcs IS NULL ORDER BY rowid"
+            ).fetchall()
+            return [self._row_to_op(r) for r in rows]
 
     def observe_operations_with_envelope(self) -> list[dict[str, Any]]:
         """Every OBSERVE operation with an envelope, the earliest first: own statements and settlements."""

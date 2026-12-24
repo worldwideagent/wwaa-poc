@@ -391,4 +391,13 @@ Sending the same draft again sends nothing either. If the first request ended be
 
 One case has no `redeliver`, because no key of the node signs it: the settlement of a hold by a co-signed observation. The node stores it with its evidence before it sends it. If it stops in between, its next status poll asks the ledger, and sends the same bytes again only if the ledger does not know the operation.
 
+An operation is stored as `RESERVED` before it is signed. If the node stops in between, nothing was sent, and the same draft still completes the operation, with one signature. If that draft never comes, the operation ends without it:
+
+- When the ledger epoch reaches the draft's own `expires_at`, the next status poll ends the operation as `DENIED` with `MANDATE_EXPIRED`. Nothing else ends it earlier, neither the end of the mandate nor, for an admitted fault, that of the payer's signature. The same draft gets its refusal then, and that frees the amount too.
+- When the owner's account is exported to another client, the node ends every such operation that it finds then, as `DENIED` with `WRITER_FENCED`, also before its draft expires. It does so once the mandate allows the export, even if the export is then refused for another reason.
+
+The owner has the reserved amount back in the limit, the entry in `open_amounts` is gone, and the application gets one `operation.updated`. The same draft then returns this answer. To try again, the application sends a draft with a new `proposal_id`. A request that still waits for the signer at that moment sends nothing and gets the same answer. It also sends nothing if the same draft has come again meanwhile and the operation now rests on another reservation or waits for the owner. The application chooses `expires_at`, so a draft that expires late keeps its reservation late.
+
+An operation with signed bytes never ends like this, because somebody may have received them. No clock frees its amount, and it still stops the export. An operation that an earlier version left `RESERVED` has no stored expiry. It ends with the same draft or with the export.
+
 The OpenAPI document names its specification edition in `info.x-specification-edition`.

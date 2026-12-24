@@ -152,7 +152,7 @@ def _mandate_chain_for(row: dict[str, Any], by_digest: Mapping[str, dict[str, An
 
 
 class _LookAgainError(Exception):
-    """What an observation draft has to sign or to answer has changed since the gate looked."""
+    """The operation has ended, or an observation draft has another statement to sign, since the gate looked."""
 
 
 class GateRunner:
@@ -1073,18 +1073,60 @@ class GateRunner:
         op["exposure"] = []
 
     def _must_look_again(self, body: DraftIntentRequest, op_id: str, gate_eval: GateEvaluation) -> bool:
-        """Say whether another request has finished this observation draft, or another statement has arrived."""
-        if body.action_kind is not ActionKind.OBSERVE:
-            return False
-        return self._finished_by_another_request(op_id) or self._another_statement_arrived(
-            body, body.proposed_params.term_cid, gate_eval
+        """Say whether this draft already has its answer, or another statement has arrived."""
+        return self._finished_meanwhile(body, op_id) or (
+            body.action_kind is ActionKind.OBSERVE
+            and self._another_statement_arrived(body, body.proposed_params.term_cid, gate_eval)
         )
 
-    def _finished_by_another_request(self, op_id: str) -> bool:
+    def _finished_meanwhile(self, body: DraftIntentRequest, op_id: str) -> bool:
+        """Say whether a poll, the export or another request has finished this draft.
+
+        For an observation signed bytes are enough: nobody may sign a second statement.
+        """
         stored = self._engine.store.get_operation(op_id)
         return stored is not None and (
-            stored["dispatched_envelope"] is not None or stored["stage"] in _RESOLVED_STAGES
+            stored["stage"] in _RESOLVED_STAGES
+            or (body.action_kind is ActionKind.OBSERVE and stored["dispatched_envelope"] is not None)
         )
+
+    def _changed_since(self, op_id: str, seen: Mapping[str, Any] | None) -> bool:
+        """Say whether the stored operation is no longer the one that this request relies on.
+
+        The same draft can come again while this request is at work. The gate may then ask the owner,
+        or reserve under another mandate, and the stage alone does not show that.
+        """
+        stored = self._engine.store.get_operation(op_id)
+        if stored is None or seen is None:
+            return stored is not seen
+        return any(stored[name] != seen[name] for name in ("stage", "decision", "budget_reservation"))
+
+    def ended_operation(self, op_id: str) -> dict[str, Any] | None:
+        """Return the stored operation if it has its final answer. Nothing may be sent for it any more."""
+        stored = self._engine.store.get_operation(op_id)
+        return stored if stored is not None and stored["stage"] in _RESOLVED_STAGES else None
+
+    def end_unsent_operations(self, ledger_epoch: int, *, every: ReasonCode | None = None) -> None:
+        """End the operations that were stored and never signed, and give back what they reserved.
+
+        A stop leaves them behind, and the app may never send the same draft again. A poll ends
+        those whose draft the gate would refuse as expired. ``every`` ends all of them, for that
+        reason. An operation with signed bytes is never ended here: somebody may have received them.
+        """
+        store = self._engine.store
+        for op in store.reserved_operations_without_envelope():
+            expires_at = op["draft_expires_at"]
+            if every is None and (expires_at is None or ledger_epoch < expires_at):
+                continue
+            with store.write_tx():
+                # A request that is still at work may have signed it since the list was read.
+                row = store.get_operation(op["operation_id"])
+                if row is None or row["stage"] != Stage.RESERVED.value or row["dispatched_envelope"] is not None:
+                    continue
+                self.save_outcome(
+                    row, OpEvent.DENY, epoch=ledger_epoch, from_stage=Stage.RESERVED,
+                    reasons=(every or ReasonCode.MANDATE_EXPIRED,), flow_log=True,
+                )
 
     def _sign_and_save_dispatched(
         self,
@@ -1124,6 +1166,9 @@ class GateRunner:
             # Release the budget reservation ONCE on signer refusal (Finding #15), and with it the
             # operation: a resumed operation would otherwise go ahead without a reservation.
             with self._engine.store.write_tx():
+                if self._changed_since(op_id, op_record):
+                    # What this request had reserved is no longer its own to give back.
+                    return None
                 self._release_budget_reservation(reservation_record)
                 op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
                 self._record_and_return_signer_refusal(
@@ -1179,9 +1224,10 @@ class GateRunner:
         # nobody else has it, and the next round may sign another statement (Ruling 19).
         try:
             with self._engine.store.write_tx():
-                # Another process on the same data does not wait for the lock of this one. If it has finished
-                # this draft or signed a statement meanwhile, the signature of this process goes nowhere.
-                if body.action_kind is ActionKind.OBSERVE and self._finished_by_another_request(op_id):
+                # While the signer worked, a poll or the export may have ended this operation, and the same
+                # draft in another request may have signed it or changed what it rests on. Then the
+                # signature of this request goes nowhere.
+                if self._changed_since(op_id, op_record):
                     raise _LookAgainError
                 self._engine.store.increment_counter("allow_count")
                 self._engine.store.increment_counter("signer_accept_count")
@@ -1327,18 +1373,10 @@ class GateRunner:
             if resuming_reserved and existing_op is not None:
                 if gate_eval.decision is not Decision.DENY and gate_eval.approval_intent is None:
                     # Preserve existing RESERVED row if status became temporarily unavailable.
-                    resp = self._draft_response_from_op(existing_op)
+                    resp = self._draft_response_from_op(self.ended_operation(op_id) or existing_op)
                     return resp
                 op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
             handoff = None
-            if gate_eval.approval_intent is not None:
-                assert account_state is not None
-                handoff = self._engine.approvals.ask_about_fault(
-                    gate_eval,
-                    operation_id=op_id,
-                    policy_epoch=account_state.policy_state["policy_epoch"],
-                    ledger_epoch=ledger_epoch,
-                )
             op_record = {
                 "operation_id": op_id,
                 "original_operation_id": op_id,
@@ -1352,7 +1390,7 @@ class GateRunner:
                 "term_cid": term_cid,
                 "exposure": [],
                 "receipts": [],
-                "approval": None if handoff is None else handoff.model_dump(mode="json"),
+                "approval": None,
                 "signer_invoked": False,
                 "reconciled": False,
                 "bom_revision_digest": None,
@@ -1363,6 +1401,21 @@ class GateRunner:
                 "recorded_epoch": ledger_epoch,
             }
             with self._engine.store.write_tx():
+                stored = self._engine.store.get_operation(op_id)
+                if stored is not None and self._changed_since(op_id, existing_op):
+                    # A poll, the export or the same draft in another request was faster. Its answer
+                    # stands, and what it has reserved is not for this request to give back.
+                    return self._draft_response_from_op(stored)
+                if gate_eval.approval_intent is not None:
+                    # Not earlier: a request that comes too late must not ask the owner or withdraw a question.
+                    assert account_state is not None
+                    handoff = self._engine.approvals.ask_about_fault(
+                        gate_eval,
+                        operation_id=op_id,
+                        policy_epoch=account_state.policy_state["policy_epoch"],
+                        ledger_epoch=ledger_epoch,
+                    )
+                    op_record["approval"] = handoff.model_dump(mode="json")
                 if gate_eval.decision is Decision.DENY:
                     op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
                     op_record["stage"] = op_state.stage.value
@@ -1420,7 +1473,9 @@ class GateRunner:
 
         # Check target route BEFORE reserving or signing (Finding #18).
         if target_kind != "ledger" and self._engine.peer_client_for(body.recipient_authority_id) is None:
-            op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+            if resuming_reserved and existing_op is not None:
+                # The stored operation cannot go back to DRAFT. It waits for the route, or for its end.
+                return self._draft_response_from_op(self.ended_operation(op_id) or existing_op)
             refused_record = {
                 "operation_id": op_id,
                 "original_operation_id": op_id,
@@ -1444,7 +1499,12 @@ class GateRunner:
                 "target_endpoint": body.recipient_authority_id,
                 "recorded_epoch": ledger_epoch,
             }
-            self._engine.store.save_operation(refused_record)
+            with self._engine.store.write_tx():
+                stored = self._engine.store.get_operation(op_id)
+                if stored is not None and self._changed_since(op_id, existing_op):
+                    return self._draft_response_from_op(stored)
+                op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+                self._engine.store.save_operation(refused_record)
             self._engine.store.append_flow_log(
                 operation_id=op_id,
                 proposal_id=body.proposal_id,
@@ -1509,8 +1569,9 @@ class GateRunner:
             try:
                 # One transaction: a crash leaves the reservation and the operation, or neither.
                 with self._engine.store.write_tx():
-                    # Look before the operation is stored: its intent digest is never changed afterwards.
-                    if self._must_look_again(body, op_id, gate_eval):
+                    # Look before the operation is stored: another request, a poll or the export may
+                    # have been faster, and an operation that has ended gets no new reservation.
+                    if self._changed_since(op_id, existing_op) or self._must_look_again(body, op_id, gate_eval):
                         raise _LookAgainError
                     if resuming_reserved and existing_op is not None:
                         # The basis has changed since the crash, for example by a new mandate.
@@ -1547,16 +1608,17 @@ class GateRunner:
                         "dispatched_envelope": None,
                         "target_kind": target_kind,
                         "target_endpoint": body.recipient_authority_id,
+                        "draft_expires_at": parse_index(body.expires_at),
                         "recorded_epoch": ledger_epoch,
                     }
                     self._engine.store.save_operation(op_record)
             except _LookAgainError:
-                # The next round takes that statement, or returns what the same draft has done meanwhile.
+                # The next round takes that statement, or returns the answer that the draft has meanwhile.
                 return self.submit_draft(caller, body, idempotency_key=idempotency_key)
             except (BudgetError, DecisionError):
                 # Something else has used the limit since the gate looked. Let the gate look again.
                 stored = self._engine.store.get_operation(op_id)
-                if stored is not None and stored["stage"] != Stage.DRAFT.value:
+                if stored is not None and stored["stage"] not in {Stage.DRAFT.value, *_RESOLVED_STAGES}:
                     raise
                 return self.submit_draft(caller, body, idempotency_key=idempotency_key)
 

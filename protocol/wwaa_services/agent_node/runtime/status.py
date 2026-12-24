@@ -437,7 +437,8 @@ class StatusTracker:
         Re-checks pending mandate and policy-update registrations, refreshes hold
         states from the ledger, emits ``hold.updated`` events on terminal
         transitions, and finalizes local budget/receipts once all holds for an
-        operation are terminal. Never signs. An interrupted evidence settlement
+        operation are terminal. Ends operations without signed bytes whose draft
+        has expired. Never signs. An interrupted evidence settlement
         is submitted again only when the ledger reports that its operation does
         not exist. No-op while ``pause_status_follower`` is active. Return only
         matching ledger responses from this call so list_holds can render the
@@ -450,6 +451,7 @@ class StatusTracker:
         except StatusUnavailableError:
             return {}
 
+        self._engine.gate_runner.end_unsent_operations(ledger_epoch)
         self.sync_pending_registrations()
         self._engine.border.recover_evidence_settlements()
 

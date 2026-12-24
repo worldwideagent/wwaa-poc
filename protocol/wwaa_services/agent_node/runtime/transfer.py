@@ -43,7 +43,6 @@ def _require(condition: object, detail: str) -> None:
 
 def _state(engine: AgentNodeEngine, caller: CallerAuth) -> dict[str, Any]:
     engine.status.sync_holds_and_clock()
-    principal = engine.get_principal(caller)
     status = engine.status.get_account_status(engine.account_id)
     store = engine.store
     active = []
@@ -65,13 +64,17 @@ def _state(engine: AgentNodeEngine, caller: CallerAuth) -> dict[str, Any]:
     assert mandate is not None
     body = mandate["body"]
     _require("EXPORT_STATE" in body["allowed_actions"], "export outside mandate")
-    gate, *_ = engine.gate_runner.evaluate_only(DraftIntentRequest(
+    gate, _, ledger_epoch, *_ = engine.gate_runner.evaluate_only(DraftIntentRequest(
         proposal_id="export-" + hold.hold_id[:100], action_kind=ActionKind.EXPORT_STATE,
         purpose="action:export_state", data_scope=list(body["data_scope"]),
         recipient_authority_id=row["payee_account_id"], proposed_params=DraftProposedParams(),
         expires_at=body["expires_at"],
     ))
     _require(gate.decision is Decision.ALLOW, "export gate refused")
+    # Nothing of these operations was sent, and the new client must not find them. The budgets are
+    # read afterwards, because each of them may give back a reservation.
+    engine.gate_runner.end_unsent_operations(ledger_epoch, every=ReasonCode.WRITER_FENCED)
+    principal = engine.get_principal(caller)
     budget = next((b for b in principal.budgets if b.budget_authority_id == body["budget_authority_id"]
                    and b.asset_id == hold.asset_id), None)
     reservation = op.get("budget_reservation") or {}
