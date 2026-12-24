@@ -73,9 +73,8 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 
 ## Known weaknesses
 
-- Reviews in December 2026 left these faults in the agent node open. They were found by reading, and no test shows them yet. None of them books a wrong amount in the ledger.
-  - If the policy epoch moves on while the node builds its own statement, that statement can replace the one of the other party for the new epoch. That signature is then lost and has to be given again.
-  - A stop at the wrong moment can lose the event `policy.epoch_changed` or send it twice.
+- A node can sign two different statements about the same observation. This happens if it stops directly after the signature and then signs a new draft, or if two drafts arrive at once while the ledger epoch moves on. The ledger takes two such statements as proof against the owner, who can lose the bond.
+- If both parties sign their own statement about the same observation while the ledger epoch moves on, the two statements differ. Neither party may sign a second one, so their statements do not settle the hold. It then closes by its pinned default at the time limit, by release, or by a signed disposition.
 - The selected SLH-DSA and FrodoKEM parameter sets exercise the Compose fixtures only. The draft's fresh authority and channel profiles require separate qualification (Chapters 36 and 38).
 - liboqs 0.17.0 uses portable C here; that implementation is not constant-time and has not been validated for this use. The sealed-box composition has not been independently reviewed.
 - Inter-container transport is plain HTTP. Build-time classical TLS and plaintext runtime links prevent any end-to-end post-quantum transport claim under CRY-016 (p.459).

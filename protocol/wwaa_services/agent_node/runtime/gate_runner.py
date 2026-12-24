@@ -141,6 +141,10 @@ def _mandate_chain_for(row: dict[str, Any], by_digest: Mapping[str, dict[str, An
     return tuple(chain)
 
 
+class _AnotherStatementError(Exception):
+    """A statement that the draft has to sign arrived after the gate had looked."""
+
+
 class GateRunner:
     """Executes draft validation, broker gating, signing, dispatch, and reconciliation."""
 
@@ -526,6 +530,51 @@ class GateRunner:
         # Fallback: latest registered active mandate so gate produces exact denial reasons.
         return _mandate_chain_for(rows[-1], by_digest)
 
+    def _stored_observation_for_draft(
+        self,
+        *,
+        body: DraftIntentRequest,
+        term_cid: str,
+        slot: str,
+        expected_meas: str,
+    ) -> dict[str, Any] | None:
+        """Return the stored statement that this draft signs instead of a new one, or None."""
+        existing_obs = self._engine.store.get_observation(f"{term_cid}:{slot}")
+        if existing_obs is None:
+            return None
+        ex_stmt = existing_obs["statement"]
+        ex_signers = {s.get("ctx", {}).get("account_id") for s in existing_obs.get("signatures", [])}
+        # Ruling 19 ("One body per coordinate"): a node signs the body again that it has signed before.
+        # It co-signs the statement of the other party only if that one signed it and every field fits.
+        already_signed_by_self = (
+            self._engine.account_id in ex_signers
+            and ex_stmt.get("subject_ref") == term_cid
+            and ex_stmt.get("observation_slot") == slot
+        )
+        can_cosign_peer = (
+            ex_stmt.get("subject_ref") == term_cid
+            and ex_stmt.get("observation_slot") == slot
+            and ex_stmt.get("kind") == slot
+            and ex_stmt.get("measurements_digest") == expected_meas
+            and body.recipient_authority_id in ex_signers
+        )
+        return dict(ex_stmt) if already_signed_by_self or can_cosign_peer else None
+
+    def _another_statement_arrived(
+        self, body: DraftIntentRequest, term_cid: str | None, gate_eval: GateEvaluation
+    ) -> bool:
+        """Say whether an observation draft would now sign another statement than the gate has seen."""
+        if body.action_kind is not ActionKind.OBSERVE or term_cid is None:
+            return False
+        evaluated = gate_eval.effect_payload
+        stored = self._stored_observation_for_draft(
+            body=body,
+            term_cid=term_cid,
+            slot=str(evaluated["observation_slot"]),
+            expected_meas=str(evaluated["measurements_digest"]),
+        )
+        return stored is not None and stored != evaluated
+
     def _build_proposed_effect(
         self,
         *,
@@ -700,35 +749,13 @@ class GateRunner:
                     return None, "border_consultations"
                 if actual.body != receipt or actual.account_id != publication.authority:
                     return None, "border_consultations"
-            obs_key = f"{term_cid}:{slot}"
-            existing_obs = self._engine.store.get_observation(obs_key)
-            reuse_existing = False
-            if existing_obs is not None:
-                ex_stmt = existing_obs["statement"]
-                ex_signers = {
-                    s.get("ctx", {}).get("account_id") for s in existing_obs.get("signatures", [])
-                }
-                # Ruling 19 ("One body per coordinate"): if this node already signed a statement
-                # for (term_cid, slot), always re-sign that exact body on retry (never build a
-                # new observed_at). Otherwise co-sign a stored peer statement ONLY if every
-                # protocol field matches our terms and the existing signature belongs to the
-                # draft's recipient_authority_id (Finding #29).
-                already_signed_by_self = (
-                    self._engine.account_id in ex_signers
-                    and ex_stmt.get("subject_ref") == term_cid
-                    and ex_stmt.get("observation_slot") == slot
-                )
-                can_cosign_peer = (
-                    ex_stmt.get("subject_ref") == term_cid
-                    and ex_stmt.get("observation_slot") == slot
-                    and ex_stmt.get("kind") == slot
-                    and ex_stmt.get("measurements_digest") == expected_meas
-                    and body.recipient_authority_id in ex_signers
-                )
-                reuse_existing = already_signed_by_self or can_cosign_peer
-            if reuse_existing and existing_obs is not None:
-                stmt = dict(existing_obs["statement"])
-            else:
+            stmt = self._stored_observation_for_draft(
+                body=body,
+                term_cid=term_cid,
+                slot=slot,
+                expected_meas=expected_meas,
+            )
+            if stmt is None:
                 stmt = validate(
                     "obs.statement",
                     {
@@ -1331,6 +1358,9 @@ class GateRunner:
             try:
                 # One transaction: a crash leaves the reservation and the operation, or neither.
                 with self._engine.store.write_tx():
+                    # Look before the operation is stored: its intent digest is never changed afterwards.
+                    if self._another_statement_arrived(body, term_cid, gate_eval):
+                        raise _AnotherStatementError
                     if resuming_reserved and existing_op is not None:
                         # The basis has changed since the crash, for example by a new mandate.
                         op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
@@ -1369,12 +1399,20 @@ class GateRunner:
                         "recorded_epoch": ledger_epoch,
                     }
                     self._engine.store.save_operation(op_record)
+            except _AnotherStatementError:
+                # The next round takes that statement, or returns what the same draft has done meanwhile.
+                return self.submit_draft(caller, body, idempotency_key=idempotency_key)
             except (BudgetError, DecisionError):
                 # Something else has used the limit since the gate looked. Let the gate look again.
                 stored = self._engine.store.get_operation(op_id)
                 if stored is not None and stored["stage"] != Stage.DRAFT.value:
                     raise
                 return self.submit_draft(caller, body, idempotency_key=idempotency_key)
+
+        # The last look before the signature, also for an operation that was stored before a stop.
+        # What arrives later meets a signed statement, and a second one must not be signed.
+        if self._another_statement_arrived(body, term_cid, gate_eval):
+            return self.submit_draft(caller, body, idempotency_key=idempotency_key)
 
         # Call the isolated delegate signer ONCE with the exact unchanged GateEvaluation (Ruling 14).
         sign_res = self._engine.signer.sign_gated_send(

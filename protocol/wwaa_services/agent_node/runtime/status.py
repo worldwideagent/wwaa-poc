@@ -112,6 +112,30 @@ class StatusTracker:
                 return self._paused_observed_epoch
         return self.current_ledger_epoch(allow_cached=True)
 
+    def _verified_checkpoint(self) -> tuple[FinalizedCheckpoint, int]:
+        """Return the latest checked checkpoint, never one older than this node has accepted.
+
+        The highest number is read before the ledger is asked. Read afterwards, it could come from
+        a newer checkpoint that another thread has just accepted, and an honest answer would look old.
+        """
+        previous_high = int(self._engine.store.get_meta("highest_checkpoint_seq", "0") or "0")
+        verified_cp = self.verify_latest_checkpoint()
+        if verified_cp is None:
+            raise StatusUnavailableError("no quorum-verified finalized checkpoint available")
+        checkpoint_seq = parse_index(verified_cp.body["sequence"])
+        if checkpoint_seq < previous_high:
+            raise StatusUnavailableError(
+                f"checkpoint sequence regressed from {previous_high} to {checkpoint_seq}"
+            )
+        return verified_cp, checkpoint_seq
+
+    def _raise_highest_checkpoint_seq(self, checkpoint_seq: int) -> None:
+        """Remember an accepted checkpoint. Two threads can do this at once, so the number never falls."""
+        with self._engine.store.write_tx():
+            previous_high = int(self._engine.store.get_meta("highest_checkpoint_seq", "0") or "0")
+            if checkpoint_seq > previous_high:
+                self._engine.store.set_meta("highest_checkpoint_seq", str(checkpoint_seq))
+
     def _fetch_and_cache_status(self, account_id: str) -> AccountStatusResponse:
         """Fetch account status bound to a quorum-verified, monotonically advancing checkpoint.
 
@@ -122,15 +146,7 @@ class StatusTracker:
         ``checkpoint_seq``, ``execution_domain_digest``, or
         ``validator_set_digest`` does not match the verified checkpoint.
         """
-        verified_cp = self.verify_latest_checkpoint()
-        if verified_cp is None:
-            raise StatusUnavailableError("no quorum-verified finalized checkpoint available")
-        cp_seq = parse_index(verified_cp.body["sequence"])
-        prev_high = int(self._engine.store.get_meta("highest_checkpoint_seq", "0") or "0")
-        if cp_seq < prev_high:
-            raise StatusUnavailableError(
-                f"checkpoint sequence regressed from {prev_high} to {cp_seq}"
-            )
+        verified_cp, cp_seq = self._verified_checkpoint()
         try:
             resp = self._engine.ledger.get_account_status(account_id)
         except Exception as exc:
@@ -145,8 +161,7 @@ class StatusTracker:
         if parse_index(resp.checkpoint_seq) != cp_seq:
             raise StatusUnavailableError("account status checkpoint_seq does not match verified checkpoint")
 
-        if cp_seq > prev_high:
-            self._engine.store.set_meta("highest_checkpoint_seq", str(cp_seq))
+        self._raise_highest_checkpoint_seq(cp_seq)
 
         self._cached_status[account_id] = resp
         self._cached_checkpoint_seq = cp_seq
@@ -303,14 +318,12 @@ class StatusTracker:
 
     def _covering_checkpoint(self, required_seq: int) -> FinalizedCheckpoint:
         """Require a checked checkpoint at or above the journal rows just read."""
-        latest = self.verify_latest_checkpoint()
-        if latest is None:
-            raise StatusUnavailableError("no quorum-verified finalized checkpoint available")
-        checkpoint_seq = parse_index(latest.body["sequence"])
+        latest, checkpoint_seq = self._verified_checkpoint()
         if checkpoint_seq < required_seq:
             raise StatusUnavailableError(
                 f"verified checkpoint {checkpoint_seq} is older than journal checkpoint {required_seq}"
             )
+        self._raise_highest_checkpoint_seq(checkpoint_seq)
         self._cached_checkpoint_seq = checkpoint_seq
         self._cached_checkpoint_digest = latest.body_digest
         return latest

@@ -1063,20 +1063,23 @@ class ApprovalManager:
                 raise ServiceProblemError.from_reason(
                     ReasonCode.KEY_NOT_IN_KEYSET, "the signer holds another working key than the owner enrolled"
                 )
-        self._engine.store.set_meta(_APPLIED_UPDATE, update_digest)
-
         new_epoch_str = format_index(new_epoch)
-        self._engine.store.set_meta("policy_epoch", new_epoch_str)
-        self._engine.emit_event(
-            kind="policy.epoch_changed",
-            verification={
-                "verified": checkpoint_seq is not None,
-                "sender_authority_id": self._engine.genesis.ledger_issuer(),
-                "policy_epoch": new_epoch_str,
-                "checkpoint_seq": checkpoint_seq,
-            },
-            payload={"policy_epoch": new_epoch_str, "record_type": record_type},
-        )
+        # One transaction: a stop leaves the mark and the event, or neither. An approval that is
+        # sent again after a stop finds the mark and tells nothing.
+        with self._engine.store.write_tx():
+            if self._engine.store.get_meta(_APPLIED_UPDATE) != update_digest:
+                self._engine.store.set_meta(_APPLIED_UPDATE, update_digest)
+                self._engine.store.set_meta("policy_epoch", new_epoch_str)
+                self._engine.emit_event(
+                    kind="policy.epoch_changed",
+                    verification={
+                        "verified": checkpoint_seq is not None,
+                        "sender_authority_id": self._engine.genesis.ledger_issuer(),
+                        "policy_epoch": new_epoch_str,
+                        "checkpoint_seq": checkpoint_seq,
+                    },
+                    payload={"policy_epoch": new_epoch_str, "record_type": record_type},
+                )
         if record_type == "client.rebind" and self._engine._standby:
             bound_account = policy_body.get("account_id")
             if isinstance(bound_account, str):
