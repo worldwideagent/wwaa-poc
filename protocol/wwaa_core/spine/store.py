@@ -7,8 +7,9 @@ import threading
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Concatenate
 
 from wwaa_core.canonical import dumps, loads_strict, parse_index
 from wwaa_core.dst import digest, digest_text, object_digest, parse_digest_text, tag_for
@@ -153,6 +154,21 @@ BEGIN SELECT RAISE(ABORT, 'events are immutable'); END;
 """
 
 
+def _locked[**P, R](fn: Callable[Concatenate[Store, P], R]) -> Callable[Concatenate[Store, P], R]:
+    """Let a read wait for the write of another thread.
+
+    All threads share one connection. Without the lock a reader can get a row that another
+    thread asked for, or one that is not committed and may be rolled back.
+    """
+
+    @wraps(fn)
+    def wrapper(self: Store, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class Store:
     """A domain-agnostic governed memory authority for one tenant.
 
@@ -183,6 +199,7 @@ class Store:
             # SQLite must not create a replacement if the file disappears before open.
             database = Path(path).absolute().as_uri() + "?mode=rw"
         self._tenant = tenant
+        # Public reads, writes, and close share this lock. A private helper relies on the lock of its caller.
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(database, uri=existing, isolation_level=None, check_same_thread=False)
         try:
@@ -230,6 +247,7 @@ class Store:
         if row is None:
             self._conn.execute("INSERT INTO memory_owner VALUES(1, ?)", (self.tenant,))
 
+    @_locked
     def close(self) -> None:
         """Close the SQLite connection."""
         self._conn.close()
@@ -276,16 +294,19 @@ class Store:
         row = self._conn.execute("SELECT COALESCE(MAX(position), 0) FROM events").fetchone()
         return int(row[0])
 
+    @_locked
     def chain_head(self) -> str | None:
         """Return the last event digest, or null for an empty store."""
         row = self._conn.execute("SELECT event_digest FROM events ORDER BY position DESC LIMIT 1").fetchone()
         return None if row is None else str(row[0])
 
     @property
+    @_locked
     def position(self) -> int:
         """The current stream watermark."""
         return self._last_position()
 
+    @_locked
     def memory_chain_head(self) -> ChainHead:
         """Return the digest and position for the node state digest and inspector."""
         return ChainHead(self.chain_head(), self.position)
@@ -560,6 +581,7 @@ class Store:
                 self._append_event("PROMOTION_CONFLICT", source_revision_id, request_id)
         return request
 
+    @_locked
     def request(self, request_id: str) -> PromotionRequest:
         """Read a durable promotion request by id."""
         row = self._conn.execute("SELECT * FROM requests WHERE request_id = ?", (request_id,)).fetchone()
@@ -730,6 +752,7 @@ class Store:
         except ValueError as exc:
             raise RevisionNotFound(f"revision {revision_id} is not present at position {as_of}") from exc
 
+    @_locked
     def revision(self, revision_id: str, *, as_of: int | None = None) -> Revision:
         """Read one revision with its status derived at a stream position."""
         row = self._conn.execute("SELECT * FROM revisions WHERE revision_id = ?", (revision_id,)).fetchone()
@@ -743,6 +766,7 @@ class Store:
             record_position=int(row["record_position"]),
         )
 
+    @_locked
     def revisions(
         self,
         spine_class: MemoryClass | str | None = None,
@@ -769,6 +793,7 @@ class Store:
         ).fetchall()
         return [self.revision(str(row[0]), as_of=as_of) for row in rows]
 
+    @_locked
     def head(self, spine_class: MemoryClass | str, object_id: str) -> Head | None:
         """Read the current head for one class and key."""
         spine_class = MemoryClass(spine_class)
@@ -785,6 +810,7 @@ class Store:
             head_seq=int(row["head_seq"]),
         )
 
+    @_locked
     def events(self, *, after: int = 0, until: int | None = None) -> list[MemoryEvent]:
         """Return the inclusive stream range ``after + 1`` through ``until``."""
         end = self._last_position() if until is None else until
@@ -794,6 +820,7 @@ class Store:
         ).fetchall()
         return [MemoryEvent(_load(row["body_jcs"]), str(row["event_digest"])) for row in rows]
 
+    @_locked
     def verify_chain(self) -> ChainReport:
         """Check events, revisions, genesis provenance, decisions, and heads.
 
@@ -943,6 +970,7 @@ class Store:
         if not report.ok:
             raise ChainError(report.error)
 
+    @_locked
     def export_events(self, *, start: int = 1, end: int | None = None) -> dict[str, Any]:
         """Export an event range and the artifacts needed by a state bundle.
 
