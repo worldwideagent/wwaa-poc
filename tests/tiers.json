@@ -1080,7 +1080,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 345,
+      "collected_count": 350,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1104,6 +1104,11 @@
         "tests/protocol/node/test_budget_at_the_same_time.py::test_the_reservation_of_a_fault_remains_and_its_cost_is_spent[gives_back]",
         "tests/protocol/node/test_budget_at_the_same_time.py::test_the_reservation_of_a_payment_remains[closes]",
         "tests/protocol/node/test_budget_at_the_same_time.py::test_the_reservation_of_a_payment_remains[gives_back]",
+        "tests/protocol/node/test_checkpoint_never_goes_back.py::test_covering_checkpoint_sets_the_high_watermark_for_account_status",
+        "tests/protocol/node/test_checkpoint_never_goes_back.py::test_older_covering_checkpoint_does_not_close_a_hold",
+        "tests/protocol/node/test_checkpoint_never_goes_back.py::test_paused_older_answer_does_not_lower_a_newer_high_watermark",
+        "tests/protocol/node/test_checkpoint_never_goes_back.py::test_restart_keeps_the_high_watermark_for_covering_checkpoints",
+        "tests/protocol/node/test_checkpoint_never_goes_back.py::test_two_accepted_checkpoints_at_once_keep_the_higher_number",
         "tests/protocol/node/test_console_approves_an_action.py::test_what_the_owner_signs_on_the_console_counts_on_the_node",
         "tests/protocol/node/test_dispute_fault.py::test_a_node_does_not_keep_a_proposal_that_names_the_payer",
         "tests/protocol/node/test_dispute_fault.py::test_the_payers_loss_is_restored_only_when_both_sides_name_the_fault",
