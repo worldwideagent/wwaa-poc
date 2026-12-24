@@ -1460,11 +1460,9 @@ class GateRunner:
 
         return self._dispatch_and_finalize(
             op_record=op_record,
-            op_state=op_state,
             body=body,
             signed_env=signed_env,
             target_kind=target_kind,
-            policy_epoch=gate_eval.signed_context["policy_epoch"],
             mandate_id=leaf_mandate["mandate_id"],
             ledger_epoch=ledger_epoch,
             idempotency_key=idempotency_key,
@@ -1484,20 +1482,13 @@ class GateRunner:
         assert signed_env is not None
         target_kind = str(op_record.get("target_kind") or "ledger")
         ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
-        policy_epoch = str(
-            signed_env["att"][0]["ctx"]["policy_epoch"]
-            if signed_env.get("att")
-            else self._engine.store.get_meta("policy_epoch", "1")
-        )
         mandates = self._engine.store.list_mandates(active_only=True)
         mandate_id = mandates[-1]["mandate_id"] if mandates else "mandate-unknown"
         return self._dispatch_and_finalize(
             op_record=dict(op_record),
-            op_state=Operation(operation_id=op_record["operation_id"], stage=Stage.DISPATCHED),
             body=body,
             signed_env=signed_env,
             target_kind=target_kind,
-            policy_epoch=policy_epoch,
             mandate_id=mandate_id,
             ledger_epoch=ledger_epoch,
             idempotency_key=idempotency_key,
@@ -1508,11 +1499,9 @@ class GateRunner:
         self,
         *,
         op_record: dict[str, Any],
-        op_state: Operation,
         body: DraftIntentRequest,
         signed_env: dict[str, Any],
         target_kind: str,
-        policy_epoch: str,
         mandate_id: str,
         ledger_epoch: int,
         idempotency_key: str,
@@ -1521,14 +1510,11 @@ class GateRunner:
         op_id = op_record["operation_id"]
         term_cid = body.proposed_params.term_cid
         intent_digest = op_record["action_intent_digest"]
-        reservation_record = op_record.get("budget_reservation")
 
-        final_decision = Decision.ALLOW
-        final_sub_state: SubState | None = None
-        final_reasons: list[ReasonCode] = []
         receipts: list[dict[str, Any]] = []
         bom_digest: str | None = None
-        next_stage: Stage
+        reasons: list[ReasonCode] = []
+        event = OpEvent.LOSE_ACK
 
         drop_ack = self._engine.store.get_meta("drop_ack_once", "0") == "1"
         if drop_ack:
@@ -1548,17 +1534,12 @@ class GateRunner:
             logging.getLogger(__name__).warning("dispatch transport/HTTP error for %s: %s", op_id, exc)
             dispatch_error = True
 
-        if drop_ack or dispatch_error:
-            op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
-            next_stage = op_state.stage
-            final_decision = Decision.INDETERMINATE
-            final_sub_state = SubState.PENDING
-            final_reasons = [ReasonCode.EFFECT_UNKNOWN]
-        elif target_kind == "ledger":
+        # Recording the holds signs a note in the node's memory, so it comes before the outcome.
+        # A poll can settle the payment after the holds commit and before this one.
+        if not (drop_ack or dispatch_error) and target_kind == "ledger":
             ledger_status = None if dispatch_result is None else getattr(dispatch_result, "status", None)
             if ledger_status == "FINAL":
-                op_state = self._advance(op_state, OpEvent.CONFIRM, ledger_epoch)
-                next_stage = op_state.stage
+                event = OpEvent.CONFIRM
                 receipts = self._extract_ledger_receipts(dispatch_result)
                 self._settle_fault_reservation(op_record, dispatch_result.fault_cost)
                 if body.action_kind is ActionKind.PAY_HOLD and term_cid is not None:
@@ -1575,108 +1556,64 @@ class GateRunner:
                         epoch=ledger_epoch,
                     )
             elif ledger_status == "REJECTED":
-                op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
-                next_stage = op_state.stage
-                final_decision = Decision.DENY
-                final_sub_state = None
-                final_reasons = (
+                event = OpEvent.DENY
+                reasons = (
                     list(dispatch_result.reason_codes)
                     if getattr(dispatch_result, "reason_codes", None)
                     else [ReasonCode.EFFECT_UNKNOWN]
                 )
-                op_record["budget_reservation"] = None
-                op_record["exposure"] = []
-            else:
-                # ACCEPTED (not yet final) or None remains UNKNOWN until finality (Findings #3, #17).
-                op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
-                next_stage = op_state.stage
-                final_decision = Decision.INDETERMINATE
-                final_sub_state = SubState.PENDING
-                final_reasons = [ReasonCode.EFFECT_UNKNOWN]
-        else:
+            # ACCEPTED, or no status, has no clear answer yet (Findings #3, #17).
+        elif not (drop_ack or dispatch_error):
             accepted = dispatch_result is not None and bool(getattr(dispatch_result, "accepted", False))
             if accepted:
-                op_state = self._advance(op_state, OpEvent.CONFIRM, ledger_epoch)
-                next_stage = op_state.stage
+                event = OpEvent.CONFIRM
                 if body.action_kind is ActionKind.QUOTE_ACCEPT and term_cid is not None:
                     self._pin_accepted_peer_terms(
                         term_cid=term_cid,
                         counterparty_account_id=body.recipient_authority_id,
                         ledger_epoch=ledger_epoch,
                     )
-            else:
-                op_state = self._advance(op_state, OpEvent.LOSE_ACK, ledger_epoch)
-                next_stage = op_state.stage
-                final_decision = Decision.INDETERMINATE
-                final_sub_state = SubState.PENDING
-                final_reasons = [ReasonCode.EFFECT_UNKNOWN]
-
-        op_record["decision"] = final_decision.value
-        op_record["sub_state"] = None if final_sub_state is None else final_sub_state.value
-        op_record["reason_codes"] = [r.value for r in final_reasons]
-        op_record["stage"] = next_stage.value
-        op_record["receipts"] = receipts
-        op_record["bom_revision_digest"] = bom_digest
-        with self._engine.store.write_tx():
-            if final_decision is Decision.DENY:
-                self._release_budget_reservation(reservation_record)
-            self._engine.store.save_operation(op_record)
-        self._engine.store.append_flow_log(
-            operation_id=op_id,
-            proposal_id=body.proposal_id,
-            action_kind=body.action_kind.value,
-            decision=final_decision.value,
-            sub_state=None if final_sub_state is None else final_sub_state.value,
-            reason_codes=[r.value for r in final_reasons],
-            stage=next_stage.value,
-            action_intent_digest=intent_digest,
-            term_cid=term_cid,
-            signer_invoked=True,
+        self.save_outcome(
+            op_record,
+            event,
             epoch=ledger_epoch,
+            from_stage=Stage.DISPATCHED,
+            reasons=reasons,
+            receipts=receipts,
+            bom_digest=bom_digest,
+            flow_log=True,
         )
-        self._engine.emit_event(
-            kind="operation.updated",
-            operation_id=op_id,
-            term_cid=term_cid,
-            verification={
-                "verified": True,
-                "sender_authority_id": self._engine.account_id,
-                "policy_epoch": policy_epoch,
-                "checkpoint_seq": None,
-            },
-            payload={
-                "operation_id": op_id,
-                "action_kind": body.action_kind.value,
-                "stage": next_stage.value,
-                "decision": final_decision.value,
-            },
-        )
+        saved_stage = Stage(op_record["stage"])
         resp = DraftDecisionResponse(
             operation_id=op_id,
             original_operation_id=op_id,
             proposal_id=body.proposal_id,
-            decision=final_decision,
-            sub_state=final_sub_state,
-            reason_codes=final_reasons,
-            stage=next_stage,
+            decision=Decision(op_record["decision"]),
+            sub_state=None if op_record["sub_state"] is None else SubState(op_record["sub_state"]),
+            reason_codes=[ReasonCode(r) for r in op_record["reason_codes"]],
+            stage=saved_stage,
             action_intent_digest=intent_digest,
             term_cid=term_cid,
             approval=None,
             signer_invoked=True,
-            bom_revision_digest=bom_digest,
-            next_poll_ms=500 if next_stage is Stage.UNKNOWN else None,
+            bom_revision_digest=op_record.get("bom_revision_digest"),
+            next_poll_ms=500 if saved_stage is Stage.UNKNOWN else None,
         )
         self._engine.store.save_idempotency(
             "submit_draft",
             idempotency_key,
             body_digest,
-            200 if next_stage in {Stage.CONFIRMED, Stage.SETTLED, Stage.DENIED} else 202,
+            200 if saved_stage in {Stage.CONFIRMED, Stage.SETTLED, Stage.DENIED} else 202,
             resp.model_dump(mode="json"),
         )
         return resp
 
     def _run_peer_post_confirm_hooks(self, op: dict[str, Any], ledger_epoch: int) -> None:
-        """Apply post-confirmation local hooks after a peer-targeted op is confirmed (or reconciled)."""
+        """Pin terms or record an observation while the peer operation is still open.
+
+        The hooks reach the network, so they run before the outcome is saved.
+        A stop here leaves the stored stage unchanged.
+        """
         term_cid = op.get("term_cid")
         signed_env = op.get("dispatched_envelope")
         if op["action_kind"] == ActionKind.QUOTE_ACCEPT.value and term_cid and op.get("target_endpoint"):
@@ -1698,25 +1635,128 @@ class GateRunner:
             return str(signed_env["att"][0]["ctx"]["policy_epoch"])
         return self._engine.store.get_meta("policy_epoch", "1")
 
-    def _emit_reconciled_operation_event(self, op: dict[str, Any]) -> None:
-        self._engine.emit_event(
-            kind="operation.updated",
-            operation_id=op["operation_id"],
-            term_cid=op.get("term_cid"),
-            verification={
-                "verified": True,
-                "sender_authority_id": self._engine.account_id,
-                "policy_epoch": self._policy_epoch_for_op(op),
-                "checkpoint_seq": None,
-            },
-            payload={
-                "operation_id": op["operation_id"],
-                "action_kind": op["action_kind"],
-                "stage": op["stage"],
-                "decision": op["decision"],
-                "reconciled": True,
-            },
-        )
+    @staticmethod
+    def _ledger_receipt_view(receipt: Mapping[str, Any], checkpoint_seq: str | None) -> dict[str, Any]:
+        return {
+            "receipt_digest": digest_text(record_digest("vouch.receipt", receipt)),
+            "accepted_contract_digest": receipt["accepted_contract_digest"],
+            "allocation_digest": receipt["allocation_digest"],
+            "status": receipt["status"],
+            "finality_basis": receipt["finality_basis"],
+            "checkpoint_seq": checkpoint_seq,
+        }
+
+    def save_outcome(
+        self, op: dict[str, Any], event: OpEvent, *, epoch: int, from_stage: Stage,
+        reasons: Sequence[ReasonCode] = (), receipts: Sequence[Mapping[str, Any]] = (),
+        bom_digest: str | None = None, reconciled: bool = False, flow_log: bool = False,
+    ) -> None:
+        """Commit one outcome, or leave the stored row unchanged.
+
+        The row is read again inside the transaction. ``op`` becomes that row:
+        a poll may have changed other fields since the caller looked.
+        """
+        if event is OpEvent.CONFIRM:
+            stage, decision, sub_state = Stage.CONFIRMED.value, Decision.ALLOW.value, None
+            reason_codes: list[str] = []
+        elif event is OpEvent.DENY:
+            stage, decision, sub_state = Stage.DENIED.value, Decision.DENY.value, None
+            reason_codes = [code.value for code in reasons] or [ReasonCode.EFFECT_UNKNOWN.value]
+        else:
+            stage, decision = Stage.UNKNOWN.value, Decision.INDETERMINATE.value
+            sub_state, reason_codes = SubState.PENDING.value, [ReasonCode.EFFECT_UNKNOWN.value]
+        store = self._engine.store
+        with store.write_tx():
+            row = store.get_operation(op["operation_id"])
+            assert row is not None, "an outcome belongs to a stored operation"
+            # Confirm of a settled payment adds what the poll does not have.
+            # Any other resolved stage, or a row already at this stage, is left alone.
+            faster = row["stage"] == Stage.SETTLED.value and event is OpEvent.CONFIRM
+            closed = row["stage"] in _RESOLVED_STAGES or row["stage"] == stage
+            if faster:
+                kept = list(row.get("receipts") or [])
+                known = {item.get("receipt_digest") for item in kept if isinstance(item, dict)}
+                for item in receipts:
+                    digest = item.get("receipt_digest")
+                    if digest is not None and digest in known:
+                        continue
+                    kept.append(dict(item))
+                    if digest is not None:
+                        known.add(digest)
+                row["receipts"] = kept
+                # receipt.final may have named the record that the row already holds.
+                if bom_digest is not None and not row.get("bom_revision_digest"):
+                    row["bom_revision_digest"] = bom_digest
+                # A poll of an earlier version left the decision open.
+                row["decision"] = Decision.ALLOW.value
+                row["sub_state"] = None
+                row["reason_codes"] = []
+                if reconciled:
+                    row["reconciled"] = True
+                store.save_operation(row)
+            elif not closed:
+                row["stage"] = stage
+                row["decision"] = decision
+                row["sub_state"] = sub_state
+                row["reason_codes"] = reason_codes
+                if receipts:
+                    row["receipts"] = [dict(item) for item in receipts]
+                if bom_digest is not None:
+                    row["bom_revision_digest"] = bom_digest
+                if reconciled:
+                    row["reconciled"] = True
+                if event is OpEvent.DENY:
+                    self._release_budget_reservation(row.get("budget_reservation"))
+                    row["budget_reservation"] = None
+                    row["exposure"] = []
+                elif event is OpEvent.CONFIRM and row["action_kind"] == ActionKind.DISPUTE_SUBMIT.value:
+                    row["exposure"] = []
+                store.save_operation(row)
+                store.append_operation_history(
+                    operation_id=row["operation_id"],
+                    from_stage=from_stage.value,
+                    to_stage=stage,
+                    event_name=event.value,
+                    epoch=epoch,
+                )
+            if flow_log and (faster or not closed):
+                # The trace that the gate let the payment pass, including when the poll won.
+                store.append_flow_log(
+                    operation_id=row["operation_id"],
+                    proposal_id=row["proposal_id"],
+                    action_kind=row["action_kind"],
+                    decision=row["decision"],
+                    sub_state=row.get("sub_state"),
+                    reason_codes=list(row.get("reason_codes") or []),
+                    stage=row["stage"],
+                    action_intent_digest=row.get("action_intent_digest"),
+                    term_cid=row.get("term_cid"),
+                    signer_invoked=bool(row.get("signer_invoked")),
+                    epoch=epoch,
+                )
+            if not faster and not closed:
+                payload: dict[str, Any] = {
+                    "operation_id": row["operation_id"],
+                    "action_kind": row["action_kind"],
+                    "stage": row["stage"],
+                    "decision": row["decision"],
+                }
+                if reconciled:
+                    payload["reconciled"] = True
+                self._engine.emit_event(
+                    kind="operation.updated",
+                    operation_id=row["operation_id"],
+                    term_cid=row.get("term_cid"),
+                    verification={
+                        "verified": True,
+                        "sender_authority_id": self._engine.account_id,
+                        "policy_epoch": self._policy_epoch_for_op(row),
+                        "checkpoint_seq": None,
+                    },
+                    payload=payload,
+                )
+            op.clear()
+            op.update(row)
 
     def _apply_ledger_reconcile_final(
         self,
@@ -1730,31 +1770,14 @@ class GateRunner:
     ) -> None:
         op_id = op["operation_id"]
         self._settle_fault_reservation(op, fault_cost)
-        op["stage"] = Stage.CONFIRMED.value
-        op["decision"] = Decision.ALLOW.value
-        op["sub_state"] = None
-        op["reason_codes"] = []
-        op["reconciled"] = True
-        self._engine.store.append_operation_history(
-            operation_id=op_id,
-            from_stage=from_stage.value,
-            to_stage=Stage.CONFIRMED.value,
-            event_name=OpEvent.CONFIRM.value,
-            epoch=ledger_epoch,
-        )
+        receipts: list[dict[str, Any]] = []
         if isinstance(receipt_dict, dict):
-            op["receipts"] = [
-                {
-                    "receipt_digest": digest_text(record_digest("vouch.receipt", receipt_dict)),
-                    "accepted_contract_digest": receipt_dict["accepted_contract_digest"],
-                    "allocation_digest": receipt_dict["allocation_digest"],
-                    "status": receipt_dict["status"],
-                    "finality_basis": receipt_dict["finality_basis"],
-                    "checkpoint_seq": checkpoint_seq,
-                }
-            ]
+            receipts = [self._ledger_receipt_view(receipt_dict, checkpoint_seq)]
+        # Recording the holds signs a note in the node's memory, so it comes before
+        # the stage commit. A poll may settle the payment in that window.
         # A carried payment already has the verified frozen ledger row. A
         # status lookup must not reopen it or move its original carry anchor.
+        bom: str | None = None
         if (op["action_kind"] == ActionKind.PAY_HOLD.value and op.get("term_cid")
                 and op_id != self._engine.store.get_meta("transferred_operation")):
             self._record_payer_holds_for_terms(
@@ -1765,14 +1788,16 @@ class GateRunner:
             )
             mandates = self._engine.store.list_mandates(active_only=True)
             mandate_id = mandates[-1]["mandate_id"] if mandates else "mandate-unknown"
-            op["bom_revision_digest"] = self._build_spending_bom(
+            bom = self._build_spending_bom(
                 op_id=op_id,
                 term_cid=op["term_cid"],
                 mandate_id=mandate_id,
                 epoch=ledger_epoch,
             )
-        self._engine.store.save_operation(op)
-        self._emit_reconciled_operation_event(op)
+        self.save_outcome(
+            op, OpEvent.CONFIRM, epoch=ledger_epoch, from_stage=from_stage,
+            receipts=receipts, bom_digest=bom, reconciled=True,
+        )
 
     def _apply_ledger_reconcile_rejected(
         self,
@@ -1782,27 +1807,10 @@ class GateRunner:
         ledger_epoch: int,
         from_stage: Stage = Stage.UNKNOWN,
     ) -> None:
-        op_id = op["operation_id"]
-        op_state = apply_event(Operation(operation_id=op_id, stage=from_stage), OpEvent.DENY)
-        released = op.get("budget_reservation")
-        op["stage"] = op_state.stage.value
-        op["decision"] = Decision.DENY.value
-        op["sub_state"] = None
-        op["reason_codes"] = [r.value for r in reasons] or [ReasonCode.EFFECT_UNKNOWN.value]
-        op["reconciled"] = True
-        op["budget_reservation"] = None
-        op["exposure"] = []
-        with self._engine.store.write_tx():
-            self._release_budget_reservation(released)
-            self._engine.store.append_operation_history(
-                operation_id=op_id,
-                from_stage=from_stage.value,
-                to_stage=op_state.stage.value,
-                event_name=OpEvent.DENY.value,
-                epoch=ledger_epoch,
-            )
-            self._engine.store.save_operation(op)
-        self._emit_reconciled_operation_event(op)
+        self.save_outcome(
+            op, OpEvent.DENY, epoch=ledger_epoch, from_stage=from_stage,
+            reasons=reasons, reconciled=True,
+        )
 
     def reconcile_operation(
         self,
@@ -1814,7 +1822,9 @@ class GateRunner:
     ) -> OperationResponse:
         """Ask the ledger or the peer for the recorded outcome of an ``UNKNOWN`` operation.
 
-        This is a status query. It never signs and never sends the request again.
+        This is a status query. It signs no request and sends none again. A
+        payment that a poll has settled gets the evidence it still lacks,
+        unless this node took it over from another one.
         """
         body_digest = digest_text(
             digest(tag_for("draft_intent"), dumps({"op": operation_id, "body": body.model_dump(mode="json")}))
@@ -1826,12 +1836,19 @@ class GateRunner:
         op = self._engine.store.get_operation(operation_id)
         if op is None:
             raise ApiProblemError.not_found(f"operation {operation_id} not found")
-        if op["stage"] == Stage.UNKNOWN.value:
+        # A poll can settle a payment before its receipt and spending digest are saved.
+        if op["stage"] == Stage.UNKNOWN.value or (
+            op["stage"] == Stage.SETTLED.value
+            and op["action_kind"] == ActionKind.PAY_HOLD.value
+            and not op.get("bom_revision_digest")
+            and op["operation_id"] != self._engine.store.get_meta("transferred_operation")
+        ):
             self._apply_recorded_outcome(op, self._engine.status.current_ledger_epoch(allow_cached=True))
         elif op["stage"] not in _RESOLVED_STAGES:
             return self._op_row_to_response(op)
 
-        resp = self._op_row_to_response(op)
+        # A poll may have settled the payment meanwhile, also when the ledger gave no answer here.
+        resp = self._op_row_to_response(self._engine.store.get_operation(operation_id) or op)
         self._engine.store.save_idempotency(
             "reconcile_operation", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
         )
@@ -1870,11 +1887,12 @@ class GateRunner:
             self._require_redeliverable(op)
             ledger_epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
             still_running = self._apply_recorded_outcome(op, ledger_epoch)
+            op = self._engine.store.get_operation(operation_id) or op  # a poll may have settled the payment
             if op["stage"] == Stage.UNKNOWN.value and not still_running:
                 self._require_current_authority(op)
                 self._send_again(op, ledger_epoch)
 
-        resp = self._op_row_to_response(op)
+        resp = self._op_row_to_response(self._engine.store.get_operation(operation_id) or op)
         self._engine.store.save_idempotency(
             "redeliver_operation", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
         )
@@ -1939,9 +1957,13 @@ class GateRunner:
         op_id = op["operation_id"]
         target_kind = str(op["target_kind"])
         # The row remains UNKNOWN while the bytes are out, so a crash here loses nothing.
-        attempt = self._advance(
-            Operation(operation_id=op_id, stage=Stage.UNKNOWN), OpEvent.REDISPATCH, ledger_epoch
-        )
+        with self._engine.store.write_tx():
+            row = self._engine.store.get_operation(op_id)
+            if row is None or row["stage"] != Stage.UNKNOWN.value:
+                return  # a poll or another request was faster, so there is nothing left to send
+            attempt = self._advance(
+                Operation(operation_id=op_id, stage=Stage.UNKNOWN), OpEvent.REDISPATCH, ledger_epoch
+            )
         try:
             answer = self._send_envelope(
                 op_id=op_id,
@@ -1979,7 +2001,7 @@ class GateRunner:
         self._advance(attempt, OpEvent.LOSE_ACK, ledger_epoch)
 
     def _apply_recorded_outcome(self, op: dict[str, Any], ledger_epoch: int) -> bool:
-        """Look up an ``UNKNOWN`` operation and apply a final answer to ``op``. Send nothing.
+        """Look up the recorded outcome and apply a final answer to ``op``. Send nothing.
 
         Return True when the ledger has accepted the operation but not finalised it.
         """
@@ -2036,21 +2058,12 @@ class GateRunner:
     def _apply_peer_confirmed(
         self, op: dict[str, Any], *, ledger_epoch: int, from_stage: Stage = Stage.UNKNOWN
     ) -> None:
-        op["stage"] = Stage.CONFIRMED.value
-        op["decision"] = Decision.ALLOW.value
-        op["sub_state"] = None
-        op["reason_codes"] = []
-        op["reconciled"] = True
-        self._engine.store.append_operation_history(
-            operation_id=op["operation_id"],
-            from_stage=from_stage.value,
-            to_stage=Stage.CONFIRMED.value,
-            event_name=OpEvent.CONFIRM.value,
-            epoch=ledger_epoch,
-        )
-        self._engine.store.save_operation(op)
+        # Hooks reach the network, so they run before the store lock. They read
+        # the operation while it is still open; a stop here leaves it open.
         self._run_peer_post_confirm_hooks(op, ledger_epoch)
-        self._emit_reconciled_operation_event(op)
+        self.save_outcome(
+            op, OpEvent.CONFIRM, epoch=ledger_epoch, from_stage=from_stage, reconciled=True,
+        )
 
     def list_operations(
         self,
@@ -2167,17 +2180,7 @@ class GateRunner:
     def _extract_ledger_receipts(self, ledger_resp: Any) -> list[dict[str, Any]]:
         if ledger_resp is None or ledger_resp.receipt is None:
             return []
-        rec = ledger_resp.receipt
-        return [
-            {
-                "receipt_digest": digest_text(record_digest("vouch.receipt", rec)),
-                "accepted_contract_digest": rec["accepted_contract_digest"],
-                "allocation_digest": rec["allocation_digest"],
-                "status": rec["status"],
-                "finality_basis": rec["finality_basis"],
-                "checkpoint_seq": ledger_resp.checkpoint_seq,
-            }
-        ]
+        return [self._ledger_receipt_view(ledger_resp.receipt, ledger_resp.checkpoint_seq)]
 
     def _record_payer_holds_for_terms(
         self,

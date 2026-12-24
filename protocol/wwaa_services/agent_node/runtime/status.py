@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from wwaa_core.canonical import format_index, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest_text
-from wwaa_core.errors import ReasonCode
+from wwaa_core.errors import Decision, ReasonCode
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
 from wwaa_core.spine.model import KeySnapshot
 from wwaa_core.types import record_digest
@@ -741,7 +741,6 @@ class StatusTracker:
             "term_cid": term_cid,
             "payer_net_cost": str(payer_net_cost),
             "payer_net_cost_display": display_amount(payer_net_cost, asset_id),
-            "bom_revision_digest": op.get("bom_revision_digest"),
             "checkpoint_seq": cp_seq,
             "finality_basis": cp_digest,
         }
@@ -754,11 +753,17 @@ class StatusTracker:
             op = store.get_operation(operation_id)
             if op is None or op["stage"] == "SETTLED":
                 return
+            # The spending digest may have been saved after the first read of this row.
+            receipt_payload["bom_revision_digest"] = op.get("bom_revision_digest")
             receipts = list(op.get("receipts", []))
             if not any(r.get("checkpoint_seq") == cp_seq and r.get("status") == "ACCEPTED" for r in receipts):
                 receipts.append(receipt_summary)
             prev_stage = op["stage"]
             op["stage"] = "SETTLED"
+            # The payment may have had no clear answer until now. Its end shows that the ledger let it pass.
+            op["decision"] = Decision.ALLOW.value
+            op["sub_state"] = None
+            op["reason_codes"] = []
             op["exposure"] = []
             op["receipts"] = receipts
             store.save_operation(op)

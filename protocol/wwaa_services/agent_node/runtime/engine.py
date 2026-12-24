@@ -240,20 +240,29 @@ class AgentNodeEngine:
         self._recover_inflight_operations()
 
     def _recover_inflight_operations(self) -> None:
+        """Open a signed operation that never got an answer.
+
+        The stage and its history row commit together. No event is sent here:
+        the operation remains open, and the next reconcile announces the outcome.
+        """
         inflight = self.store.list_operations(stage=Stage.DISPATCHED.value, limit=200)
         for op in inflight:
-            op["stage"] = Stage.UNKNOWN.value
-            op["decision"] = Decision.INDETERMINATE.value
-            op["sub_state"] = SubState.PENDING.value
-            op["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
-            self.store.save_operation(op)
-            self.store.append_operation_history(
-                operation_id=op["operation_id"],
-                from_stage=Stage.DISPATCHED.value,
-                to_stage=Stage.UNKNOWN.value,
-                event_name="CRASH_RECOVERY",
-                epoch=int(op["recorded_epoch"]),
-            )
+            with self.store.write_tx():
+                current = self.store.get_operation(op["operation_id"])
+                if current is None or current["stage"] != Stage.DISPATCHED.value:
+                    continue
+                current["stage"] = Stage.UNKNOWN.value
+                current["decision"] = Decision.INDETERMINATE.value
+                current["sub_state"] = SubState.PENDING.value
+                current["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
+                self.store.save_operation(current)
+                self.store.append_operation_history(
+                    operation_id=current["operation_id"],
+                    from_stage=Stage.DISPATCHED.value,
+                    to_stage=Stage.UNKNOWN.value,
+                    event_name="CRASH_RECOVERY",
+                    epoch=int(current["recorded_epoch"]),
+                )
 
     def _seed_peers_from_genesis(self) -> None:
         for acct in self.genesis.owner_accounts():

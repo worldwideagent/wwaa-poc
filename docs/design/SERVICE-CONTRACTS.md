@@ -321,7 +321,7 @@ Both additions are strictly **additive**. The real engines are proved by NODE, n
 
 ### 15b. Reconcile and the first OPEN hold
 
-`operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED.
+`operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED. The outcome of an operation, its history row and this event are saved together, once. If a poll has settled a payment before its confirmation is saved, the operation remains `SETTLED` and no `CONFIRMED` follows `receipt.final`; reconcile then adds the ledger's receipt and the spending record without an event, except to a payment that the node took over from another one.
 
 `hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN.
 
