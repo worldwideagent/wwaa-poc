@@ -750,6 +750,10 @@ These were decided by the integrator when a merged package or a cross-check rais
         - An amount remains reserved until there is a final result. No clock frees it, also not when
           the ledger is gone for good. The owner's inbox lists every such amount with the epoch
           since which it is open. It reads the list from the owner's node and needs no ledger.
+          **One exception** [decided by the project's owner and added 2026-12-24]: an operation that
+          was stored but never signed ends when its draft expires, and its amount is free again,
+          because nobody else can have seen it. One that has signed bytes is still never freed by
+          the clock.
       - **Known limit: only the payee's own signature establishes the fault, with or without a
         dispute.** Appendix BD (p.649) also speaks of an adjudication, and the breach refund above
         would accept a decision record that names the hold. But no operation of this ledger writes
