@@ -8,10 +8,8 @@ from typing import Any
 
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps
-from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text
+from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
-from wwaa_core.types import record_digest, validate
 from wwaa_services.agent_node import AgentNodeConfig, AgentNodeEngine, BindEndpoint, ConfigError
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
@@ -298,28 +296,7 @@ def test_r13_every_ledger_request_carries_configured_wait_ms(
         ), "expected evidence settlement LedgerOpRequest"
 
         # 5. Policy update (approvals.py -> PolicyUpdateRequest).
-        sam_status = cluster.ledger_client.get_account_status("sam")
-        new_ks = copy.deepcopy(sam_status.keyset)
-        new_ks["policy_epoch"] = "2"
-        pol_body = validate(
-            "auth.policy_update",
-            {
-                "schema": "wwaa-poc/auth.policy_update/1",
-                "account_id": "sam",
-                "expected_policy_epoch": "1",
-                "policy_epoch": "2",
-                "keyset_commitment": digest_text(record_digest("keyset", new_ks)),
-                "active_policy_root": digest_text(
-                    digest("wwaa-poc/v1/genesis.policy_root", dumps({"account_id": "sam", "policy_epoch": "2"}))
-                ),
-                "predecessor_update_digest": sam_status.policy_state["predecessor_update_digest"],
-            },
-        )
-        handoff = cluster.sam.engine.approvals.create_policy_update_request(
-            kind="EPOCH_BUMP",
-            policy_update_body=pol_body,
-            expires_at="200",
-        )
+        handoff = cluster.sam.engine.approvals.request_key_change()
         pol_ack = cluster.approve_via_owner_console(
             cluster.sam,
             handoff.approval_request_digest,
@@ -483,29 +460,8 @@ def test_r13_pending_policy_update_503_indeterminate_resolves_on_sync_without_si
         use_real_ledger=False,
     )
     try:
-        sam_status = cluster.ledger_client.get_account_status("sam")
-        new_ks = copy.deepcopy(sam_status.keyset)
-        new_ks["policy_epoch"] = "2"
-        pol_body = validate(
-            "auth.policy_update",
-            {
-                "schema": "wwaa-poc/auth.policy_update/1",
-                "account_id": "sam",
-                "expected_policy_epoch": "1",
-                "policy_epoch": "2",
-                "keyset_commitment": digest_text(record_digest("keyset", new_ks)),
-                "active_policy_root": digest_text(
-                    digest("wwaa-poc/v1/genesis.policy_root", dumps({"account_id": "sam", "policy_epoch": "2"}))
-                ),
-                "predecessor_update_digest": sam_status.policy_state["predecessor_update_digest"],
-            },
-        )
-        update_digest = digest_text(record_digest("auth.policy_update", pol_body))
-        handoff = cluster.sam.engine.approvals.create_policy_update_request(
-            kind="EPOCH_BUMP",
-            policy_update_body=pol_body,
-            expires_at="200",
-        )
+        handoff = cluster.sam.engine.approvals.request_key_change()
+        update_digest = handoff.approval_request_digest
 
         # Ledger applies policy update to epoch 2, then returns 503 INDETERMINATE.
         cluster.ledger_backend.drop_next_policy_update_after_apply = True

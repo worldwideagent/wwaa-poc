@@ -25,6 +25,7 @@ from typing import Any, Literal, TypeVar
 from urllib.parse import urlparse
 
 import httpx
+from pydantic import ValidationError
 from wwaa_app_sdk import (
     ActionKind,
     AgentApiError,
@@ -48,8 +49,10 @@ from wwaa_app_sdk import (
     EpisodeIngestRequest,
     EventKind,
     MandateRequestInput,
+    NodeUnreachable,
     NotFoundError,
     OperationResponse,
+    OutcomeUnknown,
     PinnedTermsResponse,
     ProtocolTermsInput,
     RoyaltyPolicyResponse,
@@ -360,6 +363,35 @@ class SdkPublisherDataPort:
                 status_code=403,
                 code=exc.code,
                 detail=exc.detail,
+                retryable=False,
+            ) from exc
+        except NodeUnreachable as exc:
+            raise NodeUnreachableError(
+                message=f"Node {self._node_label} is unreachable. The request was not sent.",
+                node_label=self._node_label,
+                status_code=None,
+                code=exc.code,
+                detail=exc.detail,
+                retryable=True,
+            ) from exc
+        except OutcomeUnknown as exc:
+            raise NodePortError(
+                message=(
+                    f"Node {self._node_label} gave no clear answer. The request may have been carried out. "
+                    "Check the operation before you send anything again."
+                ),
+                node_label=self._node_label,
+                status_code=exc.status_code or None,
+                code=exc.code,
+                detail=exc.detail,
+                retryable=False,
+            ) from exc
+        except ValidationError as exc:
+            raise NodePortError(
+                message=f"Node {self._node_label} returned data this app cannot read.",
+                node_label=self._node_label,
+                code="SCHEMA_INVALID",
+                detail=f"{exc.error_count()} invalid member(s) in {exc.title}",
                 retryable=False,
             ) from exc
         except AgentApiError as exc:
@@ -839,7 +871,12 @@ class SdkPublisherDataPort:
                 seed = self._seeded_procedure()
                 if seed is None:
                     continue
-                terms = self._call(lambda cid=ev.term_cid: self._client.get_terms(cid))
+                try:
+                    terms = self._call(lambda cid=ev.term_cid: self._client.get_terms(cid))
+                except NodePortError as exc:
+                    if exc.status_code == 404:
+                        continue
+                    raise
                 deps = terms.protocol_terms.rights_dependencies
                 if (
                     terms.protocol_terms.completion_predicate_digest != seed.payload["procedure_digest"]

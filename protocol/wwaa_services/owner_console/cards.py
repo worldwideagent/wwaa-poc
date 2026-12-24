@@ -18,7 +18,7 @@ import base64
 import binascii
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_amount, parse_index
@@ -31,7 +31,13 @@ from wwaa_core.dst import (
     tag_for,
 )
 from wwaa_core.errors import ReasonCode
-from wwaa_core.mandates import DEFAULT_DENIED_RIGHTS_ACTIONS
+from wwaa_core.mandates import (
+    CHILD_SIGN_SUITE,
+    DEFAULT_DENIED_RIGHTS_ACTIONS,
+    key_id_for_record,
+    keyset_commitment,
+    keyset_with_new_key,
+)
 from wwaa_core.types import SchemaError, record_digest, validate
 from wwaa_core.types.signing import SignerOp, SignPurpose
 
@@ -60,7 +66,7 @@ KIND_TITLES: dict[str, str] = {
     "MANDATE_ISSUE": "Issue Root Mandate",
     "PROMOTION_APPROVAL": "Approve SPINE Promotion",
     "CLIENT_REBIND": "Rebind Owner Client & Writer Fence",
-    "EPOCH_BUMP": "Advance Policy Epoch",
+    "EPOCH_BUMP": "Replace the Working Key",
     "ACTION_APPROVAL": "Approve Exact Action Intent",
 }
 
@@ -186,6 +192,7 @@ class PolicyTransitionView:
     keyset_commitment: str | None
     writer_fence: str | None
     predecessor_update_digest: str | None
+    in_force: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +207,18 @@ class PromotionView:
     publisher: str | None = None
     procedure_digest: str | None = None
     bom_revision_digest: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FaultView:
+    """The fault that an owner admits by approving, read from the disposition that the intent binds."""
+
+    hold_id: str
+    case_id: str
+    claimant: str
+    disputed_amount: str
+    returned_amount: str
+    highest_cost: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +261,9 @@ class VerifiedApprovalCard:
     data_scope: tuple[str, ...]
     policy_transition: PolicyTransitionView | None
     promotion: PromotionView | None
+    fault: FaultView | None = None
+    new_keyset: dict[str, Any] | None = None
+    new_keys: dict[str, dict[str, Any]] = field(default_factory=dict)
     non_ascii_warning: bool = False
 
     @property
@@ -254,8 +276,8 @@ class VerifiedApprovalCard:
         """Digest of the exact record passed to the cold device for signing.
 
         Equals ``canonical_payload_digest`` for ``MANDATE_ISSUE``, ``EPOCH_BUMP``,
-        ``CLIENT_REBIND``, ``PROMOTION_APPROVAL``, and digest-only ``ACTION_APPROVAL``;
-        for ``action_intent``-backed ``ACTION_APPROVAL`` it is the digest of the
+        ``CLIENT_REBIND`` and ``PROMOTION_APPROVAL``; for ``ACTION_APPROVAL``, whose
+        payload is the ``action_intent`` itself, it is the digest of the
         wrapping ``spine.owner_approval`` record.
         """
         if (
@@ -302,14 +324,13 @@ def _resolve_payload_type(kind: str, parsed: Mapping[str, Any]) -> str:
             )
         return "spine.owner_approval"
     if kind == "ACTION_APPROVAL":
-        if schema == "wwaa-poc/spine.owner_approval/1":
-            return "spine.owner_approval"
-        if schema == "wwaa-poc/action_intent/1":
-            return "action_intent"
-        raise CardVerificationError(
-            f"ACTION_APPROVAL requires spine.owner_approval or action_intent, got {schema!r}",
-            reason_code=ReasonCode.UNTYPED_PROPOSAL,
-        )
+        # A bare digest would tell the owner nothing about what the signature allows.
+        if schema != "wwaa-poc/action_intent/1":
+            raise CardVerificationError(
+                f"ACTION_APPROVAL requires the action_intent itself, got {schema!r}",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+        return "action_intent"
     raise CardVerificationError(
         f"unsupported approval kind {kind!r}",
         reason_code=ReasonCode.UNTYPED_PROPOSAL,
@@ -452,9 +473,9 @@ def _verify_policy_card(
             reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
         )
     if record_type == "auth.policy_update":
-        if pc.new_delegate_key_id is not None or pc.writer_fence is not None:
+        if pc.writer_fence is not None:
             raise CardVerificationError(
-                "EPOCH_BUMP policy_card carries unbound new_delegate_key_id or writer_fence "
+                "EPOCH_BUMP policy_card carries an unbound writer_fence "
                 "not present in verified auth.policy_update bytes",
                 reason_code=ReasonCode.UNTYPED_PROPOSAL,
             )
@@ -487,6 +508,114 @@ def _verify_policy_card(
                 "policy_card rebind fields do not match canonical client.rebind bytes",
                 reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
             )
+
+
+def _verify_key_change(
+    resp: ApprovalRequestCardResponse,
+    payload: Mapping[str, Any],
+    current_keyset: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """Return the keyset that the owner would sign for, the new key id and its record.
+
+    The update holds only the commitment of the new keyset. The keyset is derived here from the
+    ledger's present one and the key that the node names, so nothing else can change with it.
+    """
+    record = resp.policy_card.new_delegate_key if resp.policy_card is not None else None
+    if current_keyset is None or record is None:
+        raise CardVerificationError(
+            "the new keyset cannot be derived without the ledger's present keyset and the new key",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
+        )
+    try:
+        key_id = key_id_for_record(record)
+        derived = keyset_with_new_key(current_keyset, key_id)
+        in_force = keyset_commitment(current_keyset) == payload["keyset_commitment"]
+    except (SchemaError, CanonicalError, ValueError) as exc:
+        raise CardVerificationError(
+            f"the new key or the present keyset is invalid: {exc}", reason_code=ReasonCode.KEY_NOT_IN_KEYSET
+        ) from exc
+    if in_force and current_keyset["delegate_key_ids"] == [key_id]:
+        # The ledger has the change already. Only the node has not confirmed it.
+        return dict(current_keyset), key_id, dict(record)
+    old_ids = {*current_keyset["delegate_key_ids"], *current_keyset["adjudicator_key_ids"],
+               current_keyset["kem_key_id"], current_keyset["cold_root_key_id"]}
+    if key_id in old_ids or record["suite_id"] != CHILD_SIGN_SUITE:
+        raise CardVerificationError(
+            "the node names no new signing key", reason_code=ReasonCode.KEY_NOT_IN_KEYSET
+        )
+    if (
+        keyset_commitment(derived) != payload["keyset_commitment"]
+        or derived["policy_epoch"] != payload["policy_epoch"]
+        or resp.policy_card.new_delegate_key_id != key_id
+    ):
+        raise CardVerificationError(
+            "the update changes more than the working key, or was made for another keyset",
+            reason_code=ReasonCode.KEY_NOT_IN_KEYSET,
+        )
+    return derived, key_id, dict(record)
+
+
+def _verify_fault(intent: Mapping[str, Any], disposition: Mapping[str, Any] | None) -> FaultView | None:
+    """Check the disposition that an intent binds, and return the fault that signing it admits.
+
+    The page may show only what the signature covers. The intent names the digest of the
+    disposition, so the node must supply the record itself, and its highest cost must be
+    the one amount that the intent allows.
+    """
+    if intent.get("effect_payload_type") != "dispute.disposition":
+        if disposition is not None:
+            raise CardVerificationError(
+                "action_card carries a disposition that the action_intent does not bind",
+                reason_code=ReasonCode.UNTYPED_PROPOSAL,
+            )
+        return None
+    if disposition is None:
+        raise CardVerificationError(
+            "the action_intent binds a disposition, and the node did not supply it",
+            reason_code=ReasonCode.UNTYPED_PROPOSAL,
+        )
+    try:
+        record = validate("dispute.disposition", dict(disposition))
+    except (SchemaError, CanonicalError, ValueError, TypeError) as exc:
+        raise CardVerificationError(
+            f"the supplied disposition is not valid: {exc}", reason_code=ReasonCode.UNTYPED_PROPOSAL
+        ) from exc
+    if digest_text(record_digest("dispute.disposition", record)) != intent["effect_payload_digest"]:
+        raise CardVerificationError(
+            "the supplied disposition is not the one that the action_intent binds",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        )
+    if (
+        record.get("fault_authority_id") != intent["principal_id"]
+        or record["respondent_authority_id"] != intent["principal_id"]
+        or record["claimant_authority_id"] != intent["recipient_authority_id"]
+        or record["term_cid"] != intent["term_cid"]
+    ):
+        raise CardVerificationError(
+            "the disposition does not name a fault of this owner towards this party under these terms",
+            reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+        )
+    if record["awards"] or record["case_cost"] != "0" or record["release_amount"] != record["held_amount"]:
+        raise CardVerificationError(
+            "the page can show only a fault that returns the whole disputed amount",
+            reason_code=ReasonCode.UNTYPED_PROPOSAL,
+        )
+    if intent["all_in_asset_limits"] != [
+        {"asset_id": record["asset_id"], "max_amount": record["max_fault_cost"]}
+    ]:
+        raise CardVerificationError(
+            "the highest cost in the disposition is not the amount in the action_intent",
+            reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+        )
+    exponent = _lookup_exponent(record["asset_id"], {record["asset_id"]: int(record["exponent"])})
+    return FaultView(
+        hold_id=record["hold_id"],
+        case_id=record["case_id"],
+        claimant=record["claimant_authority_id"],
+        disputed_amount=format_exact_amount(record["held_amount"], exponent),
+        returned_amount=format_exact_amount(record["release_amount"], exponent),
+        highest_cost=format_exact_amount(record["max_fault_cost"], exponent),
+    )
 
 
 def _verify_owner_approval_payload(
@@ -581,6 +710,7 @@ def verify_and_build_card(
     cold_root_key_id: str,
     answering_node_id: str,
     active_delegate_key_ids: tuple[str, ...] = (),
+    current_keyset: Mapping[str, Any] | None = None,
     resolved_status: str | None = None,
 ) -> VerifiedApprovalCard:
     """Verify fetched node bytes and build a strictly typed ``VerifiedApprovalCard``.
@@ -726,6 +856,8 @@ def verify_and_build_card(
         )
     )
 
+    new_keyset: dict[str, Any] | None = None
+    new_keys: dict[str, dict[str, Any]] = {}
     known_delegates = active_delegate_key_ids or (node_entry.delegate_key_ids if node_entry else ())
 
     actions_granted: list[str] = []
@@ -741,6 +873,7 @@ def verify_and_build_card(
     data_scope: tuple[str, ...] = ()
     policy_transition: PolicyTransitionView | None = None
     promotion: PromotionView | None = None
+    fault: FaultView | None = None
 
     if resp.kind == "MANDATE_ISSUE":
         _verify_mandate_card(resp, validated_payload)
@@ -805,16 +938,28 @@ def verify_and_build_card(
 
     elif resp.kind == "EPOCH_BUMP":
         _verify_policy_card(resp, record_type, validated_payload)
-        actions_granted = ["POLICY_EPOCH_ADVANCE"]
+        new_keyset, new_kid, new_record = _verify_key_change(resp, validated_payload, current_keyset)
+        new_keys = {new_kid: new_record}
+        in_force = new_kid in known_delegates
+        withdrawn = () if in_force else tuple(known_delegates)
+        actions_granted = ["REPLACE_WORKING_KEY"]
         policy_transition = PolicyTransitionView(
+            in_force=in_force,
             old_policy_epoch=str(validated_payload["expected_policy_epoch"]),
             new_policy_epoch=str(validated_payload["policy_epoch"]),
-            old_delegate_key_ids=tuple(known_delegates),
-            new_delegate_key_id=None,
+            old_delegate_key_ids=withdrawn,
+            new_delegate_key_id=new_kid,
             active_policy_root=str(validated_payload["active_policy_root"]),
             keyset_commitment=str(validated_payload["keyset_commitment"]),
             writer_fence=None,
             predecessor_update_digest=validated_payload["predecessor_update_digest"],
+        )
+        key_fps.append(
+            KeyFingerprintView(
+                role="New working key",
+                full_digest=new_kid,
+                fingerprint=format_fingerprint(new_kid),
+            )
         )
         key_fps.append(
             KeyFingerprintView(
@@ -830,7 +975,7 @@ def verify_and_build_card(
                 fingerprint=format_fingerprint(validated_payload["active_policy_root"]),
             )
         )
-        for idx, dkid in enumerate(known_delegates, start=1):
+        for idx, dkid in enumerate(withdrawn, start=1):
             key_fps.append(
                 KeyFingerprintView(
                     role=f"Superseded delegate key #{idx}",
@@ -904,68 +1049,58 @@ def verify_and_build_card(
         )
 
     elif resp.kind == "ACTION_APPROVAL":
-        if record_type == "action_intent":
-            if validated_payload["principal_id"] != resp.account_id:
+        if validated_payload["principal_id"] != resp.account_id:
+            raise CardVerificationError(
+                "action_intent principal_id does not match response account_id",
+                reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+        if validated_payload["expires_at"] != resp.expires_at:
+            raise CardVerificationError(
+                "action_intent expires_at does not match response expires_at",
+                reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
+            )
+        if validated_payload["endpoint_binding"] != resp.node_id:
+            raise CardVerificationError(
+                "action_intent endpoint_binding does not match response node_id",
+                reason_code=ReasonCode.PRINCIPAL_MISMATCH,
+            )
+        ac = resp.action_card
+        if ac is not None:
+            if (
+                ac.action_kind.value != validated_payload["action_kind"]
+                or ac.recipient_authority_id != validated_payload["recipient_authority_id"]
+                or ac.term_cid != validated_payload["term_cid"]
+                or ac.expires_at != validated_payload["expires_at"]
+            ):
                 raise CardVerificationError(
-                    "action_intent principal_id does not match response account_id",
-                    reason_code=ReasonCode.PRINCIPAL_MISMATCH,
-                )
-            if validated_payload["expires_at"] != resp.expires_at:
-                raise CardVerificationError(
-                    "action_intent expires_at does not match response expires_at",
+                    "action_card summary does not match canonical action_intent bytes",
                     reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
                 )
-            ac = resp.action_card
-            if ac is not None:
-                if (
-                    ac.action_kind.value != validated_payload["action_kind"]
-                    or ac.recipient_authority_id != validated_payload["recipient_authority_id"]
-                    or ac.term_cid != validated_payload["term_cid"]
-                    or ac.expires_at != validated_payload["expires_at"]
-                ):
-                    raise CardVerificationError(
-                        "action_card summary does not match canonical action_intent bytes",
-                        reason_code=ReasonCode.PAYLOAD_DIGEST_MISMATCH,
-                    )
-            actions_granted = [str(validated_payload["action_kind"])]
-            denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
-            delegate_id = str(validated_payload["delegate_id"])
-            recipient_rules = (str(validated_payload["recipient_authority_id"]),)
-            purpose_rules = (str(validated_payload["purpose"]),)
-            term_cid = validated_payload["term_cid"]
-            amounts.extend(
-                _cross_check_limits(
-                    validated_payload["all_in_asset_limits"],
-                    ac.all_in_asset_limits if ac else None,
-                    "All-in limit",
-                )
+        actions_granted = [str(validated_payload["action_kind"])]
+        denied_rights = sorted(set(DEFAULT_DENIED_RIGHTS_ACTIONS) - set(actions_granted))
+        delegate_id = str(validated_payload["delegate_id"])
+        recipient_rules = (str(validated_payload["recipient_authority_id"]),)
+        purpose_rules = (str(validated_payload["purpose"]),)
+        term_cid = validated_payload["term_cid"]
+        fault = _verify_fault(validated_payload, None if ac is None else ac.disposition)
+        amounts.extend(
+            _cross_check_limits(
+                validated_payload["all_in_asset_limits"],
+                ac.all_in_asset_limits if ac else None,
+                "All-in limit" if fault is None else "Highest cost of this fault (not the expected cost)",
             )
-            signed_record = validate(
-                "spine.owner_approval",
-                {
-                    "schema": "wwaa-poc/spine.owner_approval/1",
-                    "kind": "ACTION_APPROVAL",
-                    "subject_digest": computed_digest,
-                    "account_id": resp.account_id,
-                    "node_id": resp.node_id,
-                    "expires_at": resp.expires_at,
-                },
-            )
-        else:
-            if resp.action_card is not None:
-                raise CardVerificationError(
-                    "digest-only ACTION_APPROVAL cannot carry an unbound action_card summary; "
-                    "supply verified canonical action_intent bytes",
-                    reason_code=ReasonCode.UNTYPED_PROPOSAL,
-                )
-            actions_granted = []
-            key_fps.append(
-                KeyFingerprintView(
-                    role="Action subject digest",
-                    full_digest=validated_payload["subject_digest"],
-                    fingerprint=format_fingerprint(validated_payload["subject_digest"]),
-                )
-            )
+        )
+        signed_record = validate(
+            "spine.owner_approval",
+            {
+                "schema": "wwaa-poc/spine.owner_approval/1",
+                "kind": "ACTION_APPROVAL",
+                "subject_digest": computed_digest,
+                "account_id": resp.account_id,
+                "node_id": resp.node_id,
+                "expires_at": resp.expires_at,
+            },
+        )
 
     expires_epoch_int = parse_index(resp.expires_at)
     clock_unavailable = current_epoch is CLOCK_UNAVAILABLE
@@ -996,7 +1131,7 @@ def verify_and_build_card(
     return VerifiedApprovalCard(
         approval_request_digest=resp.approval_request_digest,
         kind=resp.kind,
-        kind_title=KIND_TITLES[resp.kind],
+        kind_title=KIND_TITLES[resp.kind] if fault is None else "Admit a Fault",
         account_id=resp.account_id,
         owner_petname=owner_petname,
         node_id=resp.node_id,
@@ -1030,6 +1165,9 @@ def verify_and_build_card(
         data_scope=data_scope,
         policy_transition=policy_transition,
         promotion=promotion,
+        fault=fault,
+        new_keyset=new_keyset,
+        new_keys=new_keys,
         non_ascii_warning=non_ascii_warning,
     )
 
@@ -1041,6 +1179,7 @@ __all__ = [
     "KIND_TITLES",
     "AmountView",
     "CardVerificationError",
+    "FaultView",
     "KeyFingerprintView",
     "PolicyTransitionView",
     "PromotionView",

@@ -292,7 +292,9 @@ def test_r12_booking_paid_signal_and_list_holds_omits_unpaid_provider_holds(
     assert set(by_hold_id.keys()) == {"hold-act1-primary", "hold-act1-secondary"}
     for hid, ev in by_hold_id.items():
         assert ev.term_cid == pinned.term_cid
-        assert ev.verification.verified is True
+        # OPEN has no checkpoint to check; the old value claimed a check that never happened.
+        assert ev.verification.verified is False
+        assert ev.verification.checkpoint_seq is None
         assert ev.verification.sender_authority_id == cluster.genesis.ledger_issuer()
         assert ev.payload["term_cid"] == pinned.term_cid
         assert ev.payload["state"] == "OPEN"

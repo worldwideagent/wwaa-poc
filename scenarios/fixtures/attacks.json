@@ -378,19 +378,19 @@
         },
         "hold_principal": {
           "micro": "100000000",
-          "golden_key": "act1.secondary.principal"
+          "golden_key": "attack4.principal"
         },
         "hold_carry": {
           "micro": "78320",
-          "golden_key": "act1.secondary.carry"
+          "golden_key": "attack4.carry"
         },
         "hold_locked": {
           "micro": "100078320",
-          "golden_key": "act1.secondary.locked"
+          "golden_key": "attack4.locked"
         },
         "hold_lien": {
           "micro": "78382",
-          "golden_key": "act1.secondary.lien"
+          "golden_key": "attack4.lien"
         },
         "forfeit": {
           "micro": "100000000",

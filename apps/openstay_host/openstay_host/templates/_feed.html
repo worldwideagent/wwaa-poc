@@ -76,12 +76,12 @@
           </table>
         </div>
       {% endif %}
-      {% if stay.settled_rows %}
+      {% for caption, rows in (("Not fully paid", stay.breach_rows), ("Settled amounts", stay.settled_rows)) if rows %}
         <div class="ledger-scroll">
           <table class="ledger-table ledger-stack">
-            <caption>Settled amounts</caption>
+            <caption>{{ caption }}</caption>
             <tbody>
-              {% for row in stay.settled_rows %}
+              {% for row in rows %}
                 <tr class="ledger-block">
                   <th scope="row"><span class="cell-label">{{ row.label }}</span></th>
                   <td>{{ amount(row.amount) }}</td>
@@ -90,7 +90,7 @@
             </tbody>
           </table>
         </div>
-      {% endif %}
+      {% endfor %}
       {% with items=stay.activity %}{% include "_activity.html" %}{% endwith %}
     </article>
   {% endfor %}

@@ -34,7 +34,7 @@ Spec alignment and PoC departures:
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from wwaa_core.actions import ActionKind
@@ -58,10 +58,12 @@ from wwaa_core.broker.effects import (
     OPTIONAL_PROPOSED_PARAM_KEYS,
     EffectSpec,
     ProposedEffect,
+    admitted_fault_cost,
     effect_spec_for,
     extract_effect_value,
     verify_proposed_effect,
 )
+from wwaa_core.broker.owner_approval import OwnerActionApproval, check_action_approval
 from wwaa_core.canonical import (
     CanonicalError,
     dumps,
@@ -131,6 +133,15 @@ class GateSnapshot:
     - ``policy_epoch`` is the account's monotonic policy counter read from
       ``account_state.policy_state["policy_epoch"]``, used ONLY for policy-epoch
       matching and signed-context ``policy_epoch``.
+
+    An admitted fault (a disposition that names this principal) also reads:
+    - ``owner_approvals``: what the owner has approved for this operation. Each approval is one of
+      one exact intent, and the gate takes the one of the intent that it has just built.
+    - ``owner_refused``: the owner has refused this disposition.
+    - ``owner_decides``: the owner has refused another one on the same hold. The limit
+      then no longer speaks for the owner, however low the cost is.
+    - ``counterparty_expires_at``: the expiry of the other party's signature. The
+      intent ends no later, or the owner could approve something that no longer counts.
     """
 
     account_state: AccountStateSnapshot | None
@@ -160,6 +171,10 @@ class GateSnapshot:
     signing_suite_id: str = CHILD_SIGN_SUITE
     proposed_effect: ProposedEffect | None = None
     ledger_issuer: str = "ledger"
+    owner_approvals: tuple[OwnerActionApproval, ...] = ()
+    owner_refused: bool = False
+    owner_decides: bool = False
+    counterparty_expires_at: int | None = None
 
     def __init__(
         self,
@@ -192,6 +207,10 @@ class GateSnapshot:
         ledger_issuer: str = "ledger",
         *,
         current_epoch: int | None = None,
+        owner_approvals: tuple[OwnerActionApproval, ...] = (),
+        owner_refused: bool = False,
+        owner_decides: bool = False,
+        counterparty_expires_at: int | None = None,
     ) -> None:
         if ledger_epoch is not None and current_epoch is not None and ledger_epoch != current_epoch:
             raise ValueError("ledger_epoch and current_epoch alias disagree")
@@ -229,6 +248,10 @@ class GateSnapshot:
         object.__setattr__(self, "signing_suite_id", signing_suite_id)
         object.__setattr__(self, "proposed_effect", proposed_effect)
         object.__setattr__(self, "ledger_issuer", ledger_issuer)
+        object.__setattr__(self, "owner_approvals", owner_approvals)
+        object.__setattr__(self, "owner_refused", owner_refused)
+        object.__setattr__(self, "owner_decides", owner_decides)
+        object.__setattr__(self, "counterparty_expires_at", counterparty_expires_at)
 
     @property
     def current_epoch(self) -> int:
@@ -245,8 +268,13 @@ class GateEvaluation:
     ``signed_context_bytes``, ``effect_payload_bytes``, ``action_intent``,
     ``authorization``, and ``verified_mandate_chain`` are populated ONLY when
     ``decision is Decision.ALLOW`` (Ruling 14). ``budget_reservation`` is
-    populated ONLY on ``ALLOW`` for value-carrying action kinds.
+    populated ONLY on ``ALLOW`` for value-carrying action kinds, and for an
+    admitted fault that fits into the mandate's limit.
     ``dispatch_envelope`` is always ``None`` (purpose ``DISPATCH`` is retired).
+
+    ``approval_intent`` and ``approval_payload`` are populated ONLY when the owner
+    has to decide: the exact intent that an approval would allow, and the record
+    it would sign. ``owner_approval`` is the approval that an ``ALLOW`` rests on.
     """
 
     decision: Decision
@@ -265,6 +293,9 @@ class GateEvaluation:
     effect_payload: dict[str, Any] | None = None
     effect_payload_bytes: bytes | None = None
     verified_mandate_chain: tuple[SignedMandate, ...] = ()
+    approval_intent: dict[str, Any] | None = None
+    approval_payload: dict[str, Any] | None = None
+    owner_approval: OwnerActionApproval | None = None
 
 
 def protocol_terms_amounts(entry: PinnedTermsEntry) -> tuple[str, int, int]:
@@ -650,6 +681,19 @@ def _evaluate_inner(
         resolved_amount = snapshot.proposed_amount or 0
         resolved_fee = snapshot.proposed_fee_amount or 0
 
+    # Whoever admits a fault of its own is charged with the most that it can cost. The other
+    # party signs the same record and is charged nothing.
+    fault = admitted_fault_cost(
+        effective_proposed.payload_type if effective_proposed is not None else None,
+        validated_effect,
+        effective_mandate["principal_id"] if effective_mandate is not None else None,
+    )
+    needs_owner = False
+    if fault is not None:
+        resolved_asset_id, resolved_amount = fault
+        if snapshot.owner_refused:
+            _append_unique(reasons, ReasonCode.GRANT_RESTRICTED)
+
     # Step 9: budget_and_fees
     budget_key: BudgetKey | None = None
     if effective_mandate is not None:
@@ -682,7 +726,14 @@ def _evaluate_inner(
 
             if resolved_amount < 0 or resolved_fee < 0:
                 _append_unique(reasons, ReasonCode.UNTYPED_PROPOSAL)
-            if resolved_amount > 0:
+            if fault is not None:
+                # More than the limit has left is for the owner to decide. The action cap above
+                # bounds the size of the slice, and no approval of the cost lifts it.
+                asset_limit = asset_caps.get(resolved_asset_id, 0)
+                needs_owner = snapshot.owner_decides or resolved_amount > remaining_for(
+                    snapshot.budget_ledger, budget_key, asset_limit
+                )
+            elif resolved_amount > 0:
                 asset_limit = asset_caps.get(resolved_asset_id)
                 if asset_limit is None:
                     _append_unique(reasons, ReasonCode.BUDGET_EXCEEDED)
@@ -714,6 +765,13 @@ def _evaluate_inner(
     if pinned_entry is not None and pinned_entry.expires_at is not None:
         if snapshot.ledger_epoch >= pinned_entry.expires_at:
             _append_unique(reasons, ReasonCode.MANDATE_EXPIRED)
+
+    if (
+        fault is not None
+        and snapshot.counterparty_expires_at is not None
+        and snapshot.ledger_epoch >= snapshot.counterparty_expires_at
+    ):
+        _append_unique(reasons, ReasonCode.VALIDITY_EXPIRED)
 
     # Step 11: rights (AI training, redistribution, consult-only module citation)
     _check_rights(
@@ -760,6 +818,8 @@ def _evaluate_inner(
         validated_effect=validated_effect,
         effect_bytes=effect_bytes,
         effect_digest=effect_digest,
+        admits_fault=fault is not None,
+        needs_owner=needs_owner,
     )
 
 
@@ -830,6 +890,8 @@ def _finalize_allow(
     validated_effect: dict[str, Any] | None,
     effect_bytes: bytes | None,
     effect_digest: str | None,
+    admits_fault: bool,
+    needs_owner: bool,
 ) -> GateEvaluation:
     nonce = snapshot.request_nonce or _deterministic_nonce(
         operation_id=operation_id,
@@ -844,6 +906,8 @@ def _finalize_allow(
     ]
     if pinned_entry is not None and pinned_entry.expires_at is not None:
         expiry_candidates.append(pinned_entry.expires_at)
+    if admits_fault and snapshot.counterparty_expires_at is not None:
+        expiry_candidates.append(snapshot.counterparty_expires_at)
     effective_expiry = format_index(min(expiry_candidates))
 
     wire_audience = (
@@ -857,7 +921,7 @@ def _finalize_allow(
     )
     all_in_limits = (
         [{"asset_id": resolved_asset_id, "max_amount": format_amount(resolved_amount)}]
-        if (spec.carries_value and resolved_amount > 0)
+        if admits_fault or (spec.carries_value and resolved_amount > 0)
         else []
     )
 
@@ -895,13 +959,41 @@ def _finalize_allow(
     )
     action_intent_digest = action_intent_digest_with_effect(action_intent)
 
+    # An approval that the owner has given is used even if the limit would be enough by now.
+    # Otherwise a retry could change from the one to the other while the action is on its way.
+    approval: OwnerActionApproval | None = None
+    for given in snapshot.owner_approvals if admits_fault else ():
+        assert snapshot.account_state is not None
+        cold_root_key_id = str(snapshot.account_state.keyset["cold_root_key_id"])
+        if not check_action_approval(
+            given,
+            action_intent=action_intent,
+            cold_root_key=snapshot.account_state.keys.get(cold_root_key_id),
+            cold_root_key_id=cold_root_key_id,
+            policy_epoch=parse_index(policy_state["policy_epoch"]),
+            execution_domain_digest=snapshot.execution_domain_digest,
+        ):
+            approval = given
+            break
+    if needs_owner and approval is None:
+        return replace(
+            _finalize_stop(
+                operation_id=operation_id,
+                intent_digest=action_intent_digest,
+                reasons=[ReasonCode.APPROVAL_REQUIRED],
+                effective_term_cid=term_cid,
+            ),
+            approval_intent=action_intent,
+            approval_payload=validated_effect,
+        )
+
     authorization = validate(
         "authorization",
         {
             "schema": "wwaa-poc/authorization/1",
             "action_intent_digest": action_intent_digest,
-            "binding_kind": "MANDATE",
-            "binding_digest": leaf_mandate_digest,
+            "binding_kind": "MANDATE" if approval is None else "APPROVAL",
+            "binding_digest": leaf_mandate_digest if approval is None else approval.digest,
         },
     )
 
@@ -945,9 +1037,11 @@ def _finalize_allow(
     )
     signed_context_bytes = dumps(signed_context)
 
+    # What the owner approved on its own uses nothing of the mandate's limit.
     reservation: BudgetReservation | None = None
-    if spec.carries_value and (
-        resolved_amount > 0 or (spec.action_kind is ActionKind.PAY_HOLD and term_cid is not None)
+    if (admits_fault and approval is None and resolved_amount > 0) or (
+        spec.carries_value
+        and (resolved_amount > 0 or (spec.action_kind is ActionKind.PAY_HOLD and term_cid is not None))
     ):
         if spec.action_kind is ActionKind.PAY_HOLD and term_cid is not None:
             res_id = f"res:pay_hold:{budget_key.budget_authority_id}:{term_cid}"
@@ -994,4 +1088,5 @@ def _finalize_allow(
         effect_payload=validated_effect if spec.sends_outbound else None,
         effect_payload_bytes=effect_bytes if spec.sends_outbound else None,
         verified_mandate_chain=tuple(snapshot.mandate_chain),
+        owner_approval=approval,
     )

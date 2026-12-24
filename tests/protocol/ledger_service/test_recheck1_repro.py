@@ -1249,6 +1249,33 @@ def test_r7_rights_fee_exceeding_hold_refused_at_open_and_bad_policy_refused(
             "holds": {"hold-r7-overfee": None},
         }
 
+        # A fee of zero cannot be recorded as a split. The settle default would fail at the limit,
+        # and the clock would stop for every account.
+        no_fee, _ = _make_terms(
+            ledger.genesis,
+            holds=[{**bad_terms["holds"][0], "hold_id": "hold-r7-nofee"}],
+            rights_dependencies=[{**bad_terms["rights_dependencies"][0], "fee": "0"}],
+            tag="r7-nofee",
+        )
+        refused = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-r7-nofee",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=no_fee,
+                    operation_id="op-r7-nofee",
+                    mandate_digest=m_dig,
+                ),
+                wait_ms=0,
+            ),
+            idempotency_key="idem-r7-nofee",
+        )
+        assert refused.status == "REJECTED"
+        assert refused.reason_codes == [ReasonCode.GRANT_RESTRICTED]
+
 
 def test_r8_early_disposition_touches_only_frozen_slice(
     crypto_rig: SessionCryptoRig,

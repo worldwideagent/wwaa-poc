@@ -392,7 +392,7 @@ def test_guest_act1_through_the_pages() -> None:
         # all-in string leaves the summed-carry digits off the page.
         without_named = quote_page.text.replace(quote.total_to_lock.display, "")
         without_named = without_named.replace(quote.carry_buffer.display, "")
-        assert "0.391598" not in without_named
+        assert "0.402792" not in without_named
         assert "Refundable hold" in quote_page.text
         assert "Carry buffer" in quote_page.text
         assert "http://" not in quote_page.text
@@ -812,7 +812,7 @@ def test_agent_columns_stack_below_480_and_the_adapter_has_no_story() -> None:
     source = Path(sdk_port.__file__).read_text(encoding="utf-8")
     assert "openstay" not in source
     assert "ACT1_" not in source
-    assert "500391598" not in source
+    assert "500402792" not in source
     assert "listing-alex" not in source
 
 

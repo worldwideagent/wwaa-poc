@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "partials/amount.html" import show as amount %}
+{% from "partials/coverage_breach.html" import show as coverage_breach %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Bring my stay from another app</h1>
@@ -206,7 +207,7 @@
     </div>
     {% endif %}
     <div class="nm-kv-row">
-      <dt>Settled</dt>
+      <dt>{% if bundle.carried_holds | selectattr("breached") | list %}Spent{% else %}Settled{% endif %}</dt>
       <dd>{{ amount(bundle.carried_budget.settled_micro) }}</dd>
     </div>
     <div class="nm-kv-row">
@@ -224,7 +225,7 @@
     <dl class="nm-kv">
       <div class="nm-kv-row">
         <dt>Hold ID</dt>
-        <dd class="nm-mono">{{ hold.hold_id }} ({{ hold.state }})</dd>
+        <dd class="nm-mono">{{ hold.hold_id }} ({{ "Coverage breach" if hold.breached else hold.state }})</dd>
       </div>
       <div class="nm-kv-row">
         <dt>Pinned term_cid</dt>
@@ -251,6 +252,7 @@
       </div>
       {% endif %}
     </dl>
+    {% if hold.breached %}{{ coverage_breach([hold]) }}{% endif %}
   {% endfor %}
 </section>
 {% endif %}

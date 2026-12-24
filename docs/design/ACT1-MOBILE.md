@@ -1,5 +1,7 @@
 # Act 1 on a phone-sized screen
 
+> **Note on amounts (23 December 2026).** This record shows the amounts of its day. Since this date the damage hold is also funded through its 24-hour claim window (ruling 20), so its carry and lien, and every total that contains them, are slightly higher. `tests/fixtures/contract/golden_numbers.json` holds the current figures.
+
 On 19 December 2026, the browser check used Chromium 159.0.8154.6 with a 375 × 812 CSS pixel
 viewport, mobile layout, touch enabled and a device scale factor of 1. This was an emulated
 viewport on a Mac. It does not cover a physical phone, Safari or assistive technology.

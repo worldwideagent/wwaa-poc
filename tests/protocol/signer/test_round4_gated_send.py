@@ -81,6 +81,7 @@ def _make_terms(price: int = 400_000_000, hold2: int = 100_000_000) -> dict[str,
             "amount": str(hold2),
             "release_rule_digest": "s512:" + ("45" * 64),
             "max_hold_epochs": "168",
+            "claim_window_epochs": "24",
         },
     ]
     return validate("terms", terms)
@@ -131,7 +132,7 @@ def _evaluate_pay_hold(
     mandate: SignedMandate | None = None,
     ledger_issuer: str = LEDGER_ISSUER,
     operation_id: str = "op-r4-pay-hold-1",
-    carry_amount: int = 391_598,
+    carry_amount: int = 402_792,
 ) -> Any:
     """Run real ``wwaa_core.broker.evaluate`` for PAY_HOLD returning ALLOW."""
     validated_terms = _make_terms() if terms is None else terms
@@ -873,6 +874,29 @@ def test_round4_standby_runtime_pin_on_rebind(
         assert st_after["policy_epoch"] == 3
         assert st_after["pinned_ledger_issuer"] == LEDGER_ISSUER
         assert stat.S_IMODE(os.stat(keys_dir / "state.json").st_mode) == 0o600
+
+        # 5. The owner moves the account on to ANOTHER client. This node cannot use that to activate a key
+        # that it had prepared itself. It can only enter the epoch, in which its key is no longer enrolled.
+        assert client.prepare_rotation(account_id=OWNER_A).ok
+        reb_next, sig_next, ack_next = _signed_rebind(
+            signing_owner=OWNER_A,
+            signing_key_id=cold_device.cold_root_a_key_id,
+            new_delegate_key_id=other_del_kid,
+            expected_epoch="3",
+            new_epoch="4",
+            approval_code="CODE-REB-NEXT",
+        )
+        for own_key, expected in ((True, ReasonCode.KEY_NOT_IN_KEYSET), (False, None)):
+            res_next = client.apply_policy_update(
+                account_id=OWNER_A,
+                m=ack_next,
+                policy_update=reb_next,
+                cold_root_signature=sig_next,
+                activate_pending_key=own_key,
+            )
+            assert res_next.code is expected
+            assert client.get_public("delegate", account_id=OWNER_A).key_id == del_pub.key_id
+        assert _state()["policy_epoch"] == 4
         assert verify_audit_log(audit_log)
     finally:
         stop_process(proc)

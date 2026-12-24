@@ -157,7 +157,7 @@ def test_ruling_19_recheck_gated_send_compares_ledger_rule_audience_to_ledger_is
         term_cid: PinnedTermsEntry(
             terms=terms,
             expires_at=200,
-            carry_amount=391_598,
+            carry_amount=402_792,
             payee_account_id="acct-provider",
         )
     }

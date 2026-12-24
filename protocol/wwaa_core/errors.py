@@ -16,7 +16,7 @@ from enum import Enum
 
 
 class Decision(Enum):
-    """Three-way result. Anything but ALLOW stops the operation (spec RGT-012, p.110)."""
+    """Three-way result. Anything but ALLOW stops the operation (RGT-012, v5.6.2 folio 125)."""
 
     ALLOW = "ALLOW"
     DENY = "DENY"

@@ -160,7 +160,7 @@ def test_acceptance_and_hold_figures_have_verbatim_event_provenance(client_facto
     parser = AmountParser()
     parser.feed(response.text)
     assert [(element["amount"], element["pointer"]) for element in parser.amounts] == [
-        ("500.391598 KNC", "/events/2/payload/max_total_display"),
+        ("500.402792 KNC", "/events/2/payload/max_total_display"),
         ("400.000000 KNC", "/events/3/payload/principal_amount_display"),
         ("400.313278 KNC", "/events/3/payload/locked_amount_display"),
     ]
@@ -186,8 +186,8 @@ def test_release_figures_have_verbatim_event_provenance(client_factory: ClientFa
     port._poll_once()
     response = client.get("/earnings")
     assert response.status_code == 200
-    assert "100.033558 KNC" in response.text
-    assert "400.179054 KNC" in response.text
+    assert "100.044747 KNC" in response.text
+    assert "400.179059 KNC" in response.text
     assert "Bond lien released" in response.text
     assert "Carry returned to guest" in response.text
     assert "Carry rebate" not in response.text

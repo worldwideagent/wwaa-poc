@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from hypothesis import settings
 
-settings.register_profile("money", database=None)
+# No per-example time limit: on a busy machine it fails correct arithmetic.
+settings.register_profile("money", database=None, deadline=None)
 settings.load_profile("money")
 
 

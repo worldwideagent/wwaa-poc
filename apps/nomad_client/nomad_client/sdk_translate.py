@@ -24,6 +24,7 @@ from wwaa_app_sdk import (
 from wwaa_app_sdk import ApprovalHandoff as SdkApprovalHandoff
 
 from nomad_client.port import (
+    COVERAGE_BREACH,
     AmountView,
     ApprovalHandoff,
     BalanceView,
@@ -34,8 +35,10 @@ from nomad_client.port import (
     EventItem,
     HoldView,
     MandateView,
+    NamedAmount,
     NodeMeta,
     OfferView,
+    OpenClaimView,
     OperationView,
     PrincipalState,
     SealedDeliveryRef,
@@ -47,6 +50,14 @@ PRINCIPAL_ROUTE = "GET /agent/v1/principal"
 BALANCES_ROUTE = "GET /agent/v1/balances"
 HOLDS_ROUTE = "GET /agent/v1/holds"
 EVENTS_ROUTE = "GET /agent/v1/events"
+HOLD_FIGURE_LABELS = {
+    "payee_amount": "Paid to host",
+    "returned": "Paid back to guest",
+    "rebate": "Unused carry paid back to guest",
+    "demurrage": "Demurrage to commons",
+    "breach_open": "Still owed",
+    "breach_secured": "Of that, secured",
+}
 
 
 def terms_route(term_cid: str) -> str:
@@ -61,6 +72,15 @@ def terms_route(term_cid: str) -> str:
 def amount_view(amount: str, display: str, route: str, pointer: str) -> AmountView:
     """Carry an opaque integer and its node-written display with provenance."""
     return AmountView(amount=amount, display=display, node_route=route, node_pointer=pointer)
+
+
+def event_amount(event: AgentEvent, index: int, field: str) -> AmountView | None:
+    """Read one event display twin and preserve its exact response pointer."""
+    amount = event.payload.get(field)
+    display = event.payload.get(f"{field}_display")
+    if not isinstance(amount, str) or not isinstance(display, str):
+        return None
+    return amount_view(amount, display, EVENTS_ROUTE, f"/events/{index}/payload/{field}_display")
 
 
 def approval_view(value: SdkApprovalHandoff | None) -> ApprovalHandoff | None:
@@ -236,7 +256,7 @@ def hold_view(
             f"/holds/{index}/live_amount_display",
         ),
         undisputed_micro=None
-        if value.frozen_slices
+        if value.frozen_slices or value.state == COVERAGE_BREACH
         else amount_view(
             value.principal_amount,
             value.principal_amount_display,
@@ -256,6 +276,24 @@ def hold_view(
         lien_micro=None,
         state=value.state,
         max_hold_epochs=int(value.max_hold_epochs),
+        open_claims=[
+            OpenClaimView(
+                owed_to=claim.account_ref.removeprefix("spendable:"),
+                amount_micro=amount_view(
+                    claim.amount,
+                    claim.amount_display,
+                    HOLDS_ROUTE,
+                    f"/holds/{index}/open_claims/{number}/amount_display",
+                ),
+                secured_micro=amount_view(
+                    claim.secured_amount,
+                    claim.secured_amount_display,
+                    HOLDS_ROUTE,
+                    f"/holds/{index}/open_claims/{number}/secured_amount_display",
+                ),
+            )
+            for number, claim in enumerate(value.open_claims)
+        ],
     )
 
 
@@ -303,7 +341,27 @@ def operation_view(value: OperationResponse, *, index: int = 0) -> OperationView
     )
 
 
-def event_view(value: AgentEvent) -> EventItem:
+def is_breach(event: AgentEvent) -> bool:
+    """Whether the event reports a hold that closed with less than it owed."""
+    return event.kind == "hold.updated" and event.payload.get("state") == COVERAGE_BREACH
+
+
+def _hold_ending(event: AgentEvent) -> tuple[str, tuple[str, ...]] | None:
+    """Name a hold that did not simply settle or go back, and the figures that tell the rest."""
+    if event.kind != "hold.updated":
+        return None
+    if is_breach(event):
+        return (
+            "Coverage breach: the hold closed with less than it owed.",
+            ("payee_amount", "returned", "breach_open", "breach_secured"),
+        )
+    other = {"RELEASED": "payee_amount", "SETTLED": "returned"}.get(str(event.payload.get("state")), "")
+    if event.payload.get(other) not in (None, "0"):
+        return "The hold was divided between host and guest.", ("payee_amount", "returned")
+    return None
+
+
+def event_view(value: AgentEvent, index: int = 0) -> EventItem:
     """Copy feed metadata and expose only event payload text as untrusted text."""
     app_terms = value.payload.get("app_terms")
     counterparty_text = None
@@ -312,6 +370,7 @@ def event_view(value: AgentEvent) -> EventItem:
         if isinstance(body, dict) and isinstance(body.get("title"), str):
             counterparty_text = body["title"]
     stage = value.payload.get("stage")
+    summary, fields = _hold_ending(value) or (stage if isinstance(stage, str) else value.kind, ())
     return EventItem(
         seq=int(value.seq),
         event_id=value.event_id,
@@ -320,8 +379,13 @@ def event_view(value: AgentEvent) -> EventItem:
         episode_id=value.episode_id,
         verification="VERIFIED" if value.verification.verified else "UNVERIFIED",
         recorded_at=None,
-        summary=stage if isinstance(stage, str) else value.kind,
+        summary=summary,
         counterparty_text=counterparty_text,
+        amounts=[
+            NamedAmount(label=HOLD_FIGURE_LABELS[field], amount_micro=amount)
+            for field in fields
+            if (amount := event_amount(value, index, field)) is not None
+        ],
     )
 
 

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_breach.html" import breach_badge %}
 {% block title %}T-accounts{% endblock %}
 {% block content %}
 <div class="page-heading"><p class="eyebrow">Ledger</p><h1>T-accounts</h1><p>Integer micro-units accumulated only from the journal rows on this page.</p></div>
@@ -13,6 +14,6 @@
     <td data-label="Balance (credit − debit)" class="number">{{ money(row.balance, row.exponent) }}</td>
   </tr>{% else %}<tr><td colspan="5">No postings in these journal rows.</td></tr>{% endfor %}</tbody>
 </table></div>
-<section class="card"><h2>Journal rows included</h2><ul class="compact">{% for entry in page.entries %}<li><a href="/ledger/journal?after_seq={{ entry.seq }}">{{ entry.seq }} · {{ entry.transaction.tx_id }} · {{ entry.transaction.op }}</a></li>{% else %}<li>No journal rows.</li>{% endfor %}</ul></section>
+<section class="card"><h2>Journal rows included</h2><ul class="compact">{% for entry in page.entries %}<li><a href="/ledger/journal?after_seq={{ entry.seq }}">{{ entry.seq }} · {{ entry.transaction.tx_id }} · {{ entry.transaction.op }}</a>{% if entry.transaction.tx_id in breaches %} {{ breach_badge(breaches[entry.transaction.tx_id]) }}{% endif %}</li>{% else %}<li>No journal rows.</li>{% endfor %}</ul></section>
 {% if page.has_more %}<a class="button secondary" href="/ledger/accounts?after_seq={{ page.next_after_seq }}">Next journal rows</a>{% endif %}
 {% endblock %}

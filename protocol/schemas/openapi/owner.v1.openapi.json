@@ -15,6 +15,19 @@
             "title": "All In Asset Limits",
             "type": "array"
           },
+          "disposition": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The dispute.disposition whose digest the intent binds, when the action admits a fault. The console checks it against the intent and shows the owner the fault and its highest cost.",
+            "title": "Disposition"
+          },
           "expires_at": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Expires At",
@@ -268,8 +281,15 @@
       },
       "ApprovalRequestsListResponse": {
         "additionalProperties": false,
-        "description": "List of approval request summaries for the owner console inbox.",
+        "description": "List of approval request summaries for the owner console inbox.\n\n``open_amounts`` comes from the node's own store, oldest first. It needs no\nledger, and no clock ends an entry: only a final answer does.",
         "properties": {
+          "open_amounts": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAmountSummary"
+            },
+            "title": "Open Amounts",
+            "type": "array"
+          },
           "requests": {
             "items": {
               "$ref": "#/components/schemas/ApprovalRequestSummary"
@@ -414,6 +434,68 @@
           "expires_at"
         ],
         "title": "MandateApprovalCard",
+        "type": "object"
+      },
+      "OpenAmountSummary": {
+        "additionalProperties": false,
+        "description": "One amount that an operation of this node may still cost its owner.",
+        "properties": {
+          "account_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Account Id",
+            "type": "string"
+          },
+          "action_kind": {
+            "$ref": "#/components/schemas/ActionKind"
+          },
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "approved_by_owner": {
+            "description": "True for an amount the owner approved on its own. It uses nothing of a mandate's limit.",
+            "title": "Approved By Owner",
+            "type": "boolean"
+          },
+          "asset_id": {
+            "pattern": "^[a-z0-9][a-z0-9:_-]{0,63}$",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "exponent": {
+            "maximum": 18.0,
+            "minimum": 0.0,
+            "title": "Exponent",
+            "type": "integer"
+          },
+          "operation_id": {
+            "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "since_epoch": {
+            "description": "The ledger epoch at which the node set the amount aside.",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Since Epoch",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/Stage"
+          }
+        },
+        "required": [
+          "account_id",
+          "operation_id",
+          "action_kind",
+          "stage",
+          "asset_id",
+          "exponent",
+          "amount",
+          "since_epoch",
+          "approved_by_owner"
+        ],
+        "title": "OpenAmountSummary",
         "type": "object"
       },
       "OwnerApprovalAck": {
@@ -590,6 +672,19 @@
               }
             ],
             "title": "Keyset Commitment"
+          },
+          "new_delegate_key": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "EPOCH_BUMP: the public key record that takes the place of every working key. The update holds only the commitment of the new keyset. The console derives that keyset from the ledger's present one and this key, and refuses the card if the commitment differs.",
+            "title": "New Delegate Key"
           },
           "new_delegate_key_id": {
             "anyOf": [
@@ -904,6 +999,22 @@
         ],
         "title": "ServiceProblemDetail",
         "type": "object"
+      },
+      "Stage": {
+        "description": "Operation lifecycle stage. One spelling each (plan frozen names, C1 \u00a79).",
+        "enum": [
+          "DRAFT",
+          "ELIGIBLE",
+          "RESERVED",
+          "DISPATCHED",
+          "UNKNOWN",
+          "CONFIRMED",
+          "SETTLED",
+          "DENIED",
+          "EXPIRED"
+        ],
+        "title": "Stage",
+        "type": "string"
       }
     }
   },
@@ -1166,6 +1277,65 @@
           }
         },
         "summary": "Submit Owner Approval"
+      }
+    },
+    "/owner/v1/key-changes": {
+      "post": {
+        "description": "Prepare a new working key and return the EPOCH_BUMP request for it. Nothing changes until the owner's cold root has signed. While one is open, the same request is returned.",
+        "operationId": "request_key_change",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequestSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "501": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProblemDetail"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Request Key Change"
       }
     }
   },

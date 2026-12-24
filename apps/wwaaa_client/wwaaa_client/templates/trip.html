@@ -24,6 +24,10 @@
           <p>Locked <span data-wwaa-amount="{{ hold.locked.display }}" data-wwaa-node-route="{{ hold.locked.route }}" data-wwaa-node-pointer="{{ hold.locked.pointer }}">{{ hold.locked.display }}</span></p>
         {% endif %}
         <p class="state-chip" data-state="{{ hold.state }}"><span class="mark" aria-hidden="true">{{ state_mark(hold.state) }}</span> {{ hold.state }}</p>
+        {% for claim in hold.open_claims %}
+          <p>Still owed to {{ claim.account }} <span data-wwaa-amount="{{ claim.amount.display }}" data-wwaa-node-route="{{ claim.amount.route }}" data-wwaa-node-pointer="{{ claim.amount.pointer }}">{{ claim.amount.display }}</span></p>
+          <p>Secured part of it <span data-wwaa-amount="{{ claim.secured.display }}" data-wwaa-node-route="{{ claim.secured.route }}" data-wwaa-node-pointer="{{ claim.secured.pointer }}">{{ claim.secured.display }}</span></p>
+        {% endfor %}
       </div>
     {% endfor %}
     <a class="btn secondary touch" href="/wallet">Wallet</a>
@@ -49,6 +53,9 @@
       {%- if row.tail -%}
       <span>{{ row.tail }}</span>
       {%- endif -%}
+      {%- for figure in row.more -%}
+      <span>{{ figure.label }} <span data-wwaa-amount="{{ figure.display }}" data-wwaa-node-route="{{ figure.route }}" data-wwaa-node-pointer="{{ figure.pointer }}">{{ figure.display }}</span></span>
+      {%- endfor -%}
     </li>
   {% endfor %}
 </ol>

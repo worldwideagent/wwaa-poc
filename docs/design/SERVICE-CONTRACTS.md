@@ -38,6 +38,7 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 | `GET` | `/owner/v1/approval-requests` | `mesh:7000` | `owner-console` | Query: optional `status` (`PENDING\|APPROVED\|DENIED\|EXPIRED`) | `ApprovalRequestsListResponse` (`requests[]` of `ApprovalRequestSummary`: digest, kind, `account_id`, `status`) | M1 |
 | `GET` | `/owner/v1/approval-requests/{approval_request_digest}` | `mesh:7000` | `owner-console` | — | `ApprovalRequestCardResponse` (`canonical_payload_b64`, `canonical_payload_digest`, typed `mandate_card` / `promotion_card` / `policy_card` / `action_card`, separated `untrusted_app_label`) | M1 |
 | `POST` | `/owner/v1/approvals` | `mesh:7000` | `owner-console` | Header `Idempotency-Key`; `OwnerApprovalSubmission` (`outcome`, validated `signed_record` + `signature.block` when `APPROVED`) | `OwnerApprovalAck` (`accepted`, `status`, `verified_cold_root_key_id`, `reason_codes`) | M1 |
+| `POST` | `/owner/v1/key-changes` | `mesh:7000` | `owner-console` | — | `ApprovalRequestSummary` of an `EPOCH_BUMP` request. The node's signer stages a new working key; nothing is in force before the owner's cold key has signed. An open request is returned again | M4 |
 
 ---
 
@@ -93,9 +94,9 @@ Every POST body is parsed with `wwaa_core.canonical.loads_strict` and validated 
 |---|---|---|---|---|---|---|
 | `GET` | `/healthz` | `mesh:7200` | Compose probe, mesh services | — | `SequencerHealthResponse` (`current_epoch`, `latest_checkpoint_seq`, `validator_set_digest`, `threshold`) | M1 |
 | `POST` | `/ledger/v1/ops` | `mesh:7200` | Agent nodes, `watchtower` | Header `Idempotency-Key`; `LedgerOpRequest` (`operation_id`, `wwap.envelope`, optional `evidence: list[LedgerEvidenceItem]`, `await_finality`, `wait_ms`) | `LedgerOpResponse` (`status: ACCEPTED\|FINAL\|REJECTED`, `reason_codes`, `tx_id`, `vouch.receipt`, `checkpoint_seq`, `inclusion_proof`, `replayed`) | M1 |
-| `POST` | `/ledger/v1/policy-updates` | `mesh:7200` | `owner-console` | Header `Idempotency-Key`; `PolicyUpdateRequest` (`auth.policy_update` or `client.rebind`, `signature.block`, optional `new_keyset` & `new_keys`) | `PolicyUpdateResponse` (`status`, `policy_state`, `unresolved_effects_digest`, `checkpoint_seq`; CAS mismatch -> HTTP 409 `POLICY_EPOCH_CAS_CONFLICT`) | M3 (rebind), M4 (epoch bump) |
+| `POST` | `/ledger/v1/policy-updates` | `mesh:7200` | `owner-console` | Header `Idempotency-Key`; `PolicyUpdateRequest` (`auth.policy_update` with its `new_keyset` & `new_keys`, or `client.rebind` without them, `signature.block`) | `PolicyUpdateResponse` (`status`, `policy_state`, `unresolved_effects_digest`, `checkpoint_seq`; CAS mismatch -> HTTP 409 `POLICY_EPOCH_CAS_CONFLICT`) | M3 (rebind), M4 (epoch bump) |
 | `GET` | `/wwap/v1/operations/{operation_id}` | `mesh:7200` | Agent nodes | — | `LedgerOperationStatusResponse` (`status`, `stage`, `receipt`, `checkpoint_seq`, `inclusion_proof`) | M1 |
-| `GET` | `/ledger/v1/status/{account_id}` | `mesh:7200` | Agent nodes, `owner-console` | — | `AccountStatusResponse` (`account.policy_state`, `keyset`, `keys`, `delegate_bindings`, `active_writer_fence`, `observed_epoch`, `max_status_age`, `checkpoint_seq`, `checkpoint_digest`, `execution_domain_digest`, `validator_set_digest`; `.to_account_state_snapshot()` & `.to_policy_watermark()`) | M1 |
+| `GET` | `/ledger/v1/status/{account_id}` | `mesh:7200` | Agent nodes, `owner-console` | — | `AccountStatusResponse` (`account.policy_state`, `keyset`, `keys`, `delegate_bindings`, `active_writer_fence`, `active_update` (the signed update that set the present epoch), `observed_epoch`, `max_status_age`, `checkpoint_seq`, `checkpoint_digest`, `execution_domain_digest`, `validator_set_digest`; `.to_account_state_snapshot()` & `.to_policy_watermark()`) | M1 |
 | `GET` | `/ledger/v1/checkpoints/latest` | `mesh:7200` | Agent nodes, `inspector`, `watchtower` | — | `FinalizedCheckpointView` (matches `FinalizedCheckpoint.to_dict()`; `.to_finalized_checkpoint()`) | M1 |
 | `GET` | `/ledger/v1/checkpoints/{seq}` | `mesh:7200` | Agent nodes, `inspector`, `watchtower` | — | `FinalizedCheckpointView` | M1 |
 | `GET` | `/ledger/v1/proofs/{leaf_digest}` | `mesh:7200` | Agent nodes, `inspector` | — | `InclusionProofResponse` (`checkpoint_seq`, `history_root`, `MerkleProofView`) | M1 |
@@ -180,7 +181,7 @@ All round 5 contract updates are strictly **additive** (no existing route, reque
 
 ### 10a. Node-Supplied Display Amount Twins (`api_contract.py`, Ruling 17)
 
-- **Format:** Every response model carrying a micro-unit amount `<f>` now carries a required sibling `<f>_display: DisplayAmountStr` matching `^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$`: the exact non-negative decimal value with all six decimal places, a single ASCII space, and the asset's display label from the registry (`KNC` for `knc:fixture:wwaa-poc`), with no rounding and no thousands separator (for example `500.391598 KNC` and `0.000000 KNC`).
+- **Format:** Every response model carrying a micro-unit amount `<f>` now carries a required sibling `<f>_display: DisplayAmountStr` matching `^(0|[1-9][0-9]{0,19})\.[0-9]{6} [A-Z][A-Z0-9]{1,15}$`: the exact non-negative decimal value with all six decimal places, a single ASCII space, and the asset's display label from the registry (`KNC` for `knc:fixture:wwaa-poc`), with no rounding and no thousands separator (for example `500.402792 KNC` and `0.000000 KNC`).
 - **Authoritative protocol formatter:** Contract models validate the wire shape only and do not format amounts. Real protocol services must produce every `<f>_display` value with `wwaa_core.canonical.format_display(amount: int, asset_id: str) -> str` (change request filed to package `0B` because `wwaa_core.canonical` currently exports `format_amount` only).
 - **Request models stay untouched:** `ProtocolTermsInput`, `TermsFeeLine`, `TermsHoldLine`, `TermsRightsDependency`, `AssetLimitView`, and `ActionLimitView` remain input-only models without `_display` fields so applications never format amounts. Dedicated response view models (`PinnedProtocolTermsView`, `TermsFeeLineView`, `TermsHoldLineView`, `TermsRightsDependencyView`, `MandateAssetLimitView`, `MandateActionLimitView`) carry the required `_display` twins on responses.
 - **Complete list of added `<f>_display` fields (25 fields across 12 response models):**
@@ -320,9 +321,11 @@ Both additions are strictly **additive**. The real engines are proved by NODE, n
 
 ### 15b. Reconcile and the first OPEN hold
 
-`operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED.
+`operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED. The outcome of an operation, its history row and this event are saved together, once. If a poll has settled a payment before its confirmation is saved, the operation remains `SETTLED` and no `CONFIRMED` follows `receipt.final`; reconcile then adds the ledger's receipt and the spending record without an event, except to a payment that the node took over from another one.
 
-`hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN.
+`hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN. Its verification has `verified: false` and `checkpoint_seq: null`: the ledger does not name a checkpoint for the opening, and the event cannot wait for one.
+
+`policy.epoch_changed` does not wait for a checkpoint either. Its verification has `verified: true` and names a checkpoint only if the node has checked the signatures of a checkpoint at or above the one that the ledger names for the change, and later than the one at which it still saw the account without the change. Otherwise it has `verified: false` and `checkpoint_seq: null`.
 
 No new field is added for `reconciled` or for `OPEN`: both already fit the existing payload and `HoldStateName`.
 
@@ -335,3 +338,55 @@ The addition is strictly **additive**. The ledger journal computes the figure; t
 ### 16a. Bond lien released on the hold read
 
 `LedgerHoldResponse` (`GET /ledger/v1/holds/{hold_id}`) gains optional `bond_lien_released` (`AmountStr | None`, default null). It is the amount of the payee's bond lien released when this hold reached a terminal state (`HOLD_SETTLE`, `HOLD_RELEASE` or the time-limit default), as the ledger journal computed it (`wwaa_ledger` `HoldResult.bond_release`). It is null while the hold is open or when the hold carried no lien. A payload that omits the field still validates. The model stays strict (`extra=forbid`).
+
+### 16b. Open claims on the hold read
+
+The same response gains `open_claims`, a list of `{account_ref, amount}` with an empty default. It holds what each party is still owed when a hold closed with less than it owed (ruling 20 as amended): the unpaid part of its award and, when the disposition named a fault of the payee, the part of the payer's restitution that the lien could not pay. The journal computes it and stores it on the hold row. No operation pays such a claim.
+
+### 16c. A coverage breach is a state of its own
+
+`LedgerHoldStateName` and `HoldStateName` gain `COVERAGE_BREACH`. A hold that closed with less than it owed has this state, whatever operation closed it (ruling 20 as amended). It is final, and it is neither settled nor returned.
+
+- `LedgerOpenClaim` gains `secured_amount`, the part of the claim that a lien or bond still secures. It is `0` in this ledger.
+- `HoldEntry` gains `open_claims`: `account_ref`, `amount` and `secured_amount`, each amount with its display twin. The list is empty for every other state.
+- `HoldUpdatedPayload` gains optional `breach_open` and `breach_secured` with display twins, for this state only. Both parties' nodes emit the event.
+- The payment operation keeps its stage, its `exposure` becomes empty and no `receipt.final` follows.
+
+A new value in an existing list of states is not strictly additive: an application must not treat an unknown final state as settled.
+
+### 16d. The figures of a closed hold are the ledger's postings
+
+`hold.updated` for a closed hold waits until the ledger's journal accounts for the whole locked amount and the node has checked the signatures of a checkpoint whose sequence covers all those journal rows. The event names that checked sequence. Until then the stored hold, budget and payment keep their prior state, and a later poll tries again. A `RELEASED` hold that was divided by a disposition or refunded after a breach also carries `payee_amount` and, when the ledger names it, `bond_lien_released`. A plain release carries neither, as before. `rebate` is only the unused carry that a settlement gave back; if a `SETTLED` hold had returned money before, `returned` names it. `payee_amount` is what the payee's own account got. A recipient of a rights fee is not named. A payout that is not in a checkpoint yet is not reported.
+
+`JournalEntryView` gains optional `payer_amount` (`AmountStr | None`, default null). It is what the payer of a hold got from this transaction as its payer. A share of the rights fee that the same account earned is not in it; the postings do not say which credit is which. It is null for a transaction that pays nothing out of a hold. A node needs it to name the cost of a purchase and reports no figures without it. The model stays strict, so an older reader refuses the page with an error that names the field. A newer node writes a warning if an older ledger does not send it. Update the ledger, the nodes and the inspector together.
+
+`receipt.final` follows the closing events once the node has verified the signatures of a checkpoint that covers the journal rows of every hold in the payment. Until then the payment keeps its stage, and every poll tries again.
+
+### 16e. A proposal can name the payee's fault
+
+`DraftProposedParams` gains optional `fault_authority_id`. It is valid only in a `DISPUTE_SUBMIT` draft that proposes or accepts a disposition (`in_reply_to` is set), and only with the payee of the hold as its value. Both drafts must name it, and the payee's draft must also name the proposal in `disposition_digest`. The payee's application gets an `episode.captured` event with `envelope_type` `dispute.disposition`. For a disposition the event also carries `disposition_digest`, `term_cid`, `hold_id`, `held_amount`, `fault_authority_id` and `max_fault_cost`. The application should show them to its user before it accepts. No code emits `notice.dispute`, and the three reference applications do not offer the field. `returned` in `hold.updated` contains what the lien restored.
+
+The owner is asked when the fault can cost more than the mandate's limit has left (ruling 20):
+
+- The draft answers `INDETERMINATE` with `sub_state` `NEEDS_APPROVAL`, reason `APPROVAL_REQUIRED` and an `approval` handoff, as other approvals do. Nothing is signed and nothing is reserved. While the question is open, other drafts that need the owner for a fault on the same hold get the same question.
+- After `approval.resolved` the application sends the same draft again, with the same `proposal_id` and a new idempotency key. Another draft needs its own approval. A changed proposal does too. After a new policy epoch an approval that was not used is void, although the handoff still says `APPROVED`: the application then sends a new draft with a new `proposal_id`.
+- The border refuses a proposal whose `max_fault_cost` is not the amount that the node works out itself, with `BUDGET_EXCEEDED`. The application hears nothing of it.
+- A refused proposal answers `DENY` with `GRANT_RESTRICTED`. An expired signature of the payer answers `VALIDITY_EXPIRED`.
+- `ActionApprovalCard` gains optional `disposition`, the record that the intent binds. The console shows the fault only from a record whose digest, party, terms and amount agree with the signed intent, and refuses the card otherwise. It no longer accepts an `ACTION_APPROVAL` that shows only the digest of an intent.
+- `LedgerOpResponse` and `LedgerOperationStatusResponse` gain optional `fault_cost`. `LedgerHoldResponse` gains optional `reference_amount`, `limit_epoch` and `funded_epoch`, from which a node works out the highest cost.
+- `GET /owner/v1/approval-requests` also returns `open_amounts`: what the node has set aside for operations without a final result, oldest first, with `account_id`, `operation_id`, `action_kind`, `stage`, amount, `since_epoch` and `approved_by_owner`. The console shows them in the owner's inbox, also when it cannot reach the ledger. It then asks the nodes that the genesis file names for that owner, and the standby nodes. Nothing signed covers the list, and the page says so. The page gives the age in hours of the ledger's clock while the ledger answers. No service knows a calendar date for an epoch.
+- The signer's request for a WWAP envelope gains optional `owner_approval` and `owner_approval_signature`. They come together, and only with an authorization of kind `APPROVAL`.
+
+---
+
+## 17. Status and redelivery are separate requests
+
+`POST /agent/v1/operations/{operation_id}/reconcile` only asks the effect owner what happened. It sends no stored message, for any action kind. The result stays `UNKNOWN` when there is no clear answer.
+
+`POST /agent/v1/operations/{operation_id}/redeliver` is new. The body is `RedeliverRequest`: `intent_digest` (the `action_intent_digest` of the operation) and `confirm_execute: true`. The node looks up the outcome first. It sends the stored signed bytes once, under the same operation ID, only if the operation is still `UNKNOWN` and its authority is still current. This can be the first execution. A refusal sends nothing.
+
+Sending the same draft again sends nothing either. If the first request ended before its answer was stored, the repeated one returns `UNKNOWN`, and `redeliver` decides. An answer that the node cannot read counts as no answer.
+
+One case has no `redeliver`, because no key of the node signs it: the settlement of a hold by a co-signed observation. The node stores it with its evidence before it sends it. If it stops in between, its next status poll asks the ledger, and sends the same bytes again only if the ledger does not know the operation.
+
+The OpenAPI document names its specification edition in `info.x-specification-edition`.

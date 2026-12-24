@@ -106,9 +106,14 @@ _PAYLOAD_AMOUNT_KEYS = (
     "rebate",
     "returned",
     "bond_lien_released",
+    "breach_open",
+    "breach_secured",
     "payer_net_cost",
     "max_total",
 )
+
+# No money is locked in these states. COVERAGE_BREACH is final too, but it is no successful end.
+_CLOSED_HOLD_STATES = frozenset({"SETTLED", "RELEASED", "COVERAGE_BREACH"})
 
 # Genesis ledger issuer (deploy/seed/seed.v1.json). Ledger-originated hold and
 # receipt events use this sender, matching status.py.
@@ -1260,6 +1265,9 @@ class StubNode:
         if op == "reconcile_operation":
             return self._handle_reconcile(params["operation_id"], raw_path, json_hdr)
 
+        if op == "redeliver_operation":
+            return self._handle_redeliver(params["operation_id"], body, raw_path, json_hdr)
+
         if op == "get_approval":
             found = self._approvals.get(params["approval_request_digest"])
             if found is None:
@@ -1626,6 +1634,7 @@ class StubNode:
                 "state": "OPEN",
                 "max_hold_epochs": "168",
                 "frozen_slices": [],
+                "open_claims": [],
             },
             {
                 "hold_id": ACT1_HOLD_SECONDARY_ID,
@@ -1643,6 +1652,7 @@ class StubNode:
                 "state": "OPEN",
                 "max_hold_epochs": "168",
                 "frozen_slices": [],
+                "open_claims": [],
             },
         ]
 
@@ -1976,19 +1986,33 @@ class StubNode:
             return
         self._holds = self._open_act1_holds_list(term_cid)
 
-    def _mark_hold(self, hold_id: str, state: str) -> None:
+    def _mark_hold(self, hold_id: str, state: str, open_claims: dict[str, str] | None = None) -> None:
+        """Set the state of one hold row. ``open_claims`` maps each unpaid account to its amount."""
         for hold in self._holds:
             if hold["hold_id"] != hold_id:
                 continue
             hold["state"] = state
-            if state in {"SETTLED", "RELEASED"}:
+            hold["open_claims"] = [
+                {
+                    "account_ref": account_ref,
+                    "amount": amount,
+                    "amount_display": format_stub_display(amount),
+                    "secured_amount": "0",
+                    "secured_amount_display": format_stub_display("0"),
+                }
+                for account_ref, amount in (open_claims or {}).items()
+            ]
+            if state in _CLOSED_HOLD_STATES:
                 hold["live_amount"] = "0"
                 hold["live_amount_display"] = format_stub_display("0")
             return
 
+    def _is_breached(self, hold_id: str) -> bool:
+        return any(hold["hold_id"] == hold_id and hold["state"] == "COVERAGE_BREACH" for hold in self._holds)
+
     def _term_has_ledger_hold(self, term_cid: str) -> bool:
         # sealed.py treats OPEN as finalized: a ledger row exists, not a terminal state.
-        final = {"OPEN", "FROZEN", "SETTLED", "RELEASED"}
+        final = {"OPEN", "FROZEN", *_CLOSED_HOLD_STATES}
         return any(hold.get("term_cid") == term_cid and hold.get("state") in final for hold in self._holds)
 
     def _fresh_observe_reason(self, body: dict[str, Any], term_cid: str | None) -> str | None:
@@ -2076,7 +2100,7 @@ class StubNode:
         )
 
     def _emit_hold_settled(self, term_cid: str, hold_id: str) -> None:
-        if self._already_emitted_hold(hold_id, "SETTLED"):
+        if self._already_emitted_hold(hold_id, "SETTLED") or self._is_breached(hold_id):
             return
         self._ensure_term_holds(term_cid)
         self._mark_hold(hold_id, "SETTLED")
@@ -2100,7 +2124,7 @@ class StubNode:
         )
 
     def _emit_hold_released(self, term_cid: str, hold_id: str) -> None:
-        if self._already_emitted_hold(hold_id, "RELEASED"):
+        if self._already_emitted_hold(hold_id, "RELEASED") or self._is_breached(hold_id):
             return
         self._ensure_term_holds(term_cid)
         self._mark_hold(hold_id, "RELEASED")
@@ -2125,10 +2149,15 @@ class StubNode:
         if parties.get("payer") != self._account_id or term_cid in self._receipts_emitted:
             return
         holds = [hold for hold in self._holds if hold.get("term_cid") == term_cid]
-        if not holds or any(hold["state"] not in {"SETTLED", "RELEASED"} for hold in holds):
+        if not holds or any(hold["state"] not in _CLOSED_HOLD_STATES for hold in holds):
+            return
+        op_id = self._pay_operation_ids.get(term_cid)
+        if any(hold["state"] == "COVERAGE_BREACH" for hold in holds):
+            # status.py: the payment keeps its stage and gets no final receipt, but nothing is locked any more.
+            if op_id in self._operations:
+                self._operations[op_id]["exposure"] = []
             return
         self._receipts_emitted.add(term_cid)
-        op_id = self._pay_operation_ids.get(term_cid)
         payload: dict[str, Any] = {
             "receipt_digest": ACT1_RECEIPT_DIGEST,
             "payer_net_cost": ACT1_PAYER_NET_COST,
@@ -3117,6 +3146,25 @@ class StubNode:
                 self._pay_operation_ids[term_cid] = operation_id
                 self._notify_provider_holds_open(term_cid)
         return 200, copy.deepcopy(op_rec), json_hdr
+
+    def _handle_redeliver(
+        self,
+        operation_id: str,
+        body: dict[str, Any],
+        raw_path: str,
+        json_hdr: dict[str, str],
+    ) -> tuple[int, dict[str, Any], dict[str, str]]:
+        op_rec = self._operations.get(operation_id)
+        if op_rec is not None and body["intent_digest"] != op_rec["action_intent_digest"]:
+            return self._problem(
+                status=409,
+                code="REVISION_CONFLICT",
+                detail="intent_digest is not the intent of this operation",
+                operation_id=operation_id,
+                instance=raw_path,
+            )
+        # The stub always applied the first copy, so the second one finds its recorded effect.
+        return self._handle_reconcile(operation_id, raw_path, json_hdr)
 
     @staticmethod
     def _draft_decision_from_op(op_rec: dict[str, Any]) -> dict[str, Any]:

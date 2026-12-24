@@ -33,7 +33,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
-from wwaa_core.canonical import dumps, format_amount, format_index, parse_amount, parse_index
+from wwaa_core.canonical import dumps, format_amount, format_index, parse_index
 from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ReasonCode, Stage
@@ -51,6 +51,8 @@ from wwaa_ledger.checkpoint import (
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import ClockRejected, JournalError
 from wwaa_ledger.quorum import QuorumError, checkpoint_slot_id, verify_validator_vote
+from wwaa_ledger.sql.effects import open_claims_wire
+from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, LedgerOp, is_exempt
 
 from wwaa_services.agent_node.border_contract import ServiceProblemError
@@ -69,6 +71,7 @@ from wwaa_services.ledger_node.config import (
     install_json_request_logging,
 )
 from wwaa_services.ledger_node.contract import (
+    CLOSED_LEDGER_HOLD_STATES,
     AccountStatusResponse,
     CompartmentManifestView,
     FinalizedCheckpointView,
@@ -105,7 +108,6 @@ from wwaa_services.ledger_node.sequencer.translation import (
     ReplicaMetadata,
     TranslationIndeterminate,
     TranslationRejected,
-    _budget_mandate_digest,
     apply_policy_plan_metadata,
     build_wire_tx,
     clone_journal_in_memory,
@@ -116,6 +118,7 @@ from wwaa_services.ledger_node.sequencer.translation import (
     genesis_operations,
     open_threadsafe_journal,
     plan_and_apply_clock_advance,
+    reexecute_proposal_transactions,
     replica_substates,
     validate_caller_operation_id,
     verify_and_plan_envelope,
@@ -127,6 +130,15 @@ _MAX_BATCH_ITEMS = 64
 # signature so healthy clusters produce 3-of-3 blocks without stalling when one
 # validator is down (Ruling 12, finding 26).
 THIRD_VOTE_GRACE_MS = 250
+_JOURNAL_COMPARTMENTS = frozenset({"balances", "bonds", "budgets", "holds", "log", "policy"})
+
+
+def _journal_compartments_from_manifest(manifest: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        str(leaf["label"]): str(leaf["revision_root"])
+        for leaf in manifest["compartments"]
+        if str(leaf["label"]) in _JOURNAL_COMPARTMENTS
+    }
 
 
 def _req_digest(tag_suffix: str, obj: Mapping[str, Any]) -> str:
@@ -280,6 +292,8 @@ class SequencerService:
         # held across network I/O so reads and fast-path checks never block on slow votes.
         self._cut_lock = threading.Lock()
         self._state_lock = threading.RLock()
+        # (account, policy epoch) -> the finalised record that set it. It never changes.
+        self._policy_records: dict[tuple[str, str], dict[str, Any]] = {}
         self._batch_cond = threading.Condition()
         self._batch_queue: list[_BatchTicket] = []
         self._inflight_tickets: list[_BatchTicket] = []
@@ -297,6 +311,7 @@ class SequencerService:
         self._validator_sync_active: set[str] = set()
         self._storage_error: str | None = None
         self._read_storage_error: str | None = None
+        self._replica_error: str | None = None
         self._closed = False
         self._batch_worker = threading.Thread(
             target=self._batch_worker_loop,
@@ -305,10 +320,65 @@ class SequencerService:
         )
         self._batch_worker.start()
 
+    def _reconcile_pending_final_locked(self) -> int | None:
+        """Finish or discard a half-applied final block left between the two databases."""
+        if self._replica_error is not None:
+            raise sqlite3.DatabaseError(self._replica_error)
+        pending_final = self._store.get_pending_final()
+        if pending_final is None:
+            return None
+        payload = pending_final["payload"]
+        actual_j = substate_digests(self._journal)
+        pending_j = _journal_compartments_from_manifest(
+            payload["checkpoint_dict"]["compartment_manifest"]
+        )
+        if actual_j == pending_j:
+            self._store.commit_finalized_block(
+                sequence=int(payload["sequence"]),
+                body_digest=str(payload["body_digest"]),
+                checkpoint_dict=payload["checkpoint_dict"],
+                proposal_dict=payload["proposal_dict"],
+                meta_dict=payload["meta_dict"],
+                journal_rows=payload["journal_rows"],
+                op_records=payload["op_records"],
+                policy_records=payload["policy_records"],
+                clock_records=payload["clock_records"],
+                hook_entries=payload["hook_entries"],
+                stream_events=payload["stream_events"],
+            )
+            self._storage_error = None
+            self._meta = ReplicaMetadata.from_dict(payload["meta_dict"])
+            with self._stream_cond:
+                self._stream_cond.notify_all()
+            return int(payload["sequence"])
+
+        latest = self._store.latest_checkpoint()
+        if latest is None:
+            head_matches = self._journal.transaction_count() == 0
+        else:
+            head_matches = actual_j == _journal_compartments_from_manifest(
+                latest[2]["compartment_manifest"]
+            )
+        if head_matches:
+            self._store.clear_pending_final()
+            return None
+
+        self._replica_error = (
+            f"sequencer journal matches neither checkpoint head nor pending final "
+            f"sequence {pending_final['sequence']}"
+        )
+        raise sqlite3.DatabaseError(self._replica_error)
+
     @contextmanager
-    def _guard_storage_read(self, label: str, *, hooks: bool = False) -> Iterator[None]:
+    def _guard_storage_read(
+        self, label: str, *, hooks: bool = False, reconcile: bool = True
+    ) -> Iterator[None]:
         """Catch storage read errors, degrade health until next successful read, and answer 503 (U6)."""
         try:
+            if reconcile:
+                reconciled_seq = self._reconcile_pending_final_locked()
+                if reconciled_seq is not None:
+                    self._schedule_validator_sync(self._validators.keys(), reconciled_seq)
             yield
         except (sqlite3.Error, OSError) as exc:
             self._read_storage_error = f"sequencer {label} failed: {exc}"
@@ -384,8 +454,24 @@ class SequencerService:
         result: FinalizedCheckpoint | None = None
         with self._cut_lock:
             with self._state_lock:
+                reconciled_seq = self._reconcile_pending_final_locked()
                 latest = self._store.latest_checkpoint()
+                if latest is not None and reconciled_seq is None:
+                    actual_j = substate_digests(self._journal)
+                    expected_j = _journal_compartments_from_manifest(
+                        latest[2]["compartment_manifest"]
+                    )
+                    if actual_j != expected_j:
+                        self._replica_error = (
+                            f"sequencer journal does not match finalised checkpoint "
+                            f"sequence {latest[0]}"
+                        )
+                        raise RuntimeError(self._replica_error)
                 pending = self._store.get_pending_proposal() if latest is not None else None
+            if reconciled_seq is not None:
+                committed_seq = reconciled_seq
+                if latest is not None:
+                    result = FinalizedCheckpoint.from_dict(latest[2])
             if latest is not None:
                 if pending is not None:
                     outcome = self._try_finalize_pending_locked(pending)
@@ -592,21 +678,26 @@ class SequencerService:
 
     def _run_validator_sync(self, vid: str) -> None:
         client = self._validators[vid]
+        target_seq = -1
+        progressed = True
         try:
-            while not self._closed:
-                with self._sync_cond:
-                    target_seq = self._validator_target_seq.get(vid, -1)
-                if target_seq < 0:
-                    break
-                progressed = self._catch_up_validator_to(vid, client, target_seq)
+            while True:
                 with self._sync_cond:
                     latest_target = self._validator_target_seq.get(vid, -1)
-                    if not progressed or latest_target <= target_seq or self._closed:
-                        break
-        finally:
+                    if self._closed or not progressed or latest_target <= target_seq:
+                        # Stop being active under the same lock as this last look at the target, so
+                        # that a block scheduled right after it starts a new worker.
+                        self._validator_sync_active.discard(vid)
+                        self._sync_cond.notify_all()
+                        return
+                target_seq = latest_target
+                progressed = self._catch_up_validator_to(vid, client, target_seq)
+        except BaseException:
+            # Unexpected error: this worker is still active, so free the validator for the next one.
             with self._sync_cond:
                 self._validator_sync_active.discard(vid)
                 self._sync_cond.notify_all()
+            raise
 
     def _catch_up_validator_to(
         self, vid: str, client: ValidatorClient, target_seq: int
@@ -952,7 +1043,6 @@ class SequencerService:
             )
 
         finalized = outcome.finalized
-        new_meta = ReplicaMetadata.from_dict(bundle["meta"])
 
         # Commit to sequencer's durable finalised journal atomically ONLY AFTER quorum finality.
         # Final delivery to validators runs AFTER commit and OUTSIDE _cut_lock (TMO-06).
@@ -965,212 +1055,240 @@ class SequencerService:
                     reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
                     detail="sequencer is closing",
                 )
-            if bundle["planned_txs"] or new_meta.registered_mandates:
-                commit_journal = None
-                try:
-                    commit_journal = clone_journal_in_memory(self._journal)
-                    # R4: register account-scoped mandate budgets before applying block txs.
-                    for m_key, m_rec in sorted(new_meta.registered_mandates.items()):
-                        if ":" in m_key:
-                            acct_id, m_digest = m_key.split(":", 1)
-                            for lim in m_rec.get("per_asset_limits", []):
-                                commit_journal.register_budget(
-                                    acct_id,
-                                    _budget_mandate_digest(new_meta, commit_journal, acct_id, m_digest),
-                                    str(lim["asset_id"]),
-                                    parse_amount(lim["max_amount"]),
-                                )
-                    for raw_tx in bundle["planned_txs"]:
-                        commit_journal.apply(
-                            raw_tx["tx_header"],
-                            raw_tx["payload"],
-                            raw_tx["supplement"],
-                        )
-                    commit_journal.verify_conservation()
-                    commit_journal.connection.backup(self._journal.connection)
-                except (sqlite3.Error, OSError) as exc:
-                    self._storage_error = f"sequencer journal commit failed: {exc}"
+            prev_digest = proposal_req.body["previous_checkpoint_digest"]
+            checkpoint_anchor = (
+                self.genesis.ledger.genesis_checkpoint_digest
+                if prev_digest is None
+                else prev_digest
+            )
+            new_meta = self._meta.clone()
+            commit_journal = None
+            commit_payload: dict[str, Any]
+            try:
+                commit_journal = clone_journal_in_memory(self._journal)
+                # Replay the proposal with the validators' shared path so budgets and txs match.
+                reexecute_proposal_transactions(
+                    genesis=self.genesis,
+                    journal=commit_journal,
+                    meta=new_meta,
+                    proposal=proposal_req,
+                    checkpoint_anchor=checkpoint_anchor,
+                )
+                commit_journal.verify_conservation()
+                commit_substates = replica_substates(commit_journal, new_meta)
+                final_compartments = {
+                    leaf["label"]: leaf["revision_root"]
+                    for leaf in finalized.compartment_manifest["compartments"]
+                }
+                if commit_substates != final_compartments:
+                    self._storage_error = (
+                        f"sequencer commit substate mismatch at sequence {pending.sequence}"
+                    )
                     return _QuorumOutcome(
                         status="UNAVAILABLE",
-                        reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                        reason_codes=(ReasonCode.PAYLOAD_DIGEST_MISMATCH,),
                         detail=self._storage_error,
                     )
-                finally:
-                    if commit_journal is not None:
-                        commit_journal.close()
 
-            # Ruling 20 (S2): every account's checkpoint anchor moves with every final block,
-            # identically on sequencer and validators; any POLICY_UPDATE in this block applies on top.
-            for acct_id in sorted(new_meta.account_policy_states):
-                new_meta.account_policy_states[acct_id]["checkpoint_digest"] = finalized.body_digest
+                # Ruling 20 (S2): every account's checkpoint anchor moves with every final block,
+                # identically on sequencer and validators; any POLICY_UPDATE in this block applies on top.
+                for acct_id in sorted(new_meta.account_policy_states):
+                    new_meta.account_policy_states[acct_id]["checkpoint_digest"] = finalized.body_digest
 
-            all_leaves = new_meta.history_leaves()
-            seq_str = format_index(pending.sequence)
+                all_leaves = new_meta.history_leaves()
+                seq_str = format_index(pending.sequence)
 
-            # Build finalised responses (with inclusion proofs and receipts!) for every op in the block.
-            op_records: list[dict[str, Any]] = []
-            for item in bundle.get("op_items", []):
-                leaf_idx = int(item["primary_leaf_index"])
-                proof = inclusion_proof(all_leaves, leaf_idx)
-                proof_view = MerkleProofView.model_validate(proof.to_dict())
-                allocation = item.get("allocation")
-                allocation_digest = (
-                    digest_text(record_digest("royalty.allocation", allocation))
-                    if allocation is not None else item["primary_tx_digest"]
-                )
-                receipt = validate(
-                    "vouch.receipt",
-                    {
-                        "schema": "wwaa-poc/vouch.receipt/1",
-                        "accepted_contract_digest": item["contract_digest"],
-                        "allocation_digest": allocation_digest,
-                        "status": "ACCEPTED",
-                        "finality_basis": finalized.body_digest,
-                    },
-                )
-                resp = LedgerOpResponse(
-                    operation_id=item["operation_id"],
-                    status="FINAL",
-                    reason_codes=[],
-                    tx_id=item["primary_tx_id"],
-                    tx_digest=item["primary_tx_digest"],
-                    receipt=receipt,
-                    checkpoint_seq=seq_str,
-                    checkpoint_digest=finalized.body_digest,
-                    inclusion_proof=proof_view,
-                    replayed=False,
-                )
-                op_records.append(
-                    {
-                        "store_key": item["store_key"],
-                        "account_scope": item["account_scope"],
-                        "operation_id": item["operation_id"],
-                        "idempotency_key": item["idempotency_key"],
-                        "idem_store_key": item["idem_store_key"],
-                        "record_digest_key": item.get("record_digest_key"),
-                        "body_digest": item["body_digest"],
-                        "envelope_digest": item["envelope_digest"],
-                        "status": "FINAL",
-                        "response": resp.model_dump(mode="json"),
-                        "allocation": allocation,
-                    }
-                )
-
-            # Ruling 21 (T1): every operation in a finalised block, registrations included,
-            # answers FINAL with its checkpoint; ACCEPTED is only ever used before finality.
-            for item in bundle.get("reg_items", []):
-                reg_resp = LedgerOpResponse(
-                    operation_id=item["operation_id"],
-                    status="FINAL",
-                    reason_codes=[],
-                    checkpoint_seq=seq_str,
-                    checkpoint_digest=finalized.body_digest,
-                    replayed=False,
-                )
-                op_records.append(
-                    {
-                        "store_key": item["store_key"],
-                        "account_scope": item["account_scope"],
-                        "operation_id": item["operation_id"],
-                        "idempotency_key": item["idempotency_key"],
-                        "idem_store_key": item["idem_store_key"],
-                        "record_digest_key": item.get("record_digest_key"),
-                        "body_digest": item["body_digest"],
-                        "envelope_digest": item["envelope_digest"],
-                        "status": "FINAL",
-                        "response": reg_resp.model_dump(mode="json"),
-                    }
-                )
-
-            policy_records: list[tuple[str, str, dict[str, Any]]] = []
-            for item in bundle["policy_items"]:
-                acct_id = item["account_id"]
-                ps_final = copy.deepcopy(new_meta.account_policy_states[acct_id])
-                ps_final["checkpoint_digest"] = finalized.body_digest
-                new_meta.account_policy_states[acct_id] = ps_final
-                pol_resp = PolicyUpdateResponse(
-                    account_id=acct_id,
-                    policy_epoch=ps_final["policy_epoch"],
-                    status="FINAL",
-                    reason_codes=[],
-                    policy_state=ps_final,
-                    unresolved_effects_digest=item["unresolved_effects_digest"],
-                    checkpoint_seq=seq_str,
-                    checkpoint_digest=finalized.body_digest,
-                )
-                policy_records.append(
-                    (
-                        item["idem_store_key"],
-                        item["body_digest"],
-                        pol_resp.model_dump(mode="json"),
+                # Build finalised responses (with inclusion proofs and receipts!) for every op in the block.
+                op_records: list[dict[str, Any]] = []
+                for item in bundle.get("op_items", []):
+                    leaf_idx = int(item["primary_leaf_index"])
+                    proof = inclusion_proof(all_leaves, leaf_idx)
+                    proof_view = MerkleProofView.model_validate(proof.to_dict())
+                    allocation = item.get("allocation")
+                    allocation_digest = (
+                        digest_text(record_digest("royalty.allocation", allocation))
+                        if allocation is not None else item["primary_tx_digest"]
                     )
-                )
-
-            clock_records: list[tuple[str, str, dict[str, Any]]] = []
-            for item in bundle["clock_items"]:
-                clk_resp = ClockAdvanceResponse(
-                    recorded_seq="0",
-                    previous_epoch=item["previous_epoch"],
-                    new_epoch=item["new_epoch"],
-                    hours_advanced=int(item["hours_advanced"]),
-                    tx_id=item["tx_id"],
-                    checkpoint_seq=seq_str,
-                )
-                clock_records.append(
-                    (
-                        item["idempotency_key"],
-                        item["body_digest"],
-                        clk_resp.model_dump(mode="json"),
+                    receipt = validate(
+                        "vouch.receipt",
+                        {
+                            "schema": "wwaa-poc/vouch.receipt/1",
+                            "accepted_contract_digest": item["contract_digest"],
+                            "allocation_digest": allocation_digest,
+                            "status": "ACCEPTED",
+                            "finality_basis": finalized.body_digest,
+                        },
                     )
-                )
+                    resp = LedgerOpResponse(
+                        operation_id=item["operation_id"],
+                        status="FINAL",
+                        reason_codes=[],
+                        tx_id=item["primary_tx_id"],
+                        tx_digest=item["primary_tx_digest"],
+                        receipt=receipt,
+                        checkpoint_seq=seq_str,
+                        checkpoint_digest=finalized.body_digest,
+                        inclusion_proof=proof_view,
+                        fault_cost=item.get("fault_cost"),
+                        replayed=False,
+                    )
+                    op_records.append(
+                        {
+                            "store_key": item["store_key"],
+                            "account_scope": item["account_scope"],
+                            "operation_id": item["operation_id"],
+                            "idempotency_key": item["idempotency_key"],
+                            "idem_store_key": item["idem_store_key"],
+                            "record_digest_key": item.get("record_digest_key"),
+                            "body_digest": item["body_digest"],
+                            "envelope_digest": item["envelope_digest"],
+                            "status": "FINAL",
+                            "response": resp.model_dump(mode="json"),
+                            "allocation": allocation,
+                        }
+                    )
 
-            stream_events: list[dict[str, Any]] = []
-            for jrow in bundle["journal_rows"]:
+                # Ruling 21 (T1): every operation in a finalised block, registrations included,
+                # answers FINAL with its checkpoint; ACCEPTED is only ever used before finality.
+                for item in bundle.get("reg_items", []):
+                    reg_resp = LedgerOpResponse(
+                        operation_id=item["operation_id"],
+                        status="FINAL",
+                        reason_codes=[],
+                        checkpoint_seq=seq_str,
+                        checkpoint_digest=finalized.body_digest,
+                        replayed=False,
+                    )
+                    op_records.append(
+                        {
+                            "store_key": item["store_key"],
+                            "account_scope": item["account_scope"],
+                            "operation_id": item["operation_id"],
+                            "idempotency_key": item["idempotency_key"],
+                            "idem_store_key": item["idem_store_key"],
+                            "record_digest_key": item.get("record_digest_key"),
+                            "body_digest": item["body_digest"],
+                            "envelope_digest": item["envelope_digest"],
+                            "status": "FINAL",
+                            "response": reg_resp.model_dump(mode="json"),
+                        }
+                    )
+
+                policy_records: list[tuple[str, str, dict[str, Any]]] = []
+                for item in bundle["policy_items"]:
+                    acct_id = item["account_id"]
+                    ps_final = copy.deepcopy(new_meta.account_policy_states[acct_id])
+                    ps_final["checkpoint_digest"] = finalized.body_digest
+                    new_meta.account_policy_states[acct_id] = ps_final
+                    pol_resp = PolicyUpdateResponse(
+                        account_id=acct_id,
+                        policy_epoch=ps_final["policy_epoch"],
+                        status="FINAL",
+                        reason_codes=[],
+                        policy_state=ps_final,
+                        unresolved_effects_digest=item["unresolved_effects_digest"],
+                        checkpoint_seq=seq_str,
+                        checkpoint_digest=finalized.body_digest,
+                    )
+                    policy_records.append(
+                        (
+                            item["idem_store_key"],
+                            item["body_digest"],
+                            pol_resp.model_dump(mode="json"),
+                        )
+                    )
+
+                clock_records: list[tuple[str, str, dict[str, Any]]] = []
+                for item in bundle["clock_items"]:
+                    clk_resp = ClockAdvanceResponse(
+                        recorded_seq="0",
+                        previous_epoch=item["previous_epoch"],
+                        new_epoch=item["new_epoch"],
+                        hours_advanced=int(item["hours_advanced"]),
+                        tx_id=item["tx_id"],
+                        checkpoint_seq=seq_str,
+                    )
+                    clock_records.append(
+                        (
+                            item["idempotency_key"],
+                            item["body_digest"],
+                            clk_resp.model_dump(mode="json"),
+                        )
+                    )
+
+                stream_events: list[dict[str, Any]] = []
+                for jrow in bundle["journal_rows"]:
+                    stream_events.append(
+                        {
+                            "event_id": f"tx-{jrow['tx_id']}",
+                            "event_type": f"ledger.tx.{jrow['op'].lower()}",
+                            "tx_id": jrow["tx_id"],
+                            "checkpoint_seq": pending.sequence,
+                            "recorded_epoch": format_index(int(jrow["recorded_epoch"])),
+                            "payload": {
+                                "op": jrow["op"],
+                                "tx_id": jrow["tx_id"],
+                                "tx_digest": jrow["tx_digest"],
+                                "checkpoint_seq": seq_str,
+                            },
+                        }
+                    )
                 stream_events.append(
                     {
-                        "event_id": f"tx-{jrow['tx_id']}",
-                        "event_type": f"ledger.tx.{jrow['op'].lower()}",
-                        "tx_id": jrow["tx_id"],
+                        "event_id": f"checkpoint-{pending.sequence}",
+                        "event_type": "ledger.checkpoint.final",
+                        "tx_id": None,
                         "checkpoint_seq": pending.sequence,
-                        "recorded_epoch": format_index(int(jrow["recorded_epoch"])),
+                        "recorded_epoch": str(finalized.body["epoch"]),
                         "payload": {
-                            "op": jrow["op"],
-                            "tx_id": jrow["tx_id"],
-                            "tx_digest": jrow["tx_digest"],
-                            "checkpoint_seq": seq_str,
+                            "sequence": seq_str,
+                            "body_digest": finalized.body_digest,
+                            "signature_count": len(finalized.signatures),
+                            "signing_profile": finalized.signing_profile.value,
                         },
                     }
                 )
-            stream_events.append(
-                {
-                    "event_id": f"checkpoint-{pending.sequence}",
-                    "event_type": "ledger.checkpoint.final",
-                    "tx_id": None,
-                    "checkpoint_seq": pending.sequence,
-                    "recorded_epoch": str(finalized.body["epoch"]),
-                    "payload": {
-                        "sequence": seq_str,
-                        "body_digest": finalized.body_digest,
-                        "signature_count": len(finalized.signatures),
-                        "signing_profile": finalized.signing_profile.value,
-                    },
-                }
-            )
 
-            try:
-                self._store.commit_finalized_block(
+                commit_payload = {
+                    "sequence": pending.sequence,
+                    "body_digest": finalized.body_digest,
+                    "checkpoint_dict": finalized.to_dict(),
+                    "proposal_dict": bundle["proposal"],
+                    "meta_dict": new_meta.to_dict(),
+                    "journal_rows": bundle["journal_rows"],
+                    "op_records": op_records,
+                    "policy_records": policy_records,
+                    "clock_records": clock_records,
+                    "hook_entries": bundle["hook_entries"],
+                    "stream_events": stream_events,
+                }
+                # Stage pending_final before journal backup so stops between DBs recover cleanly.
+                self._store.stage_pending_final(
                     sequence=pending.sequence,
                     body_digest=finalized.body_digest,
-                    checkpoint_dict=finalized.to_dict(),
-                    proposal_dict=bundle["proposal"],
-                    meta_dict=new_meta.to_dict(),
-                    journal_rows=bundle["journal_rows"],
-                    op_records=op_records,
-                    policy_records=policy_records,
-                    clock_records=clock_records,
-                    hook_entries=bundle["hook_entries"],
-                    stream_events=stream_events,
+                    payload=commit_payload,
                 )
+                commit_journal.connection.backup(self._journal.connection)
+            except (sqlite3.Error, OSError) as exc:
+                self._storage_error = f"sequencer journal commit failed: {exc}"
+                return _QuorumOutcome(
+                    status="UNAVAILABLE",
+                    reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                    detail=self._storage_error,
+                )
+            except (TranslationRejected, JournalError, ValueError) as exc:
+                self._storage_error = f"sequencer commit replay failed: {exc}"
+                return _QuorumOutcome(
+                    status="UNAVAILABLE",
+                    reason_codes=(ReasonCode.PAYLOAD_DIGEST_MISMATCH,),
+                    detail=self._storage_error,
+                )
+            finally:
+                if commit_journal is not None:
+                    commit_journal.close()
+
+            try:
+                self._store.commit_finalized_block(**commit_payload)
             except (sqlite3.Error, OSError) as exc:
                 self._storage_error = f"sequencer store commit failed: {exc}"
                 return _QuorumOutcome(
@@ -1195,14 +1313,20 @@ class SequencerService:
         committed_seq: int | None = None
         result: FinalizedCheckpoint | None = None
         with self._cut_lock:
-            with self._state_lock, self._guard_storage_read("operation status read"):
-                pending = self._store.get_pending_proposal()
-            if pending is None:
-                return None
-            outcome = self._try_finalize_pending_locked(pending)
-            if outcome.finalized is not None:
-                committed_seq = parse_index(outcome.finalized.body["sequence"])
-                result = outcome.finalized
+            with self._state_lock, self._guard_storage_read("operation status read", reconcile=False):
+                reconciled_seq = self._reconcile_pending_final_locked()
+                if reconciled_seq is not None:
+                    cp = self._store.get_checkpoint(reconciled_seq)
+                    committed_seq = reconciled_seq
+                    result = None if cp is None else FinalizedCheckpoint.from_dict(cp)
+                    pending = None
+                else:
+                    pending = self._store.get_pending_proposal()
+            if pending is not None:
+                outcome = self._try_finalize_pending_locked(pending)
+                if outcome.finalized is not None:
+                    committed_seq = parse_index(outcome.finalized.body["sequence"])
+                    result = outcome.finalized
         if committed_seq is not None:
             self._schedule_validator_sync(self._validators.keys(), committed_seq)
         return result
@@ -1396,7 +1520,10 @@ class SequencerService:
             # Ensure genesis block 0 exists before processing any non-genesis block (T5: catch store I/O).
             try:
                 with self._state_lock:
+                    reconciled_seq = self._reconcile_pending_final_locked()
                     latest = self._store.latest_checkpoint()
+                if reconciled_seq is not None:
+                    pending_committed_seq = reconciled_seq
                 if latest is None:
                     fin0 = self._cut_and_finalize_genesis_locked()
                     if fin0 is None:
@@ -1700,6 +1827,7 @@ class SequencerService:
                         op_wire: list[dict[str, Any]] = []
                         op_jrows: list[dict[str, Any]] = []
                         allocation = None
+                        fault_cost: str | None = None
                         for ptx in plan.transactions:
                             res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
                             if res.replayed:
@@ -1708,6 +1836,8 @@ class SequencerService:
                                     f"duplicate transaction {ptx.tx_header['tx_id']!r} in batch",
                                 )
                             wire = build_wire_tx(ptx.tx_header, res)
+                            if "fault_cost" in res.effects:
+                                fault_cost = format_amount(res.effects["fault_cost"])
                             if plan.use_receipt_digest is not None:
                                 # Only the single HOLD_SETTLE consuming a signed
                                 # use has an allocation. It remains in the pending
@@ -1890,6 +2020,7 @@ class SequencerService:
                             "primary_leaf_index": op_jrows[0]["leaf_index"],
                             "contract_digest": contract_digest,
                             "allocation": allocation,
+                            "fault_cost": fault_cost,
                         }
                     )
                     staged_ops_by_store[t.store_key] = (
@@ -2473,6 +2604,9 @@ class SequencerService:
         # Uses ``_state_lock`` (not ``_cut_lock``) so reads and conflicts never block on slow quorum.
         with self._state_lock:
             try:
+                reconciled_seq = self._reconcile_pending_final_locked()
+                if reconciled_seq is not None:
+                    self._schedule_validator_sync(self._validators.keys(), reconciled_seq)
                 if account_scope != "unauthenticated":
                     if is_evidence_settle:
                         assert rec_key is not None
@@ -2720,6 +2854,9 @@ class SequencerService:
     def get_healthz(self) -> SequencerHealthResponse:
         with self._state_lock:
             try:
+                reconciled_seq = self._reconcile_pending_final_locked()
+                if reconciled_seq is not None:
+                    self._schedule_validator_sync(self._validators.keys(), reconciled_seq)
                 latest = self._store.latest_checkpoint()
                 pending = self._store.get_pending_proposal()
                 halted = self._store.get_halted_state()
@@ -2741,6 +2878,7 @@ class SequencerService:
                 and halted is None
                 and self._storage_error is None
                 and self._read_storage_error is None
+                and self._replica_error is None
             )
             status = "ok" if healthy else "degraded"
             halted_seq = None if halted is None else format_index(int(halted["sequence"]))
@@ -2783,6 +2921,7 @@ class SequencerService:
             checkpoint_seq=resp.checkpoint_seq,
             checkpoint_digest=resp.checkpoint_digest,
             inclusion_proof=resp.inclusion_proof,
+            fault_cost=resp.fault_cost,
         )
 
     def get_ledger_operation(
@@ -2902,6 +3041,29 @@ class SequencerService:
                 )
         raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 
+    def _update_that_set(self, account_id: str, policy_epoch: str, head: int) -> dict[str, Any] | None:
+        """Return the owner's signed record that set this policy epoch, or None if genesis did.
+
+        The owner console may time out after signing but before the node receives the record.
+        Only finalised proposals are searched. Pending state is never shown.
+        """
+        acct = self.genesis.accounts.get(account_id)
+        if acct is not None and policy_epoch == str(acct.policy_epoch):
+            return None
+        key = (account_id, policy_epoch)
+        for sequence in range(0 if key in self._policy_records else head, 0, -1):
+            archive = self._store.get_proposal_archive(sequence) or {}
+            found = next((
+                env for env in archive.get("envelopes", ())
+                if env["type"] in {"auth.policy_update", "client.rebind"}
+                and env["payload"]["account_id"] == account_id
+                and env["payload"]["policy_epoch"] == policy_epoch
+            ), None)
+            if found is not None:
+                self._policy_records[key] = found
+                break
+        return copy.deepcopy(self._policy_records.get(key))
+
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
         with self._state_lock, self._guard_storage_read("account status read"):
             latest = self._store.latest_checkpoint()
@@ -2920,25 +3082,12 @@ class SequencerService:
             if ps is None or ks is None or keys is None:
                 raise LedgerProblemError.not_found(f"account {account_id!r} not found")
             seq, cp_digest, _ = latest
-            # The owner console may time out after signing but before the
-            # node receives the receipt. Return only the matching public
-            # record from a finalized proposal. Never expose pending state.
-            active_rebind = None
-            fence = self._meta.writer_fences.get(account_id)
-            if fence:
-                for sequence in range(seq, 0, -1):
-                    archive = self._store.get_proposal_archive(sequence) or {}
-                    active_rebind = next((
-                        env for env in archive.get("envelopes", ())
-                        if env["type"] == "client.rebind" and env["payload"]["account_id"] == account_id
-                        and env["payload"]["writer_fence"] == fence
-                        and env["payload"]["policy_epoch"] == ps["policy_epoch"]
-                    ), None)
-                    if active_rebind:
-                        break
+            active_update = self._update_that_set(account_id, str(ps["policy_epoch"]), seq)
+            is_rebind = active_update is not None and active_update["type"] == "client.rebind"
             return AccountStatusResponse(
                 account_id=account_id,
-                active_rebind=active_rebind,
+                active_rebind=active_update if is_rebind else None,
+                active_update=active_update,
                 policy_state=copy.deepcopy(ps),
                 keyset=copy.deepcopy(ks),
                 keys=copy.deepcopy(keys),
@@ -3111,11 +3260,8 @@ class SequencerService:
             if row.status == "open":
                 state = "FROZEN" if row.frozen_slice > 0 else "OPEN"
                 live_amt = value_at(Account(row.booked, row.ref_epoch), epoch)
-            elif row.status == "settled":
-                state = "SETTLED"
-                live_amt = 0
             else:
-                state = "RELEASED"
+                state = CLOSED_LEDGER_HOLD_STATES[row.status]
                 live_amt = 0
 
             frozen_slices: list[LedgerFrozenSlice] = []
@@ -3150,7 +3296,11 @@ class SequencerService:
                 live_amount=format_amount(live_amt),
                 state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
+                reference_amount=format_amount(row.reference),
+                limit_epoch=format_index(row.limit_epoch),
+                funded_epoch=format_index(row.funded_epoch),
                 frozen_slices=frozen_slices,
+                open_claims=open_claims_wire(row.open_claims),  # type: ignore[arg-type]
                 **extra_hold_fields,
             )
 
@@ -3173,14 +3323,16 @@ class SequencerService:
                 sum_ok = True
             except JournalError:
                 sum_ok = False
+            paid = [self._journal.paid_to_payer(r.transaction["tx_id"]) for r in rows]
         entries = [
             JournalEntryView(
                 seq=format_index(r.seq),
                 checkpoint_seq=format_index(r.checkpoint_seq),
                 recorded_epoch=format_index(r.recorded_epoch),
                 transaction=r.transaction,
+                payer_amount=None if amount is None else format_amount(amount),
             )
-            for r in rows
+            for r, amount in zip(rows, paid, strict=True)
         ]
         next_after = format_index(rows[-1].seq) if rows else after_seq
         return LedgerJournalPageResponse(

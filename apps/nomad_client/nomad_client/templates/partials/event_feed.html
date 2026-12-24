@@ -1,3 +1,4 @@
+{% from "partials/amount.html" import show as amount %}
 <section
   id="nomad-event-feed"
   class="nm-card"
@@ -17,6 +18,9 @@
     {% endif %}
   </div>
 
+  {% if has_more %}
+    <p class="nm-alert nm-alert-warn">Your node holds more events than this page reads. The newest ones are not shown.</p>
+  {% endif %}
   {% if events %}
     <ol class="nm-timeline">
       {% for ev in events %}
@@ -26,6 +30,9 @@
             {% if ev.recorded_at %}<span>{{ ev.recorded_at }}</span>{% endif %}
           </div>
           <div>{{ ev.summary }}</div>
+          {% for item in ev.amounts %}
+            <div>{{ item.label }}: {{ amount(item.amount_micro) }}</div>
+          {% endfor %}
           {% if ev.operation_id %}
             <div class="nm-mono">op: {{ ev.operation_id }}</div>
           {% endif %}

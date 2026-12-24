@@ -433,7 +433,7 @@ These were decided by the integrator when a merged package or a cross-check rais
 17. **Decisions on questions the runtime probes raised** (package PROBE, round 1).
     - **An app shows the amount its node supplied, as the node wrote it.** Every amount-bearing
       response of the Local Agent API carries, next to each integer amount, a display string
-      the node formats (`<field>_display`, for example `"500.391598 KNC"`: six decimals, the
+      the node formats (`<field>_display`, for example `"500.402792 KNC"`: six decimals, the
       asset's display label, no rounding). An app renders that string verbatim and never
       formats, adds, subtracts or compares amounts itself (boundary rule 4). Each displayed
       amount is wrapped in one element carrying `data-wwaa-amount` (the exact display string),
@@ -492,6 +492,11 @@ These were decided by the integrator when a merged package or a cross-check rais
       (amendment 4). A dispatch that opens holds and names no registered mandate of its own
       account is refused; the ledger never opens an uncapped hold. The agent node registers a
       mandate with the ledger when the owner's approval of it arrives, before any dispatch under it.
+      After a client rebind, a mandate that is issued again keeps the budget row of its
+      `budget_authority_id`, with what was spent [added 2026-12-24]. An owner who renewed a mandate
+      before the rebind has several such rows. The new mandate then uses the one with the least
+      left, and of equal ones the one with the lowest digest. So it never allows more than any of
+      them, but it does not add up what was spent under the others.
     - **A refused block stops the sequencer** [R6]. This replaces "a block rejected by two
       validators is abandoned" in ruling 12. With deterministic re-execution, two refusals mean a
       sequencer defect or tampering. The sequencer never proposes different bytes at a height
@@ -525,7 +530,9 @@ These were decided by the integrator when a merged package or a cross-check rais
       other type keeps "addressed to me". Before it captures an Episode or raises an event it
       refuses the block unless it holds pinned terms for `subject_ref`, the slot is declared in
       them, and the sender is the counterparty those terms or its known holds name (having sent a
-      quote naming the terms is not enough). A forwarded statement from a non-party is refused with
+      quote naming the terms is not enough). Before the payment, that counterparty is the account
+      that received this node's quote and accepted it; an acceptance from anybody else names no
+      one. The payer of a hold comes only from the ledger [added 2026-12-24]. A forwarded statement from a non-party is refused with
       no Episode and no event.
     - **One body per coordinate.** A node that has signed a statement for (key, `term_cid`, slot)
       re-signs that exact body on any retry and never builds a different one (a second body would
@@ -565,10 +572,193 @@ These were decided by the integrator when a merged package or a cross-check rais
       charges the fee again. A freeze that would leave less than the line's fee undisputed is
       refused with `FEE_LIMIT_EXCEEDED`. A hold line names at most one rights dependency; terms
       with more are refused (a recorded limitation of the PoC).
-    - **Past a hold's limit, decay is explicit** [S12, S18]. The payer's rebate is fixed at the
-      limit epoch; decay after the limit reduces the frozen slice and falls on whoever the slice
-      is finally paid to, and the effects of that transaction record the shortfall against the
-      award. Nothing is reduced silently.
+    - **Past a hold's limit, awards come first and a breach is recorded** [S12, S18; amended
+      2026-12-23]. The first version fixed the payer's rebate at the limit epoch and let later
+      decay fall on whoever the slice was paid to. The published specification stands above a
+      local ruling, and it asks for something else (WWAA v5.6 HLD-011 p.503, HLD-020 p.505, p.507
+      and Appendix BD p.649: when closure outlasts the funded time, record the breach, keep the
+      claim, and do not call it a successful settlement).
+      - Every award is paid in full, at any epoch, as long as the hold can fund it. The payer
+        gets what is left after the awards and the net commons fee.
+      - If the hold cannot pay all awards, that is a coverage breach. What is there is split over
+        all awards in proportion, by largest remainder; the payees come before the payer when
+        remainders are equal. The commons fee gets nothing. The specification forbids keeping one
+        floor by shaving another and names no split. This split is a rule of the PoC.
+      - A breach is not a successful close. The hold ends in its own state, `COVERAGE_BREACH`,
+        whatever operation closed it. The hold row keeps the unpaid part of each award as an open
+        claim, with the part of it that is still secured. After a named fault (below) the payer's
+        claim also has the part of the restitution that the lien could not pay. The claims are in the
+        state digest and in the public view of the hold. The node tells both parties the open and the secured
+        amount. The payment gets no final receipt and does not become `SETTLED`. No screen calls
+        such a hold settled or returned. The inspector marks the transaction that closed the hold.
+        An earlier part payment of the same hold was paid in full and carries no mark.
+      - **Known limit: no operation of this ledger pays an open claim later.** The claim stays on
+        the record, and the parties must settle it outside the ledger. A fee recipient who is not
+        a party to the hold is not told by a node. The ledger's view of the hold shows the claim.
+      - Without a proven fault the seller's lien returns to the bond as before, also when a claim
+        stays open. The specification lets this lien pay only covered breach restitution (p.504),
+        and nothing here says that the seller caused the gap. The effects record the open amount
+        and that none of it is secured. HLD-020 (p.505) asks to retain claims **and
+        encumbrances** when committed funding fails. The PoC keeps the claim and not the lien. This
+        is a departure from HLD-020: no operation could use or free such a lien later.
+      - Terms whose rights dependency names a fee of zero are refused when a line of them can
+        settle. A settlement cannot record a split of nothing, so the default of such a line failed
+        at its time limit and stopped the clock for every account.
+      - A fee is not cut down to a decayed balance (finding S4). It is limited to the principal of
+        a slice that is left on its own, so that a late use receipt cannot stop the clock.
+    - **Carry and lien are funded through the claim window** [added 2026-12-23]. HLD-017 (p.505)
+      asks for funding to the end of the last dispute and settlement step. A slice can stay frozen
+      until the time limit plus the line's `claim_window_epochs`, so the payer's carry and the
+      seller's lien are sized for that epoch when the hold opens.
+      - The reserve for rounding comes from a count. A payout that leaves part of the principal
+        open books the live balance anew and loses less than one unit. Only one such payout cannot
+        be refused: the default at the time limit, when it leaves a frozen slice behind. So a line
+        with a claim window is funded for its principal plus one unit at the end of the window.
+        An earlier payout that would use up this unit is refused as long as another payout can
+        still come before the last slice closes. That is so after an early disposition: the rest
+        stays open, and another slice of it can be frozen. An early disposition of a few units can
+        therefore be refused, and its slice waits for the default instead. A line without a claim
+        window needs no such reserve and is funded for exactly its principal, as before.
+      - A settlement around a frozen slice may use the unit [corrected 2026-12-23]. It pays the
+        whole undisputed part, and only the close of the slice is left then. Nothing frees such a
+        slice, no second one can be frozen beside it, and the default at the time limit finds
+        nothing left to pay. So nothing is rounded again before the slice closes, and it is paid in
+        full. To refuse the settlement would hold back money that is owed, and a release default
+        could even return it to the payer.
+      - No default is ever refused for lack of funds, so the clock never stops. The clock advances
+        one hour at a time and executes each default in the hour in which it is due. With a funded
+        window a slice is therefore paid in full. A coverage breach remains possible only for a
+        history in which a hold is closed later than its funded epoch.
+      - **Limit of this demo ledger:** time limit plus claim window may be 8,760 hours at most,
+        one year. The ledger, the node and the terms draft refuse more. This is a bound of the
+        demo and not a rule of the protocol.
+      - At the time limit a slice keeps at least the carry it needs to the end of the window. The
+        release default returns the rest to the payer at once; the settle default leaves it with
+        the slice, and the payer gets it when the slice closes.
+    - **A node reports what the ledger posted** [added 2026-12-23]. The figures of a closed hold
+      come from the postings of every transaction that paid something out of it. The node does not
+      calculate them again from the terms. Until the postings are in a checkpoint and add up to the
+      locked amount, it reports nothing. A hold that was divided or refunded names what the payee
+      got and what the payer got back.
+      - A payer can also earn a share of the rights fee. That is income and makes the purchase no
+        cheaper: the charge, the fee and what is released are reconciled as separate events
+        (p.505a). A posting does not say what it is for, so the ledger names in `payer_amount`
+        what the payer got as payer. The cost that a node reports is then the same as the one the
+        ledger counts against the budget.
+    - **A breach refund restores the original reference** [added 2026-12-23]. A hold stores the
+      amount that a refund restores. A payout splits it as if the two parts had been separate
+      holds: the part left open keeps its own share, by principal, of the loss so far, rounded up
+      at the cost of the lien (IDX-014 p.497, HLD-012 p.503). Decay that came back as a fee credit
+      is not restored again. Unused carry of the part that left stays in the hold and belongs to
+      the payer, so a later refund also restores the decay on that carry. Three limits:
+      - The loss on unused carry is not kept apart. If a second slice leaves, it takes its share,
+        by principal, of that loss as well, and the refund of the rest is smaller by that share.
+      - A breach refund is refused while a slice is frozen, and nothing unfreezes a slice that is
+        left on its own. Such a slice gets restitution only through a disposition that names the
+        seller's fault (next point).
+      - The commons fee is credited only with decay since the last payout. An early disposition
+        therefore ends the credit for the decay before it.
+    - **A disposition can name a proven fault of the payee** [added 2026-12-23]. HLD-010 (p.503)
+      gives the buyer its backing plus the restitution on an established breach by the seller. A
+      dispute must not make the same fault cheaper. `dispute.disposition` therefore has an optional
+      `fault_authority_id`. Both parties sign it, so both accept the breach.
+      - Only the payee of the hold can be named. The ledger, the nodes and the gate refuse every
+        other value. A fault of the payer would have no effect on the money.
+      - The lien pays the payer's share, by principal, of the loss so far, rounded up. This share
+        always contains what the hold itself could not pay of the payer's award, so the lien pays
+        that first and the decay after it. It never pays more than it holds, and on a single
+        disposition never the decay on the part that the payee gets. The rest goes back to the
+        seller.
+      - **Known limit on repeated partial payouts** [added 2026-12-24]: every partial payout
+        (`dispose_slice` before the remainder, `settle_around_slice`, or `release_around_slice`)
+        rounds the open part's kept reference up in favour of the payer so the payer's floor holds
+        at every step. That rounding leaves up to one unit (0.000001 KNC) of the leaving part's
+        decay on the open part's reference for each partial payout. Across `n` partial payouts to
+        the payee, the seller's lien can therefore absorb up to `n` units on a later fault
+        disposition or breach refund — up to the entire accrued decay on the payee's share, though
+        never more than the hold's accrued loss or the live lien. Keeping the per-step payer floor
+        and golden figures forces this upward rounding, so the code is unchanged. The payer cannot
+        cause it alone: both parties must sign every partial disposition, and either both must sign
+        the later fault disposition (with its `max_fault_cost`) or the seller must sign the breach
+        refund.
+      - If the whole amount goes back to the payer, the seller pays exactly what a breach refund
+        without a dispute would cost.
+      - While another part of the hold is still open, the lien goes on covering that part. It keeps
+        enough, rounded up, to be still worth the open part's reference less its principal at the
+        funded epoch. A refund of that part can never need more. The payment can then be one or two
+        units below the rounded share, because the open part is rounded first. After a full refund
+        of the rest, the payer has at most one unit less than a refund of the whole hold gives, and
+        after `n` such dispositions at most `n` units less. This bound is reached: tests show it for
+        one to four. The payer never gets more. The seller keeps the missing unit, and no claim is
+        recorded for it. This is a departure from HLD-007, HLD-010 and HLD-012 (pp.502-503), kept on
+        purpose [2026-12-23]: to refuse such a disposition would withhold the whole restitution, and
+        a rule without the gap needs a larger opening lien.
+      - **Known limit, older than this rule:** the nodes derive the case number only from the terms
+        and the hold. A second disposition over the same amount of the same hold is therefore the
+        same record as the first and is refused as a replay. Its slice closes only by its default,
+        without restitution. Over another amount it is a different record.
+      - If the lien is too small, the rest of the share stays an open claim of the payer. A cap
+        does not erase the debt (HLD-004, p.501). The hold then ends as `COVERAGE_BREACH`, and
+        both parties are told the open amount, as after any breach. This is possible only after the
+        funded epoch, when the default of the clock has normally closed the slice already.
+      - A disposition without the field has the same bytes and the same result as before. A ledger
+        with this rule starts only with a genesis that carries the present version of the hold
+        rules, and an older ledger refuses the unknown field. So two released versions never
+        disagree about one chain. Version 2 was not released before all rules of this ruling were
+        in it. A stack started from a state in between has to start again.
+      - **Limit of this demo ledger:** a hold has one funding lot, which belongs to its payer.
+        There are no sponsors, no mixed funding and no restricted return account. HLD-010 asks for
+        restitution by lot; with one lot it goes to the account that funded the hold.
+      - The payee's application has to name the fault in its own reply. A reply that does not name
+        it matches no proposal, and nothing is signed. The node reports the received proposal as
+        `episode.captured`, with the hold, the amount, the fault, its highest cost and the digest
+        that the reply has to name. The three reference applications do not offer the field yet.
+      - **The owner is asked about the fault** [decided by the project's owner and added
+        2026-12-23]. A mandate speaks for the seller's owner only as far as its limit reaches.
+        - A disposition with a fault also carries `max_fault_cost`, the highest amount that the
+          fault can cost the payee: what the lien pays and what stays an open claim. The node
+          takes the worst case over every epoch until the payer's signature expires, and over
+          every epoch in which the undisputed rest of the hold could close before. It is rounded
+          up. It is a bound and not a forecast.
+        - Both parties sign that amount, and the ledger keeps to it. If the fault would cost one
+          unit more at the time of the booking, the ledger refuses the disposition with
+          `BUDGET_EXCEEDED` and books nothing. The parties then need a new proposal.
+        - The payee's node works the amount out itself when the proposal arrives. It refuses a
+          proposal with a lower or a higher amount, so the owner never sees a wrong one. If the
+          undisputed rest closes while the proposal is on its way, or if it arrives more than one
+          epoch late, the payer has to sign a new one.
+        - If the amount fits into what is left of the asset limit in the mandate, the agent admits
+          the fault alone. The node reserves the whole amount and, after the booking, counts the
+          real cost and frees the rest.
+        - Otherwise the operation stops as `NEEDS_APPROVAL`, and the owner's page shows the fault
+          and this amount. The cold root signs `spine.owner_approval` over exactly this intent.
+          The approval counts for one draft, one record, one node and one policy epoch, and ends
+          with the payer's signature. It uses nothing of the limit, also if the limit would be
+          enough by then: one action has one basis. The isolated signer checks the approval again
+          and signs no fault above the limit without it.
+        - While a question about a hold is open, the owner gets no second one about that hold.
+          Otherwise a payer could fill the inbox with one proposal after another. An approval that
+          was not used holds up no other draft: that draft has its own question. A question that
+          the node withdrew, because the draft had another intent for a while, can be asked again.
+        - The approval lifts only the asset limit. The action cap still bounds the slice.
+        - A refusal is final for that disposition. Every later fault on the same hold then goes to
+          the owner, even one that the limit would cover, and also after a new mandate or a new
+          policy epoch. Otherwise a slightly smaller amount would get past the refusal.
+        - The payer signs the same record and is charged nothing.
+        - The signer sees no budget. It holds an agent to the limit of the mandate, and the node
+          alone knows how much of it is used.
+        - An amount remains reserved until there is a final result. No clock frees it, also not when
+          the ledger is gone for good. The owner's inbox lists every such amount with the epoch
+          since which it is open. It reads the list from the owner's node and needs no ledger.
+      - **Known limit: only the payee's own signature establishes the fault, with or without a
+        dispute.** Appendix BD (p.649) also speaks of an adjudication, and the breach refund above
+        would accept a decision record that names the hold. But no operation of this ledger writes
+        such a record. A payee who does not admit the fault pays no restitution.
+    - **Histories are not converted** [added 2026-12-23]. The rules for a hold have a version
+      number. It stands in genesis, in the execution domain and in every journal file. A service or
+      an audit refuses a history with another number, or without one, and names the reason. Nothing
+      infers from old postings which rule applied. HLD-028 (p.507) asks for a funded conversion of
+      existing obligations. The demo holds only fixture money, so it starts again instead.
     - **Every account's checkpoint anchor moves with every final block** [S2], as before fix
       round 3; the patch for policy updates applies on top of that, identically on the sequencer
       and every validator.

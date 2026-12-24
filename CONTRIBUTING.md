@@ -1,6 +1,6 @@
 # Contributing
 
-wwaa-poc is a working concept of the WWAA v5.6 protocol. Issues and pull requests are welcome: bug reports, places where a document's claim and its evidence disagree, and improvements that keep the protocol and application planes apart.
+wwaa-poc is a working concept of the WWAA protocol and follows the v5.6.2 edition in part. Issues and pull requests are welcome: bug reports, places where a document's claim and its evidence disagree, and improvements that keep the protocol and application planes apart.
 
 ## Before opening a pull request
 

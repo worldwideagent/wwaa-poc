@@ -351,9 +351,9 @@ class DraftIntent(Record):
     (the node overwrites the last one, appendix Q).
 
     ``proposed_params`` may also name ``hold_id``, ``amount``,
-    ``evidence_digest`` and ``disposition_digest``. Omitting them leaves a
-    draft that predates those keys valid. The gate still reads ``term_cid``
-    until a later package reads the new keys.
+    ``evidence_digest``, ``disposition_digest`` and ``fault_authority_id``. Omitting
+    them leaves a draft that predates those keys valid. The gate refuses a key that the
+    action does not use, and compares the others with the record that is to be signed.
     """
 
     type_id = "draft_intent"
@@ -375,6 +375,7 @@ class DraftIntent(Record):
                 amount("amount", optional=True),
                 digest("evidence_digest", optional=True),
                 digest("disposition_digest", optional=True),
+                ident("fault_authority_id", optional=True),
             ),
         ),
         index("expires_at"),

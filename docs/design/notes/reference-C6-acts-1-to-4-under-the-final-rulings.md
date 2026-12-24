@@ -1,5 +1,7 @@
 ## Reference C6 - Acts 1 to 4 under the final rulings
 
+> **Note on amounts (23 December 2026).** This planning note shows the amounts of its day. Since this date the damage hold is also funded through its 24-hour claim window (ruling 20), so its carry and lien, and every total that contains them, are slightly higher. `tests/fixtures/contract/golden_numbers.json` holds the current figures.
+
 **Conventions**
 - LAA = Local Agent API, `<owner>-node:7100/agent/v1`, bearer token. Border = `<owner>-node:7000` on mesh.
 - "Draft" = unsigned LAA `POST /drafts`. Anything outbound needs broker ALLOW, then `<owner>-signer` (128f).

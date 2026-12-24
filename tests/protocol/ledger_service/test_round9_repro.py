@@ -14,6 +14,7 @@ from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, dige
 from wwaa_core.errors import ReasonCode
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
+from wwaa_core.vouch.holds import open_hold
 from wwaa_core.wwap import prepare_signed_context, unsigned_envelope
 from wwaa_core.wwap.terms import pin
 from wwaa_ledger.quorum import SigningProfile
@@ -114,6 +115,34 @@ def test_nlsec01_payer_cannot_release_hold_after_claim_window_before_limit(
             idempotency_key="idem-nlsec01-open-h2",
         )
         assert open_res.status == "FINAL"
+
+        # Carry and lien last through the window.
+        opened = open_hold(100_000_000, 0, 168, claim_window=24)
+        view = client.get_ledger_hold("nlsec01-h2")
+        assert (view.carry_amount, view.locked_amount) == (str(opened.hold.carry), str(opened.payer_lock))
+        assert ledger._sequencer._journal.hold("nlsec01-h2").lien_booked == opened.seller_lien  # noqa: SLF001
+
+        # No hold is opened for longer than the ledger funds.
+        too_long, _ = _hold_terms(
+            ledger.genesis, hold_id="nlsec01-long", amount=1_000_000, max_hold_epochs=8737, claim_window_epochs=24
+        )
+        refused = client.submit_ledger_op(
+            LedgerOpRequest(
+                operation_id="op-nlsec01-long",
+                envelope=sign_wwap_envelope(
+                    crypto_rig,
+                    ledger.genesis,
+                    account_id="sam",
+                    payload_type="terms",
+                    payload=too_long,
+                    operation_id="op-nlsec01-long",
+                    mandate_digest=mandate_digest,
+                ),
+                wait_ms=0,
+            ),
+            idempotency_key="idem-nlsec01-long",
+        )
+        assert (refused.status, refused.reason_codes) == ("REJECTED", [ReasonCode.UNTYPED_PROPOSAL])
 
         # Second hold to verify the ledger's pinned default still executes at limit_epoch.
         terms_h2_lim, _ = _hold_terms(
@@ -795,6 +824,7 @@ def test_cr_ledger_r12_01_hold_records_bond_lien_released_on_terminal_close(
             hold_id="cr12-release",
             amount=secondary["principal"],
             max_hold_epochs=secondary["time_limit"],
+            claim_window_epochs=secondary["claim_window"],
             default_action="release",
         )
         t_limit, _ = _hold_terms(

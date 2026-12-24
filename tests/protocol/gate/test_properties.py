@@ -303,7 +303,7 @@ def test_app_terms_mutation_changes_only_term_cid(
             base_cid: PinnedTermsEntry(
                 terms=base_terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -315,7 +315,7 @@ def test_app_terms_mutation_changes_only_term_cid(
             mut_cid: PinnedTermsEntry(
                 terms=mut_terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },

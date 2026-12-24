@@ -71,6 +71,15 @@ class BalanceView:
 
 
 @dataclass(frozen=True)
+class OpenClaim:
+    """What one account is still owed by a hold that was not fully covered."""
+
+    account: str
+    amount: Money
+    secured: Money
+
+
+@dataclass(frozen=True)
 class HoldView:
     """One hold from ``GET /holds``. ``window_label`` is the node's text."""
 
@@ -84,6 +93,7 @@ class HoldView:
     principal: Money | None = None
     locked: Money | None = None
     frozen: tuple[Money, ...] = ()
+    open_claims: tuple[OpenClaim, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -156,7 +166,12 @@ class QuoteView:
 
 @dataclass(frozen=True)
 class EventView:
-    """One event-feed row (reference C3). ``seq_label`` is the node's cursor token."""
+    """One event-feed row (reference C3). ``seq_label`` is the node's cursor token.
+
+    A RELEASED hold has a payee figure only when it was divided. ``refunded``
+    marks one that a refund or a decision gave back whole. The unpaid and
+    secured figures belong to COVERAGE_BREACH alone.
+    """
 
     seq_label: str
     event_id: str
@@ -173,6 +188,11 @@ class EventView:
     payee_pointer: str = ""
     returned_display: str = ""
     returned_pointer: str = ""
+    refunded: bool = False
+    unpaid_display: str = ""
+    unpaid_pointer: str = ""
+    secured_display: str = ""
+    secured_pointer: str = ""
 
 
 @dataclass(frozen=True)

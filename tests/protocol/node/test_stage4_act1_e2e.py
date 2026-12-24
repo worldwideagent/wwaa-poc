@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import logging
+import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,7 @@ from wwaa_services.agent_node.api_contract import (
     TermsDraftRequest,
 )
 from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
+from wwaa_services.agent_node.store.schema import NODE_SCHEMA_SQL
 
 from tests.protocol.node.conftest import (
     REPO_ROOT,
@@ -50,21 +54,115 @@ def _live_by_kind(balances: list[Any], kind: str) -> int:
     return sum(int(entry.live) for entry in balances if entry.kind == kind)
 
 
-def _dump_sqlite_text(db_path: Path) -> str:
-    """Dump every cell of every table in a node's SQLite DB as text for zero-leak inspection."""
-    conn = sqlite3.connect(str(db_path))
-    try:
-        tables = [
-            row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-        ]
-        chunks: list[str] = []
-        for tbl in tables:
-            for row in conn.execute(f"SELECT * FROM {tbl}").fetchall():  # noqa: S608
-                chunks.append(repr(row))
-        return "\n".join(chunks)
-    finally:
-        conn.close()
+# Digests, keys, nonces, signatures and ciphertexts are stored as long runs of hex digits. They are
+# random, so sooner or later one of them spells any six-digit code.
+_HEX_RUN = re.compile(r"[0-9a-f]{16,}|[0-9A-F]{16,}")
+_BASE64_RUN = re.compile(r"[0-9A-Za-z+/_-]{8,}")
+
+
+def _holds_plaintext(value: Any, needle: str) -> bool:
+    """Say whether a stored value or a log holds ``needle`` where it could be read.
+
+    JSON is searched field by field, and what looks like base64 is decoded, wherever it stands in the
+    text. A word in front of it can belong to the same alphabet, so all four alignments are tried. Of
+    a long hex run the bytes it encodes are searched, not its digits. A longer number that contains
+    the digits is another number.
+    """
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError:
+            value = value.decode("latin-1")  # Keeps every byte, so the search below sees its text.
+    if isinstance(value, dict):
+        return any(_holds_plaintext(part, needle) for item in value.items() for part in item)
+    if isinstance(value, (list, tuple)):
+        return any(_holds_plaintext(part, needle) for part in value)
+    if not isinstance(value, str):
+        return str(value) == needle
+    if value[:1] in ("{", "[", '"'):
+        try:
+            return _holds_plaintext(json.loads(value), needle)
+        except ValueError:
+            pass  # Not JSON after all: search it as text.
+    without_hex = _HEX_RUN.sub(" ", value)
+    for run in _BASE64_RUN.findall(without_hex):
+        run = run.replace("+", "-").replace("/", "_")
+        for start in range(4):
+            part = run[start:]
+            part = part[:-1] if len(part) % 4 == 1 else part  # One character alone encodes nothing.
+            if _holds_plaintext(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)), needle):
+                return True
+    for run in _HEX_RUN.findall(value):
+        for start in (0, 1):  # A digit in front of the run shifts the bytes by half a byte.
+            if needle.encode() in bytes.fromhex(run[start : start + (len(run) - start) // 2 * 2]):
+                return True
+    return re.search(rf"(?<!\d){re.escape(needle)}(?!\d)", without_hex) is not None
+
+
+def _leaks_in_store(db_path: Path, needle: str) -> list[str]:
+    """Name every table and column of a node's SQLite DB that holds ``needle`` in a readable place."""
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        tables = [name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        found = set()
+        for table in tables:
+            rows = conn.execute(f"SELECT * FROM {table}")  # noqa: S608
+            columns = [column[0] for column in rows.description]
+            for row in rows:
+                found |= {f"{table}.{name}" for name, cell in zip(columns, row, strict=True)
+                          if _holds_plaintext(cell, needle)}
+        return sorted(found)
+
+
+_CODE = str(ACT1_SEALED_PLAINTEXT["access_code"])
+_LEAKED = json.dumps(ACT1_SEALED_PLAINTEXT)
+_CHANCE = "s512:" + "ab" * 29 + _CODE + "cd" * 32
+
+
+@pytest.mark.parametrize(
+    ("column", "cell", "leaks"),
+    [
+        ("payload_json", _LEAKED, True),
+        ("payload_json", json.dumps({"digest": _CHANCE, "response": _LEAKED}), True),
+        ("payload_json", _LEAKED.encode(), True),
+        ("payload_json", b"\xff\x00" + _LEAKED.encode(), True),
+        ("payload_json", _LEAKED.encode().hex(), True),
+        ("payload_json", base64.b64encode(_LEAKED.encode()).decode(), True),
+        ("payload_json", f"sent {base64.urlsafe_b64encode(_LEAKED.encode()).decode().rstrip('=')} today", True),
+        ("payload_json", f"a{_LEAKED.encode().hex()}", True),
+        ("payload_json", _LEAKED.encode().hex().upper(), True),
+        ("payload_json", b"\xff\x00" + base64.b64encode(_LEAKED.encode()), True),
+        ("payload_json", f"/v1/open/{base64.b64encode(_LEAKED.encode()).decode()}", True),
+        ("event_id", f"op-{base64.urlsafe_b64encode(_LEAKED.encode()).decode()}", True),
+        ("event_id", f"sealed_{base64.urlsafe_b64encode(_LEAKED.encode()).decode()}", True),
+        ("payload_json", b"\xff\x00" + _CHANCE.encode(), False),
+        ("payload_json", json.dumps({"code": int(_CODE)}), True),
+        ("term_cid", f"{_CHANCE} opened with {_CODE}", True),
+        ("event_id", f"op-{_CODE}", True),
+        ("seq", int(_CODE), True),
+        ("payload_json", json.dumps({"digest": _CHANCE, "sig": "0f" * 8000 + _CODE}), False),
+        ("payload_json", json.dumps({"ciphertext": _CHANCE[5:]}).encode(), False),
+        ("term_cid", _CHANCE, False),
+        ("deadline", f"17{_CODE}00", False),
+    ],
+)
+def test_leak_search_finds_planted_plaintext_and_no_chance_digits(
+    tmp_path: Path, column: str, cell: Any, leaks: bool
+) -> None:
+    """One event row in the node's own schema: readable plaintext is a leak, random digits are not."""
+    row = {"event_id": "ev-1", "kind": "sealed.opened", "verification_json": "{}", "payload_json": "{}", column: cell}
+    path = tmp_path / "node.sqlite3"
+    with closing(sqlite3.connect(str(path))) as conn, conn:
+        conn.executescript(NODE_SCHEMA_SQL)
+        conn.execute(
+            f"INSERT INTO events ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",  # noqa: S608
+            tuple(row.values()),
+        )
+    found = _leaks_in_store(path, _CODE)
+    # SQLite repeats the highest ``seq`` in a table of its own, so that case is found twice.
+    assert f"events.{column}" in found if leaks else found == []
+    line = f"INFO sealed: {cell.decode(errors='replace') if isinstance(cell, bytes) else cell} done"
+    if column in ("term_cid", "event_id", "deadline"):
+        assert _holds_plaintext(line, _CODE) is leaks
 
 
 def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
@@ -352,21 +450,11 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         assert wrong_open.value.status_code == 404
 
         # Verify sealed plaintext appears in NO stored DB row (node or SPINE), NO event, NO log!
-        sam_db_dump = (
-            _dump_sqlite_text(cluster.sam.config.db_path)
-            + "\n"
-            + _dump_sqlite_text(cluster.sam.config.spine_db_path)
-        )
-        alex_db_dump = (
-            _dump_sqlite_text(cluster.alex.config.db_path)
-            + "\n"
-            + _dump_sqlite_text(cluster.alex.config.spine_db_path)
-        )
-        log_dump = caplog.text
-        for secret_needle in ("482910", "Check-in keypad entry code"):
-            assert secret_needle not in sam_db_dump, f"plaintext {secret_needle!r} leaked to sam store!"
-            assert secret_needle not in alex_db_dump, f"plaintext {secret_needle!r} leaked to alex store!"
-            assert secret_needle not in log_dump, f"plaintext {secret_needle!r} leaked to logs!"
+        for secret_needle in (ACT1_SEALED_PLAINTEXT["access_code"], ACT1_SEALED_PLAINTEXT["note"]):
+            for node in (cluster.sam, cluster.alex):
+                for db_path in (node.config.db_path, node.config.spine_db_path):
+                    assert _leaks_in_store(db_path, secret_needle) == [], f"plaintext leaked to {db_path}!"
+            assert not _holds_plaintext(caplog.text, secret_needle), f"plaintext {secret_needle!r} leaked to logs!"
 
         # 7. +72h co-signed OBSERVE -> primary hold SETTLED with exact golden numbers.
         cluster.advance_clock(72)
@@ -402,18 +490,17 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         assert at_72_holds[primary.hold_id].state == "SETTLED"
         assert at_72_holds[secondary.hold_id].state == "OPEN"
 
-        sam_events_72 = cluster.sam.app_client.get_events(limit=200).events
-        primary_ev = [
-            ev
-            for ev in sam_events_72
-            if ev.kind == "hold.updated"
-            and ev.payload.get("hold_id") == primary.hold_id
-            and ev.payload.get("state") == "SETTLED"
-        ]
-        assert primary_ev
-        assert primary_ev[-1].payload["payee_amount"] == str(golden["primary"]["payee_amount"])
-        assert primary_ev[-1].payload["demurrage"] == str(golden["primary"]["hold_decay"])
-        assert primary_ev[-1].payload["rebate"] == str(golden["primary"]["payer_rebate"])
+        def told(hold_id: str, state: str) -> list[Any]:
+            return [
+                ev
+                for ev in cluster.sam.app_client.get_events(limit=200).events
+                if ev.kind == "hold.updated"
+                and ev.payload.get("hold_id") == hold_id
+                and ev.payload.get("state") == state
+            ]
+
+        # The payout is not in a checkpoint yet. The node names its amounts from the postings, once they are final.
+        assert told(primary.hold_id, "SETTLED") == []
 
         # Verify SPINE-BOM cites both captured Episodes AND Sam's mandate!
         assert confirmed.bom_revision_digest is not None
@@ -443,14 +530,11 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
         assert final_holds[primary.hold_id].state == "SETTLED"
         assert final_holds[secondary.hold_id].state == "RELEASED"
 
-        sam_events_96 = cluster.sam.app_client.get_events(limit=200).events
-        sec_ev = [
-            ev
-            for ev in sam_events_96
-            if ev.kind == "hold.updated"
-            and ev.payload.get("hold_id") == secondary.hold_id
-            and ev.payload.get("state") == "RELEASED"
-        ]
+        (primary_ev,) = told(primary.hold_id, "SETTLED")
+        assert primary_ev.payload["payee_amount"] == str(golden["primary"]["payee_amount"])
+        assert primary_ev.payload["demurrage"] == str(golden["primary"]["hold_decay"])
+        assert primary_ev.payload["rebate"] == str(golden["primary"]["payer_rebate"])
+        sec_ev = told(secondary.hold_id, "RELEASED")
         assert sec_ev
         assert sec_ev[-1].payload["demurrage"] == str(golden["secondary"]["hold_decay"])
         assert sec_ev[-1].payload["returned"] == str(golden["secondary"]["payer_returned"])
@@ -480,7 +564,7 @@ def test_stage4_act1_end_to_end_golden_numbers_and_reconcile(
 
         receipt_events = [
             ev
-            for ev in sam_events_96
+            for ev in cluster.sam.app_client.get_events(limit=200).events
             if ev.kind == "receipt.final"
             and ev.payload.get("payer_net_cost") == str(golden["payer_net_cost"])
         ]

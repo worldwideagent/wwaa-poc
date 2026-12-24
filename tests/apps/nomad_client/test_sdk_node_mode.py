@@ -152,7 +152,7 @@ def test_act1_guest_flow_through_pages_and_lost_ack_reconcile() -> None:
         assert _amounts(search) == [
             "400.000000 KNC",
             "100.000000 KNC",
-            "500.391598 KNC",
+            "500.402792 KNC",
         ]
 
         quote = client.get("/quote/offer-alex-flat-1")
@@ -161,7 +161,7 @@ def test_act1_guest_flow_through_pages_and_lost_ack_reconcile() -> None:
         assert _amounts(quote) == [
             "400.000000 KNC",
             "100.000000 KNC",
-            "500.391598 KNC",
+            "500.402792 KNC",
         ]
 
         booking = _submit(
@@ -211,15 +211,15 @@ def test_act1_guest_flow_through_pages_and_lost_ack_reconcile() -> None:
         assert act1.ACT1_RECEIPT_DIGEST[:16] in receipt.text
         assert "COMPLETE_FOR_DECLARED_CLOSURE" in receipt.text
         assert _amounts(receipt) == [
-            "500.391598 KNC",
+            "500.402792 KNC",
             "400.000000 KNC",
-            "100.033558 KNC",
-            "400.179054 KNC",
+            "100.044747 KNC",
+            "400.179059 KNC",
             "400.000000 KNC",
             "0.134292 KNC",
             "0.178986 KNC",
-            "0.044762 KNC",
-            "100.033558 KNC",
+            "0.044767 KNC",
+            "100.044747 KNC",
         ]
 
         drafts = _draft_requests(recorder)

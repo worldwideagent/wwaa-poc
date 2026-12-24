@@ -28,9 +28,16 @@ from pathlib import Path
 from typing import Any
 
 with contextlib.redirect_stdout(sys.stderr):
+    from wwaa_core.canonical import CanonicalError, loads_strict  # noqa: E402
     from wwaa_ledger.quorum import QuorumError, SigningProfile  # noqa: E402
 
-from wwaa_services.bootstrap.genesis import Genesis, GenesisError, build_genesis
+from wwaa_services.bootstrap.genesis import (
+    GENESIS_SCHEMA,
+    Genesis,
+    GenesisError,
+    build_genesis,
+    check_hold_rules,
+)
 from wwaa_services.bootstrap.pub_reader import PublicRecordError, read_public_directories
 from wwaa_services.bootstrap.seed import (
     PeerDirectory,
@@ -191,6 +198,11 @@ def run_bootstrap(
         existing = dest.read_bytes()
         if existing == genesis.canonical_bytes:
             return BootstrapResult(status="unchanged", output_path=dest, genesis=genesis)
+        # An old history gets its own reason before the general one.
+        with contextlib.suppress(CanonicalError):
+            document = loads_strict(existing, reject_noncanonical=True)
+            if isinstance(document, dict) and document.get("schema") == GENESIS_SCHEMA:
+                check_hold_rules(document)
         raise FileExistsError(
             f"existing genesis file {dest} differs from computed genesis; refusing to replace"
         )

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import threading
 from collections.abc import Callable
 from typing import TypeVar
 
 import httpx
+from pydantic import ValidationError
 from wwaa_app_sdk import (
     ActionKind,
     ActionLimitView,
@@ -28,13 +30,14 @@ from wwaa_app_sdk import (
     DraftIntentRequest,
     DraftProposedParams,
     EventPoller,
+    NodeUnreachable,
+    OutcomeUnknown,
     ProtocolTermsInput,
     TermsDraftRequest,
 )
 from wwaa_app_sdk import MandateRequestInput as SdkMandateRequestInput
 
 from nomad_client.port import (
-    AmountView,
     ApprovalHandoff,
     BalanceView,
     BundleImportView,
@@ -59,7 +62,7 @@ from nomad_client.port import (
     TermsDraftResult,
 )
 from nomad_client.sdk_translate import (
-    EVENTS_ROUTE,
+    HOLD_FIGURE_LABELS,
     PRINCIPAL_ROUTE,
     amount_view,
     approval_view,
@@ -68,8 +71,10 @@ from nomad_client.sdk_translate import (
     bundle_view,
     dispute_view,
     draft_view,
+    event_amount,
     event_view,
     hold_view,
+    is_breach,
     node_meta_view,
     offer_view,
     operation_view,
@@ -129,6 +134,22 @@ class SdkNomadPort:
         self._poll_task: asyncio.Task[None] | None = None
         self._offers: dict[str, OfferView] = {}
         self._receipt_final_seen = False
+        self._breach_seen = False
+        self._history_cut_short = False
+
+    @property
+    def notices(self) -> list[str]:
+        """What the owner should know about events this app did not read or did not answer."""
+        found = []
+        if self._poller.parked:
+            names = ", ".join(sorted({item.event.kind for item in self._poller.parked}))
+            found.append(
+                f"Requests from your node without an answer: {len(self._poller.parked)} ({names}). "
+                "Restart Nomad to try again."
+            )
+        if self._history_cut_short:
+            found.append("Your node holds more events than Nomad reads. The newest ones are not shown.")
+        return found
 
     @property
     def polling(self) -> bool:
@@ -154,6 +175,17 @@ class SdkNomadPort:
     def _call(self, operation: str, call: Callable[[], T]) -> T:
         try:
             return call()
+        except NodeUnreachable as exc:
+            raise NodeConnectionError(
+                f"Not sent: Nomad could not reach the node for {operation}. Nothing was changed."
+            ) from exc
+        except OutcomeUnknown as exc:
+            raise NodeConnectionError(
+                f"The node gave no clear answer to {operation}. It may have been carried out. "
+                "Check the trip timeline before you do it again."
+            ) from exc
+        except ValidationError as exc:
+            raise NodeConnectionError(f"The node returned data that Nomad cannot read during {operation}.") from exc
         except AgentApiError as exc:
             if exc.status_code in {401, 403}:
                 message = (
@@ -175,16 +207,31 @@ class SdkNomadPort:
                 await asyncio.sleep(0.05)
             except NodeConnectionError:
                 await asyncio.sleep(1)
+            except Exception:
+                # A failing event is tried again. The loop must outlive it.
+                logging.getLogger(__name__).exception("event polling failed")
+                await asyncio.sleep(1)
 
     def poll_pending_events(self) -> None:
-        """Poll one page and answer safe request events with unsigned drafts."""
+        """Poll one page and answer safe request events with unsigned drafts.
+
+        An event that cannot be answered comes first in the next poll, and is
+        set aside after repeated failures. ``event_id`` is the idempotency key,
+        so a second answer to the same event has no further effect.
+        """
         with self._poll_lock:
-            page = self._call("event polling", self._poller.poll_once)
-        for event in page.events:
-            if event.kind == "receipt.final":
-                self._receipt_final_seen = True
-            if event.kind.startswith("request."):
-                self._answer_request(event)
+            self._call("event polling", lambda: self._poller.handle_page(self._handle_event))
+
+    def _note_ending(self, event: AgentEvent) -> None:
+        if event.kind == "receipt.final":
+            self._receipt_final_seen = True
+        elif is_breach(event):
+            self._breach_seen = True
+
+    def _handle_event(self, event: AgentEvent) -> None:
+        self._note_ending(event)
+        if event.kind.startswith("request."):
+            self._answer_request(event)
 
     def _answer_request(self, event: AgentEvent) -> None:
         # Payment and acceptance always require a deliberate form submission.
@@ -433,18 +480,17 @@ class SdkNomadPort:
         )
         return operation_view(response)
 
-    def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage:
-        page = self._call(
-            "event feed",
-            lambda: self._client.get_events(cursor=cursor, wait_ms=0, limit=limit),
-        )
-        if any(item.kind == "receipt.final" for item in page.events):
-            self._receipt_final_seen = True
+    def get_events(self, *, cursor: str | None = None) -> EventFeedPage:
+        """Read every event after ``cursor``. ``has_more`` is True when reading stopped early."""
+        history = self._call("event feed", lambda: self._client.read_events(cursor=cursor))
+        for item in history.events:
+            self._note_ending(item)
         return EventFeedPage(
-            events=[event_view(item) for item in page.events],
-            next_cursor=page.next_cursor,
-            has_more=page.has_more,
-            stream_complete=self._receipt_final_seen,
+            events=[event_view(item, index) for index, item in enumerate(history.events)],
+            next_cursor=history.next_cursor or "0",
+            has_more=not history.complete,
+            # The feed calls a complete stream settled. That is never true beside a coverage breach.
+            stream_complete=self._receipt_final_seen and not self._breach_seen,
         )
 
     def submit_bundle_import(
@@ -509,24 +555,11 @@ class SdkNomadPort:
         return bom_view(response)
 
     def _all_events(self) -> list[AgentEvent]:
-        page = self._call(
-            "event history",
-            lambda: self._client.get_events(cursor=None, wait_ms=0, limit=50),
-        )
-        return list(page.events)
+        history = self._call("event history", self._client.read_events)
+        self._history_cut_short = not history.complete
+        return history.events
 
-    def _event_amount(self, event: AgentEvent, index: int, field: str) -> AmountView | None:
-        """Read one event display twin and preserve its exact response pointer."""
-        amount = event.payload.get(field)
-        display = event.payload.get(f"{field}_display")
-        if not isinstance(amount, str) or not isinstance(display, str):
-            return None
-        return amount_view(
-            amount,
-            display,
-            EVENTS_ROUTE,
-            f"/events/{index}/payload/{field}_display",
-        )
+    _event_amount = staticmethod(event_amount)
 
     def _find_offer(self, offer_id: str) -> OfferView | None:
         offers = self._call(
@@ -626,6 +659,9 @@ class SdkNomadPort:
         ]
         hold_index, hold = matching_holds[0] if matching_holds else (0, None)
         hold_projection = hold_view(hold, index=hold_index) if hold else None
+        breached = [
+            view for index, item in matching_holds if (view := hold_view(item, index=index)).breached
+        ]
         preview = terms.hold_previews[0] if terms.hold_previews else None
         principal = (
             hold_projection.principal_micro
@@ -653,6 +689,10 @@ class SdkNomadPort:
         )
         body = terms.app_terms.body
         events = self._all_events()
+        # The node leaves out a hold that it cannot read just now. Its event still tells the breach.
+        in_breach = bool(breached) or any(
+            is_breach(item) and item.term_cid == operation.term_cid for item in events
+        )
         sealed = next(
             (
                 item.sealed_id
@@ -679,21 +719,22 @@ class SdkNomadPort:
             check_in=body.get("check_in") if isinstance(body.get("check_in"), str) else None,
             check_out=body.get("check_out") if isinstance(body.get("check_out"), str) else None,
             nights_label=None,
-            status_label=operation.stage.value,
+            status_label="Coverage breach" if in_breach else operation.stage.value,
             undisputed_settled=any(
                 row.term_cid == operation.term_cid and row.action_kind == ActionKind.OBSERVE
                 and row.stage.value in {"CONFIRMED", "SETTLED"} for row in candidates
-            ) if imported else operation.stage.value == "SETTLED",
+            ) if imported else operation.stage.value == "SETTLED" and not in_breach,
             dispute_open=bool(hold and hold.frozen_slices),
             asset_id=terms.all_in_total.asset_id,
             exponent=terms.all_in_total.exponent,
             principal_micro=principal,
             carry_buffer_micro=carry,
             total_locked_micro=total,
-            undisputed_micro=hold_projection.undisputed_micro if hold_projection else None,
+            undisputed_micro=hold_projection.undisputed_micro if hold_projection and not breached else None,
             frozen_slice_micro=hold_projection.frozen_slice_micro if hold_projection else None,
             sealed_id=sealed,
             receipt_id=operation.receipts[0].receipt_digest if operation.receipts else None,
+            breached_holds=breached,
         )
 
     def get_active_dispute(self) -> DisputeView | None:
@@ -763,19 +804,26 @@ class SdkNomadPort:
                     )
                 refund = None
                 line_items = []
+                breached_holds = [
+                    hold for hold in self.list_holds() if hold.term_cid == terms.term_cid and hold.breached
+                ]
+                # The node leaves out a hold that it cannot read just now. Its event still tells the breach.
+                breached = bool(breached_holds) or any(is_breach(event) for _, event in operation_events)
                 for event_index, event in operation_events:
                     if event.kind != "hold.updated":
                         continue
                     if payout is None:
                         payout = self._event_amount(event, event_index, "payee_amount")
-                    if refund is None:
+                    if refund is None and event.payload.get("state") != "SETTLED":
                         refund = self._event_amount(event, event_index, "returned")
-                    for field in ("payee_amount", "demurrage", "rebate", "returned"):
+                    for field in (
+                        "payee_amount", "demurrage", "rebate", "returned", "breach_open", "breach_secured",
+                    ):
                         amount = self._event_amount(event, event_index, field)
                         if amount is not None:
                             line_items.append(
                                 ReceiptLineItem(
-                                    label=field,
+                                    label=HOLD_FIGURE_LABELS[field] if breached else field,
                                     party=event.verification.sender_authority_id or "",
                                     amount_micro=amount,
                                     asset_id=terms.all_in_total.asset_id,
@@ -787,8 +835,8 @@ class SdkNomadPort:
                     stay_id=None,
                     term_cid=receipt.accepted_contract_digest,
                     block_seq=int(receipt.checkpoint_seq) if receipt.checkpoint_seq else None,
-                    finalized=receipt.status == "ACCEPTED",
-                    status_label=receipt.status,
+                    finalized=receipt.status == "ACCEPTED" and not breached,
+                    status_label="Coverage breach" if breached else receipt.status,
                     asset_id=terms.all_in_total.asset_id,
                     exponent=terms.all_in_total.exponent,
                     total_locked_micro=amount_view(
@@ -797,11 +845,14 @@ class SdkNomadPort:
                         terms_route(terms.term_cid),
                         "/all_in_total/amount_display",
                     ),
-                    payout_to_host_micro=payout,
-                    refund_to_guest_micro=refund,
+                    # The node names no total after a breach. The lines below give what each hold paid.
+                    payout_to_host_micro=None if breached else payout,
+                    refund_to_guest_micro=None if breached else refund,
                     demurrage_to_commons_micro=None,
                     net_guest_cost_micro=net_cost,
                     line_items=line_items,
+                    breached=breached,
+                    breached_holds=breached_holds,
                     bom=bom,
                 )
         return None

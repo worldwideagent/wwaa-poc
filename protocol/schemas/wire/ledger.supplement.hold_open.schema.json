@@ -14,6 +14,10 @@
       "pattern": "^s512:[0-9a-f]{128}$",
       "type": "string"
     },
+    "claim_window_epochs": {
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "type": "string"
+    },
     "default_action": {
       "enum": [
         "release",

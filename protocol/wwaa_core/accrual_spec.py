@@ -3,6 +3,9 @@
 The formula and fixtures come from public-spec pp. 159 and 526 as recorded in
 research-02. This module does not implement the PoC's compounding index and is
 not used by its hold or ledger arithmetic.
+
+SYS-011 also has the caller pin a rate cap and a maximum interval. Those are
+policy values that this repository does not record, so they are not checked here.
 """
 
 from dataclasses import dataclass

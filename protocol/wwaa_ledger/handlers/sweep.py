@@ -4,7 +4,7 @@ Spec p. 159 sends decay to the commons. ``vouch`` is not involved; the amount
 is ``decay_at`` / ``sweep`` from ``demurrage_q64``, one step from the stored
 anchor to the current epoch. ``interval_epochs`` is recorded and does not
 change the amount. Holds and liens are refused: sweeping them is what leaves
-a hold short (plan departure from SYS-009, p. 158).
+a hold short (plan departure from SYS-009 of v5.3, p. 158).
 """
 
 from __future__ import annotations

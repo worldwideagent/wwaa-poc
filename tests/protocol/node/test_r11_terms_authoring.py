@@ -89,6 +89,13 @@ def test_unissued_terms_references(cluster: NodeTestCluster) -> None:
         assert invalid.value.status_code == 422
         assert invalid.value.body["code"] == "UNSUPPORTED_APP_SCHEMA"
         assert node.engine.store.list_pinned_terms() == before
+    # The ledger opens no hold whose limit and claim window together pass 8760 epochs, so the node pins no such terms.
+    raw = valid.model_dump(mode="json")
+    raw["protocol_terms"]["holds"][-1].update(max_hold_epochs="8737", claim_window_epochs="24")
+    with pytest.raises(LocalApiError) as too_long:
+        client.submit_terms_draft(TermsDraftRequest.model_validate(raw), idempotency_key="issue-terms")
+    assert (too_long.value.status_code, too_long.value.body["code"]) == (400, "SCHEMA_INVALID")
+    assert node.engine.store.list_pinned_terms() == before
     pinned = client.submit_terms_draft(valid, idempotency_key="issue-terms")
     assert client.submit_terms_draft(valid, idempotency_key="issue-terms") == pinned
 
@@ -178,12 +185,12 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
         alex_bond_digest = _alex_genesis_bond_digest(cluster)
         assert pinned.signed is True
         assert pinned.protocol_terms.bond_ref == alex_bond_digest
-        assert pinned.all_in_total.amount == str(golden["locked_total"]) == "500391598"
+        assert pinned.all_in_total.amount == str(golden["locked_total"]) == "500402792"
         assert [p.carry_amount for p in pinned.hold_previews] == [
             str(golden["primary"]["carry"]),
             str(golden["secondary"]["carry"]),
         ]
-        assert [p.carry_amount for p in pinned.hold_previews] == ["313278", "78320"]
+        assert [p.carry_amount for p in pinned.hold_previews] == ["313278", "89514"]
 
         # Verify hold-line close fields round-trip on POST response AND GET /agent/v1/terms/{cid}.
         fetched = cluster.alex.app_client.get_terms(pinned.term_cid)
@@ -400,7 +407,7 @@ def test_r11_terms_authoring_bond_binding_close_fields_and_real_ledger_open_and_
             - _live_by_kind(cluster.sam.app_client.get_balances().balances, "spendable")
             == int(golden["locked_total"])
         )
-        # On the real ledger, liens reduce bond_free:alex by exact golden liens_total (391906).
+        # On the real ledger, liens reduce bond_free:alex by exact golden liens_total (403119).
         assert (
             initial_alex_bond_free
             - _live_by_kind(cluster.alex.app_client.get_balances().balances, "bond_free")

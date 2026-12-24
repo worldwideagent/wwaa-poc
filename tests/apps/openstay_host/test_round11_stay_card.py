@@ -64,7 +64,8 @@ def _quote_offer(stub, term_cid: str) -> None:
 
 
 def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
-    return stub.push_event(
+    """OPEN arrives before the node checks a checkpoint for the hold."""
+    stub.push_event(
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
@@ -76,6 +77,9 @@ def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -
             "locked_amount": locked,
         },
     )
+    event = stub._events[-1]
+    event["verification"].update(verified=False, checkpoint_seq=None)
+    return event
 
 
 def _hold_settled(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
@@ -151,7 +155,7 @@ def test_finished_stay_has_no_controls_and_second_code_needs_a_live_hold(
         episode_id=fixture_digest(86),
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598", "term_cid": term_cid},
+        payload={"max_total": "500402792", "term_cid": term_cid},
     )
     _hold_open(stub, term_cid, "h1", ACT1_PRIMARY_PRINCIPAL, ACT1_PRIMARY_LOCKED)
     _hold_open(stub, term_cid, "h2", ACT1_SECONDARY_PRINCIPAL, ACT1_SECONDARY_LOCKED)
@@ -264,7 +268,7 @@ def test_finished_stay_lists_each_hold_and_settled_amount_once(client_factory: C
         episode_id=fixture_digest(91),
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598", "term_cid": term_cid},
+        payload={"max_total": "500402792", "term_cid": term_cid},
     )
     opened_stay = _hold_open(stub, term_cid, "h1", ACT1_PRIMARY_PRINCIPAL, ACT1_PRIMARY_LOCKED)
     opened_bond = _hold_open(stub, term_cid, "h2", ACT1_SECONDARY_PRINCIPAL, ACT1_SECONDARY_LOCKED)
@@ -287,7 +291,8 @@ def test_finished_stay_lists_each_hold_and_settled_amount_once(client_factory: C
         "Quote request received",
         "Quote issued",
         "Accepted quote",
-        "Booking paid (both holds, from ledger, verified)",
+        # OPEN holds have no checkpoint check yet; their closing events are verified.
+        "Booking paid (both holds, reported by the ledger, not checked yet)",
         "Door code sent",
         "Stay hold settled",
         "Refundable hold returned to sam",
@@ -306,7 +311,7 @@ def test_finished_stay_lists_each_hold_and_settled_amount_once(client_factory: C
     carry = format_stub_display(ACT1_PRIMARY_REBATE)
     bond = format_stub_display(ACT1_PRIMARY_BOND_LIEN_RELEASED)
     returned = format_stub_display(ACT1_SECONDARY_RETURNED)
-    accepted = format_stub_display("500391598")
+    accepted = format_stub_display("500402792")
 
     holds = _section(visible, "Holds")
     assert holds.find("Stay hold") < holds.find("Refundable hold")

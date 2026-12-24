@@ -11,6 +11,9 @@
         {% if row.amount_display %}
           <span data-wwaa-amount="{{ row.amount_display }}" data-wwaa-node-route="{{ row.amount_route }}" data-wwaa-node-pointer="{{ row.amount_pointer }}">{{ row.amount_display }}</span>
         {% endif %}
+        {% for figure in row.more %}
+          <span>{{ figure.label }} <span data-wwaa-amount="{{ figure.display }}" data-wwaa-node-route="{{ figure.route }}" data-wwaa-node-pointer="{{ figure.pointer }}">{{ figure.display }}</span></span>
+        {% endfor %}
       {% else %}
         <span class="kind">{{ row.kind }}</span>
         {% if row.stage %}

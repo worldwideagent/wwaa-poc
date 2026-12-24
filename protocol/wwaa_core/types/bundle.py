@@ -33,7 +33,7 @@ from wwaa_core.types.model import (
 from wwaa_core.types.refs import ACCOUNT_REF_PATTERN
 
 CAPABILITIES: tuple[str, ...] = ("read", "draft", "ingest", "sealed.open")
-_HOLD_STATES = ("OPEN", "FROZEN", "SETTLED", "RELEASED")
+_HOLD_STATES = ("OPEN", "FROZEN", "SETTLED", "RELEASED", "COVERAGE_BREACH")
 _EXCLUDED = ("SIGNING_KEYS", "LOCAL_ONLY")
 
 

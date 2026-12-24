@@ -18,7 +18,7 @@ from wwaa_core.types.ledger import LEDGER_PRINCIPAL
 from wwaa_core.wwap import MemoryNonceStore, verify_envelope
 from wwaa_ledger.checkpoint import build_checkpoint, canonical_leaf_bytes, verify_checkpoint
 from wwaa_ledger.quorum import SigningProfile, checkpoint_slot_id, verify_validator_vote
-from wwaa_services.bootstrap.genesis import validate_genesis
+from wwaa_services.bootstrap.genesis import HoldRulesError, validate_genesis
 from wwaa_services.isolated_signer.daemon.audit import AUDIT_DOMAIN_TAG
 from wwaa_services.ledger_node.contract import ValidatorProposalRequest
 from wwaa_services.ledger_node.sequencer.translation import (
@@ -326,6 +326,9 @@ if __name__ == "__main__":
     try:
         print(audit(json.load(sys.stdin)))
     except AuditFailure as exc:
+        sys.exit(f"Act 1 audit failed – {exc}")
+    except HoldRulesError as exc:
+        # Not a sign of tampering, and the text holds no evidence data.
         sys.exit(f"Act 1 audit failed – {exc}")
     except Exception as exc:
         # Never echo a payload, environment, signature, validation traceback or log.

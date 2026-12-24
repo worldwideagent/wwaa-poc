@@ -1,5 +1,7 @@
 # Appendix V - Worked numbers for every money flow
 
+> **Note on amounts (23 December 2026).** This planning note calculates the damage hold up to its time limit only. Since this date the damage hold is also funded through its 24-hour claim window (ruling 20), so its carry and lien, and every total that contains them, are slightly higher. `tests/fixtures/contract/golden_numbers.json` holds the current figures.
+
 Base unit u = 10^-6 KNC; figures are `units (KNC)`. All values come from exact Python integer arithmetic, with no floats.
 
 **Verified:**

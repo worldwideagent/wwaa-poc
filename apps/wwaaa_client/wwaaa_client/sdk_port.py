@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import logging
 import re
 import secrets
 import threading
@@ -23,6 +24,7 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 from wwaa_app_sdk import (
     ActionKind,
     AgentClient,
@@ -41,7 +43,9 @@ from wwaa_app_sdk.errors import (
     AgentApiError,
     CapabilityMissingError,
     IdempotencyKeyReusedError,
+    NodeUnreachable,
     NotFoundError,
+    OutcomeUnknown,
     SchemaInvalidError,
     TokenInvalidError,
 )
@@ -60,6 +64,7 @@ from wwaaa_client.port import (
     MemoryEntry,
     Money,
     OfferView,
+    OpenClaim,
     OperationView,
     PortConflict,
     PrincipalView,
@@ -124,6 +129,9 @@ _REPLY_ACTIONS = {
 _SCHEMA_DOCUMENT = {"type": "object", "additionalProperties": True}
 
 
+_log = logging.getLogger(__name__)
+
+
 class NodeAccessError(Exception):
     """The node could not be used. Sample data is not a substitute."""
 
@@ -134,7 +142,7 @@ class NodeAccessError(Exception):
 
 
 class DraftStatusUnknown(Exception):
-    """A draft submit's read timed out. The node may still finish the block."""
+    """A write may have reached the node and has no usable answer. The node may still finish it."""
 
     message = "Status unknown: checking, not retrying"
 
@@ -160,6 +168,20 @@ _STORY_AMOUNT = {
     "rebate": "carry rebate",
     "demurrage": "demurrage to commons",
 }
+# A plain release names no payee. A refund or a decision does, and it can close either hold.
+_REFUNDED_AMOUNT = {"returned": "hold refunded: returned to you"}
+# A divided hold went back only in part. One that was not fully covered still owes money.
+_DIVIDED_AMOUNT = {
+    "payee_amount": "divided hold: part paid to counterparty",
+    "returned": "divided hold: part returned to you",
+}
+_BREACH_AMOUNT = {
+    "payee_amount": "hold not fully covered: paid to counterparty",
+    "returned": "hold not fully covered: paid back to you",
+    "breach_open": "hold not fully covered: still owed",
+    "breach_secured": "hold not fully covered: secured part of what is owed",
+}
+_CLOSED_HOLD_STATES = frozenset({"SETTLED", "RELEASED", "COVERAGE_BREACH"})
 
 _BODY_LABELS = {
     "region_coarse": "Area",
@@ -213,13 +235,15 @@ def _payload_text(payload: dict[str, Any], key: str) -> str | None:
 _EVENT_ROUTE = "GET /agent/v1/events"
 # Principal and locked on hold.updated are the same figures as the hold row
 # from GET /agent/v1/holds. The receipt shows each once, from that row, so
-# the marker keeps the hold route and pointer. Payee, demurrage, rebate and
-# returned exist only on the event.
+# the marker keeps the hold route and pointer. Payee, demurrage, rebate,
+# returned and the two breach figures exist only on the event.
 _HOLD_EVENT_FIELDS = (
     "payee_amount",
     "demurrage",
     "rebate",
     "returned",
+    "breach_open",
+    "breach_secured",
 )
 
 
@@ -230,6 +254,19 @@ def _event_digits(payload: dict[str, Any], field: str) -> tuple[str, str] | None
     if isinstance(digits, str) and isinstance(shown, str) and shown != "":
         return digits, shown
     return None
+
+
+def _event_display(payload: dict[str, Any], field: str, index: int) -> tuple[str, str]:
+    """A display twin and its pointer in the feed, or two empty strings."""
+    shown = payload.get(field + "_display")
+    if isinstance(shown, str) and shown:
+        return shown, f"/events/{index}/payload/{field}_display"
+    return "", ""
+
+
+def _went_back_whole(payload: dict[str, Any]) -> bool:
+    """True for a release that paid the counterparty nothing."""
+    return payload.get("state") == "RELEASED" and payload.get("payee_amount") in (None, "0")
 
 
 def _asset_of(payload: dict[str, Any], holds: list[Any], operation: OperationResponse) -> tuple[str, int] | None:
@@ -443,6 +480,15 @@ class NodeInbox:
         self._port = port
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        client = port._inbox_client
+        # The node wakes a waiting poll when an event arrives. Keep the idle
+        # interval below stop()'s join deadline instead of polling every 50 ms.
+        self._poller = client.poller(wait_ms=1000, limit=50) if client is not None else None
+
+    @property
+    def unanswered(self) -> int:
+        """Requests this loop gave up on after repeated failures."""
+        return len(self._poller.parked) if self._poller is not None else 0
 
     @property
     def running(self) -> bool:
@@ -469,44 +515,42 @@ class NodeInbox:
         self._port.close()
 
     def _loop(self) -> None:
-        client = self._port._inbox_client
-        if client is None:
+        if self._poller is None:
             return
-        # The node wakes a waiting poll when an event arrives. Keep the idle
-        # interval below stop()'s join deadline instead of polling every 50 ms.
-        poller = client.poller(wait_ms=1000, limit=50)
         backoff = 0.1
         while not self._stop.is_set():
             try:
                 if self._port._inbox_client is None:
                     return
-                page = poller.poll_once()
-            except (AgentApiError, httpx.HTTPError):
+                seen = self._poller.handle_page(self._handle)
+            except Exception as exc:
+                # The event that failed comes first in the next poll. The poller
+                # sets it aside after repeated failures, so the loop never ends here.
+                if self._stop.is_set():
+                    return
+                _log.info("event poll will be repeated: %s", type(exc).__name__)
                 with self._port._lock:
                     self._port._node_contact_succeeded = False
                 if self._stop.wait(backoff):
                     return
                 backoff = min(1.0, backoff * 2)
                 continue
-            if self._stop.is_set():
-                return
             backoff = 0.1
             with self._port._lock:
                 self._port._node_contact_succeeded = True
-            for event in page.events:
-                kind = str(event.kind)
-                if not kind.startswith("request."):
-                    continue
-                # The Check out button is the guest's observation. Answering
-                # request.observation here would send a second OBSERVE.
-                if kind == "request.observation":
-                    continue
-                try:
-                    self._port.answer_request(event)
-                except (AgentApiError, httpx.HTTPError, NodeAccessError, PortConflict, ValueError):
-                    continue
-            if not page.events and self._stop.wait(0.05):
+            if not seen and self._stop.wait(0.05):
                 return
+
+    def _handle(self, event: AgentEvent) -> None:
+        """Answer one request. The event id is the idempotency key, so a repeat has no further effect."""
+        # The Check out button is the guest's observation. Answering
+        # request.observation here would send a second OBSERVE.
+        if not event.kind.startswith("request.") or event.kind == "request.observation":
+            return
+        try:
+            self._port.answer_request(event)
+        except PortConflict:
+            _log.info("request %s already has an answer", event.event_id)
 
 
 @dataclasses.dataclass
@@ -547,6 +591,7 @@ class SdkLocalAgentPort:
         self._lock = threading.Lock()
         self._schema_cid: str | None = None
         self._node_contact_succeeded = False
+        self._history_complete = True
         self._drafts: dict[str, dict[str, Any]] = {}
         self._export: ExportHandoff | None = None
         self._opened: dict[str, dict[str, str]] = {}
@@ -576,6 +621,19 @@ class SdkLocalAgentPort:
             )
         self._client = self._read
         self.inbox = NodeInbox(self)
+
+    @property
+    def notices(self) -> tuple[str, ...]:
+        """Lines for the top of every page about events that were not answered or not read."""
+        lines: list[str] = []
+        waiting = self.inbox.unanswered if self.inbox is not None else 0
+        if waiting:
+            lines.append(
+                f"This app could not answer {waiting} request(s) from your node. Restart the app to try again."
+            )
+        if not self._history_complete:
+            lines.append("Your node holds more events than this app reads. The newest ones are missing here.")
+        return tuple(lines)
 
     @property
     def node_contact_succeeded(self) -> bool:
@@ -615,8 +673,8 @@ class SdkLocalAgentPort:
             except CapabilityMissingError as exc:
                 self._node_contact_succeeded = False
                 raise NodeAccessError(403, REFUSED_APP) from exc
-            except DraftStatusUnknown:
-                raise
+            except OutcomeUnknown as exc:
+                raise DraftStatusUnknown() from exc
             except SchemaInvalidError as exc:
                 # Only the raw-draft probe consumes the parser's full problem record.
                 # A screen needs a safe, fixed message even when the node echoes input.
@@ -627,6 +685,12 @@ class SdkLocalAgentPort:
             except IdempotencyKeyReusedError as exc:
                 self._node_contact_succeeded = False
                 raise PortConflict(exc.detail) from exc
+            except ValidationError as exc:
+                self._node_contact_succeeded = False
+                raise NodeAccessError(503, "The node returned data this app cannot read.") from exc
+            except NodeUnreachable as exc:
+                self._node_contact_succeeded = False
+                raise NodeAccessError(503, UNREACHABLE + " The request was not sent.") from exc
             except AgentApiError as exc:
                 self._node_contact_succeeded = False
                 raise NodeAccessError(exc.status_code, _NODE_REFUSED) from exc
@@ -712,10 +776,7 @@ class SdkLocalAgentPort:
                     term_cid=hold.term_cid, hold_id=hold.hold_id, amount=actions.dispute_limit.amount,
                 ),
             )
-            try:
-                decision = self._write_api().submit_draft(body, idempotency_key=idempotency_key)
-            except httpx.ReadTimeout as exc:
-                raise DraftStatusUnknown() from exc
+            decision = self._write_api().submit_draft(body, idempotency_key=idempotency_key)
             draft = body.model_dump(mode="json")
             self._drafts[decision.operation_id] = draft
             return self._from_decision(decision, draft)
@@ -781,18 +842,12 @@ class SdkLocalAgentPort:
 
     def submit_draft(self, draft: dict[str, Any], *, idempotency_key: str) -> OperationView:
         with self._guard():
-            try:
-                return self._submit(draft, idempotency_key)
-            except httpx.ReadTimeout as exc:
-                raise DraftStatusUnknown() from exc
+            return self._submit(draft, idempotency_key)
 
     def submit_raw_draft(self, raw: bytes, *, idempotency_key: str) -> OperationView:
         """Pass raw draft bytes to the SDK when its pending raw-submission method exists."""
         with self._guard(raw_draft=True):
-            try:
-                return self._submit_raw(raw, idempotency_key)
-            except httpx.ReadTimeout as exc:
-                raise DraftStatusUnknown() from exc
+            return self._submit_raw(raw, idempotency_key)
 
     def operation(self, operation_id: str) -> OperationView | None:
         with self._guard():
@@ -959,6 +1014,20 @@ class SdkLocalAgentPort:
                         )
                         for line, item in enumerate(row.frozen_slices)
                     ),
+                    open_claims=tuple(
+                        OpenClaim(
+                            account=claim.account_ref.removeprefix("spendable:"),
+                            amount=_copied(
+                                row.asset_id, row.exponent, claim.amount, claim.amount_display, route,
+                                f"/holds/{index}/open_claims/{line}/amount_display",
+                            ),
+                            secured=_copied(
+                                row.asset_id, row.exponent, claim.secured_amount, claim.secured_amount_display,
+                                route, f"/holds/{index}/open_claims/{line}/secured_amount_display",
+                            ),
+                        )
+                        for line, claim in enumerate(row.open_claims)
+                    ),
                     label=labels.get(row.hold_id, ""),
                     principal=_copied(
                         row.asset_id,
@@ -996,34 +1065,15 @@ class SdkLocalAgentPort:
         return labels
 
     def _raw_events(self, cursor: str | None) -> tuple[AgentEvent, ...]:
-        client = self._api()
-        found: list[AgentEvent] = []
-        current = cursor or None
-        while True:
-            page = client.get_events(cursor=current, wait_ms=0, limit=50)
-            found.extend(page.events)
-            if not page.has_more or not page.events or page.next_cursor == current:
-                break
-            current = page.next_cursor
-        return tuple(found)
+        history = self._api().read_events(cursor=cursor or None)
+        if not cursor:
+            self._history_complete = history.complete
+        return tuple(history.events)
 
     def _events(self, cursor: str | None) -> EventPage:
-        # The amount pointer is an index in one events page. Act 1 fits in one page.
-        client = self._api()
-        views: list[EventView] = []
-        current = cursor or None
-        last = cursor or ""
-        while True:
-            page = client.get_events(cursor=current, wait_ms=0, limit=50)
-            for index, row in enumerate(page.events):
-                views.append(self._event_view(row, index))
-                last = row.seq
-            if not page.has_more or not page.events or page.next_cursor == current:
-                break
-            current = page.next_cursor
-        if not views:
-            return EventPage((), cursor or "")
-        return EventPage(tuple(views), last)
+        # An amount pointer counts from the first event after the cursor.
+        views = tuple(self._event_view(row, index) for index, row in enumerate(self._raw_events(cursor)))
+        return EventPage(views, views[-1].seq_label if views else cursor or "")
 
     def _event_view(self, event: AgentEvent, index: int) -> EventView:
         payload = event.payload if isinstance(event.payload, dict) else {}
@@ -1033,21 +1083,15 @@ class SdkLocalAgentPort:
         summary = stage_text or (reason if isinstance(reason, str) else "")
         action = payload.get("action_kind")
         hold_state = None
-        payee_display = ""
-        payee_pointer = ""
-        returned_display = ""
-        returned_pointer = ""
+        payee = returned = unpaid = secured = ("", "")
         if str(event.kind) == "hold.updated":
             state = payload.get("state")
             hold_state = state if isinstance(state, str) else None
-            payee = payload.get("payee_amount_display")
-            if isinstance(payee, str) and payee:
-                payee_display = payee
-                payee_pointer = f"/events/{index}/payload/payee_amount_display"
-            returned = payload.get("returned_display")
-            if isinstance(returned, str) and returned:
-                returned_display = returned
-                returned_pointer = f"/events/{index}/payload/returned_display"
+            if not _went_back_whole(payload):
+                payee = _event_display(payload, "payee_amount", index)
+            returned = _event_display(payload, "returned", index)
+            unpaid = _event_display(payload, "breach_open", index)
+            secured = _event_display(payload, "breach_secured", index)
         return EventView(
             seq_label=event.seq,
             event_id=event.event_id,
@@ -1060,10 +1104,15 @@ class SdkLocalAgentPort:
             term_cid=event.term_cid if isinstance(event.term_cid, str) else None,
             action=action if isinstance(action, str) else None,
             hold_state=hold_state,
-            payee_display=payee_display,
-            payee_pointer=payee_pointer,
-            returned_display=returned_display,
-            returned_pointer=returned_pointer,
+            payee_display=payee[0],
+            payee_pointer=payee[1],
+            returned_display=returned[0],
+            returned_pointer=returned[1],
+            refunded=_went_back_whole(payload) and payload.get("payee_amount") is not None,
+            unpaid_display=unpaid[0],
+            unpaid_pointer=unpaid[1],
+            secured_display=secured[0],
+            secured_pointer=secured[1],
         )
 
     def _episode_revisions(self) -> dict[str, Any]:
@@ -1400,7 +1449,8 @@ class SdkLocalAgentPort:
         self._drafts[decision.operation_id] = stored
         try:
             operation = client.get_operation(decision.operation_id)
-        except NotFoundError:
+        except (AgentApiError, httpx.HTTPError):
+            # The node has decided. A failed read afterwards does not change that.
             return self._from_decision(decision, stored)
         return self._from_operation(operation, stored)
 
@@ -1417,7 +1467,7 @@ class SdkLocalAgentPort:
         self._drafts[decision.operation_id] = stored
         try:
             operation = client.get_operation(decision.operation_id)
-        except NotFoundError:
+        except (AgentApiError, httpx.HTTPError):
             return self._from_decision(decision, stored)
         return self._from_operation(operation, stored)
 
@@ -1589,8 +1639,8 @@ class SdkLocalAgentPort:
             operation = client.get_operation(operation_id)
         except NotFoundError:
             return None
-        # Pointers name an index in the default events page. Act 1 fits in one page.
-        events = list(client.get_events(wait_ms=0, limit=50).events)
+        # A pointer counts from the first event of the feed.
+        events = list(self._raw_events(None))
         finals = [
             (index, event)
             for index, event in enumerate(events)
@@ -1614,9 +1664,9 @@ class SdkLocalAgentPort:
         amounts, net_cost = self._story_amounts(events, listed, operation, settlement_id, final_index)
         detail = self._hold_detail(listed, operation)
         still_held = self._still_held(listed, operation)
-        settled = self._term_settled(listed, operation)
+        closed = self._term_closed(listed, operation)
         held: list[LabelledMoney] = list(still_held)
-        if not settled:
+        if not closed:
             held.extend(self._exposure_lines(operation))
         payload = final.payload if final is not None and isinstance(final.payload, dict) else {}
         digest = _payload_text(payload, "bom_revision_digest") or operation.bom_revision_digest or ""
@@ -1633,7 +1683,7 @@ class SdkLocalAgentPort:
             verified_block=verified,
             interim=final is None,
             detail_lines=tuple(detail),
-            awaiting_host=not settled and final is None,
+            awaiting_host=not closed and final is None,
         )
 
     def _story_amounts(
@@ -1647,25 +1697,33 @@ class SdkLocalAgentPort:
         """Worded receipt lines. The payee figure is copied once."""
         amounts: list[LabelledMoney] = []
         net_cost: Money | None = None
-        saw_payee = False
+        saw_payee = saw_any = False
         for index, event in enumerate(events):
             body = event.payload if isinstance(event.payload, dict) else {}
             kind = str(event.kind)
             if kind == "hold.updated" and self._on_settlement(event, operation, settlement_id):
+                whole = _went_back_whole(body)
+                words: dict[str, str] = {}
+                if body.get("state") == "COVERAGE_BREACH":
+                    words = _BREACH_AMOUNT
+                elif body.get("state") == "RELEASED" and body.get("payee_amount") is not None:
+                    words = _REFUNDED_AMOUNT if whole else _DIVIDED_AMOUNT
+                elif body.get("state") == "SETTLED" and body.get("returned") is not None:
+                    words = _DIVIDED_AMOUNT
                 for field in _HOLD_EVENT_FIELDS:
-                    if field == "payee_amount" and saw_payee:
+                    if field == "payee_amount" and (whole or (saw_payee and not words)):
                         continue
                     money = _event_money(body, field, index, listed, operation)
                     if money is None:
                         continue
                     if field == "payee_amount":
-                        saw_payee = True
-                    amounts.append(LabelledMoney(_STORY_AMOUNT.get(field, field), money))
+                        saw_any = True
+                        saw_payee = saw_payee or not words
+                    amounts.append(LabelledMoney(words.get(field) or _STORY_AMOUNT.get(field, field), money))
             elif kind == "receipt.final" and final_index is not None and index == final_index:
-                if not saw_payee:
+                if not saw_any:
                     payee = _event_money(body, "payee_amount", index, listed, operation)
                     if payee is not None:
-                        saw_payee = True
                         amounts.append(LabelledMoney("counterparty proceeds", payee))
                 net_cost = _event_money(body, "payer_net_cost", index, listed, operation)
         return amounts, net_cost
@@ -1706,7 +1764,7 @@ class SdkLocalAgentPort:
         release_ids = self._release_ids(term)
         if release_ids:
             chosen = [row for row in rows if row.hold_id in release_ids and row.state == "OPEN"]
-        elif any(row.state in {"SETTLED", "RELEASED"} for row in rows):
+        elif any(row.state in _CLOSED_HOLD_STATES for row in rows):
             chosen = [row for row in rows if row.state == "OPEN"]
         else:
             chosen = []
@@ -1743,12 +1801,13 @@ class SdkLocalAgentPort:
             if line.default_action == "release" and not line.settle_slot
         }
 
-    def _term_settled(self, listed: list[Any], operation: OperationResponse) -> bool:
+    def _term_closed(self, listed: list[Any], operation: OperationResponse) -> bool:
+        """True once a hold of the term is closed, whether or not it paid all it owed."""
         term = operation.term_cid
         for row in listed:
             if term is not None and row.term_cid != term:
                 continue
-            if row.state in {"SETTLED", "RELEASED"}:
+            if row.state in _CLOSED_HOLD_STATES:
                 return True
         return False
 

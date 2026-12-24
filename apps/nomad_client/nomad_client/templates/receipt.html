@@ -1,12 +1,16 @@
 {% extends "base.html" %}
 {% from "partials/amount.html" import show as amount %}
+{% from "partials/coverage_breach.html" import show as coverage_breach %}
+{% set breached_holds = receipt.breached_holds if receipt else (stay.breached_holds if stay else []) %}
+{% set breached = receipt.breached if receipt else breached_holds %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Receipt &amp; Bill of Materials</h1>
+  {{ coverage_breach(breached_holds) }}
   {% if receipt %}
     <div class="nm-chip-row">
       {% if receipt.block_seq is not none %}<span class="nm-badge nm-badge-ok">Block #{{ receipt.block_seq }}</span>{% endif %}
-      <span class="nm-badge">{{ receipt.status_label }}</span>
+      <span class="nm-badge{% if breached %} nm-badge-danger{% endif %}">{{ receipt.status_label }}</span>
     </div>
 
     <dl class="nm-kv">
@@ -41,22 +45,22 @@
       </div>
       {% endif %}
       <div class="nm-kv-row">
-        <dt>Net guest cost</dt>
+        <dt>{% if breached %}Spent from budget{% else %}Net guest cost{% endif %}</dt>
         <dd>{{ amount(receipt.net_guest_cost_micro) }}</dd>
       </div>
     </dl>
 
-    <h2 class="nm-card-title">Settlement Postings</h2>
+    <h2 class="nm-card-title">{% if breached %}Payments From the Holds{% else %}Settlement Postings{% endif %}</h2>
     <dl class="nm-kv">
       {% for item in receipt.line_items %}
         <div class="nm-kv-row">
-          <dt>{{ item.label }} · {{ item.party }}</dt>
+          <dt>{{ item.label }}{% if not breached %} · {{ item.party }}{% endif %}</dt>
           <dd>{{ amount(item.amount_micro) }}</dd>
         </div>
       {% endfor %}
     </dl>
   {% else %}
-    <p class="nm-lead">No finalised receipt yet. Settle checkout and any open dispute to view the receipt and SPINE-BOM.</p>
+    <p class="nm-lead">{% if breached %}There is no final receipt, because part of the hold is still unpaid.{% else %}No finalised receipt yet. Settle checkout and any open dispute to view the receipt and SPINE-BOM.{% endif %}</p>
     <a class="nm-link-btn nm-btn-secondary" href="/stay">Back to Trip Timeline</a>
   {% endif %}
 </section>

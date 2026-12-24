@@ -12,10 +12,11 @@ from .holds import Hold, HoldResult, dispose_slice
 
 @dataclass(frozen=True)
 class Disposition:
-    """Principal awards to the two sides of a frozen slice."""
+    """Principal awards to the two sides of a frozen slice, and whether they rest on the payee's fault."""
 
     payer_principal: int
     payee_principal: int
+    payee_at_fault: bool = False
 
     def __post_init__(self) -> None:
         if self.payer_principal < 0 or self.payee_principal < 0:
@@ -36,4 +37,5 @@ def resolve_slice(hold: Hold, epoch: int, disposition: Disposition) -> HoldResul
         epoch,
         payer_principal=disposition.payer_principal,
         payee_principal=disposition.payee_principal,
+        payee_at_fault=disposition.payee_at_fault,
     )

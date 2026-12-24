@@ -209,11 +209,11 @@ def test_agent_event_requires_display_twin_only_when_the_amount_is_present() -> 
         _event("receipt.final", bare_receipt)
     receipt = _event(
         "receipt.final",
-        {**bare_receipt, "payer_net_cost_display": "400.179054 KNC"},
+        {**bare_receipt, "payer_net_cost_display": "400.179059 KNC"},
     )
     assert receipt.payload["bom_revision_digest"] is None
     assert "payee_amount" not in receipt.payload
-    assert receipt.payload["payer_net_cost_display"] == "400.179054 KNC"
+    assert receipt.payload["payer_net_cost_display"] == "400.179059 KNC"
 
     accepted = _event(
         "notice.acceptance",

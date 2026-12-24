@@ -190,8 +190,6 @@ def apply(
     transaction: Mapping[str, Any],
     payload: Mapping[str, Any],
     supplement: Mapping[str, Any] | None = None,
-    *,
-    legacy_freeze_pair: bool = False,
 ) -> ApplyResult:
     """Apply ``transaction`` or return the stored result for the same operation id.
 
@@ -221,10 +219,7 @@ def apply(
     if "asset_id" in validated:
         # Money payloads name an asset. This PoC posts only the fixture asset.
         books.ensure_asset(str(validated["asset_id"]), int(validated["exponent"]))
-    # Freeze is a flag with no value transfer. Old sealed blocks used a
-    # balanced pair. Recompute that pair and verify it like any other posting.
-    legacy_pair = op is LedgerOp.HOLD_FREEZE_SLICE and (legacy_freeze_pair or bool(header["postings"]))
-    token = bind(Frame(journal, books, parsed, header["principal_id"], legacy_freeze_pair=legacy_pair))
+    token = bind(Frame(journal, books, parsed, header["principal_id"]))
     try:
         try:
             produced = dispatch_op(op, validated)
@@ -236,7 +231,8 @@ def apply(
         reset(token)
     if not isinstance(produced, Effect):
         raise JournalError("handler did not return an effect")
-    if op in ZERO_POSTING_OPS or (op is LedgerOp.HOLD_FREEZE_SLICE and not legacy_pair):
+    # A freeze is a flag with no value transfer.
+    if op in ZERO_POSTING_OPS or op is LedgerOp.HOLD_FREEZE_SLICE:
         if produced.postings or produced.accounts:
             raise JournalError("zero-posting operation changed accounts")
     elif len(produced.postings) < 2:

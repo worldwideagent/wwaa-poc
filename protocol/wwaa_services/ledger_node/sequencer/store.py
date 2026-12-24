@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS pending_proposal (
     bundle_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pending_final (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    sequence INTEGER NOT NULL,
+    body_digest TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS replica_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     meta_json TEXT NOT NULL
@@ -171,7 +178,11 @@ class StoredPendingProposal:
 
 
 class SequencerStore:
-    """SQLite persistence layer for sequencer finalised state and pending proposal."""
+    """SQLite persistence layer for sequencer finalised state and pending proposal.
+
+    All threads share its connection, and it has no lock of its own. Once it is
+    constructed, ``SequencerService`` uses it, and the journal, only under ``_state_lock``.
+    """
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
@@ -299,6 +310,55 @@ class SequencerStore:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             self._conn.execute("DELETE FROM halted_state WHERE singleton = 1")
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    # -- Pending final write-ahead intent ------------------------------------
+
+    def stage_pending_final(
+        self,
+        *,
+        sequence: int,
+        body_digest: str,
+        payload: dict[str, Any],
+    ) -> None:
+        """Persist the finalised block commit payload before backing up ``sequencer.sqlite3``."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO pending_final (singleton, sequence, body_digest, payload_json)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    sequence = excluded.sequence,
+                    body_digest = excluded.body_digest,
+                    payload_json = excluded.payload_json
+                """,
+                (sequence, body_digest, json.dumps(payload, sort_keys=True)),
+            )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def get_pending_final(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT sequence, body_digest, payload_json FROM pending_final WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "sequence": int(row["sequence"]),
+            "body_digest": str(row["body_digest"]),
+            "payload": json.loads(row["payload_json"]),
+        }
+
+    def clear_pending_final(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute("DELETE FROM pending_final WHERE singleton = 1")
             self._conn.execute("COMMIT")
         except Exception:
             self._conn.execute("ROLLBACK")
@@ -448,6 +508,7 @@ class SequencerStore:
                 """,
                 (json.dumps(meta_dict, sort_keys=True),),
             )
+            self._conn.execute("DELETE FROM pending_final WHERE singleton = 1")
             self._conn.execute("DELETE FROM pending_proposal WHERE singleton = 1")
             self._conn.execute("DELETE FROM halted_state WHERE singleton = 1")
             self._conn.execute("COMMIT")

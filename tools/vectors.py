@@ -22,6 +22,9 @@ ACVP_REPOSITORY = "usnistgov/ACVP-Server"
 ACVP_TAG = "v1.1.0.42"
 ACVP_PATH = "gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json"
 ACVP_SHA256 = "a013fc2104f4ed4799d96d51141f65b965969b2cf10646626a021b6d456ce792"
+ACVP_BYTES = 30731848
+# The download location is derived, so the recorded URL can never name another repository, tag or file.
+ACVP_URL = "https://raw.githubusercontent.com/%s/%s/%s" % (ACVP_REPOSITORY, ACVP_TAG, ACVP_PATH)
 
 FIPS205_FORMAT = "wwaa-poc.fips205-sigver/1"
 JCS_FORMAT = "wwaa-poc.jcs-vectors/1"
@@ -183,6 +186,19 @@ def _check_fips205(doc, sources, errors, raw_acvp_path=None):
     ]
     if len(matched_raw) != 1:
         errors.append("SOURCES.json: missing matching raw_files provenance entry for ACVP file")
+    else:
+        entry = matched_raw[0]
+        if entry.get("url") != ACVP_URL:
+            errors.append(
+                "SOURCES.json: raw_files url must be %s, got %r" % (ACVP_URL, entry.get("url"))
+            )
+        if entry.get("bytes") != ACVP_BYTES or isinstance(entry.get("bytes"), bool):
+            errors.append(
+                "SOURCES.json: raw_files bytes must be %d, got %r" % (ACVP_BYTES, entry.get("bytes"))
+            )
+        licence = entry.get("licence")
+        if not isinstance(licence, str) or "public domain" not in licence:
+            errors.append("SOURCES.json: raw_files licence note must state the public-domain status")
 
     cases = doc.get("cases")
     if not isinstance(cases, list) or not cases:
@@ -258,6 +274,9 @@ def _check_fips205(doc, sources, errors, raw_acvp_path=None):
 
     if raw_acvp_path is not None:
         raw_sha = sha256_file(raw_acvp_path)
+        raw_size = os.path.getsize(raw_acvp_path)
+        if raw_size != ACVP_BYTES:
+            errors.append("raw ACVP file size mismatch: expected %d bytes, got %d" % (ACVP_BYTES, raw_size))
         if raw_sha != ACVP_SHA256:
             errors.append("raw ACVP file sha256 mismatch: %s" % raw_sha)
         else:

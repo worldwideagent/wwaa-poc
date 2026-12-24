@@ -21,6 +21,24 @@ def test_allocator_conserves_and_is_order_stable(total: int, weights: list[int])
     assert all(amount >= 0 for amount in first)
     assert allocate(total, RoyaltyPolicy(policy_weights)).total == total
 
+    weight_sum = sum(weights)
+    floors = [total * weight // weight_sum for weight in weights]
+    remainders = [total * weight % weight_sum for weight in weights]
+    extras = [amount - floor for amount, floor in zip(first, floors, strict=True)]
+    assert set(extras) <= {0, 1}
+    for winner in range(len(weights)):
+        for loser in range(len(weights)):
+            if extras[winner] == 1 and extras[loser] == 0:
+                # A unit goes to the larger remainder; between equal remainders, to the earlier entry.
+                assert (remainders[winner], -winner) > (remainders[loser], -loser)
+
+    # Reordering the policy can move a unit only between entries whose remainders tie at the cut.
+    reversed_shares = largest_remainder(total, policy_weights[::-1])[::-1]
+    cut = min((remainders[i] for i in range(len(weights)) if extras[i]), default=None)
+    for position, (forward, backward) in enumerate(zip(first, reversed_shares, strict=True)):
+        if remainders[position] != cut:
+            assert forward == backward
+
 
 def test_equal_remainders_use_fixed_policy_order() -> None:
     weights = (PolicyWeight("first", 1), PolicyWeight("second", 1), PolicyWeight("third", 1))
@@ -31,11 +49,16 @@ def test_equal_remainders_use_fixed_policy_order() -> None:
 def test_nested_policy_conserves_and_names_leaf_shares() -> None:
     policy = RoyaltyPolicy((
         PolicyWeight("direct", 1),
-        PolicyWeight("pool", 1, (PolicyWeight("left", 1), PolicyWeight("right", 1))),
+        PolicyWeight("pool", 1, (PolicyWeight("left", 3), PolicyWeight("right", 1))),
     ))
-    allocation = allocate(5, policy)
-    assert allocation.total == 5
-    assert allocation.shares == allocation.shares
+    allocation = allocate(10, policy)
+    assert allocation.total == 10
+    # Leaves only, in policy order: the pool is divided and does not appear itself.
+    assert [(share.beneficiary, share.amount) for share in allocation.shares] == [
+        ("direct", 5),
+        ("left", 4),
+        ("right", 1),
+    ]
     assert legs_sum(allocation.postings()) == 0
 
 

@@ -13,7 +13,8 @@ SETTLED, DENIED and EXPIRED have no outgoing edge. UNKNOWN has no expire
 edge: a lost acknowledgement is not released on a local timeout (spec p.38
 CORE-09, p.274). An authenticated final rejection is the DENY edge out of
 DISPATCHED and out of UNKNOWN. Anything short of a final effect leaves
-UNKNOWN, and the caller re-sends the stored bytes.
+UNKNOWN. Nothing is sent again on its own. An owner may ask for one more
+delivery of the same stored bytes.
 
 Appendix B.6's order and payment machines are a different vocabulary and are
 not this table.
@@ -167,8 +168,9 @@ class ReconcileResult:
     """The operation after a lost-acknowledgement lookup. The id is unchanged.
 
     ``effect`` is the authenticated record when the outcome is CONFIRMED or
-    DENIED, and None when the caller must re-send the stored bytes. On
-    REDISPATCH the operation remains UNKNOWN.
+    DENIED, and None when the lookup had no final answer. On REDISPATCH the
+    operation remains UNKNOWN. The name says that a second delivery of the
+    stored bytes is possible. It does not ask the caller to send them.
     """
 
     operation: Operation
@@ -242,8 +244,9 @@ def reconcile(
     ``lookup`` returns a :class:`LookupAnswer`. Only ``FINAL`` confirms. Only
     ``REJECTION`` denies; the caller then releases the reservation exactly
     once. ``UNRESOLVED``, and any return value that is not a ``LookupAnswer``,
-    leaves the stage UNKNOWN. The caller re-sends the same stored bytes and
-    does not ask for a new signature. This function does not write.
+    leaves the stage UNKNOWN. This function neither sends nor writes. A second
+    delivery is a separate, explicit request that uses the same stored bytes
+    and no new signature.
     """
     if operation.stage is not Stage.UNKNOWN:
         raise IllegalTransition(operation.stage, OpEvent.CONFIRM)

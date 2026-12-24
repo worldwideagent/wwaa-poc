@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_breach.html" import breach_notice %}
 {% block title %}Block {{ block.body.sequence }}{% endblock %}
 {% block content %}
 <div class="page-heading"><p class="eyebrow">Checkpoint</p><h1>Block {{ block.body.sequence }}</h1><p>Local re-verification uses the mounted public validator set and real liboqs verification.</p></div>
@@ -38,6 +39,7 @@
       {% else %}
       <article class="tx-card">
         <div class="section-heading"><h3><span class="badge">{{ item.entry.transaction.op }}</span></h3><span class="meta">epoch {{ item.entry.recorded_epoch }}</span></div>
+        {% if item.entry.transaction.tx_id in breaches %}{{ breach_notice(breaches[item.entry.transaction.tx_id]) }}{% endif %}
         <p class="meta">principal <strong>{{ item.entry.transaction.principal_id }}</strong> · journal {{ item.entry.seq }}</p>
         <p class="meta">tx <span class="mono digest">{{ item.entry.transaction.tx_id }}</span></p>
         {% if item.entry.transaction.postings %}

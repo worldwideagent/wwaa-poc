@@ -229,6 +229,6 @@ def test_r11_peer_directory_and_discovery_audience_and_local_region(
         sam_terms = cluster.sam.app_client.get_terms(pinned.term_cid)
         assert sam_terms.signed is False
         assert sam_terms.app_terms.body["region_coarse"] == "lakes"
-        assert sam_terms.all_in_total.amount == "500391598"
+        assert sam_terms.all_in_total.amount == "500402792"
     finally:
         cluster.close()

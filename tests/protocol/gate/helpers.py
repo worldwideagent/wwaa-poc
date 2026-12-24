@@ -99,6 +99,7 @@ def make_terms(
                 "amount": "100000000",
                 "release_rule_digest": RELEASE_RULE,
                 "max_hold_epochs": "168",
+                "claim_window_epochs": "24",
             },
         ]
         if holds is None

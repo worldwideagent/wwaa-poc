@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_breach.html" import breach_badge %}
 {% block title %}Blocks{% endblock %}
 {% block content %}
 <div class="page-heading"><p class="eyebrow">Checkpoint log</p><h1>Finalized blocks</h1><p>Open a block to re-verify its public-key signatures and chain link in this process.</p></div>
@@ -7,7 +8,7 @@
 {% for row in blocks %}<tr>
   <td data-label="Height">{{ row.block.body.sequence }}{% if row.is_latest %} <span class="badge ok">latest</span>{% endif %}</td>
   <td data-label="Epoch">{{ row.epoch }}</td>
-  <td data-label="Operations">{% if row.op_counts %}<span class="op-counts">{% for op_name, count in row.op_counts %}<span class="badge">{{ op_name }} ×{{ count }}</span>{% endfor %}</span>{% elif row.scan_incomplete %}<span class="meta">scan bound reached</span>{% else %}<span class="meta">—</span>{% endif %}</td>
+  <td data-label="Operations">{% if row.op_counts %}<span class="op-counts">{% for op_name, count in row.op_counts %}<span class="badge">{{ op_name }} ×{{ count }}</span>{% endfor %}{% for breach in row.breaches %}{{ breach_badge(breach) }}{% endfor %}</span>{% elif row.scan_incomplete %}<span class="meta">scan bound reached</span>{% else %}<span class="meta">—</span>{% endif %}</td>
   <td data-label="Actions"><a href="/blocks/{{ row.block.body.sequence }}">inspect</a> · <a href="/blocks/{{ row.block.body.sequence }}/verify">verify</a></td>
   <td data-label="Votes">{{ row.block.signatures|length }}</td>
   <td data-label="Profile">{{ row.block.signing_profile }}</td>

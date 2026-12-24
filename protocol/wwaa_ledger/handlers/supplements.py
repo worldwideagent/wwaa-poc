@@ -81,6 +81,8 @@ def _project_hold_open(validated: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "budget_authority_id" in validated:
         out["budget_authority_id"] = validated["budget_authority_id"]
+    if "claim_window_epochs" in validated:
+        out["claim_window_epochs"] = parse_index(validated["claim_window_epochs"])
     return out
 
 
@@ -100,6 +102,9 @@ def _project_hold_dispose(validated: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "payee_account" in validated:
         out["payee_account"] = validated["payee_account"]
+    if "fault_bond_account" in validated:
+        out["fault_bond_account"] = validated["fault_bond_account"]
+        out["max_fault_cost"] = parse_amount(validated["max_fault_cost"])
     return out
 
 

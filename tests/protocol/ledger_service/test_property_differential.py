@@ -1340,7 +1340,8 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                 )
                 h_past = client.get_ledger_hold(hid)
                 assert h_past.state == "FROZEN"
-                assert parse_amount(h_past.live_amount) < 10_000_000
+                # The hold is funded to the end of the claim window, so the whole slice can still be paid.
+                assert parse_amount(h_past.live_amount) >= 10_000_000
 
                 if award_mode == "all_payee":
                     rel_amt, pay_amt = 0, 10_000_000
@@ -1366,7 +1367,8 @@ def test_ruling20_differential_property_sequencer_vs_validators(
                     idempotency_key=f"idem-{disp_op}",
                 )
                 assert disp_r.status == "FINAL"
-                assert client.get_ledger_hold(hid).state == "RELEASED"
+                closed = client.get_ledger_hold(hid)
+                assert (closed.state, closed.open_claims) == ("RELEASED", [])
 
             elif kind == "raw_hostile_http":
                 _, hostile_op, hostile_idem = step

@@ -23,8 +23,8 @@ def test_act1_terms_serve_carry_lien_and_refundable_principal() -> None:
     carry = str(int(act1.ACT1_PRIMARY_CARRY) + int(act1.ACT1_SECONDARY_CARRY))
     assert terms["carry_buffer_total"] == carry
     assert terms["carry_buffer_total_display"] == format_stub_display(carry)
-    assert terms["seller_lien"] == "391906"
-    assert terms["seller_lien_display"] == format_stub_display("391906")
+    assert terms["seller_lien"] == "403119"
+    assert terms["seller_lien_display"] == format_stub_display("403119")
     assert terms["refundable_hold_principal"] == act1.ACT1_SECONDARY_PRINCIPAL
     assert terms["refundable_hold_principal_display"] == format_stub_display(
         act1.ACT1_SECONDARY_PRINCIPAL

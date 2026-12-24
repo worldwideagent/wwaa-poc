@@ -11,9 +11,33 @@ from pydantic import BaseModel, ConfigDict, Field
 PROFILE = "WWAP-COMMERCE-CLOSE/1.0"
 ROOT = "/agent/v1/commerce-close/1.0"
 _OPERATION = r"^[0-9a-f]{32}$"
-_REPLACEMENT_PRICE = 8
 _SCOPE_FIELDS = ("principal_scope", "owner_set_digest", "slice_id")
+_TERM_FIELDS = ("quote_digest", "term_cid")
 _Disposition = Literal["PENDING", "FENCED_UNUSED", "EFFECT_FINAL", "EFFECT_REVERSED"]
+
+
+class ClosureRefused(httpx.HTTPStatusError):
+    """The owner answered with HTTP 4xx and did not carry out the request.
+
+    ``detail`` is the owner's reason. ``operation_id`` names the operation that
+    stands in the way, when the owner gave one.
+    """
+
+    def __init__(self, response: httpx.Response) -> None:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        body = body if isinstance(body, dict) else {}
+        detail, operation_id = body.get("detail"), body.get("operation_id")
+        self.status_code = response.status_code
+        self.detail = detail if isinstance(detail, str) else ""
+        self.operation_id = operation_id if isinstance(operation_id, str) else None
+        super().__init__(
+            f"The owner answered HTTP {self.status_code}. {self.detail}".strip(),
+            request=response.request,
+            response=response,
+        )
 
 
 class _Decision(TypedDict):
@@ -30,12 +54,18 @@ class _Receipt(TypedDict):
     owner_epoch: str
     principal_scope: str
     slice_id: str
+    term_cid: str
+    quote_digest: str
     owner_set_digest: str
+    owner_operation_id: str
     fence_version: str
     provider_id: str
     original_operation_id: str
     action_intent_digest: str
     disposition: _Disposition
+    effect_refs: list[str]
+    evidence_digests: list[str]
+    child_refs: list[Any]
     signature: str
 
 
@@ -45,7 +75,11 @@ class _Record(TypedDict):
 
 
 class _View(BaseModel):
-    """Check the fields used by the checkout. The owner verifies the signed evidence."""
+    """Check that one reply is consistent in itself.
+
+    This client does not verify signatures. The owner checks the signed evidence
+    against its journal, so use this client only with an owner that you trust.
+    """
 
     model_config = ConfigDict(strict=True)
     profile: str
@@ -58,6 +92,7 @@ class _View(BaseModel):
     closed: bool
     executable: bool
     replacement_funded: bool
+    replacement_price: int = Field(default=8, gt=0)
     current: bool
     available: int = Field(ge=0)
     held_for_review: int = Field(ge=0)
@@ -66,6 +101,24 @@ class _View(BaseModel):
     owner_key: str = Field(min_length=1)
     instruction_signature: str = Field(min_length=1)
     history: list[_Record] = Field(min_length=1)
+
+
+def _check_evidence(record: _Record, instruction: dict[str, Any]) -> None:
+    """Refuse owner records that name other terms, open children or no evidence."""
+    receipts = record["receipts"]
+    outcome = record["decision"]["disposition"]
+    owned = {r["owner_operation_id"] for r in receipts}
+    if len(owned) != len(receipts) or not all(name.strip() for name in owned):
+        raise ValueError("Owner records without their own operation identifiers")
+    for receipt in receipts:
+        if receipt["child_refs"]:
+            raise ValueError("Child operations need their own records before this one can close")
+        if any(receipt[k] != instruction[k] for k in _TERM_FIELDS):
+            raise ValueError("Owner record for a different quote or different terms")
+        if outcome != "PENDING" and not any(ref.strip() for ref in receipt["evidence_digests"]):
+            raise ValueError("Final owner record without evidence")
+        if bool(receipt["effect_refs"]) != (outcome in ("EFFECT_FINAL", "EFFECT_REVERSED")):
+            raise ValueError("Effect references do not match the outcome")
 
 
 def _issuers(record: _Record) -> dict[str, tuple[str, str]]:
@@ -86,7 +139,10 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
         or instruction["generation"] != item.generation
         or not item.owner_key.strip()
         or not item.instruction_signature.strip()
-        or any(not isinstance(instruction.get(k), str) or not instruction[k].strip() for k in _SCOPE_FIELDS)
+        or any(
+            not isinstance(instruction.get(k), str) or not instruction[k].strip()
+            for k in _SCOPE_FIELDS + _TERM_FIELDS
+        )
     ):
         raise ValueError("Mismatched booking instruction")
     # Older local instructions omitted both fields. This owner has one
@@ -115,7 +171,7 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
         or (not item.current and (not released or item.recovery == "COVERAGE_BREACH"))
         or (item.recovery != "OK" and not item.next_check)
         or (item.current and item.held_for_review and item.recovery in ("OK", "UNRESOLVED"))
-        or (item.replacement_funded and (item.recovery != "OK" or item.available < _REPLACEMENT_PRICE))
+        or (item.replacement_funded and (item.recovery != "OK" or item.available < item.replacement_price))
     ):
         raise ValueError("Inconsistent booking state")
     expected = ["EFFECT_FINAL", item.disposition] if item.disposition == "EFFECT_REVERSED" else [item.disposition]
@@ -143,6 +199,7 @@ def _validate_view(raw: Any, *, op: str | None = None, digest: str | None = None
             for r in receipts
         ):
             raise ValueError("Mismatched owner records")
+        _check_evidence(record, instruction)
     return item
 
 
@@ -164,7 +221,16 @@ class ClosureClient:
         response = self.client.request(
             method, ROOT + path, headers=self._headers, follow_redirects=False, **kwargs
         )
-        response.raise_for_status()
+        if response.is_client_error:
+            raise ClosureRefused(response)
+        if not response.is_success:
+            # The owner can fail after it has recorded the effect, so this is no refusal.
+            raise httpx.HTTPStatusError(
+                f"HTTP {response.status_code} does not say whether the owner carried out the request. "
+                "Read the operation's status before any new request.",
+                request=response.request,
+                response=response,
+            )
         result = response.json()
         if not isinstance(result, dict):
             raise ValueError("Invalid owner response")
@@ -209,7 +275,15 @@ class ClosureClient:
         *,
         previous_generation: int | None = None,
         confirm_need: bool = False,
+        request_id: str | None = None,
     ) -> str:
+        """Reserve one stay and return its operation identifier.
+
+        Choose a new ``request_id`` for each reservation and store it first. If
+        the reply is lost, call again with the same values. The owner then returns
+        the operation that the first call created. Without a ``request_id`` a
+        second call is refused, and ``timeline`` shows whether the first one worked.
+        """
         if target not in ("A", "B", "C"):
             raise ValueError("Invalid offer")
         if previous is None:
@@ -221,16 +295,17 @@ class ClosureClient:
                 raise ValueError("Missing predecessor generation")
             if confirm_need is not True:
                 raise ValueError("Confirm the remaining need for a stay")
-        result = self._call(
-            "POST",
-            "/prepare",
-            json={
-                "target": target,
-                "previous": previous,
-                "previous_generation": previous_generation,
-                "confirm_need": confirm_need,
-            },
-        )
+        body: dict[str, Any] = {
+            "target": target,
+            "previous": previous,
+            "previous_generation": previous_generation,
+            "confirm_need": confirm_need,
+        }
+        if request_id is not None:
+            if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
+                raise ValueError("Invalid request identifier")
+            body["request_id"] = request_id
+        result = self._call("POST", "/prepare", json=body)
         op = result.get("operation_id")
         self._path(op)
         if op == previous:

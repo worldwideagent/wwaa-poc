@@ -164,10 +164,12 @@ def test_acceptance_renders_one_send_form_addressed_to_sam(client_factory: Clien
             "state": "OPEN",
             "hold_id": "h1",
             "term_cid": term_cid,
-            "locked_amount": "500391598",
-            "locked_amount_display": "500.391598 KNC",
+            "locked_amount": "500402792",
+            "locked_amount_display": "500.402792 KNC",
         },
     )
+    # The ledger has reported the open hold, but no checkpoint has checked it.
+    stub._events[-1]["verification"].update(verified=False, checkpoint_seq=None)
     port._poll_once()
     page = client.get("/stays").text
     assert page.count("Send through node sealed delivery") == 1

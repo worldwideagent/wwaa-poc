@@ -313,7 +313,7 @@ def test_list_flag_and_fixture_formatting(capsys: pytest.CaptureFixture[str]) ->
     listed = capsys.readouterr().out
     assert "host-publish-offer" in listed
     assert "guest-final-receipt-bom" in listed
-    assert format_micro("500391598") == "500.391598"
+    assert format_micro("500402792") == "500.402792"
     assert format_micro("1") == "0.000001"
     assert format_micro("0") == "0.000000"
     title = load_fixture("strings")["strings"]["listing_title"]

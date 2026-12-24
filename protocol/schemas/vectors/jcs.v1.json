@@ -2,25 +2,49 @@
   "format": "wwaa-poc.jcs-vectors/1",
   "valid_cases": [
     {
-      "id": "rfc8785-3.2.3-sorting",
+      "id": "rfc8785-3.2.3-property-sorting",
       "origin": "rfc8785",
-      "note": "RFC 8785 Section 3.2.3 UTF-16 code-unit key sorting example (emoji U+1F600 sorts before U+FB33).",
+      "note": "The complete RFC 8785 Section 3.2.3 sorting example (page indentation removed). The RFC gives the expected order of the values; the bytes are that order written out.",
+      "input_json": "{\n  \"\\u20ac\": \"Euro Sign\",\n  \"\\r\": \"Carriage Return\",\n  \"\\ufb33\": \"Hebrew Letter Dalet With Dagesh\",\n  \"1\": \"One\",\n  \"\\ud83d\\ude00\": \"Emoji: Grinning Face\",\n  \"\\u0080\": \"Control\",\n  \"\\u00f6\": \"Latin Small Letter O With Diaeresis\"\n}",
+      "expected_canonical_utf8": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u0080\":\"Control\",\"\u00f6\":\"Latin Small Letter O With Diaeresis\",\"\u20ac\":\"Euro Sign\",\"\ud83d\ude00\":\"Emoji: Grinning Face\",\"\ufb33\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "expected_canonical_hex": "7b225c72223a2243617272696167652052657475726e222c2231223a224f6e65222c22c280223a22436f6e74726f6c222c22c3b6223a224c6174696e20536d616c6c204c6574746572204f205769746820446961657265736973222c22e282ac223a224575726f205369676e222c22f09f9880223a22456d6f6a693a204772696e6e696e672046616365222c22efacb3223a22486562726577204c65747465722044616c6574205769746820446167657368227d"
+    },
+    {
+      "id": "rfc8785-3.2.2-string",
+      "origin": "rfc8785",
+      "note": "The string value of the RFC 8785 Section 3.2.2 example as a document of its own; expected bytes from Section 3.2.4.",
+      "input_json": "\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\"",
+      "expected_canonical_utf8": "\"\u20ac$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"",
+      "expected_canonical_hex": "22e282ac245c75303030665c6e4127425c225c5c5c5c5c222f22"
+    },
+    {
+      "id": "rfc8785-3.2.2-literals",
+      "origin": "rfc8785",
+      "note": "The literals array of the RFC 8785 Section 3.2.2 example as a document of its own; expected bytes from Section 3.2.4.",
+      "input_json": "[null, true, false]",
+      "expected_canonical_utf8": "[null,true,false]",
+      "expected_canonical_hex": "5b6e756c6c2c747275652c66616c73655d"
+    },
+    {
+      "id": "verify2-adapted-rfc8785-3.2.3-sorting",
+      "origin": "verify2",
+      "note": "Adapted from the RFC 8785 Section 3.2.3 sorting example: six of its seven properties, in another input order.",
       "input_json": "{\n  \"\\u20ac\": \"Euro Sign\",\n  \"\\r\": \"Carriage Return\",\n  \"1\": \"One\",\n  \"\\u0080\": \"Control\",\n  \"\\ufb33\": \"Hebrew Letter Dalet With Dagesh\",\n  \"\\ud83d\\ude00\": \"Emoji: Grinning Face\"\n}",
       "expected_canonical_utf8": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\u0080\":\"Control\",\"\u20ac\":\"Euro Sign\",\"\ud83d\ude00\":\"Emoji: Grinning Face\",\"\ufb33\":\"Hebrew Letter Dalet With Dagesh\"}",
       "expected_canonical_hex": "7b225c72223a2243617272696167652052657475726e222c2231223a224f6e65222c22c280223a22436f6e74726f6c222c22e282ac223a224575726f205369676e222c22f09f9880223a22456d6f6a693a204772696e6e696e672046616365222c22efacb3223a22486562726577204c65747465722044616c6574205769746820446167657368227d"
     },
     {
-      "id": "rfc8785-3.2.2.2-string-escaping",
-      "origin": "rfc8785",
-      "note": "RFC 8785 Section 3.2.2.2 string escaping: literal UTF-8, lowercase \\u000f, unescaped single quote and slash.",
+      "id": "verify2-adapted-rfc8785-3.2.2-string",
+      "origin": "verify2",
+      "note": "Adapted from the string in the RFC 8785 Section 3.2.2 example (shortened): literal UTF-8, lowercase \\u000f, unescaped single quote and slash.",
       "input_json": "{\"string\": \"\\u20ac$\\u000F\\nA'\\\"\\\\\\/\"}",
       "expected_canonical_utf8": "{\"string\":\"\u20ac$\\u000f\\nA'\\\"\\\\/\"}",
       "expected_canonical_hex": "7b22737472696e67223a22e282ac245c75303030665c6e41275c225c5c2f227d"
     },
     {
-      "id": "rfc8785-3.2.1-integer-subset",
-      "origin": "rfc8785",
-      "note": "Integer-only subset adapted from RFC 8785 Section 3.2.1 structure example.",
+      "id": "verify2-adapted-rfc8785-3.2.2-integers",
+      "origin": "verify2",
+      "note": "Adapted from the RFC 8785 Section 3.2.2 example: integers in place of its floats, and a shortened string.",
       "input_json": "{\n  \"numbers\": [333333333, 1000000000, 0, -1],\n  \"string\": \"\\u20ac$\\u000F\\nA'\\\"\\\\\",\n  \"literals\": [null, true, false]\n}",
       "expected_canonical_utf8": "{\"literals\":[null,true,false],\"numbers\":[333333333,1000000000,0,-1],\"string\":\"\u20ac$\\u000f\\nA'\\\"\\\\\"}",
       "expected_canonical_hex": "7b226c69746572616c73223a5b6e756c6c2c747275652c66616c73655d2c226e756d62657273223a5b3333333333333333332c313030303030303030302c302c2d315d2c22737472696e67223a22e282ac245c75303030665c6e41275c225c5c227d"
@@ -183,6 +207,14 @@
       "input_hex": "7b2261223a225c2f227d",
       "require_canonical": true,
       "reason": "non_canonical_escaped_slash"
+    },
+    {
+      "id": "inv-rfc8785-3.2.2-floats",
+      "origin": "verify2",
+      "note": "Input is the complete RFC 8785 Section 3.2.2 example. The RFC accepts it; this project's integer-only profile must refuse its floats.",
+      "input_hex": "7b0a2020226e756d62657273223a205b3333333333333333332e33333333333332392c20314533302c20342e35302c0a202020202020202020202020202032652d332c20302e3030303030303030303030303030303030303030303030303030315d2c0a202022737472696e67223a20225c7532306163245c75303030465c753030306141275c75303034325c75303032325c75303035635c5c5c225c2f222c0a2020226c69746572616c73223a205b6e756c6c2c20747275652c2066616c73655d0a7d",
+      "require_canonical": false,
+      "reason": "float_number"
     }
   ]
 }

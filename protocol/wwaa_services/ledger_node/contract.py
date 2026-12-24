@@ -107,7 +107,15 @@ LedgerAccountKindName = Literal[
     "issuer",
     "suspense",
 ]
-LedgerHoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED"]
+LedgerHoldStateName = Literal["OPEN", "FROZEN", "SETTLED", "RELEASED", "COVERAGE_BREACH"]
+# How the hold row's final status reads in the API. A status that is missing here is an error, not RELEASED.
+CLOSED_LEDGER_HOLD_STATES: dict[str, LedgerHoldStateName] = {
+    "settled": "SETTLED",
+    "released": "RELEASED",
+    "refunded": "RELEASED",
+    "disposed": "RELEASED",
+    "breached": "COVERAGE_BREACH",
+}
 PolicyUpdateRecordType = Literal["auth.policy_update", "client.rebind"]
 LedgerEvidenceRecordType = Literal["wwap.envelope", "obs.cosigned", "equivocation.evidence"]
 LEDGER_EVIDENCE_ENVELOPE_TYPES: frozenset[str] = frozenset(
@@ -552,6 +560,13 @@ class LedgerOpResponse(_StrictLedgerModel):
     checkpoint_seq: IndexStr | None = None
     checkpoint_digest: DigestStr | None = None
     inclusion_proof: MerkleProofView | None = None
+    fault_cost: AmountStr | None = Field(
+        default=None,
+        description=(
+            "What a disposition that names the payee's fault has cost the payee: what its lien paid and "
+            "what is still open as a claim. Null for every other operation."
+        ),
+    )
     replayed: bool = False
 
 
@@ -602,6 +617,9 @@ class LedgerOperationStatusResponse(_StrictLedgerModel):
     checkpoint_seq: IndexStr | None = None
     checkpoint_digest: DigestStr | None = None
     inclusion_proof: MerkleProofView | None = None
+    fault_cost: AmountStr | None = Field(
+        default=None, description="As in the answer to the operation: what an admitted fault has cost the payee."
+    )
 
 
 class AccountStatusResponse(_StrictLedgerModel):
@@ -618,6 +636,13 @@ class AccountStatusResponse(_StrictLedgerModel):
     delegate_bindings: dict[IdentStr, list[DigestStr]] = Field(default_factory=dict)
     active_writer_fence: DigestStr | None = None
     active_rebind: WireEnvelope | None = None
+    active_update: WireEnvelope | None = Field(
+        default=None,
+        description=(
+            "The finalised auth.policy_update or client.rebind that set the current policy epoch, with "
+            "the owner's signature. A node that missed it takes it from here. Null in the epoch of genesis."
+        ),
+    )
     observed_epoch: IndexStr
     max_status_age: IndexStr
     checkpoint_seq: IndexStr
@@ -684,6 +709,17 @@ class LedgerFrozenSlice(_StrictLedgerModel):
     amount: AmountStr
 
 
+class LedgerOpenClaim(_StrictLedgerModel):
+    """What one account is still owed from a hold whose coverage was breached."""
+
+    account_ref: AccountRefStr
+    amount: AmountStr
+    secured_amount: AmountStr = Field(
+        default="0",
+        description="The part of the amount that a lien or bond still secures. This ledger keeps none.",
+    )
+
+
 class LedgerHoldResponse(_StrictLedgerModel):
     """Single hold view returned by ``GET /ledger/v1/holds/{hold_id}``."""
 
@@ -701,6 +737,16 @@ class LedgerHoldResponse(_StrictLedgerModel):
     live_amount: AmountStr
     state: LedgerHoldStateName
     max_hold_epochs: IndexStr
+    reference_amount: AmountStr | None = Field(
+        default=None,
+        description="What a full refund restores: the backing of the open principal without the decay.",
+    )
+    limit_epoch: IndexStr | None = Field(
+        default=None, description="The epoch at which the default of the terms closes the undisputed part."
+    )
+    funded_epoch: IndexStr | None = Field(
+        default=None, description="The last epoch for which the hold is funded: limit plus claim window."
+    )
     frozen_slices: list[LedgerFrozenSlice] = Field(default_factory=list)
     bond_lien_released: AmountStr | None = Field(
         default=None,
@@ -709,6 +755,16 @@ class LedgerHoldResponse(_StrictLedgerModel):
             "terminal state (HOLD_SETTLE, HOLD_RELEASE or the time-limit default), as "
             "the ledger journal computed it (wwaa_ledger HoldResult.bond_release); null "
             "while the hold is open or when the hold carried no lien."
+        ),
+    )
+    open_claims: list[LedgerOpenClaim] = Field(
+        default_factory=list,
+        description=(
+            "What each party is still owed when the hold closed with less than it owed (state "
+            "COVERAGE_BREACH); empty otherwise. This is the unpaid part of its award. When the "
+            "disposition named a fault of the payee, the payer's claim also has the part of the "
+            "restitution that the lien could not pay. No operation of this ledger pays such a "
+            "claim later."
         ),
     )
 
@@ -753,6 +809,15 @@ class JournalEntryView(_StrictLedgerModel):
     checkpoint_seq: IndexStr | None = None
     recorded_epoch: IndexStr
     transaction: WireLedgerTransaction
+    payer_amount: AmountStr | None = Field(
+        default=None,
+        description=(
+            "What the payer of a hold got from this transaction as its payer: carry left over, an "
+            "award, a release or a refund. A share of the rights fee that the same account earned "
+            "is not in it; the postings do not say which credit is which. Null for a transaction "
+            "that pays nothing out of a hold."
+        ),
+    )
 
 
 class LedgerJournalPageResponse(_StrictLedgerModel):

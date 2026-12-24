@@ -197,6 +197,6 @@ def test_timeline_omits_an_amount_without_a_display_twin() -> None:
     released = [text for state, text, _raw in rows if state == "RELEASED"]
     assert released
     assert any("Refundable hold returned" in text for text in released)
-    assert all("100.033558" not in text for text in released)
+    assert all("100.044747" not in text for text in released)
     assert "Booking status changed" not in page
     assert "Hold updated" not in page

@@ -33,7 +33,13 @@ from wwaa_core.crypto_pq import (
 from wwaa_core.crypto_pq.secret import generate_kem_keypair, generate_sig_keypair
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID, digest, digest_text
 from wwaa_core.errors import ReasonCode
-from wwaa_core.mandates import build_root_mandate, key_id_for_record, make_key_record
+from wwaa_core.mandates import (
+    build_root_mandate,
+    key_id_for_record,
+    keyset_commitment,
+    keyset_with_new_key,
+    make_key_record,
+)
 from wwaa_core.types import record_digest, validate
 from wwaa_ledger.quorum import SigningProfile
 from wwaa_services.agent_node.api_contract import ApprovalStatusName
@@ -45,6 +51,7 @@ from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestSummary,
     AssetLimitSummary,
     MandateApprovalCard,
+    OpenAmountSummary,
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     OwnerClient,
@@ -88,7 +95,6 @@ SIGNER_STANDBY = "signer-standby"
 VALIDATOR_IDS: tuple[str, ...] = ("validator-1", "validator-2", "validator-3")
 
 PUBLIC_ORIGIN = "http://owner.localhost:8088"
-POLICY_ROOT_E2 = "s512:" + ("23" * 64)
 CHECKPOINT_DIGEST = "s512:" + ("33" * 64)
 WRITER_FENCE_DIGEST = "s512:" + ("66" * 64)
 TERM_CID_SAMPLE = "s512:" + ("77" * 64)
@@ -357,6 +363,7 @@ class FakeOwnerBackend:
         self.cards: dict[str, ApprovalRequestCardResponse] = {}
         self.submissions: list[tuple[str, OwnerApprovalSubmission]] = []
         self.reject_next: bool = False
+        self.open_amounts: list[OpenAmountSummary] = []
 
     def add_card(self, card: ApprovalRequestCardResponse) -> None:
         self.cards[card.approval_request_digest] = card
@@ -376,7 +383,8 @@ class FakeOwnerBackend:
                 )
                 for card in self.cards.values()
                 if status is None or card.status == status
-            ]
+            ],
+            open_amounts=self.open_amounts,
         )
 
     def get_approval_request(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
@@ -384,6 +392,11 @@ class FakeOwnerBackend:
         if card is None:
             raise ServiceProblemError.not_found(f"unknown approval digest {approval_request_digest}")
         return card
+
+    def request_key_change(self) -> ApprovalRequestSummary:
+        raise ServiceProblemError.from_reason(
+            ReasonCode.VERIFICATION_UNAVAILABLE, "this fake prepares no key"
+        )
 
     def submit_owner_approval(
         self,
@@ -430,6 +443,8 @@ class FakeSequencerBackend(UnimplementedSequencerBackend):
         self.max_status_age = max_status_age
         self._genesis = genesis
         self.policy_updates: list[tuple[str, PolicyUpdateRequest]] = []
+        self.keysets: dict[str, dict[str, Any]] = {}
+        self.new_keys: dict[str, dict[str, Any]] = {}
         self.account_epochs: dict[str, str] = {
             acct.account_id: str(acct.policy_epoch or 1)
             for acct in genesis.owner_accounts()
@@ -450,18 +465,18 @@ class FakeSequencerBackend(UnimplementedSequencerBackend):
         acct = self._genesis.account(account_id)
         assert acct.keyset is not None and acct.policy_state is not None
         policy_epoch = self.account_epochs.get(account_id, str(acct.policy_epoch or 1))
-        keyset = dict(acct.keyset)
-        keyset["policy_epoch"] = policy_epoch
+        keyset = self.keysets.get(account_id) or {**acct.keyset, "policy_epoch": policy_epoch}
         policy_state = dict(acct.policy_state)
         policy_state["policy_epoch"] = policy_epoch
+        policy_state["keyset_commitment"] = keyset_commitment(keyset)
         policy_state["checkpoint_digest"] = CHECKPOINT_DIGEST
-        delegate_ids = [d.key_id for d in acct.delegate_keys]
+        delegate_ids = list(keyset["delegate_key_ids"])
         return AccountStatusResponse(
             account_id=account_id,
             policy_state=policy_state,
             keyset=keyset,
-            keys=self._genesis.all_keys_for_account(account_id),
-            delegate_bindings={f"delegate-{account_id}": delegate_ids},
+            keys={**self._genesis.all_keys_for_account(account_id), **self.new_keys},
+            delegate_bindings={str(acct.node_id): delegate_ids},
             active_writer_fence=None,
             observed_epoch=str(self.observed_epoch),
             max_status_age=str(self.max_status_age),
@@ -481,6 +496,9 @@ class FakeSequencerBackend(UnimplementedSequencerBackend):
         acct = str(body.body["account_id"])
         new_epoch = str(body.body["policy_epoch"])
         self.account_epochs[acct] = new_epoch
+        if body.new_keyset is not None:
+            self.keysets[acct] = dict(body.new_keyset)
+        self.new_keys.update(body.new_keys)
         return PolicyUpdateResponse(
             account_id=acct,
             policy_epoch=new_epoch,
@@ -621,51 +639,42 @@ def make_promotion_card_response(
 
 
 def make_epoch_bump_card_response(
+    genesis: Genesis,
     *,
-    new_delegate_key_id: str | None = None,
     account_id: str = OWNER_PRIMARY,
     node_id: str = NODE_PRIMARY,
-    expected_epoch: str = "1",
-    new_epoch: str = "2",
     expires_at: str = "240",
     request_seed: str = "epoch-bump-1",
 ) -> tuple[ApprovalRequestCardResponse, dict[str, Any]]:
-    """Construct a valid ``EPOCH_BUMP`` card response."""
-    _ = new_delegate_key_id
-    new_ks_commit = "s512:" + ("91" * 64)
+    """Construct a valid ``EPOCH_BUMP`` card response: a new working key for the genesis keyset."""
+    account = genesis.account(account_id)
+    assert account.keyset is not None and account.policy_state is not None
+    key = make_key_record(SUITE_SLH_DSA_128F, digest("wwaa-poc/v1/approval.request", request_seed.encode())[:32])
+    key_id = key_id_for_record(key)
+    keyset = keyset_with_new_key(account.keyset, key_id)
+    fields = {
+        "expected_policy_epoch": str(account.keyset["policy_epoch"]),
+        "policy_epoch": keyset["policy_epoch"],
+        "active_policy_root": account.policy_state["active_policy_root"],
+        "predecessor_update_digest": None,
+        "keyset_commitment": keyset_commitment(keyset),
+    }
     policy_update = validate(
         "auth.policy_update",
-        {
-            "schema": "wwaa-poc/auth.policy_update/1",
-            "account_id": account_id,
-            "expected_policy_epoch": expected_epoch,
-            "policy_epoch": new_epoch,
-            "active_policy_root": POLICY_ROOT_E2,
-            "predecessor_update_digest": None,
-            "keyset_commitment": new_ks_commit,
-        },
+        {"schema": "wwaa-poc/auth.policy_update/1", "account_id": account_id, **fields},
     )
-    raw_bytes = dumps(policy_update)
     payload_digest = digest_text(record_digest("auth.policy_update", policy_update))
-    req_digest = payload_digest
     resp = ApprovalRequestCardResponse(
-        approval_request_digest=req_digest,
+        approval_request_digest=payload_digest,
         kind="EPOCH_BUMP",
         subject_digest=payload_digest,
         account_id=account_id,
         node_id=node_id,
         expires_at=expires_at,
         status="PENDING",
-        canonical_payload_b64=base64.b64encode(raw_bytes).decode("ascii"),
+        canonical_payload_b64=base64.b64encode(dumps(policy_update)).decode("ascii"),
         canonical_payload_digest=payload_digest,
-        policy_card=PolicyUpdateApprovalCard(
-            expected_policy_epoch=expected_epoch,
-            policy_epoch=new_epoch,
-            active_policy_root=POLICY_ROOT_E2,
-            keyset_commitment=new_ks_commit,
-            new_delegate_key_id=None,
-            predecessor_update_digest=None,
-        ),
+        policy_card=PolicyUpdateApprovalCard(**fields, new_delegate_key_id=key_id, new_delegate_key=key),
     )
     return resp, policy_update
 
@@ -723,8 +732,19 @@ def make_action_card_response(
     node_id: str = NODE_PRIMARY,
     expires_at: str = "200",
     request_seed: str = "action-1",
+    fault: dict[str, Any] | None = None,
+    intent_changes: dict[str, Any] | None = None,
 ) -> tuple[ApprovalRequestCardResponse, dict[str, Any]]:
-    """Construct a valid ``ACTION_APPROVAL`` card response backed by canonical ``action_intent``."""
+    """Construct a valid ``ACTION_APPROVAL`` card response backed by canonical ``action_intent``.
+
+    ``fault`` is a disposition that the intent then binds, with its highest cost as the amount.
+    """
+    kind = ActionKind.PAY_HOLD if fault is None else ActionKind.DISPUTE_SUBMIT
+    amount = "500402792" if fault is None else fault["max_fault_cost"]
+    bound = {} if fault is None else {
+        "effect_payload_type": "dispute.disposition",
+        "effect_payload_digest": digest_text(record_digest("dispute.disposition", fault)),
+    }
     intent = validate(
         "action_intent",
         {
@@ -734,8 +754,8 @@ def make_action_card_response(
             "principal_id": account_id,
             "delegate_id": f"delegate-{account_id}",
             "recipient_authority_id": "acct-peer-1",
-            "endpoint_binding": "endpoint-peer-1",
-            "action_kind": "PAY_HOLD",
+            "endpoint_binding": node_id,
+            "action_kind": kind.value,
             "purpose": "demo:settle",
             "data_scope_digest": "s512:" + ("a1" * 64),
             "payload_digest": "s512:" + ("a2" * 64),
@@ -745,12 +765,14 @@ def make_action_card_response(
             "term_cid": TERM_CID_SAMPLE,
             "prior_binding_digest": None,
             "all_in_asset_limits": [
-                {"asset_id": FIXTURE_ASSET_ID, "max_amount": "500391598"}
+                {"asset_id": FIXTURE_ASSET_ID, "max_amount": amount}
             ],
             "source_manifest_digest": "s512:" + ("a4" * 64),
             "audience": "acct-peer-1",
             "nonce": "ab" * 16,
             "expires_at": expires_at,
+            **bound,
+            **(intent_changes or {}),
         },
     )
     raw_bytes = dumps(intent)
@@ -767,17 +789,19 @@ def make_action_card_response(
         canonical_payload_b64=base64.b64encode(raw_bytes).decode("ascii"),
         canonical_payload_digest=payload_digest,
         action_card=ActionApprovalCard(
-            action_kind=ActionKind.PAY_HOLD,
-            recipient_authority_id="acct-peer-1",
+            action_kind=kind,
+            recipient_authority_id=intent["recipient_authority_id"],
             term_cid=TERM_CID_SAMPLE,
             all_in_asset_limits=[
                 AssetLimitSummary(
-                    asset_id=FIXTURE_ASSET_ID,
+                    asset_id=row["asset_id"],
                     exponent=FIXTURE_ASSET_EXPONENT,
-                    max_amount="500391598",
+                    max_amount=row["max_amount"],
                 )
+                for row in intent["all_in_asset_limits"]
             ],
             expires_at=expires_at,
+            disposition=fault,
         ),
     )
     return resp, intent

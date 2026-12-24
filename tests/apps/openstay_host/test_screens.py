@@ -43,7 +43,7 @@ def test_listing_has_exact_story_values_and_coarse_region(client: TestClient) ->
     assert "Historic Timber &amp; Brick Two-Flat — 2 nights, 400 KNC" in response.text
     assert "400.000000 KNC" in response.text
     assert "100.000000 KNC" in response.text
-    assert "500.391598 KNC" in response.text
+    assert "500.402792 KNC" in response.text
     assert "Historic district · coarse region only" in response.text
     assert "24 hours after the stay ends" in response.text
     assert "No street address" in response.text
@@ -56,7 +56,7 @@ def test_unknown_explains_reconciliation_without_retry(client_factory) -> None:
     assert "EFFECT_UNKNOWN" in response.text
     assert "Do not retry the draft or make another booking" in response.text
     assert "Reconcile original operation" in response.text
-    assert "500.391598 KNC" in response.text
+    assert "500.402792 KNC" in response.text
 
 
 def test_confirmed_hold_has_one_calendar_entry_and_access_form(client_factory) -> None:
@@ -83,9 +83,9 @@ def test_observation_release_and_earnings_come_from_later_states(client_factory)
     earnings = released.get("/earnings").text
     assert "150.000000 KNC" in earnings
     assert "400.000000 KNC" in earnings
-    assert "100.078320 KNC" in earnings
-    assert "100.033558 KNC" in earnings
-    assert "400.179054 KNC" in earnings
+    assert "100.089514 KNC" in earnings
+    assert "100.044747 KNC" in earnings
+    assert "400.179059 KNC" in earnings
     assert "RELEASED" in earnings
 
 

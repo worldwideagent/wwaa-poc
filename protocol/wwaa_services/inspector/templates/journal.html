@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_breach.html" import breach_notice %}
 {% block title %}Journal{% endblock %}
 {% block content %}
 <div class="page-heading"><p class="eyebrow">Ledger</p><h1>Sealed journal rows</h1><p>The badge below ignores the upstream assertion and recomputes each asset total.</p></div>
@@ -31,6 +32,7 @@
   {% else %}
   <article class="card">
     <div class="section-heading"><h2>{{ item.entry.transaction.tx_id }}</h2><span class="badge">{{ item.entry.transaction.op }}</span></div>
+    {% if item.entry.transaction.tx_id in breaches %}{{ breach_notice(breaches[item.entry.transaction.tx_id]) }}{% endif %}
     <p class="meta">journal {{ item.entry.seq }} · {% if item.entry.checkpoint_seq is not none %}checkpoint <a href="/blocks/{{ item.entry.checkpoint_seq }}">{{ item.entry.checkpoint_seq }}</a>{% else %}checkpoint pending{% endif %} · logical epoch {{ item.entry.recorded_epoch }} · principal {{ item.entry.transaction.principal_id }}</p>
     <p class="meta">idempotency key <span class="mono digest">{{ item.entry.transaction.idem_key }}</span> · payload <span class="mono digest">{{ item.entry.transaction.payload_digest }}</span></p>
     {% if item.entry.transaction.postings %}

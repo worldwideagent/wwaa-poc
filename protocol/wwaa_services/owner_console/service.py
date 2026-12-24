@@ -33,11 +33,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
-from wwaa_core.canonical import dumps, format_index, parse_index
+from wwaa_core.canonical import dumps, format_display, format_index, parse_index
 from wwaa_core.crypto_pq import SIG_SUITES, SUITE_SLH_DSA_128S
 from wwaa_core.crypto_pq.public import verify as pq_verify
 from wwaa_core.dst import digest_text
-from wwaa_core.errors import ReasonCode
+from wwaa_core.errors import ReasonCode, Stage
 from wwaa_core.mandates import build_mandate_signed_context, key_id_for_record, make_key_record
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignerOp
@@ -47,6 +47,7 @@ from wwaa_services.agent_node.border_contract import ServiceClientError, service
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
     ApprovalRequestsListResponse,
+    OpenAmountSummary,
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     OwnerClient,
@@ -143,11 +144,29 @@ class InboxItemView:
 
 
 @dataclass(frozen=True, slots=True)
+class OpenAmountView:
+    """One amount that a node still holds for an operation without a final result.
+
+    It is what the node says. Nothing signed covers it, so the page names the node.
+    """
+
+    account_id: str
+    node_id: str
+    operation_id: str
+    action_kind: str
+    amount_display: str
+    since_epoch: str
+    unanswered: bool
+    approved_by_owner: bool
+
+
+@dataclass(frozen=True, slots=True)
 class InboxState:
     """One inbox render: verified rows, and the nodes that did not answer.
 
     ``unavailable`` is true when the page must not claim the empty state.
     Ruling 22 reserves that sentence for a node that answered with an empty list.
+    ``open_amounts`` needs no ledger: an amount can be open because the ledger is gone.
     """
 
     items: list[InboxItemView]
@@ -155,6 +174,7 @@ class InboxState:
     unreached_nodes: tuple[str, ...]
     unavailable: bool
     status_notice: str | None = None
+    open_amounts: tuple[OpenAmountView, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +183,7 @@ class _DiscoverySweep:
 
     digests: tuple[tuple[str, str], ...]
     unreached_nodes: tuple[str, ...]
+    open_amounts: tuple[OpenAmountView, ...] = ()
 
 
 @dataclass
@@ -172,6 +193,7 @@ class _InflightPoll:
     node_id: str
     abandoned: threading.Event = field(default_factory=threading.Event)
     summaries: tuple[Any, ...] | None = None
+    open_amounts: tuple[OpenAmountSummary, ...] = ()
     unreached: bool = False
     error: BaseException | None = None
     thread: threading.Thread | None = None
@@ -232,6 +254,11 @@ def build_signed_context(
             keyset_commitment_digest=acct_ctx.keyset_commitment,
             writer_fence=acct_ctx.active_writer_fence,
         )
+
+    if card.signed_record_type == "auth.policy_update":
+        # The console refuses the card in the hour named by expires_at, and the node may then
+        # prepare another key. A signature that is still under way must end before that hour.
+        expires_at = format_index(parse_index(expires_at) - 1)
 
     payload_digest = digest_text(record_digest(card.signed_record_type, card.signed_record))
     writer_fence = (
@@ -820,6 +847,10 @@ class OwnerConsoleService:
             if status is not None
             else ()
         )
+        genesis_account = (
+            self.directory.genesis.accounts.get(resp.account_id) if self.directory.genesis is not None else None
+        )
+        keyset = status.keyset if status is not None else getattr(genesis_account, "keyset", None)
         local_resolved = self.audit_log.resolved_entry(approval_request_digest)
         resolved_status = local_resolved.outcome if local_resolved is not None else None
 
@@ -832,6 +863,7 @@ class OwnerConsoleService:
                 cold_root_key_id=cold_kid,
                 answering_node_id=node_id,
                 active_delegate_key_ids=delegates,
+                current_keyset=keyset,
                 resolved_status=resolved_status,
             )
         except CardVerificationError as exc:
@@ -852,6 +884,44 @@ class OwnerConsoleService:
                 reason_codes=(exc.reason_code,),
             ) from exc
         return card
+
+    def request_key_change(self, account_id: str) -> str:
+        """Ask the owner's node to prepare a new working key and return the digest of its request.
+
+        Nothing changes here. The owner still sees the verified card and signs it like any other.
+        """
+        nodes = self._candidate_nodes_for_owner(account_id)
+        if not nodes:
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Owner Node Unavailable",
+                detail="No node that the ledger names for this account is reachable from the console.",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                retryable=True,
+            )
+        try:
+            summary = self._owner_clients[nodes[0]].request_key_change()
+        except ServiceClientError as exc:
+            raise ConsoleProblemError(
+                status=exc.status_code if exc.status_code in {403, 409, 503} else 503,
+                code="DENIED" if exc.status_code == 403 else "VERIFICATION_UNAVAILABLE",
+                title="Node Prepared No New Key",
+                detail=exc.detail,
+                reason_codes=exc.reason_codes,
+                retryable=exc.status_code == 503,
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ConsoleProblemError(
+                status=503,
+                code="VERIFICATION_UNAVAILABLE",
+                title="Owner Node Unavailable",
+                detail=f"The node did not answer: {type(exc).__name__}",
+                reason_codes=(ReasonCode.VERIFICATION_UNAVAILABLE,),
+                retryable=True,
+            ) from exc
+        self._remember_digest(summary.approval_request_digest, nodes[0])
+        return summary.approval_request_digest
 
     def _discover_pending_digests(
         self,
@@ -918,10 +988,35 @@ class OwnerConsoleService:
                 listed.append((summary.approval_request_digest, poll.node_id, summary.account_id))
         if errors:
             raise errors[0]
+        answered = [poll for poll in polls if poll.node_id not in unreached]
         return _DiscoverySweep(
             digests=tuple(self._prefer_bound_lister(listed)),
             unreached_nodes=tuple(unreached),
+            open_amounts=tuple(
+                view for poll in answered for view in self._open_amount_views(poll)
+                if owner_filter in {None, view.account_id}
+            ),
         )
+
+    def _open_amount_views(self, poll: _InflightPoll) -> list[OpenAmountView]:
+        """Return what one node reports for its own owner. A standby node has none in the genesis file."""
+        entry = self.directory.node_for(poll.node_id)
+        if entry is None:
+            return []
+        return [
+            OpenAmountView(
+                account_id=row.account_id,
+                node_id=poll.node_id,
+                operation_id=row.operation_id,
+                action_kind=row.action_kind.value,
+                amount_display=format_display(int(row.amount), row.asset_id),
+                since_epoch=row.since_epoch,
+                unanswered=row.stage is Stage.UNKNOWN,
+                approved_by_owner=row.approved_by_owner,
+            )
+            for row in poll.open_amounts
+            if entry.account_id in {None, row.account_id}
+        ]
 
     def _prefer_bound_lister(
         self,
@@ -962,6 +1057,7 @@ class OwnerConsoleService:
         except Exception as exc:
             poll.error = exc
             return
+        poll.open_amounts = tuple(listed.open_amounts)
         poll.summaries = tuple(listed.requests)
 
     def _list_pending_for_discovery(
@@ -1043,14 +1139,24 @@ class OwnerConsoleService:
         ):
             account_status = self._fetch_account_status(owner_filter)
             if account_status is None and self.directory.owner_for(owner_filter) is not None:
+                # No card can be verified now. What the owner's nodes still hold is no card.
+                sweep = self._discover_pending_digests(
+                    owner_filter=owner_filter,
+                    poll_nodes=[
+                        node_id for node_id in sorted(self._owner_clients)
+                        if (entry := self.directory.node_for(node_id)) is not None
+                        and entry.account_id in {None, owner_filter}
+                    ],
+                )
                 return InboxState(
                     items=[],
                     recent=recent,
-                    unreached_nodes=(),
+                    unreached_nodes=tuple(sorted(sweep.unreached_nodes)),
                     unavailable=True,
                     status_notice=(
                         f"Could not reach the ledger for account status of {owner_filter}."
                     ),
+                    open_amounts=sweep.open_amounts,
                 )
 
         candidate_nodes_for_owner = (
@@ -1066,6 +1172,7 @@ class OwnerConsoleService:
 
         unreached: set[str] = set()
         polled: list[str] = []
+        open_amounts: tuple[OpenAmountView, ...] = ()
         if provider:
             discovered = list(self._pending_digests_provider(owner_filter))
         else:
@@ -1079,6 +1186,7 @@ class OwnerConsoleService:
                 poll_nodes=polled,
             )
             discovered = list(sweep.digests)
+            open_amounts = sweep.open_amounts
             unreached.update(sweep.unreached_nodes)
 
         candidates: list[tuple[str, str]] = []
@@ -1169,6 +1277,7 @@ class OwnerConsoleService:
             recent=recent,
             unreached_nodes=notice,
             unavailable=unavailable,
+            open_amounts=open_amounts,
         )
 
     def approve_request(
@@ -1397,6 +1506,8 @@ class OwnerConsoleService:
                             record_type=card.signed_record_type,  # type: ignore[arg-type]
                             body=card.signed_record,
                             signature=sig_block,
+                            new_keyset=card.new_keyset,
+                            new_keys=card.new_keys,
                             wait_ms=0,
                         ),
                         idempotency_key=f"ledger-{idempotency_key}",

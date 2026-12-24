@@ -85,7 +85,11 @@ class StoredHead:
 
 
 class ValidatorVoteStore:
-    """Durable SQLite store enforcing one-vote-per-height anti-equivocation."""
+    """Durable SQLite store enforcing one-vote-per-height anti-equivocation.
+
+    All threads share its connection, and it has no lock of its own. Once it is
+    constructed, ``ValidatorService`` uses it, and the journal, only under ``_state_lock``.
+    """
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)

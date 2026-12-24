@@ -81,6 +81,36 @@ class JournalScanResult:
     max_checkpoint_seq: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class OpenClaim:
+    """The unpaid part of one award, and how much of it is still secured."""
+
+    account_ref: str
+    open_amount: int
+    secured_amount: int
+
+
+@dataclass(frozen=True, slots=True)
+class CoverageBreach:
+    """What one hold still owes after it closed with less than its awards."""
+
+    hold_id: str
+    asset_id: str
+    exponent: int
+    closed_epoch: int
+    claims: tuple[OpenClaim, ...]
+
+    @property
+    def open_amount(self) -> int:
+        """Return what all awards together are still owed."""
+        return sum(claim.open_amount for claim in self.claims)
+
+    @property
+    def secured_amount(self) -> int:
+        """Return the part of the open amount that is still secured."""
+        return sum(claim.secured_amount for claim in self.claims)
+
+
 def _mapping(value: Any) -> Mapping[str, Any]:
     if isinstance(value, Mapping):
         return value
@@ -129,6 +159,43 @@ def summarize_journal(entries: Iterable[Any]) -> JournalSummary:
         for (asset, exponent), totals in sorted(assets.items())
     )
     return JournalSummary(accounts=account_rows, asset_totals=asset_rows)
+
+
+def last_lien_payouts(entries: Iterable[Any]) -> dict[str, tuple[int, int, str]]:
+    """Return sequence, epoch and id of the last transaction that took from each hold's lien.
+
+    The transaction that closes a hold empties its lien. An earlier one can take from the lien too:
+    a disposition of a part that names a fault. So the caller also compares the epoch.
+    """
+    last: dict[str, tuple[int, int, str]] = {}
+    for raw_entry in entries:
+        entry = _mapping(raw_entry)
+        transaction = _mapping(entry["transaction"])
+        found = (int(entry["seq"]), int(entry["recorded_epoch"]), str(transaction["tx_id"]))
+        for raw_posting in transaction["postings"]:
+            posting = _mapping(raw_posting)
+            kind, _, hold_id = str(posting["account_ref"]).partition(":")
+            if kind == "lien" and posting["direction"] == "DEBIT":
+                last[hold_id] = max(found, last.get(hold_id, found))
+    return last
+
+
+def coverage_breach(raw_hold: Any) -> CoverageBreach | None:
+    """Return the open claims of a hold that closed in a coverage breach, else None."""
+    hold = _mapping(raw_hold)
+    if hold["state"] != "COVERAGE_BREACH":
+        return None
+    claims = tuple(
+        OpenClaim(
+            str(claim["account_ref"]),
+            parse_amount(str(claim["amount"])),
+            parse_amount(str(claim["secured_amount"])),
+        )
+        for claim in hold["open_claims"]
+    )
+    return CoverageBreach(
+        str(hold["hold_id"]), str(hold["asset_id"]), int(hold["exponent"]), int(hold["ref_epoch"]), claims
+    )
 
 
 def format_amount(value: int, exponent: int) -> str:

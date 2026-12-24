@@ -35,6 +35,7 @@ from wwaa_core.mandates import (
     SignedMandate,
     build_mandate_signed_context,
     build_root_mandate,
+    keyset_commitment,
     make_key_record,
 )
 from wwaa_core.types import example_for, record_digest, validate
@@ -474,6 +475,47 @@ def build_test_genesis(
         },
     }
     return build_genesis(seed, bundle, peers, signing_profile=SigningProfile.TEST_128F)
+
+
+def sign_policy_update(
+    cold: ColdDeviceHandle, delegate_key_id: str, *, approval_code: str
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Return a keyset with this working key, the update to epoch 2 that commits to it, and the cold signature."""
+    keyset = validate("keyset", {
+        **example_for("keyset"), "account_id": OWNER_A, "policy_epoch": "2",
+        "delegate_key_ids": [delegate_key_id], "cold_root_key_id": cold.cold_root_a_key_id,
+    })
+    update = {**cold.policy_update_payload, "keyset_commitment": keyset_commitment(keyset)}
+    update_digest = digest_text(record_digest("auth.policy_update", update))
+    ctx = make_signed_context(
+        account_id=OWNER_A,
+        purpose=SignPurpose.POLICY_UPDATE,
+        payload_digest=update_digest,
+        suite_id=SUITE_SLH_DSA_128S,
+        policy_epoch="1",
+        operation_id=f"op-{approval_code.lower()}",
+    )
+    result = cold.client.sign_policy_update(
+        account_id=OWNER_A,
+        m=ctx,
+        payload=update,
+        approval_code=approval_code,
+        approval_binding=build_approval_binding(
+            approval_code=approval_code,
+            account_id=OWNER_A,
+            node_id=NODE_A,
+            kind="EPOCH_BUMP",
+            payload_digest=update_digest,
+        ),
+    )
+    assert result.ok and result.signature is not None
+    return keyset, update, {
+        "schema": "wwaa-poc/signature.block/1",
+        "alg": SUITE_SLH_DSA_128S,
+        "key_id": cold.cold_root_a_key_id,
+        "sig": result.signature.hex(),
+        "ctx": ctx,
+    }
 
 
 @pytest.fixture(scope="session")
