@@ -25,7 +25,7 @@ The table compares the original Compose brief with the current v5.6 draft. Page 
 | Holds, bonds, and escrow decay | SYS-009 protects beneficiary amounts while indexed private backing bears carry (p.173). Chapter 39 separates claims, backing and restitution | The demo applies decay and a hold buffer. It does not prove every protected claim and cover floor through recovery | POC-DEC-07 |
 | Closed-form index and integer shares | Chapter 39 specifies an iterated index, private shares and exact residuals (pp.494–499). SYS-011 is a legacy simple-accrual option (p.174) | Hourly booked amounts and reference epochs differ from the 60-second share model. `protocol/wwaa_core/accrual_spec.py` is tested separately | POC-DEC-32 |
 | Two percent to commons | The tariff example allocates two percent to audit (p.142). Chapter 39 treats a Commons fee credit as a separate allocation (p.511) | A signed tariff divides 10 KNC in the second booking. Hold decay offsets the commons share before the reserve receives the balance. The weights and account names belong to the fixture | POC-DEC-08, POC-DEC-09 |
-| Watchtower slashes with a superlinear schedule | SYS-020 requires a finding before forfeiture (p.178) | The isolated drill verifies two conflicting signed observations. Its journal records a finding and freeze, then a forfeiture after a response window. Recovery is capped by live cover. There is no appeal process or automatic forfeiture on the booking ledger | POC-DEC-11 |
+| Watchtower slashes with a superlinear schedule | SYS-020 requires a finding before forfeiture (p.178) | The isolated drill verifies two conflicting signed observations. Its journal records a finding and freeze, then a forfeiture after a response window. Recovery is capped by live cover. There is no appeal process. After an accepted report the booking ledger forfeits the frozen cover by itself when the response window ends | POC-DEC-11 |
 | `believed=False` | Chapter 2 separates five memory classes and retrieval eligibility (p.100) | SPINE memory with event-derived status exists (`protocol/wwaa_core/spine/`); no `believed` flag is defined | POC-DEC-15 |
 | Sub-agent mandate chains | The Appendix AI.1 mandate sketch contains no parent field (p.610) | Depth-one attenuation rules in `protocol/wwaa_core/mandates/` reject widening. The drill uses one child, an allowed control and a replay attempt | POC-DEC-13 |
 | One 600-KNC, nine-field, three-action mandate | The Appendix AI.1 mandate sketch has nineteen fields (p.610) | Per-booking nineteen-field mandates and an alias table exist because 600 cannot fund the first lock and the later 410-KNC booking; extra required actions are explicit | POC-DEC-23 |
@@ -73,6 +73,11 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 
 ## Known weaknesses
 
+- A review on 23 December 2026 found four faults in the agent node's local records (`protocol/wwaa_services/agent_node/runtime/status.py`). None of them changes a balance in the ledger, and corrections are being prepared.
+  - A stop right after a payment is confirmed can lose the `receipt.final` event and its history row. Two polls at the same moment can write both twice.
+  - If the ledger's checkpoint cannot be fetched, the node can store checkpoint 0 as the final basis of a receipt and does not ask again.
+  - If the buyer is also a royalty recipient of the same purchase, the node subtracts the royalty from the cost it shows. The ledger books the full price.
+  - A stop between the event and its marker can emit `hold.updated` for one closure with two event numbers. An application has to compare the hold, not only the number.
 - The selected SLH-DSA and FrodoKEM parameter sets exercise the Compose fixtures only. The draft's fresh authority and channel profiles require separate qualification (Chapters 36 and 38).
 - liboqs 0.17.0 uses portable C here; that implementation is not constant-time and has not been validated for this use. The sealed-box composition has not been independently reviewed.
 - Inter-container transport is plain HTTP. Build-time classical TLS and plaintext runtime links prevent any end-to-end post-quantum transport claim under CRY-016 (p.459).
@@ -92,6 +97,8 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 - Refundable hold release before the hold's time limit is payee-only (ruling 23): only a gated `HOLD_RELEASE` signed by the payee is accepted before the time limit, and the ledger refuses a release signed by the payer or any other account; at the time limit the default pinned in the terms executes.
 
 ## Specification requirements stated as unmet
+
+The [review section of the specification repository](https://github.com/worldwideagent/wwaa-spec#integration-review) holds two proposed shared requirements, CORE-102 on standing and CORE-103 on evidence and reliance. They are proposals. OpenStay does not claim either of them.
 
 - **Commerce closure and replacement (Chapter 40).** The checkout has one local writer and fixed credits. Automatic replacement against independent order, inventory and payment owners would require enforceable refusal, complete evidence, recovery across all writers and current funding. A signed lookup cannot establish those conditions.
 - **Indexed backing and protected claims (Chapter 39).** The Compose ledger lacks the complete share conservation, funded recovery horizons, restitution and fee-credit lifecycle of Appendices BC–BF. The checkout's fixed units do not exercise them.

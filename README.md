@@ -9,7 +9,7 @@ After the [one-time Python setup](docs/design/CHECKOUT-5.6.md#run-locally), use 
 
 One local authority controls all three roles and the disposable test credits. The walkthrough includes the commands for the checkout and its regression tests. The Docker story below uses a separate ledger. Its agent node now checks uncertain quote acceptances and payment holds without resending them.
 
-The [v5.6 migration notes](docs/design/MIGRATION-5.6.md) pin the specification and public `wwaa-sdk` 5.6.0 sources and compare them with OpenStay's own `wwaa-app-sdk`. See [limitations](LIMITATIONS_AND_RECONCILIATION.md) for outstanding work.
+The [v5.6 migration notes](docs/design/MIGRATION-5.6.md) pin the published v5.6 specification and public `wwaa-sdk` 5.6.0 sources and compare them with OpenStay's own `wwaa-app-sdk`. The separate [CLS-T17 experiment](docs/design/T17.md) pins a newer public `wwaa-sdk` 5.6.2 checkout. See [limitations](LIMITATIONS_AND_RECONCILIATION.md) for outstanding work.
 
 ## Status
 
@@ -76,7 +76,7 @@ The [architecture](ARCHITECTURE.md) describes the evidence for each step. The [l
 | M2 | Implemented for one seeded module | Turnover Oracle, owner-approved promotion, signed use, fee allocation and a publisher earnings view. The public-page run verified the four credits on Maya’s settlement screen. |
 | M3 | Limited transfer | One disputed stay, a cold-approved writer change, dual verification and a bilateral refund. See the [transfer limits](LIMITATIONS_AND_RECONCILIATION.md#known-weaknesses) before handling a bundle. |
 | M4 | Isolated drills | Six predefined cases use local fixtures. The bond and sham-booking checks use their own journals and validator keys. |
-| M5 | In progress | The documentation checker covers 12 documents. The browser checks covered 55 Act 1 walk states and 36 pages after transfer. Timing targets and transient mobile states remain open. The optional profiles have configuration and simulated-response checks only. |
+| M5 | In progress | The documentation checker covers 14 documents. The browser checks covered 55 Act 1 walk states and 36 pages after transfer. Timing targets and transient mobile states remain open. The optional profiles have configuration and simulated-response checks only. |
 
 ## Optional phone and local model profiles
 
