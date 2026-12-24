@@ -718,6 +718,12 @@ class NodeStore:
                 "sub_state = excluded.sub_state, "
                 "reason_codes_json = excluded.reason_codes_json, "
                 "stage = excluded.stage, "
+                # Until something is signed, the last evaluation counts. Then its digest and epoch are fixed.
+                "action_intent_digest = CASE WHEN operations.dispatched_envelope_jcs IS NULL "
+                "THEN COALESCE(excluded.action_intent_digest, operations.action_intent_digest) "
+                "ELSE operations.action_intent_digest END, "
+                "recorded_epoch = CASE WHEN operations.dispatched_envelope_jcs IS NULL "
+                "THEN excluded.recorded_epoch ELSE operations.recorded_epoch END, "
                 "exposure_json = excluded.exposure_json, "
                 "receipts_json = excluded.receipts_json, "
                 "approval_json = excluded.approval_json, "

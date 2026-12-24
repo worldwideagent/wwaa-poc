@@ -1362,11 +1362,7 @@ class GateRunner:
         )
         assert eval_op_id == op_id
 
-        intent_digest = (
-            existing_op["action_intent_digest"]
-            if resuming_reserved and existing_op is not None and existing_op.get("action_intent_digest")
-            else gate_eval.decision_record["action_intent_digest"]
-        )
+        intent_digest = gate_eval.decision_record["action_intent_digest"]
 
         # DENY or INDETERMINATE: stop immediately; NEVER contact the isolated signer!
         if gate_eval.decision is not Decision.ALLOW:
@@ -1564,7 +1560,9 @@ class GateRunner:
             and existing_op["budget_reservation"] == reservation_record
         ):
             op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
-            op_record = dict(existing_op)
+            # The signer writes the digest of this evaluation into its log, not that of the first one,
+            # and what it signs is not valid before this epoch.
+            op_record = {**existing_op, "action_intent_digest": intent_digest, "recorded_epoch": ledger_epoch}
         else:
             try:
                 # One transaction: a crash leaves the reservation and the operation, or neither.

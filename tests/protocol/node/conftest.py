@@ -203,11 +203,12 @@ class SessionCryptoCluster:
     cached_sam_mandate: tuple[dict[str, Any], dict[str, Any]] | None = None
     cached_sam_inproc_mandate: tuple[dict[str, Any], dict[str, Any]] | None = None
 
-    def spawn_signer_clone(self, holder_id: str, dest_dir: Path) -> SignerHandle:
+    def spawn_signer_clone(self, holder_id: str, dest_dir: Path, *, new_log: bool = False) -> SignerHandle:
         """Clone an existing signer's 0600 keys into ``dest_dir`` and launch a fresh daemon.
 
         Used by tests that mutate durable signer state (such as policy-epoch bumps)
-        without affecting the shared session-scoped signer daemons.
+        without affecting the shared session-scoped signer daemons. With ``new_log`` the
+        clone does not inherit the audit log, which names the signatures of other tests.
         """
         src = self.signers[holder_id]
         keys_dir = dest_dir / "keys"
@@ -217,7 +218,7 @@ class SessionCryptoCluster:
         keys_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(keys_dir, 0o700)
         for item in src.keys_dir.iterdir():
-            if item.is_file():
+            if item.is_file() and not (new_log and item.name == "audit.jsonl"):
                 target = keys_dir / item.name
                 shutil.copyfile(item, target)
                 os.chmod(target, 0o600)
