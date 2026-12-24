@@ -1,4 +1,4 @@
-"""Two requests at the same moment must not fail or double-settle a hold.
+"""Two requests at the same moment must not fail or double-settle a hold or break memory.
 
 Each test pauses the first request inside the gap on one thread, starts a second request on
 another thread, waits up to two seconds for the second to finish (under a lock it blocks
@@ -14,7 +14,9 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.errors import Stage
+from wwaa_core.errors import Decision, Stage
+from wwaa_core.spine import MemoryClass, RevisionStatus
+from wwaa_core.spine_bom import verify as verify_bom
 from wwaa_services.agent_node.api_contract import (
     DraftIntentRequest,
     DraftProposedParams,
@@ -24,8 +26,9 @@ from wwaa_services.agent_node.hooks_contract import NodeFaultRequest
 from wwaa_services.agent_node.runtime.border_intake import _evidence_settlement_operation_id
 
 from tests.protocol.node.conftest import NodeTestCluster
-from tests.protocol.node.test_operation_events import _caller
+from tests.protocol.node.test_operation_events import _caller, _drop_ack, _pay_draft
 from tests.protocol.node.test_r5_ruling19_events_spine import _setup_open_act1_holds
+from tests.protocol.node.test_r12_events_and_signals import _setup_accepted_terms
 
 WAIT_FOR_SECOND_S = 2.0
 JOIN_TIMEOUT_S = 20.0
@@ -41,6 +44,18 @@ def _observe_draft(term_cid: str, proposal_id: str, recipient: str) -> DraftInte
         proposed_params=DraftProposedParams(term_cid=term_cid),
         expires_at="200",
     )
+
+
+def _setup_unknown_pay_hold(cluster: NodeTestCluster, suffix: str) -> tuple[Any, Any]:
+    """Leave Sam's PAY_HOLD finalized on the ledger while Sam's node still holds UNKNOWN."""
+    pinned = _setup_accepted_terms(cluster, suffix=suffix)
+    _drop_ack(cluster, f"drop-{suffix}")
+    pay = cluster.sam.app_client.submit_draft(
+        _pay_draft(pinned.term_cid, f"pay-{suffix}"),
+        idempotency_key=f"pay-{suffix}",
+    )
+    assert pay.stage is Stage.UNKNOWN
+    return pinned, pay
 
 
 def test_cosigned_observation_settles_once_under_two_requests_at_once(
@@ -151,3 +166,173 @@ def test_cosigned_observation_settles_once_under_two_requests_at_once(
     assert settle_row is not None and settle_row["stage"] == Stage.CONFIRMED.value
     assert alex.engine.store.is_observation_consumed(statement_digest) is True
     assert fresh_real_cluster.ledger_client.get_ledger_hold("hold-act1-primary").state == "SETTLED"
+
+
+def test_promote_own_state_record_two_reconciles_at_once(
+    fresh_real_cluster: NodeTestCluster,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two concurrent reconciles do not raise HeadConflict in promote_own_state_record.
+
+    Before the fix, the first thread read the STATE head (None) and paused before signing while the
+    second thread promoted the same object; commit_promotion in the first thread then raised
+    HeadConflict and failed reconcile_operation.
+    """
+    pinned, pay = _setup_unknown_pay_hold(fresh_real_cluster, "f2-promote")
+    engine = fresh_real_cluster.sam.engine
+    caller = _caller(engine)
+
+    at_gap = threading.Event()
+    second_entered = threading.Event()
+    go_on = threading.Event()
+    second_done = threading.Event()
+    paused = False
+    real_sign = engine.memory._sign_spine_decision
+    real_promote = engine.memory.promote_own_state_record
+
+    def mark_second_promote(*args: Any, **kwargs: Any) -> Any:
+        if at_gap.is_set():
+            second_entered.set()
+        return real_promote(*args, **kwargs)
+
+    def pause_before_sign(*args: Any, **kwargs: Any) -> Any:
+        nonlocal paused
+        if not paused:
+            paused = True
+            at_gap.set()
+            go_on.wait(JOIN_TIMEOUT_S)
+        return real_sign(*args, **kwargs)
+
+    def run_second() -> Any:
+        try:
+            return engine.reconcile_operation(
+                caller, pay.operation_id, ReconcileRequest(), idempotency_key="f2-promote-rec-2"
+            )
+        finally:
+            second_done.set()
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(engine.memory, "promote_own_state_record", mark_second_promote)
+        patch.setattr(engine.memory, "_sign_spine_decision", pause_before_sign)
+        fut1 = pool.submit(
+            engine.reconcile_operation,
+            caller,
+            pay.operation_id,
+            ReconcileRequest(),
+            idempotency_key="f2-promote-rec-1",
+        )
+        try:
+            assert at_gap.wait(JOIN_TIMEOUT_S), "first reconcile did not reach _sign_spine_decision"
+            fut2 = pool.submit(run_second)
+            assert second_entered.wait(JOIN_TIMEOUT_S), "second reconcile did not enter promote_own_state_record"
+            second_done.wait(WAIT_FOR_SECOND_S)
+        finally:
+            go_on.set()
+        resp1 = fut1.result(timeout=JOIN_TIMEOUT_S)
+        resp2 = fut2.result(timeout=JOIN_TIMEOUT_S)
+
+    assert resp1.stage is Stage.CONFIRMED and resp2.stage is Stage.CONFIRMED
+    assert resp1.decision is Decision.ALLOW and resp2.decision is Decision.ALLOW
+    assert resp1.bom_revision_digest is not None
+    assert resp1.bom_revision_digest == resp2.bom_revision_digest
+
+    spine = engine.memory.spine
+    holds_revs = spine.revisions(spine_class=MemoryClass.STATE, object_id=f"holds-{pay.operation_id[:24]}")
+    terms_revs = spine.revisions(spine_class=MemoryClass.STATE, object_id=f"terms-{pinned.term_cid[5:21]}")
+    assert len(holds_revs) == 2 and len(terms_revs) == 2
+    for revs in (holds_revs, terms_revs):
+        assert revs[0].status is RevisionStatus.SUPERSEDED
+        assert revs[1].status is RevisionStatus.PROMOTED
+        assert revs[1].header["supersedes"] == revs[0].revision_id
+    assert holds_revs[-1].payload["hold_ids"] == ["hold-act1-primary", "hold-act1-secondary"]
+    assert terms_revs[-1].payload["term_cid"] == pinned.term_cid
+    assert all(ev.body["event_type"] != "PROMOTION_CONFLICT" for ev in spine.events())
+
+    report = spine.verify_chain()
+    assert report.ok, report.error
+    saved_bom = engine.store.get_bom(resp1.bom_revision_digest)
+    assert saved_bom is not None
+    verify_bom(saved_bom["bom_record"], spine)
+
+
+def test_capture_own_record_in_spending_bom_two_reconciles_at_once(
+    fresh_real_cluster: NodeTestCluster,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two concurrent reconciles do not collide on revision_id inside _capture_own_record.
+
+    Before the fix, both threads read the same EPISODES head (None) for the decision record in
+    build_spending_bom, built identical headers with supersedes=None, and the second capture raised
+    sqlite3.IntegrityError on revisions.revision_id.
+    """
+    pinned, pay = _setup_unknown_pay_hold(fresh_real_cluster, "f2-capture")
+    engine = fresh_real_cluster.sam.engine
+    caller = _caller(engine)
+    decision_obj = f"decision-{pay.operation_id[:24]}"
+
+    at_gap = threading.Event()
+    second_entered = threading.Event()
+    go_on = threading.Event()
+    second_done = threading.Event()
+    paused = False
+    real_head = engine.memory.spine.head
+    real_promote = engine.memory.promote_own_state_record
+
+    def mark_second_promote(*args: Any, **kwargs: Any) -> Any:
+        if at_gap.is_set():
+            second_entered.set()
+        return real_promote(*args, **kwargs)
+
+    def pause_after_episode_head(spine_class: Any, object_id: str) -> Any:
+        nonlocal paused
+        head = real_head(spine_class, object_id)
+        if spine_class is MemoryClass.EPISODES and object_id == decision_obj and not paused:
+            paused = True
+            at_gap.set()
+            go_on.wait(JOIN_TIMEOUT_S)
+        return head
+
+    def run_second() -> Any:
+        try:
+            return engine.reconcile_operation(
+                caller, pay.operation_id, ReconcileRequest(), idempotency_key="f2-capture-rec-2"
+            )
+        finally:
+            second_done.set()
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+        patch.setattr(engine.memory, "promote_own_state_record", mark_second_promote)
+        patch.setattr(engine.memory.spine, "head", pause_after_episode_head)
+        fut1 = pool.submit(
+            engine.reconcile_operation,
+            caller,
+            pay.operation_id,
+            ReconcileRequest(),
+            idempotency_key="f2-capture-rec-1",
+        )
+        try:
+            assert at_gap.wait(JOIN_TIMEOUT_S), "first reconcile did not reach _capture_own_record"
+            fut2 = pool.submit(run_second)
+            assert second_entered.wait(JOIN_TIMEOUT_S), "second reconcile did not enter promote_own_state_record"
+            second_done.wait(WAIT_FOR_SECOND_S)
+        finally:
+            go_on.set()
+        resp1 = fut1.result(timeout=JOIN_TIMEOUT_S)
+        resp2 = fut2.result(timeout=JOIN_TIMEOUT_S)
+
+    assert resp1.stage is Stage.CONFIRMED and resp2.stage is Stage.CONFIRMED
+    assert resp1.bom_revision_digest is not None
+    assert resp1.bom_revision_digest == resp2.bom_revision_digest
+
+    spine = engine.memory.spine
+    dec_revs = spine.revisions(spine_class=MemoryClass.EPISODES, object_id=decision_obj)
+    assert len(dec_revs) == 2
+    assert dec_revs[1].header["supersedes"] == dec_revs[0].revision_id
+    assert dec_revs[-1].payload["operation_id"] == pay.operation_id
+    assert dec_revs[-1].payload["term_cid"] == pinned.term_cid
+
+    report = spine.verify_chain()
+    assert report.ok, report.error
+    saved_bom = engine.store.get_bom(resp1.bom_revision_digest)
+    assert saved_bom is not None
+    verify_bom(saved_bom["bom_record"], spine)

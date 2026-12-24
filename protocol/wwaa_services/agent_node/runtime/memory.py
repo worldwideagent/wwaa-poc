@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import secrets
+import threading
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -113,6 +114,8 @@ class MemoryManager:
     def __init__(self, engine: AgentNodeEngine, spine_store: Store) -> None:
         self._engine = engine
         self.spine = spine_store
+        # From reading the head of one of the node's own notes until its successor is written.
+        self._own_record_lock = threading.RLock()
 
     def load_seeded_procedures(self) -> int:
         """Load genesis-seeded ``PROCEDURES`` into ``wwaa_core.spine.Store`` at first start (Ruling 13 / CR-SPINE-01).
@@ -360,17 +363,18 @@ class MemoryManager:
 
         The repeated record names the one before it. Without that both would have the same revision id.
         """
-        earlier = self.spine.head(MemoryClass.EPISODES, object_id)
-        return self.spine.capture(
-            object_id,
-            payload,
-            capabilities=("ingest",),
-            author_principal=self._engine.account_id,
-            purpose=purpose,
-            compartment="PRIVATE",
-            supersedes=None if earlier is None else earlier.revision_id,
-            valid_from=format_index(epoch),
-        )
+        with self._own_record_lock:
+            earlier = self.spine.head(MemoryClass.EPISODES, object_id)
+            return self.spine.capture(
+                object_id,
+                payload,
+                capabilities=("ingest",),
+                author_principal=self._engine.account_id,
+                purpose=purpose,
+                compartment="PRIVATE",
+                supersedes=None if earlier is None else earlier.revision_id,
+                valid_from=format_index(epoch),
+            )
 
     def promote_own_state_record(
         self,
@@ -388,27 +392,29 @@ class MemoryManager:
         except StatusUnavailableError:
             return None
 
-        episode = self._capture_own_record(object_id, payload, purpose=fact.value, epoch=epoch)
-        existing_head = self.spine.head(MemoryClass.STATE, object_id)
-        expected_head = None if existing_head is None else existing_head.revision_id
-        req_id = f"prom-state-{secrets.token_hex(8)}"
-        prom_req = self.spine.request_promotion(
-            episode.revision_id,
-            MemoryClass.STATE,
-            req_id,
-            capabilities=("ingest",),
-            expected_head=expected_head,
-        )
-        dec_body = decision_body(prom_req, outcome="PROMOTE")
-        sig_block = self._sign_spine_decision(
-            decision=dec_body,
-            key_snap=key_snap,
-            ledger_epoch=epoch,
-        )
-        if sig_block is None:
-            return None
-        commit = self.spine.commit_promotion(dec_body, sig_block, key_snap, ledger_epoch=epoch)
-        return self.spine.revision(commit.revision_id)
+        # Another request may be recording the same fact. Its note then becomes the head of this one.
+        with self._own_record_lock:
+            episode = self._capture_own_record(object_id, payload, purpose=fact.value, epoch=epoch)
+            existing_head = self.spine.head(MemoryClass.STATE, object_id)
+            expected_head = None if existing_head is None else existing_head.revision_id
+            req_id = f"prom-state-{secrets.token_hex(8)}"
+            prom_req = self.spine.request_promotion(
+                episode.revision_id,
+                MemoryClass.STATE,
+                req_id,
+                capabilities=("ingest",),
+                expected_head=expected_head,
+            )
+            dec_body = decision_body(prom_req, outcome="PROMOTE")
+            sig_block = self._sign_spine_decision(
+                decision=dec_body,
+                key_snap=key_snap,
+                ledger_epoch=epoch,
+            )
+            if sig_block is None:
+                return None
+            commit = self.spine.commit_promotion(dec_body, sig_block, key_snap, ledger_epoch=epoch)
+            return self.spine.revision(commit.revision_id)
 
     def _sign_spine_decision(
         self,

@@ -1078,7 +1078,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 313,
+      "collected_count": 315,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1294,7 +1294,9 @@
         "tests/protocol/node/test_standby_reads.py::test_standby_nomad_balances_empty_when_ledger_says_not_found",
         "tests/protocol/node/test_transfer_status.py::test_an_early_disposition_of_a_settled_hold_is_no_rebate",
         "tests/protocol/node/test_transfer_status.py::test_terminal_payouts_include_both_partial_settlement_and_disposition",
-        "tests/protocol/node/test_two_requests_at_once.py::test_cosigned_observation_settles_once_under_two_requests_at_once"
+        "tests/protocol/node/test_two_requests_at_once.py::test_capture_own_record_in_spending_bom_two_reconciles_at_once",
+        "tests/protocol/node/test_two_requests_at_once.py::test_cosigned_observation_settles_once_under_two_requests_at_once",
+        "tests/protocol/node/test_two_requests_at_once.py::test_promote_own_state_record_two_reconciles_at_once"
       ],
       "slow_total_seconds": 435.34
     },
