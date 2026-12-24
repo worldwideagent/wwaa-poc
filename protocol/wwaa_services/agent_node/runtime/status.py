@@ -440,7 +440,8 @@ class StatusTracker:
         operation are terminal. Ends operations without signed bytes whose draft
         has expired. Never signs. An interrupted evidence settlement
         is submitted again only when the ledger reports that its operation does
-        not exist. No-op while ``pause_status_follower`` is active. Return only
+        not exist. An observation with both signatures whose settlement was never
+        stored is settled now. No-op while ``pause_status_follower`` is active. Return only
         matching ledger responses from this call so list_holds can render the
         same observation without a second round trip.
         """
@@ -456,6 +457,8 @@ class StatusTracker:
         self._engine.border.recover_evidence_settlements()
 
         self._find_provider_holds(ledger_epoch)
+        # After the search: an observation can wait for a hold that was only just found.
+        self._engine.border.settle_waiting_observations(ledger_epoch)
 
         holds = self._engine.store.list_known_holds()
         if not holds:

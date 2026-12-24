@@ -239,6 +239,7 @@ class AgentNodeEngine:
         # with its signed envelope and reservation preserved, so a later redelivery uses the same bytes.
         self._recover_inflight_operations()
         self.gate_runner.remember_signed_statements()
+        self.border.remember_waiting_observations()
 
     def _recover_inflight_operations(self) -> None:
         """Open a signed operation that never got an answer.

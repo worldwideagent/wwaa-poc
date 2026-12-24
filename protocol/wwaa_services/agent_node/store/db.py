@@ -1552,6 +1552,15 @@ class NodeStore:
                 ),
             )
 
+    def unsettled_cosigned_observation_keys(self) -> list[str]:
+        """Name every observation that has two signatures or more and is not settled."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT obs_key FROM observations "
+                "WHERE settled = 0 AND json_array_length(signatures_json) >= 2 ORDER BY rowid"
+            ).fetchall()
+            return [str(row["obs_key"]) for row in rows]
+
     def get_observation(self, obs_key: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
