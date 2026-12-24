@@ -1,12 +1,16 @@
 <div id="{{ panel_id }}" class="panel agent-panel" data-booking="{{ booking_flag }}" hx-get="{{ live_path }}cursor={{ cursor }}" hx-trigger="every 2s" hx-swap="outerHTML"{% if operation %} data-operation-id="{{ operation.operation_id }}"{% endif %}>
+  {% with double_signed=panel_double_signed %}
+    {% include "_double_signed.html" %}
+  {% endwith %}
   {% if not operation %}
     <p>The node has no operation yet.</p>
   {% else %}
+    {% set signed_twice = "EQUIVOCATION_PROVEN" in operation.reason_codes %}
     <div class="agent-split">
       <section class="pane decision-pane">
         <h2>Node status</h2>
-        <p class="state-chip" data-state="{{ operation.decision }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.decision) }}</span> Decision {{ operation.decision }}</p>
-        <p class="state-chip" data-state="{{ operation.stage }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.stage) }}</span> Stage {{ operation.stage }}</p>
+        <p class="state-chip"{% if not signed_twice %} data-state="{{ operation.decision }}"{% endif %}><span class="mark" aria-hidden="true">{{ "!" if signed_twice else state_mark(operation.decision) }}</span> Decision {{ operation.decision }}</p>
+        <p class="state-chip"{% if not signed_twice %} data-state="{{ operation.stage }}"{% endif %}><span class="mark" aria-hidden="true">{{ "!" if signed_twice else state_mark(operation.stage) }}</span> Stage {{ operation.stage }}</p>
         {% if operation.sub_state %}
           <p class="state-chip" data-state="{{ operation.sub_state }}"><span class="mark" aria-hidden="true">{{ state_mark(operation.sub_state) }}</span> Sub-state {{ operation.sub_state }}</p>
         {% endif %}

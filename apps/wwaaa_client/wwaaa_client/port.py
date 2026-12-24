@@ -193,6 +193,8 @@ class EventView:
     unpaid_pointer: str = ""
     secured_display: str = ""
     secured_pointer: str = ""
+    reason: str = ""
+    hold_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -352,6 +354,10 @@ class LocalAgentPort(Protocol):
 
     def operation(self, operation_id: str) -> OperationView | None:
         """``GET /agent/v1/operations/{id}``."""
+        ...
+
+    def list_operations(self) -> tuple[OperationView, ...]:
+        """``GET /agent/v1/operations``, the newest 200."""
         ...
 
     def reconcile(self, operation_id: str, *, idempotency_key: str) -> OperationView:

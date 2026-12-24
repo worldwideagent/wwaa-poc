@@ -1,0 +1,14 @@
+{% macro warn(rows, oob=false, slot=false) -%}
+{% if slot or oob or rows %}
+<div id="nomad-signed-twice"{% if not rows %} hidden{% endif %}{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+{% for row in rows %}
+<div class="nm-alert nm-alert-danger" role="alert" data-signed-twice="{{ row.operation_id }}">
+  <p><strong>Warning: your node signed two different statements about the same observation.</strong></p>
+  <p>This concerns {% if row.hold_id %}hold <span class="nm-mono">{{ row.hold_id }}</span>{% else %}operation <span class="nm-mono">{{ row.operation_id }}</span>{% endif %}. The statement of this operation is not sent again.</p>
+  <p>The ledger can take the two statements as proof against you, the owner of the node, and you can lose a bond.</p>
+  <p>Your node keeps to one of the two statements. If you confirm the observation again, it does not sign a different one. Keep the data of your node for a dispute.</p>
+</div>
+{% endfor %}
+</div>
+{% endif %}
+{%- endmacro %}

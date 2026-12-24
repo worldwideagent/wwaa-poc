@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from wwaa_app_sdk.closure import ClosureClient, ClosureRefused
 
+from .equivocation import EQUIVOCATION, double_statements
 from .fixture import InMemoryHostDataPort
 from .ids import operation_key
 from .inbox import project_inbox
@@ -49,6 +50,7 @@ _REASON_LINES = {
     "PRINCIPAL_MISMATCH": "Only the payee may release this hold before its time limit",
     "RECIPIENT_NOT_ALLOWED": "The release must be addressed to the payer",
     "EFFECT_UNKNOWN": "The outcome is not known yet",
+    EQUIVOCATION: "Two different statements about one observation were signed",
 }
 
 _RELEASE_NOT_SETTLED = "The stay hold is not settled yet"
@@ -143,7 +145,7 @@ def _page_notice(
             )
         elif stage == OperationStage.UNKNOWN.value or decision == Decision.INDETERMINATE.value:
             heading = "Not acknowledged yet; checking"
-    elif kind == "observe" and allowed:
+    elif kind == "observe" and allowed and EQUIVOCATION not in operation.reason_codes:
         lines = (
             "End-of-stay observation co-signature recorded",
             "Co-signed with the guest",
@@ -274,6 +276,9 @@ def create_app(
             "node_error": port.error_message if isinstance(port, SdkHostDataPort) else None,
             **context,
         }
+        if name == "listing.html":
+            # The first page after opening. The listing read already holds the operation list.
+            values["double_statements"] = double_statements(values["listing"].double_signed, port.get_events().events)
         return templates.TemplateResponse(
             request=request,
             name=name,
@@ -312,6 +317,8 @@ def create_app(
         listing = port.get_listing()
         holds = port.list_holds()
         operations = {event.event_id: _operation_for(event) for event in feed.events}
+        read = [*listing.double_signed, *(found for found in operations.values() if found is not None)]
+        flagged = double_statements(read, feed.events)
         stays, activity = project_inbox(
             feed.events,
             operations,
@@ -319,6 +326,7 @@ def create_app(
             holds,
             _account_id(),
             fixture_mode=fixture_mode,
+            flagged=flagged,
         )
         acceptance = next(
             (
@@ -329,7 +337,9 @@ def create_app(
             None,
         )
         release_form, release_reason = _release_panel(listing, holds, acceptance, feed.events)
+        on_a_card = {stay.term_cid for stay in stays if stay.term_cid}
         return {
+            "double_statements": tuple(item for item in flagged if item.term_cid not in on_a_card),
             "stays": stays,
             "activity": activity,
             "next_cursor": feed.next_cursor,

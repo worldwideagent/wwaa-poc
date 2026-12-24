@@ -391,3 +391,21 @@ def test_r2_f23_save_operation_forbids_stage_regression(real_cluster: NodeTestCl
     assert stored is not None
     assert stored["stage"] == Stage.CONFIRMED.value
     assert stored["dispatched_envelope"] is not None
+
+
+def test_a_stored_operation_names_the_evaluation_that_was_signed(real_cluster: NodeTestCluster) -> None:
+    """Ledger: InProcessLedger. A later evaluation replaces digest and epoch only until the envelope is stored."""
+    store = real_cluster.sam.engine.store
+    envelope = {"schema": "wwaa-poc/wwap.envelope/1", "type": "route.interest"}
+    for stage, digit, epoch, signed in (
+        (Stage.RESERVED, "1", 1, None), (Stage.DISPATCHED, "2", 2, envelope), (Stage.UNKNOWN, "3", 3, envelope),
+    ):
+        store.save_operation({
+            "operation_id": "op-signed-digest", "original_operation_id": "op-signed-digest",
+            "proposal_id": "prop-signed-digest", "action_kind": ActionKind.DISCOVER.value,
+            "decision": Decision.ALLOW.value, "stage": stage.value, "action_intent_digest": "s512:" + digit * 128,
+            "dispatched_envelope": signed, "recorded_epoch": epoch,
+        })
+    stored = store.get_operation("op-signed-digest")
+    assert stored is not None and stored["stage"] == Stage.UNKNOWN.value
+    assert (stored["action_intent_digest"], stored["recorded_epoch"]) == ("s512:" + "2" * 128, 2)

@@ -387,8 +387,21 @@ The owner is asked when the fault can cost more than the mandate's limit has lef
 
 `POST /agent/v1/operations/{operation_id}/redeliver` is new. The body is `RedeliverRequest`: `intent_digest` (the `action_intent_digest` of the operation) and `confirm_execute: true`. The node looks up the outcome first. It sends the stored signed bytes once, under the same operation ID, only if the operation is still `UNKNOWN` and its authority is still current. This can be the first execution. A refusal sends nothing.
 
+The `action_intent_digest` of a signed operation is that of the evaluation that was signed, the same one that the signer writes into its log. It is saved together with the signed message and never changes afterwards. Before that, a new evaluation of the same draft can replace it, for example after a stop of the node.
+
 Sending the same draft again sends nothing either. If the first request ended before its answer was stored, the repeated one returns `UNKNOWN`, and `redeliver` decides. An answer that the node cannot read counts as no answer.
 
 One case has no `redeliver`, because no key of the node signs it: the settlement of a hold by a co-signed observation. The node stores it with its evidence before it sends it. If it stops in between, its next status poll asks the ledger, and sends the same bytes again only if the ledger does not know the operation.
+
+The payee's node may also stop after it has stored both signatures and before it has stored the settlement, or be unable to read the status or the hold at that moment. Its next status poll then settles the hold, after it has checked both signatures again at the current ledger epoch. No key of the node signs this either. An observation whose hold the node does not know yet waits without a ledger call of its own. If a signature is not valid yet, because the hour has changed meanwhile, or the database is locked before the settlement is stored, the next poll tries again. If the database is locked at another moment, while the second signature is recorded or directly after the settlement is stored, the next start of the node does it. If the signatures do not verify for another reason or the hold is closed, the node tries once and then not again before its next start. The payer's node never settles.
+
+An operation is stored as `RESERVED` before it is signed. If the node stops in between, nothing was sent, and the same draft still completes the operation, with one signature. If that draft never comes, the operation ends without it:
+
+- When the ledger epoch reaches the draft's own `expires_at`, the next status poll ends the operation as `DENIED` with `MANDATE_EXPIRED`. Nothing else ends it earlier, neither the end of the mandate nor, for an admitted fault, that of the payer's signature. The same draft gets its refusal then, and that frees the amount too.
+- When the owner's account is exported to another client, the node ends every such operation that it finds then, as `DENIED` with `WRITER_FENCED`, also before its draft expires. It does so once the mandate allows the export, even if the export is then refused for another reason.
+
+The owner has the reserved amount back in the limit, the entry in `open_amounts` is gone, and the application gets one `operation.updated`. The same draft then returns this answer. To try again, the application sends a draft with a new `proposal_id`. A request that still waits for the signer at that moment sends nothing and gets the same answer. It also sends nothing if the same draft has come again meanwhile and the operation now rests on another reservation or waits for the owner. The application chooses `expires_at`, so a draft that expires late keeps its reservation late.
+
+An operation with signed bytes never ends like this, because somebody may have received them. No clock frees its amount, and it still stops the export. An operation that an earlier version left `RESERVED` has no stored expiry. It ends with the same draft or with the export.
 
 The OpenAPI document names its specification edition in `info.x-specification-edition`.

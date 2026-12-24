@@ -15,12 +15,12 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from wwaa_core.actions import ActionKind
 from wwaa_core.broker.effects import ProposedEffect
-from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_hex
+from wwaa_core.canonical import CanonicalError, dumps, loads_strict, parse_hex, parse_index
 from wwaa_core.dst import digest, digest_text, tag_for
 from wwaa_core.errors import ApiErrorCode, Decision, ReasonCode, Stage, SubState
 from wwaa_core.types import validate
@@ -82,6 +82,22 @@ class SealedManager:
                     continue
         return False
 
+    def _stored_answer(self, op: dict[str, Any], idempotency_key: str, body_digest: str) -> SealedCreateResponse:
+        """Answer from the stored operation. Nothing is signed or sent for it."""
+        resp = SealedCreateResponse(
+            sealed_id=None if op["stage"] == Stage.DENIED.value else f"sealed-{op['operation_id'][:24]}",
+            operation_id=op["operation_id"],
+            decision=Decision(op["decision"]),
+            sub_state=None if op["sub_state"] is None else SubState(op["sub_state"]),
+            reason_codes=[ReasonCode(r) for r in op["reason_codes"]],
+            stage=Stage(op["stage"]),
+            signer_invoked=bool(op["signer_invoked"]),
+        )
+        self._engine.store.save_idempotency(
+            "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
+        )
+        return resp
+
     def create_sealed(
         self,
         caller: CallerAuth,
@@ -142,19 +158,7 @@ class SealedManager:
             Stage.DENIED.value,
             Stage.UNKNOWN.value,
         }:
-            resp = SealedCreateResponse(
-                sealed_id=sealed_id if existing_op["stage"] in {Stage.CONFIRMED.value, Stage.SETTLED.value, Stage.UNKNOWN.value} else None,
-                operation_id=op_id,
-                decision=Decision(existing_op["decision"]),
-                sub_state=None if existing_op["sub_state"] is None else SubState(existing_op["sub_state"]),
-                reason_codes=[ReasonCode(r) for r in existing_op["reason_codes"]],
-                stage=Stage(existing_op["stage"]),
-                signer_invoked=bool(existing_op["signer_invoked"]),
-            )
-            self._engine.store.save_idempotency(
-                "create_sealed", idempotency_key, body_digest, 202, resp.model_dump(mode="json")
-            )
-            return resp
+            return self._stored_answer(existing_op, idempotency_key, body_digest)
 
         if (
             existing_op is not None
@@ -305,10 +309,17 @@ class SealedManager:
                 "dispatched_envelope": None,
                 "target_kind": "border_spine",
                 "target_endpoint": body.recipient_authority_id,
+                "draft_expires_at": parse_index(body.valid_expires_at),
                 "recorded_epoch": ledger_epoch,
             }
-            if existing_op is None:
-                self._engine.store.save_operation(op_record)
+            # A poll or the export may end the operation at any moment before its envelope is stored.
+            ended_operation = self._engine.gate_runner.ended_operation
+            with self._engine.store.write_tx():
+                ended = ended_operation(op_id)
+                if existing_op is None and ended is None:
+                    self._engine.store.save_operation(op_record)
+            if ended is not None:
+                return self._stored_answer(ended, idempotency_key, body_digest)
 
             # Hand the exact unchanged GateEvaluation to sign_gated_send (Ruling 14).
             sign_res = self._engine.signer.sign_gated_send(
@@ -323,7 +334,12 @@ class SealedManager:
                 op_record["decision"] = Decision.DENY.value
                 op_record["reason_codes"] = [code.value]
                 op_record["signer_invoked"] = True
-                self._engine.store.save_operation(op_record)
+                with self._engine.store.write_tx():
+                    ended = ended_operation(op_id)
+                    if ended is None:
+                        self._engine.store.save_operation(op_record)
+                if ended is not None:
+                    return self._stored_answer(ended, idempotency_key, body_digest)
                 resp = SealedCreateResponse(
                     sealed_id=None,
                     operation_id=op_id,
@@ -358,12 +374,16 @@ class SealedManager:
             )
             # Persist DISPATCHED + ciphertext-only signed_env BEFORE network dispatch.
             with self._engine.store.write_tx():
-                self._engine.store.increment_counter("allow_count")
-                self._engine.store.increment_counter("signer_accept_count")
-                op_record["stage"] = Stage.DISPATCHED.value
-                op_record["signer_invoked"] = True
-                op_record["dispatched_envelope"] = signed_env
-                self._engine.store.save_operation(op_record)
+                ended = ended_operation(op_id)
+                if ended is None:
+                    self._engine.store.increment_counter("allow_count")
+                    self._engine.store.increment_counter("signer_accept_count")
+                    op_record["stage"] = Stage.DISPATCHED.value
+                    op_record["signer_invoked"] = True
+                    op_record["dispatched_envelope"] = signed_env
+                    self._engine.store.save_operation(op_record)
+            if ended is not None:
+                return self._stored_answer(ended, idempotency_key, body_digest)
 
         # Dispatch ciphertext-only signed access.release envelope to recipient's border.
         # Stage, history and the event commit together. A stop before that

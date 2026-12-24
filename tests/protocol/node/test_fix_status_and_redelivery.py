@@ -18,6 +18,7 @@ from wwaa_services.agent_node.api_contract import (
     RedeliverRequest,
 )
 from wwaa_services.agent_node.border_contract import BorderClient
+from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 from wwaa_services.agent_node.store.db import NodeStore
 from wwaa_services.ledger_node.contract import LedgerOpResponse
 
@@ -59,6 +60,37 @@ def _undelivered_discover(cluster: NodeTestCluster, monkeypatch: pytest.MonkeyPa
         )
     assert lost.stage is Stage.UNKNOWN
     return lost
+
+
+def test_the_digest_in_the_answer_is_the_one_that_a_redelivery_needs(
+    fresh_real_cluster: NodeTestCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft that was stored without a decision names the intent that is signed later, not the first one."""
+    cluster = fresh_real_cluster
+    cluster.ensure_alex_provider_mandate()
+    cluster.ensure_sam_buyer_mandate()
+
+    def no_status(*_args: Any, **_kwargs: Any) -> Any:
+        raise StatusUnavailableError("fixture ledger gives no status")
+
+    draft = DraftIntentRequest(
+        proposal_id="digest-of-the-signed", action_kind=ActionKind.DISCOVER, recipient_authority_id="alex",
+        purpose="openstay:discover", data_scope=["openstay:region_coarse"],
+        proposed_params=DraftProposedParams(), expires_at="200",
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(cluster.sam.engine.status, "get_account_status", no_status)
+        undecided = cluster.sam.app_client.submit_draft(draft, idempotency_key="digest-1")
+    assert (undecided.decision, undecided.stage) == (Decision.INDETERMINATE, Stage.DRAFT)
+    with monkeypatch.context() as patch:
+        patch.setattr(BorderClient, "post_route_interest", _offline)
+        lost = cluster.sam.app_client.submit_draft(draft, idempotency_key="digest-2")
+    assert (lost.stage, lost.operation_id) == (Stage.UNKNOWN, undecided.operation_id)
+    assert lost.action_intent_digest != undecided.action_intent_digest
+
+    stored = cluster.sam.engine.store.get_operation(lost.operation_id)
+    assert stored is not None and stored["action_intent_digest"] == lost.action_intent_digest
+    assert _redeliver(cluster, lost, key="digest-3").stage is Stage.CONFIRMED
 
 
 def _undelivered_payment(cluster: NodeTestCluster, monkeypatch: pytest.MonkeyPatch, pid: str) -> DraftDecisionResponse:

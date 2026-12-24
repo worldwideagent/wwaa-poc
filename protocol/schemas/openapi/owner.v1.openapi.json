@@ -281,7 +281,7 @@
       },
       "ApprovalRequestsListResponse": {
         "additionalProperties": false,
-        "description": "List of approval request summaries for the owner console inbox.\n\n``open_amounts`` comes from the node's own store, oldest first. It needs no\nledger, and no clock ends an entry: only a final answer does.",
+        "description": "List of approval request summaries for the owner console inbox.\n\n``open_amounts`` comes from the node's own store, oldest first. It needs no\nledger. Once an operation is signed, no clock ends its entry: only a final answer does.",
         "properties": {
           "open_amounts": {
             "items": {

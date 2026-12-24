@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from .equivocation import EQUIVOCATION, DoubleStatement, announces_it
 from .models import (
     COVERAGE_BREACH,
     Decision,
@@ -156,6 +157,7 @@ class StayView:
     breach_rows: tuple[SettledRow, ...]
     activity: tuple[ActivityItem, ...]
     finished: bool
+    double_statements: tuple[DoubleStatement, ...] = ()
 
 
 def _payload_text(event: Event, key: str) -> str | None:
@@ -183,6 +185,8 @@ def _provenance(event: Event, account_id: str | None) -> str:
 def _confirmed_action(event: Event, operation: Operation | None, action_kind: str) -> bool:
     """True when this operation update is a confirmed, non-denied action of one kind."""
     if event.kind != "operation.updated" or _payload_text(event, "action_kind") != action_kind:
+        return False
+    if operation is not None and EQUIVOCATION in operation.reason_codes:
         return False
     stage = _payload_text(event, "stage")
     if stage is None and operation is not None:
@@ -783,9 +787,22 @@ def project_inbox(
     account_id: str | None,
     *,
     fixture_mode: bool,
+    flagged: Sequence[DoubleStatement] = (),
 ) -> tuple[tuple[StayView, ...], tuple[ActivityItem, ...]]:
     """Group the feed by accepted term, leaving fresh requests on the current offer."""
     paired: list[Pair] = [(event, operations.get(event.event_id)) for event in events]
+    # An affected operation is never a finished step. Its unknown outcome still needs the reconcile panel.
+    flagged_ids = {item.operation_id for item in flagged}
+    paired = [
+        (event, operation)
+        for event, operation in paired
+        if not announces_it(event)
+        and not (
+            event.kind == "operation.updated"
+            and event.operation_id in flagged_ids
+            and _stage(event, operation) != OperationStage.UNKNOWN.value
+        )
+    ]
     acceptances: dict[str, Event] = {}
     for event, _operation in paired:
         if event.kind == "notice.acceptance" and event.term_cid and event.term_cid not in acceptances:
@@ -825,4 +842,10 @@ def project_inbox(
                 page_activity.extend(extra.activity)
             else:
                 stays.append(extra)
-    return tuple(stays), tuple(page_activity)
+    return tuple(_with_double_statements(stay, flagged) for stay in stays), tuple(page_activity)
+
+
+def _with_double_statements(stay: StayView, flagged: Sequence[DoubleStatement]) -> StayView:
+    """Put the warning on its booking without removing the observation co-sign form."""
+    own = tuple(item for item in flagged if stay.term_cid and item.term_cid == stay.term_cid)
+    return replace(stay, double_statements=own)
