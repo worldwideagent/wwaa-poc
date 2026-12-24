@@ -1078,7 +1078,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 315,
+      "collected_count": 319,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1154,6 +1154,10 @@
         "tests/protocol/node/test_key_change.py::test_the_owners_no_changes_nothing",
         "tests/protocol/node/test_key_change.py::test_without_a_ledger_of_its_own_the_console_leaves_the_change_to_the_node",
         "tests/protocol/node/test_m2_promotion.py::test_published_procedure_needs_validation_and_cold_approval",
+        "tests/protocol/node/test_observation_signatures_at_once.py::test_a_known_signature_changes_nothing",
+        "tests/protocol/node/test_observation_signatures_at_once.py::test_both_signatures_at_once_settle_the_hold_once[own-first]",
+        "tests/protocol/node/test_observation_signatures_at_once.py::test_both_signatures_at_once_settle_the_hold_once[peer-first]",
+        "tests/protocol/node/test_observation_signatures_at_once.py::test_observation_signatures_from_two_processes",
         "tests/protocol/node/test_operation_events.py::test_a_payment_settled_just_before_the_second_sending_is_not_sent",
         "tests/protocol/node/test_operation_events.py::test_concurrent_reconcile_adds_and_tells_nothing_twice[no poll]",
         "tests/protocol/node/test_operation_events.py::test_concurrent_reconcile_adds_and_tells_nothing_twice[poll in between]",

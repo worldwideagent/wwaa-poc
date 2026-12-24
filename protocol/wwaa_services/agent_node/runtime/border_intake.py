@@ -571,40 +571,42 @@ class BorderIntake:
         (Ruling 15).
         """
         obs_key = f"{term_cid}:{slot}"
-        existing = self._engine.store.get_observation(obs_key)
-        sigs: list[dict[str, Any]] = []
-        settled = False
-        if existing is not None:
-            if existing["statement_digest"] != statement_digest:
-                if existing["settled"]:
-                    return
-                if from_peer:
-                    # Never let a peer's conflicting statement overwrite an existing row (especially one we signed).
-                    return
-                # Local node authoring its own verified statement replaces only an unsigned/unsettled peer draft.
-                existing_accounts = {
-                    s.get("ctx", {}).get("account_id") for s in existing["signatures"]
-                }
-                if self._engine.account_id in existing_accounts:
-                    return
-            else:
-                sigs = list(existing["signatures"])
-                settled = bool(existing["settled"])
+        # Read and save in one transaction: the signature of the other party can arrive at the same moment.
+        with self._engine.store.write_tx():
+            existing = self._engine.store.get_observation(obs_key)
+            sigs: list[dict[str, Any]] = []
+            settled = False
+            if existing is not None:
+                if existing["statement_digest"] != statement_digest:
+                    if existing["settled"]:
+                        return
+                    if from_peer:
+                        # Never let a peer's conflicting statement overwrite an existing row (especially one we signed).
+                        return
+                    # Local node authoring its own verified statement replaces only an unsigned/unsettled peer draft.
+                    existing_accounts = {
+                        s.get("ctx", {}).get("account_id") for s in existing["signatures"]
+                    }
+                    if self._engine.account_id in existing_accounts:
+                        return
+                else:
+                    sigs = list(existing["signatures"])
+                    settled = bool(existing["settled"])
 
-        key_id = signature_block["key_id"]
-        if not any(s.get("key_id") == key_id for s in sigs):
-            sigs.append(signature_block)
+            key_id = signature_block["key_id"]
+            if not any(s.get("key_id") == key_id for s in sigs):
+                sigs.append(signature_block)
 
-        self._engine.store.upsert_observation(
-            obs_key=obs_key,
-            term_cid=term_cid,
-            slot=slot,
-            statement=statement,
-            statement_digest=statement_digest,
-            signatures=sigs,
-            settled=settled,
-            epoch=epoch,
-        )
+            self._engine.store.upsert_observation(
+                obs_key=obs_key,
+                term_cid=term_cid,
+                slot=slot,
+                statement=statement,
+                statement_digest=statement_digest,
+                signatures=sigs,
+                settled=settled,
+                epoch=epoch,
+            )
 
         if not settled and len(sigs) >= 2:
             self._maybe_settle_cosigned_observation(
