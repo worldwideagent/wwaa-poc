@@ -2446,17 +2446,19 @@ def _budget_mandate_digest(
     if meta.writer_fences.get(account_id) is None:
         return mandate_digest
     current = meta.registered_mandates[_mandate_storage_key(account_id, mandate_digest)]
-    anchors = set()
+    anchors: list[tuple[int, str]] = []
     for registered in meta.registered_mandates.values():
         if (registered["principal_id"] != account_id
                 or registered["budget_authority_id"] != current["budget_authority_id"]):
             continue
         candidate = digest_text(record_digest("auth.mandate", registered))
-        if journal.budget_for(account_id, candidate) is not None:
-            anchors.add(candidate)
-    if len(anchors) > 1:
-        raise TranslationRejected(ReasonCode.BUDGET_EXCEEDED, "ambiguous prior budget for reissued mandate")
-    return next(iter(anchors), mandate_digest)
+        row = journal.budget_for(account_id, candidate)
+        if row is not None:
+            anchors.append((row.cap - row.in_flight - row.spent, candidate))
+    if not anchors:
+        return mandate_digest
+    # If prior renewals left several rows, bind to the tightest remaining budget.
+    return min(anchors)[1]
 
 
 def _verify_mandate_for_terms(

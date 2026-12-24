@@ -492,6 +492,11 @@ These were decided by the integrator when a merged package or a cross-check rais
       (amendment 4). A dispatch that opens holds and names no registered mandate of its own
       account is refused; the ledger never opens an uncapped hold. The agent node registers a
       mandate with the ledger when the owner's approval of it arrives, before any dispatch under it.
+      After a client rebind, a mandate that is issued again keeps the budget row of its
+      `budget_authority_id`, with what was spent [added 2026-12-24]. An owner who renewed a mandate
+      before the rebind has several such rows. The new mandate then uses the one with the least
+      left, and of equal ones the one with the lowest digest. So it never allows more than any of
+      them, but it does not add up what was spent under the others.
     - **A refused block stops the sequencer** [R6]. This replaces "a block rejected by two
       validators is abandoned" in ruling 12. With deterministic re-execution, two refusals mean a
       sequencer defect or tampering. The sequencer never proposes different bytes at a height
@@ -659,8 +664,21 @@ These were decided by the integrator when a merged package or a cross-check rais
         other value. A fault of the payer would have no effect on the money.
       - The lien pays the payer's share, by principal, of the loss so far, rounded up. This share
         always contains what the hold itself could not pay of the payer's award, so the lien pays
-        that first and the decay after it. It never pays more than it holds, and never the decay on
-        the part that the payee gets. The rest goes back to the seller.
+        that first and the decay after it. It never pays more than it holds, and on a single
+        disposition never the decay on the part that the payee gets. The rest goes back to the
+        seller.
+      - **Known limit on repeated partial payouts** [added 2026-12-24]: every partial payout
+        (`dispose_slice` before the remainder, `settle_around_slice`, or `release_around_slice`)
+        rounds the open part's kept reference up in favour of the payer so the payer's floor holds
+        at every step. That rounding leaves up to one unit (0.000001 KNC) of the leaving part's
+        decay on the open part's reference for each partial payout. Across `n` partial payouts to
+        the payee, the seller's lien can therefore absorb up to `n` units on a later fault
+        disposition or breach refund — up to the entire accrued decay on the payee's share, though
+        never more than the hold's accrued loss or the live lien. Keeping the per-step payer floor
+        and golden figures forces this upward rounding, so the code is unchanged. The payer cannot
+        cause it alone: both parties must sign every partial disposition, and either both must sign
+        the later fault disposition (with its `max_fault_cost`) or the seller must sign the breach
+        refund.
       - If the whole amount goes back to the payer, the seller pays exactly what a breach refund
         without a dispute would cost.
       - While another part of the hold is still open, the lien goes on covering that part. It keeps
