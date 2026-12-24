@@ -91,9 +91,6 @@ class StatusTracker:
             health = self._engine.ledger.get_healthz()
             epoch = parse_index(health.current_epoch)
             self._cached_ledger_epoch = epoch
-            self._cached_checkpoint_seq = parse_index(health.latest_checkpoint_seq)
-            if health.latest_checkpoint_digest:
-                self._cached_checkpoint_digest = health.latest_checkpoint_digest
             return epoch
         except Exception as exc:
             if allow_cached and self._cached_ledger_epoch is not None:
@@ -301,6 +298,20 @@ class StatusTracker:
             raise StatusUnavailableError(f"checkpoint quorum failed: {result.reason}")
         return cp
 
+    def _covering_checkpoint(self, required_seq: int) -> FinalizedCheckpoint:
+        """Require a checked checkpoint at or above the journal rows just read."""
+        latest = self.verify_latest_checkpoint()
+        if latest is None:
+            raise StatusUnavailableError("no quorum-verified finalized checkpoint available")
+        checkpoint_seq = parse_index(latest.body["sequence"])
+        if checkpoint_seq < required_seq:
+            raise StatusUnavailableError(
+                f"verified checkpoint {checkpoint_seq} is older than journal checkpoint {required_seq}"
+            )
+        self._cached_checkpoint_seq = checkpoint_seq
+        self._cached_checkpoint_digest = latest.body_digest
+        return latest
+
     def sync_pending_registrations(self) -> None:
         """Read-only re-check of mandates and policy updates left in UNKNOWN/ACCEPTED status.
 
@@ -409,6 +420,7 @@ class StatusTracker:
         # the group so that a later release still completes the whole payment.
         by_term: dict[str, list[dict[str, Any]]] = {}
         observed: dict[str, LedgerHoldResponse] = {}
+        covering_seq: int | None = None
         for hold in holds:
             updated = dict(hold)
             if hold["state"] in CLOSED_HOLD_STATES and hold.get("last_event_state") == hold["state"]:
@@ -427,29 +439,39 @@ class StatusTracker:
             new_state = ledger_hold.state
             if new_state != hold["state"] or new_state != hold.get("last_event_state"):
                 figures: dict[str, str] | None = None
+                event_checkpoint_seq: int | None = None
                 if new_state in CLOSED_HOLD_STATES and hold.get("last_event_state") != new_state:
                     try:
-                        figures = self._posted_figures(hold, ledger_hold)
+                        figures, required_seq = self._posted_figures(hold, ledger_hold)
+                        if covering_seq is None or covering_seq < required_seq:
+                            latest = self._covering_checkpoint(required_seq)
+                            covering_seq = parse_index(latest.body["sequence"])
+                        event_checkpoint_seq = covering_seq
                     except StatusUnavailableError as exc:
                         # Say nothing rather than a guess. The next poll reads the postings again.
                         logging.getLogger(__name__).debug("hold %s: %s", hold["hold_id"], exc)
                         by_term.setdefault(hold["term_cid"], []).append(dict(hold))
                         continue
-                updated = self._record_hold(hold, ledger_hold, figures)
+                updated = self._record_hold(hold, ledger_hold, figures, event_checkpoint_seq)
             by_term.setdefault(updated["term_cid"], []).append(updated)
 
         # 2. Check if all holds for a PAY_HOLD operation are now terminal -> finalize budget & receipt.final.
         for term_cid, term_holds in by_term.items():
             if not term_holds:
                 continue
-            if all(h["state"] in CLOSED_HOLD_STATES for h in term_holds):
+            # A closing that is not told yet comes first, also for a row that an earlier version closed.
+            if all(h["state"] in CLOSED_HOLD_STATES and h["last_event_state"] == h["state"] for h in term_holds):
                 op_id = term_holds[0].get("operation_id")
                 if op_id:
                     self._finalize_operation_after_holds(op_id, term_cid, term_holds, ledger_epoch, observed)
         return observed
 
     def _record_hold(
-        self, seen: dict[str, Any], ledger_hold: LedgerHoldResponse, figures: dict[str, str] | None,
+        self,
+        seen: dict[str, Any],
+        ledger_hold: LedgerHoldResponse,
+        figures: dict[str, str] | None,
+        checkpoint_seq: int | None,
     ) -> dict[str, Any]:
         """Save the ledger's answer about a hold together with the event that tells of it.
 
@@ -465,7 +487,8 @@ class StatusTracker:
             if new_state == "SETTLED" and hold["settled_at_epoch"] is None:
                 hold["settled_at_epoch"] = parse_index(ledger_hold.ref_epoch)
             if figures is not None and hold["last_event_state"] != new_state:
-                self._emit_hold_terminal_event(hold, ledger_hold, figures)
+                assert checkpoint_seq is not None, "figures come with the checkpoint that covers them"
+                self._emit_hold_terminal_event(hold, ledger_hold, figures, checkpoint_seq)
                 hold["last_event_state"] = new_state
             elif (
                 new_state == "OPEN"
@@ -505,8 +528,8 @@ class StatusTracker:
 
     def _posted_figures(
         self, hold: dict[str, Any], ledger_hold: LedgerHoldResponse,
-    ) -> dict[str, str]:
-        """Name what a closed hold paid, read from the ledger's journal and from nothing else.
+    ) -> tuple[dict[str, str], int]:
+        """Name what a closed hold paid and the highest journal checkpoint, so callers can check coverage.
 
         A hold can close in several steps: a settlement around a frozen slice, a disposition,
         a default, a refund after a breach. Their credits are added up over all of them. The
@@ -521,6 +544,7 @@ class StatusTracker:
         earlier step of a settled hold is ``returned``, as for every other ending.
         """
         payouts = self._hold_payouts(ledger_hold.hold_account)
+        highest_seq = max((parse_index(str(row.checkpoint_seq)) for row in payouts), default=0)
         state = ledger_hold.state
         credits: dict[str, int] = {}
         debited = rebate = returned = 0
@@ -558,7 +582,7 @@ class StatusTracker:
             figures["returned"] = str(returned)
         if state == "RELEASED" and all(row.transaction["op"] == LedgerOp.HOLD_RELEASE.value for row in payouts):
             # The whole hold went back to the payer; there is no payee and no lien figure to name.
-            return figures
+            return figures, highest_seq
         figures["payee_amount"] = str(credits.get(f"spendable:{hold['payee_account_id']}", 0))
         if ledger_hold.bond_lien_released is not None:
             figures["bond_lien_released"] = ledger_hold.bond_lien_released
@@ -566,7 +590,7 @@ class StatusTracker:
             claims = ledger_hold.open_claims
             figures["breach_open"] = str(sum(parse_amount(claim.amount) for claim in claims))
             figures["breach_secured"] = str(sum(parse_amount(claim.secured_amount) for claim in claims))
-        return figures
+        return figures, highest_seq
 
     def _emit_hold_open_event(self, hold: dict[str, Any]) -> None:
         asset_id = str(hold["asset_id"])
@@ -590,10 +614,10 @@ class StatusTracker:
             operation_id=hold.get("operation_id"),
             term_cid=hold["term_cid"],
             verification={
-                "verified": True,
+                "verified": False,
                 "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": policy_epoch,
-                "checkpoint_seq": str(self._cached_checkpoint_seq),
+                "checkpoint_seq": None,
             },
             payload=payload,
         )
@@ -603,6 +627,7 @@ class StatusTracker:
         hold: dict[str, Any],
         ledger_hold: LedgerHoldResponse,
         figures: dict[str, str],
+        checkpoint_seq: int,
     ) -> None:
         asset_id = str(hold["asset_id"])
         payload: dict[str, Any] = {
@@ -631,7 +656,7 @@ class StatusTracker:
                 "verified": True,
                 "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": policy_epoch,
-                "checkpoint_seq": str(self._cached_checkpoint_seq),
+                "checkpoint_seq": str(checkpoint_seq),
             },
             payload=payload,
         )
@@ -656,6 +681,7 @@ class StatusTracker:
         total_locked = sum(parse_amount(h["locked_amount"]) for h in term_holds)
         total_returned = 0
         total_payee = 0
+        required_seq = 0
         for h in term_holds:
             try:
                 lh = observed.get(h["hold_id"]) or self._engine.ledger.get_ledger_hold(h["hold_id"])
@@ -664,12 +690,22 @@ class StatusTracker:
             if lh.hold_id != h["hold_id"] or lh.term_cid != term_cid or lh.state != h["state"]:
                 return
             try:
-                figs = self._posted_figures(h, lh)
+                figs, posted_seq = self._posted_figures(h, lh)
             except StatusUnavailableError:
                 return
+            required_seq = max(required_seq, posted_seq)
             total_payee += parse_amount(figs.get("payee_amount", "0"))
             total_returned += parse_amount(figs.get("rebate", "0")) + parse_amount(figs.get("returned", "0"))
         payer_net_cost = max(0, total_locked - total_returned)
+
+        # Every local financial change waits for a checked checkpoint that covers all the rows.
+        try:
+            latest = self._covering_checkpoint(required_seq)
+        except StatusUnavailableError as exc:
+            logging.getLogger(__name__).debug("no final receipt for %s yet: %s", operation_id, exc)
+            return
+        cp_seq = str(latest.body["sequence"])
+        cp_digest = latest.body_digest
 
         # Confirm the budget reservation with the exact integer payer_net_cost.
         res_info = op.get("budget_reservation")
@@ -695,20 +731,6 @@ class StatusTracker:
                 op["exposure"] = []
                 store.save_operation(op)
             return
-
-        # A final receipt names a checkpoint that this node has verified. Without one the payment
-        # keeps its stage, and the next poll tries again.
-        try:
-            latest = self.verify_latest_checkpoint()
-        except StatusUnavailableError as exc:
-            logging.getLogger(__name__).debug("no final receipt for %s yet: %s", operation_id, exc)
-            return
-        if latest is None:
-            return
-        cp_seq = str(latest.body["sequence"])
-        cp_digest = latest.body_digest
-        self._cached_checkpoint_seq = parse_index(cp_seq)
-        self._cached_checkpoint_digest = cp_digest
 
         receipt_summary = {
             "receipt_digest": digest_text(

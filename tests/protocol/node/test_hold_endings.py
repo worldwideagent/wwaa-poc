@@ -212,6 +212,50 @@ def test_a_coverage_breach_is_neither_settled_nor_returned(cluster: NodeTestClus
         cluster.sam.app_client.list_holds()
 
 
+def test_a_coverage_breach_waits_for_a_checked_checkpoint(
+    cluster: NodeTestCluster, endings: _Endings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A breach is told only after its payout rows are covered by a checked checkpoint."""
+    locked = parse_amount(endings.original(SECONDARY).locked_amount)
+    operations = cluster.sam.app_client.list_operations().operations
+    pay = next(op for op in operations if op.action_kind is ActionKind.PAY_HOLD)
+    before = cluster.sam.app_client.get_operation(pay.operation_id)
+    endings.close(
+        SECONDARY,
+        "COVERAGE_BREACH",
+        _tx("HOLD_DISPOSE", SECONDARY, locked, {"spendable:sam": locked}),
+        open_claims=[LedgerOpenClaim(account_ref="spendable:sam", amount="10000")],
+    )
+    checked = cluster.sam.engine.status.verify_latest_checkpoint()
+    assert checked is not None
+
+    def unreachable_checkpoint() -> Any:
+        raise TimeoutError("checkpoint out of reach")
+
+    with monkeypatch.context() as patch:
+        for node in endings.nodes:
+            patch.setattr(node.engine.ledger, "get_latest_checkpoint", unreachable_checkpoint)
+        for _ in range(2):
+            for node in endings.nodes:
+                node.engine.status.sync_holds_and_clock()
+                events = node.app_client.get_events(limit=200).events
+                assert not [
+                    ev for ev in events if ev.kind == "hold.updated" and ev.payload["state"] == "COVERAGE_BREACH"
+                ]
+            after = cluster.sam.app_client.get_operation(pay.operation_id)
+            assert before.exposure and after.exposure == before.exposure
+
+    for node in endings.nodes:
+        node.engine.status.sync_holds_and_clock()
+        events = node.app_client.get_events(limit=200).events
+        [breach] = [
+            ev for ev in events if ev.kind == "hold.updated" and ev.payload["state"] == "COVERAGE_BREACH"
+        ]
+        assert breach.payload["hold_id"] == SECONDARY
+        assert breach.verification.verified is True
+        assert breach.verification.checkpoint_seq == str(checked.body["sequence"])
+
+
 def test_what_the_lien_cannot_pay_after_a_proven_fault_is_told_as_an_open_claim(
     cluster: NodeTestCluster, endings: _Endings
 ) -> None:

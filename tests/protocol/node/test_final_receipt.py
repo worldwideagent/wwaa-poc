@@ -139,7 +139,7 @@ def test_a_second_poll_in_between_tells_nothing_twice(
 def test_without_a_verified_checkpoint_there_is_no_final_receipt_yet(
     opened: NodeTestCluster, monkeypatch: pytest.MonkeyPatch, checkpoint: str
 ) -> None:
-    """The ledger's health answer names a checkpoint too, but nobody has checked its signatures."""
+    """A closing change and its receipt wait until the checkpoint signatures can be checked."""
     _close_on_the_ledger(opened)
     engine = opened.sam.engine
     before, real = _payment(engine), engine.ledger.get_latest_checkpoint

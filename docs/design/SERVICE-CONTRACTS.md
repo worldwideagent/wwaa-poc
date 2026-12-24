@@ -323,7 +323,7 @@ Both additions are strictly **additive**. The real engines are proved by NODE, n
 
 `operation.updated` is also emitted when reconcile changes a stage, with payload `{operation_id, action_kind, stage, decision, reconciled: true}`, and on the sender after DELIVER_SEALED. The outcome of an operation, its history row and this event are saved together, once. If a poll has settled a payment before its confirmation is saved, the operation remains `SETTLED` and no `CONFIRMED` follows `receipt.final`; reconcile then adds the ledger's receipt and the spending record without an event, except to a payment that the node took over from another one.
 
-`hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN.
+`hold.updated` with `state: OPEN` is emitted on the payee's node the first time the ledger reports a known hold OPEN. Its verification has `verified: false` and `checkpoint_seq: null`: the ledger does not name a checkpoint for the opening, and the event cannot wait for one.
 
 No new field is added for `reconciled` or for `OPEN`: both already fit the existing payload and `HoldStateName`.
 
@@ -354,11 +354,11 @@ A new value in an existing list of states is not strictly additive: an applicati
 
 ### 16d. The figures of a closed hold are the ledger's postings
 
-`hold.updated` for a closed hold is sent once the ledger's journal accounts for the whole locked amount. A `RELEASED` hold that was divided by a disposition or refunded after a breach also carries `payee_amount` and, when the ledger names it, `bond_lien_released`. A plain release carries neither, as before. `rebate` is only the unused carry that a settlement gave back; if a `SETTLED` hold had returned money before, `returned` names it. `payee_amount` is what the payee's own account got. A recipient of a rights fee is not named. A payout that is not in a checkpoint yet is not reported.
+`hold.updated` for a closed hold waits until the ledger's journal accounts for the whole locked amount and the node has checked the signatures of a checkpoint whose sequence covers all those journal rows. The event names that checked sequence. Until then the stored hold, budget and payment keep their prior state, and a later poll tries again. A `RELEASED` hold that was divided by a disposition or refunded after a breach also carries `payee_amount` and, when the ledger names it, `bond_lien_released`. A plain release carries neither, as before. `rebate` is only the unused carry that a settlement gave back; if a `SETTLED` hold had returned money before, `returned` names it. `payee_amount` is what the payee's own account got. A recipient of a rights fee is not named. A payout that is not in a checkpoint yet is not reported.
 
 `JournalEntryView` gains optional `payer_amount` (`AmountStr | None`, default null). It is what the payer of a hold got from this transaction as its payer. A share of the rights fee that the same account earned is not in it; the postings do not say which credit is which. It is null for a transaction that pays nothing out of a hold. A node needs it to name the cost of a purchase and reports no figures without it. The model stays strict, so an older reader refuses the page with an error that names the field. A newer node writes a warning if an older ledger does not send it. Update the ledger, the nodes and the inspector together.
 
-`receipt.final` follows once the node has verified the signatures of the ledger's latest checkpoint. Until then the payment keeps its stage, and every poll tries again.
+`receipt.final` follows the closing events once the node has verified the signatures of a checkpoint that covers the journal rows of every hold in the payment. Until then the payment keeps its stage, and every poll tries again.
 
 ### 16e. A proposal can name the payee's fault
 

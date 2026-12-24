@@ -90,7 +90,7 @@ def test_terminal_payouts_include_both_partial_settlement_and_disposition():
         ledger=SimpleNamespace(get_ledger_journal=journal),
         genesis=SimpleNamespace(ledger=SimpleNamespace(genesis_checkpoint_digest="head")),
     ))
-    result = tracker._posted_figures(
+    result, _ = tracker._posted_figures(
         {"payee_account_id": "provider", "locked_amount": "400313278"},
         SimpleNamespace(state="RELEASED", payer_account="spendable:payer", hold_account="hold:part",
                         bond_lien_released=None),
@@ -118,7 +118,7 @@ def test_an_early_disposition_of_a_settled_hold_is_no_rebate():
         ledger=SimpleNamespace(get_ledger_journal=journal),
         genesis=SimpleNamespace(ledger=SimpleNamespace(genesis_checkpoint_digest="head")),
     ))
-    result = tracker._posted_figures(
+    result, _ = tracker._posted_figures(
         {"payee_account_id": "provider", "locked_amount": "1000"},
         SimpleNamespace(state="SETTLED", payer_account="spendable:payer", hold_account="hold:part",
                         bond_lien_released=None),
@@ -134,10 +134,11 @@ def _figures(locked, rows, state):
         )),
         genesis=SimpleNamespace(ledger=SimpleNamespace(genesis_checkpoint_digest="head")),
     ))
-    return tracker._posted_figures(
+    figures, _ = tracker._posted_figures(
         {"payee_account_id": "payee", "locked_amount": str(locked)},
         SimpleNamespace(state=state, payer_account="spendable:payer", hold_account="hold:h", bond_lien_released=None),
     )
+    return figures
 
 
 @pytest.mark.parametrize("earner", ["author", "payer"])

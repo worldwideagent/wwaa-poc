@@ -79,14 +79,14 @@ def test_r14_bond_lien_released_on_settled_only(cluster: NodeTestCluster) -> Non
         )
 
     answer("HOLD_SETTLE", {"spendable:alex": "400000000", "spendable:sam": "178986"})
-    unnamed = status._posted_figures(hold, _ledger_hold(state="SETTLED"))
+    unnamed, _ = status._posted_figures(hold, _ledger_hold(state="SETTLED"))
     assert unnamed == {"payee_amount": "400000000", "rebate": "178986", "demurrage": "134292"}
-    named = status._posted_figures(
+    named, _ = status._posted_figures(
         hold, _ledger_hold(state="SETTLED", bond_lien_released=ACT1_PRIMARY_BOND_LIEN_RELEASED)
     )
     assert named == {**unnamed, "bond_lien_released": ACT1_PRIMARY_BOND_LIEN_RELEASED}
     answer("HOLD_RELEASE", {"spendable:sam": "400178986"})
-    released = status._posted_figures(hold, _ledger_hold(state="RELEASED", bond_lien_released="42"))
+    released, _ = status._posted_figures(hold, _ledger_hold(state="RELEASED", bond_lien_released="42"))
     assert released == {"returned": "400178986", "demurrage": "134292"}
 
 
