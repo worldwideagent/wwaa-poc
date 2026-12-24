@@ -41,6 +41,7 @@ CompletenessLabel = Literal[
     "UNKNOWN_SOURCE",
 ]
 COVERAGE_BREACH = "COVERAGE_BREACH"
+EQUIVOCATION_PROVEN = "EQUIVOCATION_PROVEN"
 
 
 class NodeMeta(BaseModel):
@@ -259,6 +260,9 @@ class EventItem(BaseModel):
     counterparty_text: str | None = None
     counterparty_label: str = "from host, unverified"
     amounts: list[NamedAmount] = Field(default_factory=list)
+    reason: str | None = None
+    hold_id: str | None = None
+    term_cid: str | None = None
 
 
 class EventFeedPage(BaseModel):

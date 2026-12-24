@@ -29,6 +29,7 @@
       <p class="banner" role="status">{{ line }}</p>
     {% endfor %}
     <main id="content">
+      {% include "_double_signed.html" %}
       {% block body %}{% endblock %}
     </main>
     <footer class="colophon">

@@ -611,3 +611,8 @@ pre {
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
+
+/* A hold or operation id is one long word. It has to wrap on a phone. */
+.long-id {
+  overflow-wrap: anywhere;
+}

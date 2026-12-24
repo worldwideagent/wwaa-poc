@@ -17,6 +17,7 @@ from starlette.responses import RedirectResponse, Response
 from wwaaa_client.context import booking_context
 from wwaaa_client.port import Money
 from wwaaa_client.proposer import Goal
+from wwaaa_client.web.double_signed import read_alarms
 from wwaaa_client.web.errors import ClientError
 from wwaaa_client.web.flow import (
     feed,
@@ -217,6 +218,8 @@ def _cards(request: Request, region: str) -> list[ResultCard]:
 
 
 def _search_page(request: Request, *, region: str, cards: list[ResultCard], error: str) -> Response:
+    # A refused region is answered without a call to the node.
+    found, readable = ((), True) if error else read_alarms(port_of(request))
     return render_page(
         request,
         "search.html",
@@ -224,6 +227,8 @@ def _search_page(request: Request, *, region: str, cards: list[ResultCard], erro
         region=region,
         cards=cards,
         error=error,
+        double_signed=found,
+        double_signed_unreadable=not readable,
     )
 
 

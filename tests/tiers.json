@@ -153,7 +153,7 @@
       "slow_total_seconds": 7.3
     },
     "A1": {
-      "collected_count": 218,
+      "collected_count": 233,
       "container_count": 1,
       "fast_total_seconds": 5.87,
       "measured_total_seconds": 14.42,
@@ -260,7 +260,7 @@
       "slow_total_seconds": 8.55
     },
     "A2": {
-      "collected_count": 214,
+      "collected_count": 233,
       "container_count": 1,
       "fast_total_seconds": 4.32,
       "measured_total_seconds": 24.48,
@@ -321,7 +321,7 @@
       "slow_total_seconds": 20.16
     },
     "A3": {
-      "collected_count": 200,
+      "collected_count": 218,
       "container_count": 1,
       "fast_total_seconds": 11.67,
       "measured_total_seconds": 33.09,
@@ -454,7 +454,7 @@
       "slow_total_seconds": 21.42
     },
     "A4": {
-      "collected_count": 136,
+      "collected_count": 137,
       "container_count": 1,
       "fast_total_seconds": 1.76,
       "measured_total_seconds": 5.81,
@@ -1087,7 +1087,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 440,
+      "collected_count": 441,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1116,6 +1116,7 @@
         "tests/protocol/node/test_checkpoint_never_goes_back.py::test_paused_older_answer_does_not_lower_a_newer_high_watermark",
         "tests/protocol/node/test_checkpoint_never_goes_back.py::test_restart_keeps_the_high_watermark_for_covering_checkpoints",
         "tests/protocol/node/test_checkpoint_never_goes_back.py::test_two_accepted_checkpoints_at_once_keep_the_higher_number",
+        "tests/protocol/node/test_confirm_again_after_two_statements.py::test_a_third_confirmation_sends_only_the_standing_statement_and_settles",
         "tests/protocol/node/test_console_approves_an_action.py::test_what_the_owner_signs_on_the_console_counts_on_the_node",
         "tests/protocol/node/test_dispatch_answer_recovery.py::test_a_hold_under_terms_that_were_never_offered_to_the_payer_is_not_recorded",
         "tests/protocol/node/test_dispatch_answer_recovery.py::test_a_poll_asks_about_a_limited_number_of_unpaid_terms",

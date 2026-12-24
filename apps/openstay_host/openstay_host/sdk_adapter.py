@@ -32,6 +32,7 @@ from wwaa_app_sdk import (
 )
 from wwaa_app_sdk import OutcomeUnknown as SdkOutcomeUnknown
 
+from .equivocation import EQUIVOCATION
 from .models import (
     DIVIDED_PAYEE_LABEL,
     ApprovalCard,
@@ -406,7 +407,10 @@ class SdkHostDataPort:
         if term_cid is None:
             term_revision = next((item for item in reversed(revisions) if "term_cid" in item.payload), None)
             term_cid = term_revision.payload["term_cid"] if term_revision else None
-        operations = self._client.list_operations().operations
+        operations = self._client.list_operations(limit=200).operations
+        double_signed = tuple(
+            operation_from_sdk(op) for op in operations if EQUIVOCATION in (code.value for code in op.reason_codes)
+        )
         # The last accepted booking remains in State while a newer offer is
         # advertised. A fresh quote must use the latest confirmed publication.
         published = next((
@@ -433,14 +437,16 @@ class SdkHostDataPort:
                 all_in_total=None,
                 published=False,
                 has_mandate=has_mandate,
+                double_signed=double_signed,
             )
         pinned = self._client.get_terms(term_cid)
-        return listing_from_sdk(
+        listing = listing_from_sdk(
             pinned,
             revision=offer,
             published=_published_offer(operations, term_cid),
             has_mandate=has_mandate,
         )
+        return replace(listing, double_signed=double_signed)
 
     def get_listing(self) -> Listing:
         """Read the current offer from node terms and memory, with no local defaults."""
